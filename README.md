@@ -2,7 +2,7 @@
 
 # OS-DEV
 
-**A from-scratch x86_64 operating system** — kernel, TLS 1.3, a JavaScript
+**A hobby x86_64 operating system** — kernel, TLS 1.3, a JavaScript
 engine, a sandboxed web browser and a Wayland compositor — written in C and a
 little assembly. It **compiles its own kernel inside itself**, and its Linux
 ABI layer runs unmodified Linux binaries: GCC, Node.js, Claude Code, Firefox.
@@ -10,8 +10,7 @@ Developed under QEMU; boots on real hardware through GRUB.
 
 [![Milestones](https://img.shields.io/badge/milestones-2399-blue)](WHATS-NEXT.md)
 [![Tests](https://img.shields.io/badge/tests-111%20suites-brightgreen)](tests/README.md)
-[![host tests](https://github.com/kitslayer/OS-DEV/actions/workflows/ci.yml/badge.svg)](https://github.com/kitslayer/OS-DEV/actions/workflows/ci.yml)
-[![From scratch](https://img.shields.io/badge/from--scratch-~135k%20lines-orange)](#status)
+[![host tests](https://github.com/milescoviello/OS-DEV/actions/workflows/ci.yml/badge.svg)](https://github.com/milescoviello/OS-DEV/actions/workflows/ci.yml)
 [![License: MIT](https://img.shields.io/badge/license-MIT-lightgrey)](LICENSE)
 
 ![Demo: the desktop, the Apps menu, DOOM running as a windowed ring-3 process, and the from-scratch browser fetching a page over real HTTPS](docs/osdev-demo.gif)
