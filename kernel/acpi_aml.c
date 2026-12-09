@@ -96,6 +96,21 @@ static uint32_t aml_namestring(const uint8_t *p, char out[5]) {
     return segstart + (uint32_t)nsegs * 4;
 }
 
+/* Bytes the NameString at aml[at] takes, or 0 when it does not fit before lim.
+ * Reads nothing at or past lim, so a truncated or corrupt TermList stops the
+ * walk instead of letting aml_namestring read past the buffer. */
+static uint32_t aml_namestring_fits(const uint8_t *aml, uint32_t at, uint32_t lim) {
+    uint32_t c = at, nsegs;
+    while (c < lim && (aml[c] == '\\' || aml[c] == '^')) c++;
+    if (c >= lim) return 0;
+    if (aml[c] == 0x00) return c + 1 - at;
+    if (aml[c] == 0x2E) { c++; nsegs = 2; }
+    else if (aml[c] == 0x2F) { if (c + 1 >= lim) return 0; nsegs = aml[c + 1]; c += 2; }
+    else nsegs = 1;
+    if (c + nsegs * 4 > lim) return 0;
+    return c + nsegs * 4 - at;
+}
+
 /* Size of a fixed DataObject (used to skip a Name's value / an OpRegion's
  * offset+length TermArgs). Handles the constant forms QEMU's DSDT uses; returns
  * 0 for anything we can't size (the caller then stops to avoid misaligning). */
@@ -109,6 +124,7 @@ static uint32_t aml_dataobj_size(const uint8_t *p, uint32_t avail) {
         case 0x0E: return 9;                                /* QWordPrefix + 8 */
         case 0x0D: { uint32_t n = 1; while (n < avail && p[n]) n++; return n + 1; }  /* String + NUL */
         case 0x11: case 0x12: {                             /* Buffer / Package: op + PkgLength(rest) */
+            if (!aml_pkglen_fits(p, 1, avail)) return 0;
             uint32_t c; uint32_t l = aml_pkglen(p + 1, &c); return 1 + l;
         }
         default: return 0;                                  /* unknown -> signal "stop" */
@@ -120,15 +136,20 @@ static void aml_termlist(const uint8_t *aml, uint32_t p, uint32_t end, int depth
     while (p < end) {
         uint8_t op = aml[p];
         if (op == 0x10) {                                   /* ScopeOp PkgLength NameString TermList */
+            if (!aml_pkglen_fits(aml, p + 1, end)) return;
             uint32_t c; uint32_t l = aml_pkglen(aml + p + 1, &c);
             uint32_t body_end = p + 1 + l; if (body_end > end) body_end = end;
-            uint32_t q = p + 1 + c; char nm[5]; q += aml_namestring(aml + q, nm);
+            uint32_t q = p + 1 + c; char nm[5]; if (!aml_namestring_fits(aml, q, end)) return;
+            q += aml_namestring(aml + q, nm);
             aml_add(nm, AML_SCOPE);
             aml_termlist(aml, q, body_end, depth + 1);
             p = p + 1 + l;
         } else if (op == 0x14) {                            /* MethodOp PkgLength NameString MethodFlags TermList */
+            if (!aml_pkglen_fits(aml, p + 1, end)) return;
             uint32_t c; uint32_t l = aml_pkglen(aml + p + 1, &c);
-            uint32_t q = p + 1 + c; char nm[5]; q += aml_namestring(aml + q, nm);
+            uint32_t q = p + 1 + c; char nm[5]; if (!aml_namestring_fits(aml, q, end)) return;
+            q += aml_namestring(aml + q, nm);
+            if (q >= end) return;
             uint8_t flags = aml[q]; q++;                    /* MethodFlags: bits 0..2 = arg count */
             aml_add(nm, AML_METHOD);
             if (g_obj_n > 0) {                              /* record the body so aml_eval_call can run it on demand (M1289) */
@@ -139,32 +160,44 @@ static void aml_termlist(const uint8_t *aml, uint32_t p, uint32_t end, int depth
             }
             p = p + 1 + l;                                  /* body recorded; evaluation is on demand */
         } else if (op == 0x08) {                            /* NameOp NameString DataRefObject */
-            uint32_t q = p + 1; char nm[5]; q += aml_namestring(aml + q, nm);
+            uint32_t q = p + 1; char nm[5]; if (!aml_namestring_fits(aml, q, end)) return;
+            q += aml_namestring(aml + q, nm);
             aml_add(nm, AML_NAME);
             if (g_obj_n > 0) g_obj[g_obj_n - 1].data_off = q;   /* remember where the value lives, for aml_eval_* (M1286) */
             uint32_t ds = aml_dataobj_size(aml + q, end - q); if (!ds) return;
             p = q + ds;
         } else if (op == 0x06) {                            /* AliasOp NameString NameString: SOURCE object, then the NEW alias name being defined */
-            uint32_t q = p + 1; char a[5], b[5]; q += aml_namestring(aml + q, a); q += aml_namestring(aml + q, b);
+            uint32_t q = p + 1; char a[5], b[5];
+            if (!aml_namestring_fits(aml, q, end)) return;
+            q += aml_namestring(aml + q, a);
+            if (!aml_namestring_fits(aml, q, end)) return;
+            q += aml_namestring(aml + q, b);
             aml_add(b, AML_NAME); p = q;                    /* was aml_add(a,...): catalogued the pre-existing source name instead of the new alias actually being defined, dropping the real name from the namespace */
         } else if (op == 0x5B) {                            /* ExtOpPrefix */
+            if (p + 1 >= end) return;
             uint8_t ext = aml[p + 1];
             if (ext == 0x82) {                              /* DeviceOp PkgLength NameString TermList */
+                if (!aml_pkglen_fits(aml, p + 2, end)) return;
                 uint32_t c; uint32_t l = aml_pkglen(aml + p + 2, &c);
                 uint32_t body_end = p + 2 + l; if (body_end > end) body_end = end;
-                uint32_t q = p + 2 + c; char nm[5]; q += aml_namestring(aml + q, nm);
+                uint32_t q = p + 2 + c; char nm[5]; if (!aml_namestring_fits(aml, q, end)) return;
+                q += aml_namestring(aml + q, nm);
                 aml_add(nm, AML_DEVICE);
                 aml_termlist(aml, q, body_end, depth + 1);
                 p = p + 2 + l;
             } else if (ext == 0x83 || ext == 0x84 || ext == 0x85) {  /* Processor / PowerRes / ThermalZone */
+                if (!aml_pkglen_fits(aml, p + 2, end)) return;
                 uint32_t c; uint32_t l = aml_pkglen(aml + p + 2, &c);
-                char nm[5]; aml_namestring(aml + p + 2 + c, nm);
+                char nm[5]; if (!aml_namestring_fits(aml, p + 2 + c, end)) return;
+                aml_namestring(aml + p + 2 + c, nm);
                 aml_add(nm, ext == 0x83 ? AML_PROC : ext == 0x84 ? AML_POWERRES : AML_THERMAL);
                 p = p + 2 + l;                              /* skip body: extra fixed fields make recursion unsafe */
             } else if (ext == 0x81) {                       /* FieldOp PkgLength NameString FieldFlags FieldList */
+                if (!aml_pkglen_fits(aml, p + 2, end)) return;
                 uint32_t c; uint32_t l = aml_pkglen(aml + p + 2, &c);
                 uint32_t body_end = p + 2 + l; if (body_end > end) body_end = end;
-                uint32_t q = p + 2 + c; char rgn[5]; q += aml_namestring(aml + q, rgn);  /* the OpRegion this field list applies to -- a reference, not a new object, so not catalogued */
+                uint32_t q = p + 2 + c; char rgn[5]; if (!aml_namestring_fits(aml, q, end)) return;
+                q += aml_namestring(aml + q, rgn);  /* the OpRegion this field list applies to -- a reference, not a new object, so not catalogued */
                 q += 1;                                      /* FieldFlags: AccessType/LockRule/UpdateRule -- not needed to catalogue names */
                 while (q < body_end) {                       /* FieldList: NamedField | ReservedField | AccessField | ConnectField | ExtendedAccessField (was skipped entirely -- see M1685-1687's deferred note) */
                     uint8_t b = aml[q];
@@ -182,17 +215,20 @@ static void aml_termlist(const uint8_t *aml, uint32_t p, uint32_t end, int depth
                 }
                 p = p + 2 + l;
             } else if (ext == 0x80) {                       /* OpRegionOp NameString RegionSpace RegionOffset RegionLen (no PkgLength) */
-                uint32_t q = p + 2; char nm[5]; q += aml_namestring(aml + q, nm);
+                uint32_t q = p + 2; char nm[5]; if (!aml_namestring_fits(aml, q, end)) return;
+                q += aml_namestring(aml + q, nm);
                 aml_add(nm, AML_REGION);
                 q += 1;                                     /* RegionSpace byte */
                 uint32_t d1 = aml_dataobj_size(aml + q, end - q); if (!d1) return; q += d1;  /* RegionOffset */
                 uint32_t d2 = aml_dataobj_size(aml + q, end - q); if (!d2) return; q += d2;  /* RegionLen */
                 p = q;
             } else if (ext == 0x01) {                       /* MutexOp NameString SyncFlags */
-                uint32_t q = p + 2; char nm[5]; q += aml_namestring(aml + q, nm);
+                uint32_t q = p + 2; char nm[5]; if (!aml_namestring_fits(aml, q, end)) return;
+                q += aml_namestring(aml + q, nm);
                 aml_add(nm, AML_MUTEX); p = q + 1;
             } else if (ext == 0x02) {                       /* EventOp NameString */
-                uint32_t q = p + 2; char nm[5]; q += aml_namestring(aml + q, nm);
+                uint32_t q = p + 2; char nm[5]; if (!aml_namestring_fits(aml, q, end)) return;
+                q += aml_namestring(aml + q, nm);
                 aml_add(nm, AML_EVENT); p = q;
             } else return;                                  /* unknown ext op -> stop safely */
         } else return;                                      /* unknown opcode at namespace scope -> stop safely */
