@@ -390,7 +390,7 @@
 >
 > ```
 > ==> laptop -> TrueNAS: lxroot delta...        487 file(s) sent in 17s
-> ==> TrueNAS -> 192.168.1.5: mirror + image... built ext2.img (4600M, 1131 MB free) in 17s
+> ==> TrueNAS -> 192.0.2.5: mirror + image... built ext2.img (4600M, 1131 MB free) in 17s
 > ```
 >
 > Every deploy used to push a fresh 4.6 GB `ext2.img` from the laptop over a
@@ -3123,8 +3123,8 @@
 >
 >     05:11:17.569  we ARP for the gateway, it replies  -> it now knows our MAC
 >     05:11:17.883  the kernel's DNS query from :5587   -> answered in 11 ms
->     05:11:22.661  gateway: "who-has 192.168.1.224"    -> WE NEVER ANSWER
->     05:11:23.685  gateway: "who-has 192.168.1.224"    -> WE NEVER ANSWER
+>     05:11:22.661  gateway: "who-has 192.0.2.224"    -> WE NEVER ANSWER
+>     05:11:23.685  gateway: "who-has 192.0.2.224"    -> WE NEVER ANSWER
 >     05:12:11.717  the guest's DNS query from :49152   -> NEVER ANSWERED
 >
 > Same host, same gateway MAC, the same 29-byte query, 54 seconds apart. The
@@ -3165,7 +3165,7 @@
 > **The lease had no gateway, so we kept one from a different network**
 > (M2121). `net_dhcp` parsed option 3 and, when the server did not send one,
 > left `GW_IP` at its compiled-in `10.0.2.2`. So the stack held an address on
-> `192.168.1.0/24` and a next hop on `10.0.2.0/24` -- a configuration that
+> `192.0.2.0/24` and a next hop on `10.0.2.0/24` -- a configuration that
 > cannot route anywhere and reported itself as a successful lease. It now parses
 > the netmask from option 1, derives `<our network>.1` when the lease is silent,
 > and prints the whole lease so a wrong one is visible at boot rather than three
@@ -3289,7 +3289,7 @@
 > SLIRP default 10.0.2.15 -- right under QEMU user-mode networking and useless
 > on the bridged VM this project develops on. The log hid it twice: the address
 > was printed as a LITERAL STRING, and resolv.conf claimed "from the DHCP lease"
-> over a compiled-in constant. It now says `IP = 192.168.1.224 (DHCP)`.
+> over a compiled-in constant. It now says `IP = 192.0.2.224 (DHCP)`.
 >
 > **Two things about time.** `CLOCK_MONOTONIC` advanced in **10 ms steps** --
 > the PIT runs at 100 Hz -- while `clock_getres` claimed 1 ms. Ten milliseconds
@@ -11837,33 +11837,9 @@ Shell toolkit: `ls cat edit write rm cp mv mkdir cd pwd tree find grep df
 hexdump wc cal sha256 crypt base64 run get wget browse echo date ping resolve
 beep mem ps clear reboot ver pid exit`.
 
-## The biggest remaining gaps
-
-**STALE — kept only for historical context, do not trust the specifics below.**
-Written extremely early in this project's history (it still says "milestone 85"/
-"milestone 111" — the pre-"M"-prefix numbering from roughly the project's first
-~150 milestones). Flagged by the eleventh research survey (2026-07-07, M1595's
-own arc) as actively misleading: item 2 (`fork`/`exec`) shipped at `SYS_fork`=91/
-`SYS_exec`=93, essentially the *start* of the numbering this document now uses in
-the thousands; item 3's "remote `<img>` still needs an async fetch machine" is
-false — `kernel/browser.c`'s `REMOTE_IMG_MAX`/`resolve_img_url` already prefetch
-and render them; item 4's "8.3 names only" is false for ext2 (255-byte names since
-it landed) and unverified either way for FAT32. Rather than patch each claim
-individually and risk leaving others (the CSS/DOM/cookies/textarea specifics above
-were never re-checked this pass), the section is retired here. **For the real,
-current state of any feature, read the changelog above (newest first) or grep the
-source directly** — this file's own entries are the authoritative, continuously
--updated record; a standalone status snapshot like this one reliably rots the
-moment nobody's job is to maintain it in lockstep.
-
-## Smaller polish
-
-Same staleness caveat as above — not maintained, not verified this pass.
-
 ## Notes
 
-- Per-milestone learning docs are in `docs/00`…`docs/78`; the table in
-  `README.md` indexes them. Screenshots are the `docs/osdev-*.png` files.
+- Per-milestone learning docs are in `docs/`; the table in `README.md` indexes them. Screenshots are the `docs/osdev-*.png` files.
 - Long-term north stars (a full browser, running Claude Code) and the
   pure-from-scratch vs Linux-compatible decision are analyzed in `GOALS.md`.
 - Testing is headless: QEMU `-display none -monitor stdio` + `sendkey`, screendump

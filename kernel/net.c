@@ -131,8 +131,8 @@ static int arp_maybe_reply(const uint8_t *buf, int len) {
  *
  *   05:11:17.569  we ARP for the gateway, it replies  -> it now knows our MAC
  *   05:11:17.883  the kernel's DNS query from :5587   -> answered in 11 ms
- *   05:11:22.661  gateway: "who-has 192.168.1.224"    -> WE NEVER ANSWER
- *   05:11:23.685  gateway: "who-has 192.168.1.224"    -> WE NEVER ANSWER
+ *   05:11:22.661  gateway: "who-has 192.0.2.224"    -> WE NEVER ANSWER
+ *   05:11:23.685  gateway: "who-has 192.0.2.224"    -> WE NEVER ANSWER
  *   05:12:11.717  the guest's DNS query from :49152   -> NEVER ANSWERED
  *
  * Same machine, same gateway MAC, same 29-byte query, 54 seconds apart. That
@@ -659,7 +659,7 @@ static struct { uint8_t ip[4], mac[6]; uint64_t exp; int used; } arp_cache[ARP_C
  * always worked and the absence never showed. On a real LAN it is the
  * difference between working and not:
  *
- *   [net] lease: ip 192.168.1.224  gw 192.168.1.1  dns 1.1.1.1
+ *   [net] lease: ip 192.0.2.224  gw 192.0.2.1  dns 1.1.1.1
  *   [net] HTTP GET example.com failed: the NAME did not resolve
  *
  * because dns_resolve ARPed 1.1.1.1 -- a host on the other side of the
@@ -1125,7 +1125,7 @@ int net_dhcp(void) {
          * address on a network this machine is not on. The result was a lease
          * that looked perfect and no route off the subnet:
          *
-         *   [net] e1000 up, IP = 192.168.1.224 (DHCP)
+         *   [net] e1000 up, IP = 192.0.2.224 (DHCP)
          *   [lxabi] /etc/resolv.conf -> nameserver 1.1.1.1
          *   [net] HTTP GET example.com failed (no internet route?)
          *
@@ -1359,9 +1359,9 @@ static void udpq_put_u(const uint8_t *f, int len) {
      * guest program waited five seconds for a DNS answer that had already
      * arrived:
      *
-     *   [udpq] filed 21 bytes from 192.168.1.148:57292 for local port 32412
+     *   [udpq] filed 21 bytes from 192.0.2.148:57292 for local port 32412
      *   [udpq] filed 300 bytes from 0.0.0.0:68 for local port 67
-     *   [udpq] filed 389 bytes from 192.168.1.1:37371 for local port 20002
+     *   [udpq] filed 389 bytes from 192.0.2.1:37371 for local port 20002
      *
      * -- Plex discovery, another host's DHCP request, and a router's chatter,
      * none of it addressed here. Under QEMU's user-mode networking there is no
@@ -3934,7 +3934,7 @@ void net_demo(void) {
     }
     /* PRINT THE ADDRESS, NOT A LITERAL (M2121). This said "10.0.2.2" whatever
      * the gateway actually was, so a DHCP lease that changed it left the log
-     * claiming the old one -- and the lease had just set 192.168.1.1 while
+     * claiming the old one -- and the lease had just set 192.0.2.1 while
      * this line insisted on 10.0.2.2. Same defect as the "IP = 10.0.2.15"
      * literal fixed in M2120, ten lines away, which is how these survive. */
     kprintf("[net] ARP: %u.%u.%u.%u is at ", GW_IP[0], GW_IP[1], GW_IP[2], GW_IP[3]);
