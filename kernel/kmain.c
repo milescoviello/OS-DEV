@@ -1352,9 +1352,9 @@ void kmain(uint64_t mb_info, uint64_t magic) {
      * evidence was in the receive log all along, in the parenthesis nobody was
      * reading:
      *
-     *   [udpq] NOT OURS: dst 192.168.1.255 port 32412 (we are 10.0.2.15)
+     *   [udpq] NOT OURS: dst 192.0.2.255 port 32412 (we are 10.0.2.15)
      *   ...
-     *   [udpq] NOT OURS: dst 192.168.1.255 port 32412 (we are 192.168.1.224)
+     *   [udpq] NOT OURS: dst 192.0.2.255 port 32412 (we are 192.0.2.224)
      *
      * -- the address changed HALFWAY THROUGH the boot. And it explains why
      * `-append nonetdemo` worked while the default did not: the nonetdemo
@@ -1772,10 +1772,10 @@ void kmain(uint64_t mb_info, uint64_t magic) {
              * M2124 preferred the gateway whenever the lease's nameserver was
              * off-segment, reasoning that one hop needs no routing and that
              * every consumer router answers DNS. Measured: it does not. The
-             * guest's query reached 192.168.1.1:53 -- transmitted correctly,
+             * guest's query reached 192.0.2.1:53 -- transmitted correctly,
              * right ports, the router's own MAC --
              *
-             *   [udp] tx 29 bytes 49152 -> 192.168.1.1:53 via 192.168.1.1
+             *   [udp] tx 29 bytes 49152 -> 192.0.2.1:53 via 192.0.2.1
              *
              * and nothing ever answered. A DHCP server that hands out 1.1.1.1
              * is quite often a server whose own host does NOT resolve, which is
