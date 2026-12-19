@@ -17,6 +17,8 @@ Developed under QEMU; boots on real hardware through GRUB.
 
 </div>
 
+Project page: [milescoviello.com/projects/os-dev](https://milescoviello.com/projects/os-dev/)
+
 ## Status
 
 A mature hobby OS that goes from power-on to a graphical, mouse- and
