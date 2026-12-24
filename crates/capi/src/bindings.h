@@ -1,5 +1,7 @@
 #include "chachapoly.h"
+#include "color.h"
 #include "console.h"
+#include "font.h"
 #include "inflate.h"
 #include "net.h"
 #include "rtc.h"

@@ -4,8 +4,10 @@
 #[allow(dead_code, non_camel_case_types, non_snake_case, non_upper_case_globals)]
 mod bindings;
 mod codec;
+mod color;
 mod crypto;
 mod export;
+mod font;
 pub mod memory;
 #[cfg(feature = "tls")]
 mod tls;

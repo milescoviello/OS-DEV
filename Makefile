@@ -56,7 +56,7 @@ TESTAUDIOFLAGS := -device AC97,audiodev=snd0 -audiodev none,id=snd0
 HDAAUDIOFLAGS := -device intel-hda -device hda-output,audiodev=snd0 -audiodev $(AUDIODEV),id=snd0
 TESTHDAFLAGS := -device intel-hda -device hda-output,audiodev=snd0 -audiodev none,id=snd0
 
-C_SRCS  := $(filter-out kernel/testmod.c kernel/browser.c kernel/js.c kernel/reader.c kernel/htmlattr.c kernel/htmlentity.c kernel/cssprop.c kernel/http.c kernel/color.c,$(shell find kernel -name '*.c'))
+C_SRCS  := $(filter-out kernel/testmod.c kernel/browser.c kernel/js.c kernel/reader.c kernel/htmlattr.c kernel/htmlentity.c kernel/cssprop.c kernel/http.c,$(shell find kernel -name '*.c'))
 ASM_SRCS:= $(filter-out kernel/asm/ap_trampoline.asm,$(shell find boot kernel -name '*.asm'))
 OBJS    := $(patsubst %.c,$(BUILD)/%.o,$(C_SRCS)) \
            $(patsubst %.asm,$(BUILD)/%.o,$(ASM_SRCS))
@@ -772,10 +772,8 @@ $(BUILD)/imgdec.elf: user/imgdec.c kernel/png.c kernel/gif.c kernel/jpeg.c kerne
 	$(IMGDEC_CC) -w -c kernel/bmp.c     -o $(BUILD)/imgdec_bmp.o
 	$(IMGDEC_CC) -w -c kernel/svg.c     -o $(BUILD)/imgdec_svg.o
 	$(IMGDEC_CC) -w -c kernel/webp.c    -o $(BUILD)/imgdec_webp.o
-	$(IMGDEC_CC) -w -c kernel/font.c    -o $(BUILD)/imgdec_font.o
-	$(IMGDEC_CC) -w -c kernel/fontext.c -o $(BUILD)/imgdec_fontext.o
 	$(IMGDEC_CC) -Wall -c user/imgdec.c -o $(BUILD)/imgdec_app.o
-	$(LD) --gc-sections -T user/user.ld -o $@ $(BUILD)/imgdec_app.o $(BUILD)/imgdec_png.o $(BUILD)/imgdec_gif.o $(BUILD)/imgdec_jpeg.o $(BUILD)/imgdec_bmp.o $(BUILD)/imgdec_svg.o $(BUILD)/imgdec_webp.o $(BUILD)/imgdec_font.o $(BUILD)/imgdec_fontext.o $(BUILD)/user_ulib.o $(BUILD)/user_umalloc.o $(PROGRAM_RS)
+	$(LD) --gc-sections -T user/user.ld -o $@ $(BUILD)/imgdec_app.o $(BUILD)/imgdec_png.o $(BUILD)/imgdec_gif.o $(BUILD)/imgdec_jpeg.o $(BUILD)/imgdec_bmp.o $(BUILD)/imgdec_svg.o $(BUILD)/imgdec_webp.o $(BUILD)/user_ulib.o $(BUILD)/user_umalloc.o $(PROGRAM_RS)
 	@echo "Built $@ (ring-3 image decoders)"
 
 $(BUILD)/gpaint.elf: user/gpaint.c kernel/png_encode.c $(PROGRAM_RS) $(BUILD)/user_ulib.o $(BUILD)/user_umalloc.o user/user.ld Makefile
@@ -785,7 +783,7 @@ $(BUILD)/gpaint.elf: user/gpaint.c kernel/png_encode.c $(PROGRAM_RS) $(BUILD)/us
 	$(LD) --gc-sections -T user/user.ld -o $@ $(BUILD)/gpaint_app.o $(BUILD)/gpaint_pngenc.o $(BUILD)/user_ulib.o $(BUILD)/user_umalloc.o $(PROGRAM_RS)
 	@echo "Built $@ (paint, with PNG export)"
 
-$(BUILD)/imgview.elf: user/imgview.c kernel/png.c kernel/gif.c kernel/jpeg.c kernel/bmp.c kernel/svg.c kernel/webp.c kernel/font.c $(PROGRAM_RS) $(BUILD)/user_ulib.o $(BUILD)/user_umalloc.o user/user.ld Makefile
+$(BUILD)/imgview.elf: user/imgview.c kernel/png.c kernel/gif.c kernel/jpeg.c kernel/bmp.c kernel/svg.c kernel/webp.c $(PROGRAM_RS) $(BUILD)/user_ulib.o $(BUILD)/user_umalloc.o user/user.ld Makefile
 	@mkdir -p $(BUILD)
 	$(IMGDEC_CC) -w -DPNG_THREADED -c kernel/png.c     -o $(BUILD)/imgview_png.o
 	$(IMGDEC_CC) -w -DGIF_THREADED -c kernel/gif.c     -o $(BUILD)/imgview_gif.o
@@ -793,13 +791,12 @@ $(BUILD)/imgview.elf: user/imgview.c kernel/png.c kernel/gif.c kernel/jpeg.c ker
 	$(IMGDEC_CC) -w -c kernel/bmp.c     -o $(BUILD)/imgview_bmp.o
 	$(IMGDEC_CC) -w -c kernel/svg.c     -o $(BUILD)/imgview_svg.o
 	$(IMGDEC_CC) -w -c kernel/webp.c    -o $(BUILD)/imgview_webp.o
-	$(IMGDEC_CC) -w -c kernel/font.c    -o $(BUILD)/imgview_font.o
 	$(IMGDEC_CC) -Wall -c user/imgview.c -o $(BUILD)/imgview_app.o
-	$(LD) --gc-sections -T user/user.ld -o $@ $(BUILD)/imgview_app.o $(BUILD)/imgview_png.o $(BUILD)/imgview_gif.o $(BUILD)/imgview_jpeg.o $(BUILD)/imgview_bmp.o $(BUILD)/imgview_svg.o $(BUILD)/imgview_webp.o $(BUILD)/imgview_font.o $(BUILD)/user_ulib.o $(BUILD)/user_umalloc.o $(PROGRAM_RS)
+	$(LD) --gc-sections -T user/user.ld -o $@ $(BUILD)/imgview_app.o $(BUILD)/imgview_png.o $(BUILD)/imgview_gif.o $(BUILD)/imgview_jpeg.o $(BUILD)/imgview_bmp.o $(BUILD)/imgview_svg.o $(BUILD)/imgview_webp.o $(BUILD)/user_ulib.o $(BUILD)/user_umalloc.o $(PROGRAM_RS)
 	@echo "Built $@ (ring-3 image viewer)"
 
 WEBVIEW_CC = $(CC) -ffreestanding -nostdlib -fno-pic -fno-pie -mno-red-zone -std=gnu11 -O2 -msse2 -mfpmath=sse -Ikernel/include -Iuser -w
-WEBVIEW_PARSERS = image png gif jpeg bmp svg webp font fontext http cssprop color htmlentity htmlattr reader
+WEBVIEW_PARSERS = image png gif jpeg bmp svg webp http cssprop htmlentity htmlattr reader
 $(BUILD)/webview.elf: user/webview.c kernel/browser.c kernel/js.c $(patsubst %,kernel/%.c,$(WEBVIEW_PARSERS)) $(PROGRAM_RS) $(BUILD)/user_ulib.o $(BUILD)/user_umalloc.o user/user.ld Makefile
 	@mkdir -p $(BUILD)
 	$(WEBVIEW_CC) -DBROWSER_RING3 -c kernel/browser.c -o $(BUILD)/webview_browser.o
@@ -1124,10 +1121,7 @@ htmlattrtest:
 urltest:
 	@$(CARGO_BUILD) test -p web --test url
 
-colortest:
-	@tests/run-color-tests.sh
-
-csstest:
+csstest: $(HOST_RS)
 	@tests/run-css-tests.sh
 
 csseltest:
@@ -1343,7 +1337,7 @@ firefoxconsistencytest:
 HOST_SUITES := stackusagetest xkbtest jstest imgtest x509test tlsfuzztest nettest tcpreliabletest fstest ext2test \
 	xattrtest iso9660test kattest bignumfuzztest barrettfuzztest stringtest svgtest deflatetest pngenctest ziptest \
 	tartest heaptest journaltest wavtest acpiamltest webptest elftest httptest kheaptest jsonfuzztest regexfuzztest \
-	jssrcfuzztest htmlentfuzztest htmlattrtest urltest colortest csstest csseltest readertest shgreptest shsedtest \
+	jssrcfuzztest htmlentfuzztest htmlattrtest urltest csstest csseltest readertest shgreptest shsedtest \
 	shmathtest shsplittest shbracetest shexpandtest shquotetest shtesttest lsfmttest shsorttest shtxttest wsframetest \
 	wsclienttest usbbottest layouttest sha1test calctest sheettest plottest jsoncoretest difftest mdtest editortest \
 	arctest hashtest normpathtest completetest lxargsplittest bcachetest \

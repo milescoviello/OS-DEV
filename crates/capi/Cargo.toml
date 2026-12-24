@@ -16,6 +16,7 @@ heap = []
 
 [dependencies]
 codec = { path = "../codec" }
+font = { path = "../font" }
 crypto = { path = "../crypto" }
 tls = { path = "../tls", optional = true }
 web = { path = "../web" }

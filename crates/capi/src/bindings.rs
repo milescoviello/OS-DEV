@@ -41,7 +41,9 @@ pub type zip_emit_fn = ::core::option::Option<
 >;
 unsafe extern "C" {
     pub fn chacha20_keystream(out: *mut u8, len: usize, key: *const u8, counter: u32, nonce: *const u8);
+    pub fn parse_color(v: *const core::ffi::c_char, vl: core::ffi::c_int) -> u32;
     pub fn kprintf(fmt: *const core::ffi::c_char, ...);
+    pub fn font_cp_to_glyph(cp: core::ffi::c_ulong) -> core::ffi::c_uchar;
     pub fn inflate(
         src: *const u8,
         srclen: core::ffi::c_int,
