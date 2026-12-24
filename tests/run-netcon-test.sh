@@ -43,28 +43,30 @@ sleep 1
 
 run_client() {
 python3 - "$HPORT" <<'PY'
-import socket, sys, time
+import socket, sys
 port = int(sys.argv[1])
-s = socket.create_connection(("127.0.0.1", port), timeout=8)
-s.settimeout(2.0)
+s = socket.create_connection(("127.0.0.1", port), timeout=60)
 out = b""
+
+def read_answer():
+    global out
+    answer = b""
+    while not answer.endswith(b"netcon> "):
+        chunk = s.recv(8192)
+        if not chunk:
+            break
+        answer += chunk
+        out += chunk
+
 try:
-    out += s.recv(4096)
-except Exception:
-    pass
-for cmd in [b"echo NETCON_LINK_OK\n", b"mem\n", b"cpu\n", b"uptime\n",
-            b"ip\n", b"ps\n", b"dmesg\n", b"pci\n", b"ls /\n",
-            b"cat README.TXT\n", b"help\n", b"quit\n"]:
-    s.send(cmd)
-    time.sleep(0.5)
-    try:
-        while True:
-            chunk = s.recv(8192)
-            if not chunk:
-                break
-            out += chunk
-    except socket.timeout:
-        pass
+    read_answer()
+    for cmd in [b"echo NETCON_LINK_OK\n", b"mem\n", b"cpu\n", b"uptime\n",
+                b"ip\n", b"ps\n", b"dmesg\n", b"pci\n", b"ls /\n",
+                b"cat README.TXT\n", b"help\n", b"quit\n"]:
+        s.sendall(cmd)
+        read_answer()
+except OSError as error:
+    out += ("\nclient: %s\n" % error).encode()
 s.close()
 sys.stdout.buffer.write(out)
 PY
