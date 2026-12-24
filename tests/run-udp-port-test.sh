@@ -1,16 +1,7 @@
 #!/bin/sh
-# M2324: the ephemeral port allocator must never hand one local port to two
-# live datagram sockets.
-#
-# This is the CAUSE test for the intermittent EAI_AGAIN. The symptom test would
-# be "resolve names under load and count failures", which needs Firefox, eight
-# cores and ten minutes to produce one sample. This asks the kernel the same
-# question directly -- open 480 datagram sockets across 12 threads, keep them
-# all open, and read every local port back with getsockname -- and it answers
-# in a second with no network at all.
 set -e
 cd "$(dirname "$0")/.."
-NODE=${PVE_HOST:-192.168.1.5}
+NODE=${PVE_HOST:?set PVE_HOST to the Proxmox host}
 CAP=${CAP:-160}
 
 [ -x tools/pve-run.sh ] || { echo "SKIP: udp port test (no tools/pve-run.sh)"; exit 0; }
@@ -28,9 +19,6 @@ if ! printf '%s\n' "$LOG" | grep -q 'LXPORT:.*socket(s) open'; then
     exit 1
 fi
 
-# EIGHT CORES ON PURPOSE. The race is between a read and a write of one
-# counter; on one core the window is a preemption point and the test would
-# pass against the broken allocator often enough to be useless.
 if printf '%s\n' "$LOG" | grep -q 'LXPORT-OK'; then
     printf '%s\n' "$LOG" | grep -a 'LXPORT-OK' | head -1 | sed 's/^/  ok: /'
     echo "PASS: no two live datagram sockets share a local port"

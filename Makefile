@@ -31,7 +31,10 @@ MKE2FS    := $(shell command -v mke2fs 2>/dev/null)
 CLAUDE_BIN ?= $(shell readlink -f "$$(command -v claude 2>/dev/null)" 2>/dev/null)
 FIREFOX_DIR ?= $(firstword $(wildcard /usr/lib64/firefox /usr/lib/firefox))
 JDK_DIR ?= $(firstword $(wildcard /opt/openjdk-bin-25 /usr/lib/jvm/java-25-openjdk-amd64 /usr/lib/jvm/java-25-openjdk))
-LXJAVAC := $(JDK_DIR)/bin/javac
+LXJAVAC := $(if $(JDK_DIR),$(JDK_DIR)/bin/javac)
+MESA_SRC ?= $(lastword $(sort $(wildcard /var/cache/distfiles/mesa-[0-9]*.tar.xz)))
+GCC_TARGET := $(shell $(CC) -dumpmachine)
+GCC_MAJOR := $(shell $(CC) -dumpversion | cut -d. -f1)
 # The driver cannot grow an extent tree or read hashed directories, so those features stay off.
 EXT2SIZE := 4600M   # 512M -> 1500M -> 2200M -> 3200M -> 3900M -> 4600M (M2305/M2307/M2371: gp108 firmware + headroom; the 500 MB-free guard fired at 443 MB).
 ifneq ($(MKE2FS),)
@@ -58,7 +61,7 @@ ASM_SRCS:= $(filter-out kernel/asm/ap_trampoline.asm,$(shell find boot kernel -n
 OBJS    := $(patsubst %.c,$(BUILD)/%.o,$(C_SRCS)) \
            $(patsubst %.asm,$(BUILD)/%.o,$(ASM_SRCS))
 
-.PHONY: all stackusagetest nodetest selfhosttest linuxabitest run run-rtl8139 run-virtio-net run-hda test rtl8139test virtionettest virtioblktest virtiorngtest virtioconsoletest nvmetest floppytest parttest blockdevtest raidtest ahcitest atapitest atalba48test idedmatest virtiogputest svgatest usbstoragetest usbkbdtest ehcitest xhcitest usbbottest layouttest layoutrendertest desktoptest ipctest hdatest httpdtest jstest lxinettest claudetest waylandtest firefoxtest firefoxpagetest lanreachabletest claudebashtest firefoxonscreentest faultvaddrtest ext2racetest bcachetest check check-all clean
+.PHONY: all stackusagetest guestlogintest nodetest selfhosttest linuxabitest run run-rtl8139 run-virtio-net run-hda test rtl8139test virtionettest virtioblktest virtiorngtest virtioconsoletest nvmetest floppytest parttest blockdevtest raidtest ahcitest atapitest atalba48test idedmatest virtiogputest svgatest usbstoragetest usbkbdtest ehcitest xhcitest usbbottest layouttest layoutrendertest desktoptest ipctest hdatest httpdtest jstest lxinettest claudetest waylandtest firefoxtest firefoxpagetest lanreachabletest claudebashtest firefoxonscreentest faultvaddrtest ext2racetest bcachetest check check-all clean
 
 all: $(KERNEL) $(DISK)
 
@@ -96,16 +99,19 @@ $(FFURL_DST): $(FFURL_SRC)
 else
 FFURL_DST :=
 endif
-CLAUDE_CREDS_SRC := $(if $(CLAUDE_CREDS_OPTOUT),,$(wildcard $(HOME)/.claude/.credentials.json))
-ifneq ($(CLAUDE_CREDS_SRC),)
-EXT2_CREDS := $(LXROOT)/root/.claude/.credentials.json
-$(EXT2_CREDS): $(CLAUDE_CREDS_SRC)
-	@mkdir -p $(dir $@)
-	@cp -f $< $@ && chmod 600 $@
-	@echo "  CREDS   in-guest Claude login refreshed from the host's live session"
-else
-EXT2_CREDS :=
+CLAUDE_CREDS ?= $(wildcard $(HOME)/.claude/.credentials.json)
+GUEST_LOGIN := $(LXROOT)/root/.claude/.credentials.json
+ifneq ($(CLAUDE_CREDS),)
+$(GUEST_LOGIN): $(CLAUDE_CREDS)
+	@install -D -m 600 $< $@
+	@echo "  STAGE   the host's Claude Code login (CLAUDE_CREDS= leaves it out)"
 endif
+
+GUEST_OPTIONS := login=$(if $(CLAUDE_CREDS),yes,no) mesa=$(if $(MESA_SRC),yes,no)
+.PHONY: FORCE
+$(BUILD)/guest-options: FORCE
+	@mkdir -p $(BUILD)
+	@[ "$$(cat $@ 2>/dev/null)" = "$(GUEST_OPTIONS)" ] || echo "$(GUEST_OPTIONS)" > $@
 LXFLAGS := -static-pie -nostdlib -nostartfiles -fno-stack-protector \
            -fno-asynchronous-unwind-tables -O2
 $(LXROOT)/hellofree: tools/lx/hellofree.c
@@ -505,8 +511,8 @@ $(LXROOT)/opt/lxjava/LxJava.class: tools/lx/LxJava.java
 	    echo "  JAVAC   $@ (a JVM doing on purpose what Minecraft makes it do)"; \
 	 else echo "  SKIP    LxJava (no javac; set JDK_DIR=)"; fi
 
-$(LXROOT)/.mesa-staged: tools/build-mesa-virgl.sh $(LXROOT)/.tools-staged
-	@tools/build-mesa-virgl.sh >/dev/null || { echo "  MESA    FAILED -- see tools/build-mesa-virgl.sh"; exit 1; }
+$(LXROOT)/.mesa-staged: tools/build-mesa-virgl.sh $(MESA_SRC) $(LXROOT)/.tools-staged
+	@MESA_SRC="$(MESA_SRC)" tools/build-mesa-virgl.sh >/dev/null || { echo "  MESA    FAILED -- see tools/build-mesa-virgl.sh"; exit 1; }
 	@echo "  MESA    $(LXROOT)/usr/lib64 (virgl + nouveau nvc0, no LLVM) staged AFTER the tool closure"
 	@touch $@
 
@@ -526,10 +532,10 @@ $(LXROOT)/.tools-staged: tools/stage-linux-tool.sh $(LXROOT)/lxwl Makefile tools
 	 if [ -d "$$gi" ]; then mkdir -p $(LXROOT)$$gi && cp -rp "$$gi/." $(LXROOT)$$gi/ && \
 	   echo "  STAGE   gcc freestanding headers <- $$gi"; fi
 	@gi="$$(gcc -print-file-name=include 2>/dev/null)"; \
-	 if [ -d "$$gi" ]; then mkdir -p $(LXROOT)/lib/gcc/x86_64-pc-linux-gnu/15 && \
-	   cp -rp "$$gi" $(LXROOT)/lib/gcc/x86_64-pc-linux-gnu/15/ && \
+	 if [ -d "$$gi" ]; then mkdir -p $(LXROOT)/lib/gcc/$(GCC_TARGET)/$(GCC_MAJOR) && \
+	   cp -rp "$$gi" $(LXROOT)/lib/gcc/$(GCC_TARGET)/$(GCC_MAJOR)/ && \
 	   echo "  STAGE   gcc freestanding headers (also at /lib/gcc/...)"; fi
-	@gv=15; gt=x86_64-pc-linux-gnu; 	 mkdir -p $(LXROOT)/libexec/gcc/$$gt/$$gv; 	 for p in cc1 collect2; do 	   src="$$(gcc -print-prog-name=$$p 2>/dev/null)"; 	   if [ -f "$$src" ]; then cp -f "$$src" $(LXROOT)/libexec/gcc/$$gt/$$gv/$$p; fi; 	 done; 	 echo "  STAGE   cc1 + collect2 (also at /libexec/gcc/$$gt/$$gv, where the driver looks)"
+	@gv=$(GCC_MAJOR); gt=$(GCC_TARGET); 	 mkdir -p $(LXROOT)/libexec/gcc/$$gt/$$gv; 	 for p in cc1 collect2; do 	   src="$$(gcc -print-prog-name=$$p 2>/dev/null)"; 	   if [ -f "$$src" ]; then cp -f "$$src" $(LXROOT)/libexec/gcc/$$gt/$$gv/$$p; fi; 	 done; 	 echo "  STAGE   cc1 + collect2 (also at /libexec/gcc/$$gt/$$gv, where the driver looks)"
 	@for t in mkdir rm cp touch printf nm; do tools/stage-linux-tool.sh $(LXROOT) $$t; done
 	@mkdir -p $(LXROOT)/tmp $(LXROOT)/var/tmp && chmod 1777 $(LXROOT)/tmp $(LXROOT)/var/tmp
 	@echo "  STAGE   /tmp and /var/tmp (mode 1777) -- a tool that cannot write a temp file cannot run"
@@ -550,11 +556,6 @@ $(LXROOT)/.tools-staged: tools/stage-linux-tool.sh $(LXROOT)/lxwl Makefile tools
 	@if [ -d /usr/share/icons/Adwaita/cursors ]; then 	    mkdir -p $(LXROOT)/usr/share/icons/Adwaita/cursors && 	    cp -a /usr/share/icons/Adwaita/cursors/. $(LXROOT)/usr/share/icons/Adwaita/cursors/ && 	    cp -f /usr/share/icons/Adwaita/index.theme $(LXROOT)/usr/share/icons/Adwaita/ 2>/dev/null; 	    echo "  STAGE   Adwaita cursors"; fi
 	@if [ -d /usr/lib/locale ]; then mkdir -p $(LXROOT)/usr/lib/locale && 	    cp -a /usr/lib/locale/. $(LXROOT)/usr/lib/locale/ 2>/dev/null || true; fi
 	@for d in /usr/share/mime /usr/share/icons/hicolor /usr/share/X11/locale; do 	    if [ -d $$d ]; then mkdir -p $(LXROOT)$$d && cp -a $$d/. $(LXROOT)$$d/ 2>/dev/null || true; fi; done
-	@if [ -z "$${CLAUDE_CREDS+x}" ] && [ -f $(HOME)/.claude/.credentials.json ]; then \
-	    mkdir -p $(LXROOT)/root/.claude && \
-	    cp -f $(HOME)/.claude/.credentials.json $(LXROOT)/root/.claude/.credentials.json && \
-	    chmod 600 $(LXROOT)/root/.claude/.credentials.json && \
-	    echo "  STAGE   in-guest Claude login (refreshed from the host's live session)"; fi
 	@mkdir -p $(LXROOT)/bin && cp -f $(LXROOT)/usr/bin/bash $(LXROOT)/bin/sh
 	@if [ -x $(LXROOT)/lxmapcmp ]; then 	    $(LXROOT)/lxmapcmp --gen /usr/lib64/firefox/libxul.so /usr/lib64/libgtk-3.so.0 	        /usr/lib64/libc.so.6 /ffpage.html=$(LXROOT)/ffpage.html $(FIREFOX_DIR)/browser/defaults/preferences/osdev-prefs.js=tools/lx/osdev-firefox-prefs.js > $(LXROOT)/lxmapcmp.manifest 2>/dev/null || true; 	    echo "  STAGE   lxmapcmp.manifest ($$(wc -l < $(LXROOT)/lxmapcmp.manifest) host-computed hashes)"; fi
 	@touch $@
@@ -578,7 +579,7 @@ $(LXROOT)/.fw-staged: $(LXROOT)/.tools-staged
 	fi
 	@touch $@
 
-EXT2_DEPS := $(EXT2_CREDS) $(FFURL_DST) $(LXBINS) $(LXROOT)/.tools-staged $(LXROOT)/.mesa-staged $(LXROOT)/hello.s $(LXROOT)/hello.c $(LXROOT)/Makefile.guest $(LXROOT)/big.s $(LXROOT)/ffpage.html $(LXROOT)/ffinput.html $(LXROOT)/ffnav.html $(LXROOT)/ffnav2.html $(LXROOT)/.src-staged $(LXROOT)/.fw-staged $(LXROOT)/.jdk-staged $(LXROOT)/opt/lxjava/LxJava.class
+EXT2_DEPS := $(BUILD)/guest-options $(if $(CLAUDE_CREDS),$(GUEST_LOGIN)) $(FFURL_DST) $(LXBINS) $(LXROOT)/.tools-staged $(if $(MESA_SRC),$(LXROOT)/.mesa-staged) $(LXROOT)/hello.s $(LXROOT)/hello.c $(LXROOT)/Makefile.guest $(LXROOT)/big.s $(LXROOT)/ffpage.html $(LXROOT)/ffinput.html $(LXROOT)/ffnav.html $(LXROOT)/ffnav2.html $(LXROOT)/.src-staged $(LXROOT)/.fw-staged $(LXROOT)/.jdk-staged $(LXROOT)/opt/lxjava/LxJava.class
 MKE2FS_FLAGS := -F -q -b 4096 -O ^resize_inode,^dir_index,^ext_attr,^has_journal,^extent
 
 .PHONY: lxroot-ready
@@ -588,6 +589,9 @@ print-%:
 	@echo '$($*)'
 
 $(BUILD)/ext2.img: $(EXT2_DEPS)
+	@[ -n "$(CLAUDE_CREDS)" ] || [ ! -e $(GUEST_LOGIN) ] || { \
+	    echo "  FATAL   $(GUEST_LOGIN) is left from an earlier build; delete it or run make clean"; exit 1; }
+	@[ -n "$(MESA_SRC)" ] || echo "  SKIP    mesa, so no OpenGL in the guest (MESA_SRC= names a source tarball)"
 	@mkdir -p $(BUILD)
 	@rm -f $@ && truncate -s $(EXT2SIZE) $@
 	@mke2fs $(MKE2FS_FLAGS) -d $(LXROOT) $@ >/dev/null 2>&1
@@ -1014,6 +1018,9 @@ nodetest: $(KERNEL) $(DISK) $(EXT2IMG)
 selfhosttest: $(KERNEL) $(DISK) $(EXT2IMG)
 	@sh tests/run-selfhost-test.sh
 
+guestlogintest: $(EXT2IMG)
+	@CLAUDE_CREDS="$(CLAUDE_CREDS)" tests/run-guest-login-test.sh
+
 linuxabitest: $(KERNEL) $(DISK) $(EXT2IMG)
 	@tests/run-linuxabi-tests.sh
 
@@ -1295,7 +1302,7 @@ check:
 stackusagetest:
 	@tools/check-stack-usage.py
 
-check-all: stackusagetest waylandtest xkbtest lxinettest jstest imgtest x509test tlsfuzztest nettest tcpreliabletest fstest ext2test xattrtest iso9660test kattest bignumfuzztest barrettfuzztest stringtest svgtest deflatetest pngenctest ziptest tartest heaptest journaltest wavtest acpiamltest webptest elftest httptest kheaptest jsonfuzztest regexfuzztest jssrcfuzztest htmlentfuzztest htmlattrtest urltest colortest csstest csseltest readertest shgreptest shsedtest shmathtest shsplittest shbracetest shexpandtest shquotetest shtesttest lsfmttest shsorttest shtxttest wsframetest wsclienttest usbbottest layouttest sha1test calctest sheettest plottest jsoncoretest difftest mdtest editortest arctest hashtest normpathtest completetest lxargsplittest boottest kstacktest ustacktest wxtest smeptest smpthreadtest smpschedtest journalguesttest fatjournaltest netcontest gdbstubtest rtl8139test virtionettest virtioblktest virtiorngtest virtioconsoletest nvmetest floppytest parttest blockdevtest raidtest ahcitest atapitest atalba48test idedmatest virtiogputest svgatest usbstoragetest ehcitest xhcitest hdatest ipctest faultvaddrtest ext2racetest bcachetest linuxabitest
+check-all: stackusagetest guestlogintest waylandtest xkbtest lxinettest jstest imgtest x509test tlsfuzztest nettest tcpreliabletest fstest ext2test xattrtest iso9660test kattest bignumfuzztest barrettfuzztest stringtest svgtest deflatetest pngenctest ziptest tartest heaptest journaltest wavtest acpiamltest webptest elftest httptest kheaptest jsonfuzztest regexfuzztest jssrcfuzztest htmlentfuzztest htmlattrtest urltest colortest csstest csseltest readertest shgreptest shsedtest shmathtest shsplittest shbracetest shexpandtest shquotetest shtesttest lsfmttest shsorttest shtxttest wsframetest wsclienttest usbbottest layouttest sha1test calctest sheettest plottest jsoncoretest difftest mdtest editortest arctest hashtest normpathtest completetest lxargsplittest boottest kstacktest ustacktest wxtest smeptest smpthreadtest smpschedtest journalguesttest fatjournaltest netcontest gdbstubtest rtl8139test virtionettest virtioblktest virtiorngtest virtioconsoletest nvmetest floppytest parttest blockdevtest raidtest ahcitest atapitest atalba48test idedmatest virtiogputest svgatest usbstoragetest ehcitest xhcitest hdatest ipctest faultvaddrtest ext2racetest bcachetest linuxabitest
 	@echo "ALL TESTS PASSED ($(words $^) suites in the parallel pool: $^)"
 
 clean:

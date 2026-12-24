@@ -1,13 +1,7 @@
 #!/bin/sh
-# M2219's experiment: when a rejected inode-table pointer is re-read from the
-# same sector, does the answer CHANGE? Different => the storage path handed
-# back another sector's bytes. Same => the block number we computed was wrong.
 set -e
 cd "$(dirname "$0")/.."
 N=${N:-3}; CORES=${CORES:-8}; CAP=${CAP:-380}
-# A REAL SITE, NOT A LOCAL FILE (M2241). Every Firefox measurement M2086-M2240
-# used file:///ffpage.html; `ffnet` fetches example.com over the network, which
-# is the half of a browser none of those runs touched.
 APPEND=${APPEND:-"ffnet lxout nonetdemo"}
 if [ "${NOBUILD:-0}" != 1 ]; then
     make build/kernel32.elf >/dev/null
@@ -22,7 +16,7 @@ while [ "$i" -le "$N" ]; do
     [ "$NOW" = "$PIN" ] || { echo "ABORT: kernel changed" | tee -a "$OUT"; exit 1; }
     WAIT=full NOBUILD=1 APPEND="$APPEND" CORES=$CORES CAP=$CAP tools/pve-run.sh >/dev/null 2>&1
     L=build/ablogs/reread-r$i.log
-    scp -q root@"${PVE_HOST:-192.168.1.5}":/root/osdev/boot.log "$L"
+    scp -q root@"${PVE_HOST:?set PVE_HOST to the Proxmox host}":/root/osdev/boot.log "$L"
     printf 'reread r%s: page=%s crashed=%s refused=%s itable=%s\n  %s\n  gdt-at-mount: %s\n' "$i" \
       "$(grep -ac 'VERDICT: the PAGE is on screen' "$L")" \
       "$(grep -aq 'CRASHED with signal' "$L" && echo YES || echo no)" \

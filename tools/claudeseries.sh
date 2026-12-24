@@ -1,20 +1,4 @@
 #!/bin/sh
-# claudeseries.sh -- how reliably does Claude Code work, measured the same way
-# tools/ffseries.sh measures Firefox.
-#
-# The goal names two programs and the whole of M2151-M2232 went into one of
-# them. Everything found there is shared machinery -- the /proc/partitions
-# device-table teardown (M2229/M2231) took out any disk read on any core, and
-# Bun reads /proc constantly -- so Claude Code's reliability is a MEASUREMENT
-# that is now owed, not an assumption that it came along for the ride.
-#
-#   MODE=lxask  tools/claudeseries.sh     # the Phase 7 demo: one `claude -p`
-#   MODE=lxbash tools/claudeseries.sh     # the Bash-tool demo (OSDEV-BASH-OK)
-#   MODE=lxedit tools/claudeseries.sh     # edit a file in OS-DEV's own tree
-#
-# Same discipline as every other series here: one pinned kernel digest, equal
-# windows, and rows appended to build/claude-<mode>.txt AS THEY HAPPEN so a
-# killed run still leaves what it measured.
 set -e
 cd "$(dirname "$0")/.."
 
@@ -31,18 +15,6 @@ if [ "${NOBUILD:-0}" != 1 ]; then
     make lxroot-ready   >/dev/null
 fi
 
-# AN EXPIRED CREDENTIAL IS NOT A CLAUDE FAILURE (M2291).
-#
-# M2239 made the in-guest token a make prerequisite, so `make lxroot-ready`
-# restages it whenever the host's is newer. Every series here runs with
-# NOBUILD=1 -- which is correct, because rebuilding mid-series changes the
-# kernel digest the run is pinned to -- and that skips the restage too. A
-# session that outlives the token then measures `Failed to authenticate` and
-# records it as the demo failing. That happened: two boots of a three-boot
-# series, 35 minutes, reported as Claude failures 26 minutes after the token
-# expired.
-#
-# So check before spending the time, and say exactly what is wrong.
 CRED=build/lxroot/root/.claude/.credentials.json
 if [ -f "$CRED" ]; then
     if ! python3 - "$CRED" <<'PYEOF'
@@ -68,12 +40,7 @@ while [ "$i" -le "$N" ]; do
     WAIT=full NOBUILD=1 APPEND="$MODE lxout nonetdemo" CORES=$CORES CAP=$CAP \
         tools/pve-run.sh >/dev/null 2>&1
     L=$LOGS/claude-$MODE-c$CORES-r$i.log
-    scp -q root@"${PVE_HOST:-192.168.1.5}":/root/osdev/boot.log "$L"
-    # A QUOTA IS NOT AN EXIT CODE (M2319). If the API answered "you've hit your
-    # session limit", `claude -p -> 1` is that answer, and averaging it into a
-    # pass rate turns someone else's rate limiter into this kernel's flakiness.
-    # Four boots of one eight-boot batch were counted that way before the line
-    # was spotted. Print LIMIT, and let the reader subtract the sample.
+    scp -q root@"${PVE_HOST:?set PVE_HOST to the Proxmox host}":/root/osdev/boot.log "$L"
     printf '%s r%s: exit=%-4s t=%-5s bashok=%s crashed=%s | %s\n' "$MODE" "$i" \
       "$(grep -aqiE "hit your (session|usage) limit|usage limit reached" "$L" && echo LIMIT \
          || grep -ao 'claude -p -> -\?[0-9]*' "$L" | tail -1 | awk '{print $NF}')" \

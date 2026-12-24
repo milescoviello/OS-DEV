@@ -1,18 +1,7 @@
 #!/bin/bash
-# clicklat — CLICK-TO-PIXEL as a number.
-#
-# Clicks the volumeshaderbm preset buttons in rotation. They are plain HTML
-# with a visible selected state, so every click provably repaints -- and the
-# script CHECKS that the selection moved, because a latency measured over
-# clicks that did nothing is the same lie as a frame rate measured on a
-# stopped benchmark.
-#
-# [inputlat] in the compositor times input -> the client's commit, bucketed,
-# because min 1 ms / mean 68 ms / max 448 ms is consistent with two different
-# faults that need opposite fixes.
 set -e
 cd "$(dirname "$0")/.."
-H=${PVE_HOST:-192.168.1.5}; V=${VMID:-122}; D=/root/osdev
+H=${PVE_HOST:?set PVE_HOST to the Proxmox host}; V=${VMID:-122}; D=/root/osdev
 SSH="ssh -o BatchMode=yes -o ConnectTimeout=20 root@$H"
 Q="socat - UNIX-CONNECT:/var/run/qemu-server/$V.qmp"
 S=$(mktemp -d); N=${N:-24}
@@ -32,9 +21,6 @@ shot() { tools/shot.sh "$S/$1.png" >/dev/null || { echo ">>> screendump failed";
 shot a
 read SW SH <<< "$(head -2 "$S/a.ppm" | tail -1)"
 
-# Canvas bbox -> the four preset buttons sit in a row just below it, one per
-# quarter of its width. Verified against a known screenshot: quarters give
-# 465/721/976/1232 where the real centres are 459/718/975/1233.
 read CX0 CY0 CX1 CY1 <<< "$(python3 - "$S/a.ppm" <<'CANV'
 import sys
 d=open(sys.argv[1],'rb').read(); p=d.split(b'\n',3)

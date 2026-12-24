@@ -1,27 +1,8 @@
 #!/bin/sh
-# OS-DEV IS REACHABLE FROM ITS OWN LAN WHILE IT IS DOING NOTHING.
-#
-# This assertion cannot be made under QEMU's user-mode networking, which is why
-# the defect it covers survived ~130 green checkpoints and 2100 milestones:
-# SLIRP answers ARP on the guest's behalf and never asks the guest to identify
-# itself, so a kernel that never answers an ARP request looks perfect there. On
-# a real bridged LAN the router's neighbour entry for us expires in well under a
-# minute, it broadcasts "who-has <us>", and from the moment that goes unanswered
-# every packet addressed to this machine is dropped before it reaches the wire.
-#
-# So the test runs against the real thing: OS-DEV as a KVM guest on the Proxmox
-# node, bridged onto the house LAN with a DHCP lease, deliberately IDLE -- the
-# desktop up, no socket open, nothing polling the NIC. Then the host flushes its
-# own ARP cache, so no stale answer can satisfy it, and asks on the wire.
-#
-# REVERT-PROOF: with M2127's RX service removed, the only code that answers ARP
-# is inside the polling loops, none of which are running on an idle machine, and
-# `arping` gets 0 replies. It is not a timing window -- an idle OS-DEV stays
-# unreachable indefinitely. (M2127)
 set -e
-NODE=${PVE_NODE:-192.168.1.5}
+NODE=${PVE_HOST:?set PVE_HOST to the Proxmox host}
 BR=${PVE_BRIDGE:-vmbr0}
-GUEST_IP=${OSDEV_IP:-192.168.1.224}
+GUEST_IP=${OSDEV_IP:?set OSDEV_IP to the address of the guest}
 IDLE=${IDLE:-75}
 
 ssh -o BatchMode=yes -o ConnectTimeout=5 "root@$NODE" true 2>/dev/null \
@@ -35,8 +16,6 @@ echo "booting OS-DEV on $NODE, bridged onto the real LAN, then leaving it idle..
 APPEND="nonetdemo" CORES=2 CAP="$IDLE" tools/pve-run.sh >/dev/null 2>&1 \
   || { echo "FAIL: lan-reachable: the guest did not reach its boot marker"; exit 1; }
 
-# The machine has now been up for at least $IDLE seconds with nothing polling
-# the NIC -- comfortably past the ~30-60s in which a router forgets a host.
 echo "asking on the wire, with the host's own ARP cache flushed first..."
 ssh -o BatchMode=yes "root@$NODE" "cat > /tmp/arp-probe.py" < tools/arp-probe.py
 OUT=$(ssh -o BatchMode=yes "root@$NODE" \

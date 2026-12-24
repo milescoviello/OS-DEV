@@ -1,19 +1,4 @@
 #!/bin/sh
-# abtest.sh -- one variable at a time, both arms, one pinned kernel, equal windows.
-#
-# WHY THIS IS A TOOL AND NOT A SCRATCH SCRIPT. Every A/B in this campaign has
-# been a throwaway shell loop in a temp directory, and twice that has cost the
-# whole run: once when a `make <suite>test` rebuilt the kernel underneath a
-# four-boot series (M2191's trap, caught only because tools/ffseries.sh pins the
-# digest), and once when the session ended and took the scratch directory --
-# scripts, logs and all -- with it. A measurement worth running twice is worth
-# keeping.
-#
-#   ARM=nopathcache tools/abtest.sh          # baseline vs `-append nopathcache`
-#   ARM=noreadrun N=4 CORES=8 tools/abtest.sh
-#
-# Rows are appended to build/abtest-<arm>.txt AS THEY HAPPEN, so a run that is
-# killed half way still leaves what it measured.
 set -e
 cd "$(dirname "$0")/.."
 
@@ -37,10 +22,6 @@ echo "==> pinned to $PIN, $N boot(s) per arm, $CORES core(s), CAP=$CAP"
 
 row() {   # $1 = tag, $2 = log
     L=$2
-    # `crash` is a LINE COUNT and the watcher re-reports a crash every 15s, so
-    # read it as "did it crash", not "how many". `samples` counts the probe's
-    # own per-sample header, which the watcher prints (M2214 moved it there and
-    # the old `[page] --- sample` marker went with the blocking loop).
     printf '%-18s page=%-3s samples=%-3s crashed=%s refused=%s badblk=%-8s itable=%-5s groups=%-4s page_ms=%-7s kstack=%s\n' \
       "$1" \
       "$(grep -ac 'VERDICT: the PAGE is on screen' "$L")" \
@@ -67,7 +48,7 @@ for arm in baseline "$ARM"; do
         fi
         WAIT=full NOBUILD=1 APPEND="$BASE$EXTRA" CORES=$CORES CAP=$CAP tools/pve-run.sh >/dev/null 2>&1
         L=$LOGS/$arm-c$CORES-r$i.log
-        scp -q root@"${PVE_HOST:-192.168.1.5}":/root/osdev/boot.log "$L"
+        scp -q root@"${PVE_HOST:?set PVE_HOST to the Proxmox host}":/root/osdev/boot.log "$L"
         row "$arm r$i" "$L"
         i=$((i+1))
     done
