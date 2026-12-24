@@ -1,0 +1,216 @@
+[prelude]
+function show(v) {
+    if (typeof v == "string") return "'" + v + "'";
+    if (typeof v == "object" && v !== null) return JSON.stringify(v) + " " + v;
+    return typeof v + " " + String(v);
+}
+function twice(x) { return x * 2; }
+class Point { constructor(x, y) { this.x = x; this.y = y; } sum() { return this.x + this.y; } get low() { return this.x < this.y ? this.x : this.y; } };
+class Named extends Point { constructor(x) { super(x, 2); this.name = "n" + x; } sum() { return "s" + super.sum(); } };
+[n]
+0
+1
+2
+3
+5
+-1
+-2
+-7
+10
+16
+36
+0.5
+1.5
+-2.5
+0.1
+2.675
+1e21
+1e-7
+123456.789
+255
+4294967295
+2147483648
+-2147483649
+NaN
+Infinity
+-Infinity
+9007199254740991
+1e300
+0xff
+0.25
+[k]
+0
+1
+2
+3
+4
+7
+-1
+-2
+-3
+10
+[s]
+""
+"a"
+"abc"
+"Hello World"
+"  padded\t"
+"12"
+"-3.5e2"
+"0x1F"
+"abcabcabc"
+"a-b-c"
+"x=1&y=2"
+"$1$&"
+"é"
+"zebra"
+"A"
+"null"
+"1,2,3"
+"[1, {\"a\": null}]"
+"2024-02-29T23:59:58Z"
+"1999-12-31"
+[a]
+[]
+[1, 2, 3]
+[3, 1, 2]
+["b", "a", "c"]
+[1, "1", true, null]
+[[1, 2], [3, [4, [5]]]]
+[undefined, 2, undefined, 1]
+[NaN, 0, -0]
+[10, 9, 1, 100, 25]
+[new Point(1, 2), new Point(3, 0)]
+[o]
+{}
+{a: 1}
+{a: 1, b: "x", c: [1, 2]}
+{x: 5, y: {z: null}}
+new Point(4, 6)
+new Named(3)
+{valueOf: function () { return 7; }}
+{toString: function () { return "text"; }}
+{length: 3}
+[f]
+twice
+function (x) { return x; }
+x => x > 1
+(a, b) => a + b
+(a, b) => a - b
+(x, i) => i
+function () { return arguments.length; }
+(a, b) => b - a
+String
+Number
+[r]
+/a/
+/[a-c]+/g
+/(\w)(\w)?/
+/(\d+)-?/g
+/^\s*(.*?)\s*$/
+/b|c/gi
+/(?<first>.)(.)/
+/x*/g
+/[^a]/
+/\b\w/g
+/(?=b)/
+/e(?!l)/i
+[d]
+new Date(0)
+new Date(1700000000000)
+new Date(2024, 1, 29, 12, 30, 15)
+new Date("2024-02-29T23:59:58Z")
+new Date("1999-12-31")
+new Date(2023, 14, -5)
+new Date(-86400001)
+[v]
+undefined
+null
+true
+false
+%n
+%n
+%s
+%s
+%a
+%o
+[templates]
+print(show(%v));
+print(show(%n + %n) + show(%n - %n) + show(%n * %n) + show(%n / %n));
+print(show(%n % %n) + show(%n ** %k));
+print(show(%n & %n) + show(%n | %n) + show(%n ^ %n) + show(~%n));
+print(show(%n << %k) + show(%n >> %k) + show(%n >>> %k));
+print(show(%v + %v));
+print(show(%v == %v) + show(%v != %v));
+print(show(%n < %n) + show(%n >= %n) + show(%s < %s) + show(%s >= %s));
+print(show(-(%v)) + show(+(%v)) + show(!%v) + show(typeof %v));
+print(show(%v ? %v : %v) + show(%v || %v) + show(%v && %v) + show(%v ?? %v));
+print(show((%n).toString()) + show((%n % 1e6).toFixed(%k)) + show(String(%n)));
+print(show((%n % 1e12).toString(2)) + show((%n % 1e12).toString(16)) + show((%n % 1e12).toString(36)));
+print(show((%n).toPrecision(5)) + show((%n).toExponential(3)) + show((%n).toLocaleString()));
+print(show(parseInt(%s)) + show(parseFloat(%s)) + show(Number(%s)) + show(parseInt(%s, 16)));
+print(show(Math.floor(%n)) + show(Math.ceil(%n)) + show(Math.round(%n)) + show(Math.trunc(%n)) + show(Math.abs(%n)));
+print(show(Math.max(%n, %n, %n)) + show(Math.min(%n, %n)) + show(Math.sign(%n)) + show(Math.hypot(%n, %n)));
+print(show(Math.sqrt(%n)) + show(Math.cbrt(%n)) + show(Math.log(%n)) + show(Math.exp(%k)) + show(Math.log2(%n)) + show(Math.log10(%n)));
+print(show(Math.sin(%k)) + show(Math.cos(%k)) + show(Math.tan(%k)) + show(Math.atan2(%k, %k)) + show(Math.asin(0.5)) + show(Math.tanh(%k)));
+print(show(Math.clz32(%n)) + show(Math.imul(%n, %n)) + show(isNaN(%s)) + show(isFinite(%n)) + show(Number.isInteger(%n)));
+print(show(%s.length) + show(%s[%k]) + show(%s.charAt(%k)) + show(%s.charCodeAt(%k)) + show(%s.at(%k)));
+print(show(%s.slice(%k, %k)) + show(%s.substring(%k, %k)) + show(%s.substr(%k, %k)) + show(%s.slice(%k)));
+print(show(%s.indexOf(%s)) + show(%s.lastIndexOf(%s)) + show(%s.includes(%s)) + show(%s.startsWith(%s)) + show(%s.endsWith(%s)));
+print(show(%s.indexOf("b", %k)) + show(%s.lastIndexOf("b", %k)) + show(%s.startsWith("b", %k)) + show(%s.endsWith("c", %k)));
+print(show(%s.trim()) + show(%s.trimStart()) + show(%s.trimEnd()) + show(%s.toUpperCase()) + show(%s.toLowerCase()));
+print(show(%s.padStart(%k, %s)) + show(%s.padEnd(%k, "ab")) + show(%s.repeat(2)) + show(%s.concat(%v, %s)));
+print(show(%s.split(%s)) + show(%s.split("")) + show(%s.split(",", 2)));
+print(show(%s.replace(%s, %s)) + show(%s.replaceAll("b", %s)) + show(%s.localeCompare(%s)));
+print(show(%s.match(%r)) + show(%s.search(%r)));
+print(show(%s.replace(%r, "<$1$&$$>")) + show(%s.replace(%r, "[$`|$']")) + show(%s.replace(%r, x => x + "!")));
+print(show(%s.split(%r)) + show([...%s.matchAll(/(.)b/g)]));
+var r = %r; print(show(r.test(%s)) + show(r.exec(%s)) + show(r.lastIndex) + show(r.source) + show(r.flags));
+print(show(encodeURIComponent(%s)) + show(encodeURI(%s)) + show(decodeURIComponent("%41%zz%")));
+print(show(%a.length) + show(%a[%k]) + show(%a.at(%k)) + show(%a.join(%s)) + show(%a.toString()));
+print(show(%a.slice(%k, %k)) + show(%a.concat(%a, %v)) + show(%a.indexOf(%n)) + show(%a.includes(%v)) + show(%a.lastIndexOf(%n)));
+var a = %a; print(show(a.push(%v)) + show(a.pop()) + show(a.shift()) + show(a.unshift(%v, %v)) + show(a));
+var a = %a; print(show(a.splice(%k, %k, %v)) + show(a) + show(a.reverse()));
+var a = %a; print(show(a.fill(%v, %k, %k)) + show(a.copyWithin(%k, %k, %k)) + show(a.toReversed()));
+print(show(%a.map(%f)) + show(%a.filter(%f)) + show(%a.find(%f)) + show(%a.findIndex(%f)));
+print(show(%a.some(%f)) + show(%a.every(%f)) + show(%a.flat()) + show(%a.flat(2)) + show(%a.flatMap(x => [x, x])));
+print(show([3, 1, 2].reduce(%f)) + show(%a.reduce((a, b) => a + "," + b, "")) + show(%a.reduceRight((a, b) => a + b, "")));
+print(show(%a.sort()) + show(%a.toSorted()) + show([5, 1, 4, 2, 3].sort((a, b) => a - b)) + show([5, 1, 4].sort((a, b) => b - a)));
+print(show(Array.from(%s)) + show(Array.from({length: 3}, (v, i) => i * i)) + show(Array.of(%v, %v)) + show(Array.isArray(%v)));
+print(show([...%a, ...%s]) + show(Math.max(...[1, 5, 3])) + show([...new Set(%a)]));
+print(show(%a.keys()) + show(%a.values()) + show(["x", "y"].entries()));
+print(show(Object.keys(%o)) + show(Object.values(%o)) + show(Object.entries(%o)) + show("a" in %o));
+var o = %o; o.z = %v; o["k" + %k] = %v; delete o.a; print(show(o) + show(o.missing) + show(o.z));
+print(show(Object.assign({}, %o, %o)) + show({...%o, b: %v}) + show(Object.fromEntries([["p", %v]])));
+var {a, x = 9, ...rest} = {a: %v, q: %v}; print(show(a) + show(x) + show(rest));
+var [p, , q = 4, ...more] = %a; print(show(p) + show(q) + show(more));
+print(show(JSON.stringify(%v)) + show(JSON.stringify(%o, null, 2)) + show(JSON.stringify(%a, null, "-")));
+print(show(JSON.parse(JSON.stringify(%o))) + show(JSON.parse("{\"a\":[1,2.5e1,-3],\"b\":\"\\u0041\\n\"}")));
+try { print(show(JSON.parse(%s))) } catch (e) { print("bad " + e) }
+var d = %d; print(show(d.getFullYear()) + show(d.getMonth()) + show(d.getDate()) + show(d.getDay()) + show(d.getHours()) + show(d.getTime()));
+var d = %d; d.setMonth(%k); d.setDate(%n > 100 ? 1 : %k); print(show(d.toISOString()) + show(d.setHours(%k)) + show(d.setMinutes(%k)));
+print(show(%d) + show(%d - %d) + show(Date.parse(%s)) + show(%d < %d));
+var m = new Map([[%v, %v], ["k", %v]]); m.set("k", %v); print(show(m.size) + show(m.get("k")) + show(m.has(%s)) + show([...m]) + show(m.delete("k")));
+var s = new Set(%a); s.add(%v); print(show(s.size) + show(s.has(%v)) + show([...s.values()]));
+var p = %o; print(show(p instanceof Point) + show(p.sum ? p.sum() : 0) + show(p.low) + show(p.name));
+function g(a, b = 5, ...c) { return [a, b, c]; } print(show(g(%v)) + show(g(%v, 1, %v, %v)) + show(g.call(null, %v)) + show(g.apply(null, %a)));
+var add = a => b => a + b; print(show(add(%v)(%v)) + show(twice.bind(null, %n)()));
+var t = 0; for (var i = 0; i < %k; i++) { if (i == 3) continue; if (i > 5) break; t += i; } print(show(t) + show(i));
+var t = ""; for (var c of %a) t += c + ";"; for (var k in %o) t += k; print(show(t));
+var t = 0, i = 5; while (i--) { t += i; } do { t++; } while (t < %k); print(show(t) + show(i));
+var t; outer: for (let i = 0; i < 3; i++) for (let j = 0; j < 3; j++) { if (j == 1) continue outer; if (i == 2) break outer; t = (typeof t == "undefined" ? "" : t) + i + j; } print(show(t));
+var t; switch (%k) { case 1: t = "one"; case 2: t = "two"; break; case 3: t = "three"; default: t = "other"; } print(show(t));
+var fs = []; for (let i = 0; i < 3; i++) fs.push(() => i); print(show(fs.map(f => f())));
+var t; try { throw %v } catch (e) { t = "caught " + show(e) } finally { t += "!" } print(show(t));
+try { null_thing.x } catch (e) { print(show(e)) }
+var o = {n: 1, get g() { return this.n * 2; }, set g(v) { this.n = v; }}; o.g = %n; print(show(o.g) + show(o));
+function* gen() { yield %v; yield* %a; return 1; } print(show([...gen()]));
+async function af() { return await %v; } var out = "none"; af().then(v => { out = v; }); print(show(out));
+var out; Promise.all([%v, Promise.resolve(%v)]).then(v => { out = v; }); print(show(out));
+var out; Promise.reject(%v).then(() => 1, e => { out = e; return 2; }).finally(() => { out = [out]; }); print(show(out));
+var x = %n; x += %n; x *= 2; x -= %k; x ||= %v; x &&= %v; print(show(x) + show(x++) + show(--x));
+print(show(`a${%v}b${%n}`) + show(`${"q"}`) + show(typeof `${1}`));
+print(show(new Uint8Array(%a)) + show(new Uint8Array([1, 2, 300]).subarray(1)) + show(new TextEncoder().encode(%s)));
+print(show(Object.is(%n, %n)) + show(Number.EPSILON > 0) + show([] + {}) + show([1] == 1) + show("b" + "a" + +"a" + "a"));
+var u; print(show(u?.x) + show(u?.x.y) + show(%o?.a) + show(%o.a?.b));
+print(show([1, 2, 3].indexOf(2)) + show(String(Symbol("q"))) + show(structuredClone(%o)));

@@ -51,6 +51,10 @@ impl Fold {
         (bytes.len() as u64).to_le_bytes().iter().chain(bytes).for_each(|&byte| self.byte(byte));
     }
 
+    pub fn take_byte(&mut self) -> u8 {
+        std::mem::take(self).0 as u8
+    }
+
     pub fn number(&mut self, value: impl Into<i64>) {
         self.bytes(&value.into().to_le_bytes());
     }
@@ -74,9 +78,20 @@ impl Recording {
     }
 
     #[track_caller]
-    pub fn check(&mut self, name: &str, actual: &[u8]) {
+    fn next(&mut self, name: &str) -> String {
         let (recorded, hex) = self.lines.next().unwrap_or_else(|| panic!("{}: nothing recorded for {name}", self.part));
         assert_eq!(recorded, name, "{}: the recording has another case here", self.part);
+        hex
+    }
+
+    #[track_caller]
+    pub fn read(&mut self, name: &str) -> Vec<u8> {
+        hex(&self.next(name))
+    }
+
+    #[track_caller]
+    pub fn check(&mut self, name: &str, actual: &[u8]) {
+        let hex = self.next(name);
         let actual: String = actual.iter().map(|byte| format!("{byte:02x}")).collect();
         assert_eq!(actual, hex, "{}: {name} differs from the C", self.part);
     }

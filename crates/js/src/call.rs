@@ -52,7 +52,7 @@ impl<H: Host> Machine<H> {
                     return Ok(Value::Undefined);
                 }
                 let arguments = self.arguments(arguments, scope)?;
-                self.call_method(receiver, name, &arguments, optional || maybe_nothing)
+                self.call_method(receiver, name, &arguments, optional)
             }
             Node::Index { object, index, optional: maybe_nothing } => {
                 let receiver = self.evaluate(object, scope)?;
@@ -63,7 +63,7 @@ impl<H: Host> Machine<H> {
                 if matches!(index, Value::String(_) | Value::Symbol(..)) {
                     let arguments = self.arguments(arguments, scope)?;
                     let name = self.as_key(index)?;
-                    return self.call_method(receiver, name, &arguments, optional || maybe_nothing);
+                    return self.call_method(receiver, name, &arguments, optional);
                 }
                 let function = self.at(receiver, index)?;
                 self.call_with(function, receiver, arguments, optional, scope)

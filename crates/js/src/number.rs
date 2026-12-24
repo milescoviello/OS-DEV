@@ -253,7 +253,7 @@ pub fn tanh(x: f64) -> f64 {
     (e - 1.0) / (e + 1.0)
 }
 
-const LONGEST: usize = 540;
+const LONGEST: usize = MAX_DIGITS + 34;
 
 pub struct Text {
     bytes: [u8; LONGEST],
@@ -290,7 +290,7 @@ impl Text {
 
     fn whole(&mut self, value: u64) {
         let mut digits = [0; 20];
-        let used = digits_of(value, 10, &mut digits);
+        let used = digits_of(value, &mut digits);
         self.add(used);
     }
 
@@ -326,12 +326,12 @@ impl Text {
     }
 }
 
-fn digits_of(mut value: u64, radix: u64, out: &mut [u8]) -> &[u8] {
+fn digits_of(mut value: u64, out: &mut [u8]) -> &[u8] {
     let mut at = out.len();
     loop {
         at -= 1;
-        out[at] = b"0123456789abcdefghijklmnopqrstuvwxyz"[(value % radix) as usize];
-        value /= radix;
+        out[at] = b'0' + (value % 10) as u8;
+        value /= 10;
         if value == 0 {
             return &out[at..];
         }
@@ -379,7 +379,7 @@ pub fn to_text(x: f64) -> Text {
         exponent += 1;
     }
     let mut digits = [b'0'; DIGITS];
-    digits_of(scaled as u64, 10, &mut digits);
+    digits_of(scaled as u64, &mut digits);
     let used = digits.iter().rposition(|&digit| digit != b'0').map_or(1, |at| at + 1);
     let digits = &digits[..used];
     if (-6..21).contains(&exponent) {
@@ -390,19 +390,29 @@ pub fn to_text(x: f64) -> Text {
     out
 }
 
+const DIGIT_NAMES: &[u8; 36] = b"0123456789abcdefghijklmnopqrstuvwxyz";
+const MAX_DIGITS: usize = 1024;
+
 pub fn to_radix(x: f64, radix: u8) -> Text {
-    if radix == 10 || !x.is_finite() {
+    if radix == 10 || !(2..=36).contains(&radix) || !x.is_finite() {
         return to_text(x);
     }
-    let whole = to_long(x);
     let mut out = Text::new();
-    if whole < 0 {
+    if x < 0.0 {
         out.put(b'-');
     }
-    let mut digits = [0; 64];
-    let used = digits_of(whole.unsigned_abs(), u64::from(radix), &mut digits);
-    out.add(used);
-    let mut rest = x.abs() - whole.unsigned_abs() as f64;
+    let whole = trunc(x.abs());
+    let mut digits = [0; MAX_DIGITS];
+    let mut at = digits.len();
+    let mut left = whole;
+    while left >= 1.0 || at == digits.len() {
+        let digit = remainder(left, f64::from(radix));
+        at -= 1;
+        digits[at] = DIGIT_NAMES[usize::from(digit as u8)];
+        left = (left - digit) / f64::from(radix);
+    }
+    out.add(&digits[at..]);
+    let mut rest = x.abs() - whole;
     if rest > 0.0 {
         out.put(b'.');
     }
@@ -412,7 +422,7 @@ pub fn to_radix(x: f64, radix: u8) -> Text {
         }
         rest *= f64::from(radix);
         let digit = (rest as u8).min(radix - 1);
-        out.put(b"0123456789abcdefghijklmnopqrstuvwxyz"[usize::from(digit)]);
+        out.put(DIGIT_NAMES[usize::from(digit)]);
         rest -= f64::from(digit);
     }
     out
@@ -422,10 +432,13 @@ pub fn to_fixed(x: f64, places: i32) -> Text {
     if let Some(text) = special(x) {
         return text;
     }
+    if x.abs() >= 1e21 {
+        return to_text(x);
+    }
     let places = places.clamp(0, 100) as usize;
     let scale = (0..places).fold(1.0, |scale, _| scale * 10.0);
     let scaled = floor(x.abs() * scale + 0.5);
-    let mut digits = [b'0'; 420];
+    let mut digits = [b'0'; 128];
     let mut at = digits.len();
     let mut rest = scaled;
     while rest >= 1.0 && rest.is_finite() && at > 0 {
@@ -457,7 +470,7 @@ fn rounded(x: f64, count: usize, digits: &mut [u8; 18]) -> (&[u8], i32) {
         exponent += 1;
     }
     digits.fill(b'0');
-    digits_of(to_long(scaled).unsigned_abs(), 10, digits);
+    digits_of(to_long(scaled).unsigned_abs(), digits);
     (&digits[digits.len() - count..], exponent)
 }
 
