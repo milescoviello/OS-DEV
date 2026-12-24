@@ -21,11 +21,17 @@ impl<'a> Reader<'a> {
         match self.byte()? {
             short @ 0..0x80 => Some(short.into()),
             long => {
-                let count = usize::from(long & 0x7F);
-                let bytes = self.take(count).filter(|_| (1..=max_bytes).contains(&count))?;
+                let count = Some(usize::from(long & 0x7F)).filter(|count| (1..=max_bytes).contains(count))?;
+                let bytes = self.take(count)?;
                 Some(bytes.iter().fold(0, |len, &byte| len << 8 | usize::from(byte)))
             }
         }
+    }
+
+    pub fn any(&mut self) -> Option<(u8, &'a [u8])> {
+        let tag = self.byte()?;
+        let len = self.length(4)?;
+        Some((tag, self.take(len)?))
     }
 
     pub fn value(&mut self, tag: u8, max_length_bytes: usize) -> Option<&'a [u8]> {

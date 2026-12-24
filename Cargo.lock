@@ -7,6 +7,7 @@ name = "capi"
 version = "0.0.0"
 dependencies = [
  "crypto",
+ "tls",
  "web",
 ]
 
@@ -50,6 +51,14 @@ dependencies = [
 [[package]]
 name = "testkit"
 version = "0.0.0"
+
+[[package]]
+name = "tls"
+version = "0.0.0"
+dependencies = [
+ "crypto",
+ "testkit",
+]
 
 [[package]]
 name = "ulib"

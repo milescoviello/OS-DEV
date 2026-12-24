@@ -7,7 +7,7 @@ license.workspace = true
 publish.workspace = true
 
 [dependencies]
-capi = { path = "../crates/capi" }
+capi = { path = "../crates/capi", features = ["tls", "cookies"] }
 crypto = { path = "../crates/crypto" }
 
 [lints]

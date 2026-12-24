@@ -6,4 +6,6 @@ mod bindings;
 mod crypto;
 mod export;
 pub mod memory;
+#[cfg(feature = "tls")]
+mod tls;
 mod url;

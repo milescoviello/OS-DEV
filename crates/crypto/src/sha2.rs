@@ -39,6 +39,7 @@ sha2!(compress512, u64, SHA512_ROUNDS, 128, 8, [28 34 39], [14 18 41], [1 8 7], 
 const SHA256_START: [u32; 8] =
     [0x6A09_E667, 0xBB67_AE85, 0x3C6E_F372, 0xA54F_F53A, 0x510E_527F, 0x9B05_688C, 0x1F83_D9AB, 0x5BE0_CD19];
 
+#[derive(Clone)]
 pub struct Sha256 {
     state: [u32; 8],
     blocks: Blocks<64>,

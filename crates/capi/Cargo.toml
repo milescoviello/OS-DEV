@@ -9,8 +9,13 @@ publish.workspace = true
 [lib]
 doctest = false
 
+[features]
+tls = ["dep:tls"]
+cookies = []
+
 [dependencies]
 crypto = { path = "../crypto" }
+tls = { path = "../tls", optional = true }
 web = { path = "../web" }
 
 [lints]

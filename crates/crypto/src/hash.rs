@@ -1,3 +1,4 @@
+#[derive(Clone)]
 pub struct Blocks<const SIZE: usize> {
     pending: [u8; SIZE],
     filled: usize,

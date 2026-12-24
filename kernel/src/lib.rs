@@ -6,6 +6,8 @@ extern crate capi;
 mod bindings;
 mod disk_cipher;
 #[cfg(not(test))]
+mod heap;
+#[cfg(not(test))]
 mod panic;
 mod parallel;
 mod port;
