@@ -131,6 +131,18 @@ pub fn start_panic() {
     IS_PANICKING.store(true, Relaxed);
 }
 
+pub fn is_panicking() -> bool {
+    IS_PANICKING.load(Relaxed)
+}
+
+pub fn refused_turns() -> u32 {
+    PANIC_LOCK_TRIES.load(Relaxed)
+}
+
+pub fn show_on_screen() {
+    DESKTOP_OWNS_SCREEN.store(false, Relaxed);
+}
+
 /// # Safety
 /// `format` is a C string, and the arguments are of the types it names.
 #[cfg_attr(not(test), unsafe(no_mangle))]
@@ -149,10 +161,7 @@ export! {
     }
     fn console_enable_gfx() { USES_FRAMEBUFFER.store(true, Relaxed) }
     fn console_gfx_release() { DESKTOP_OWNS_SCREEN.store(true, Relaxed) }
-    fn console_gfx_reclaim() { DESKTOP_OWNS_SCREEN.store(false, Relaxed) }
-    fn console_panic_mode() { start_panic() }
-    fn console_in_panic() -> c_int { IS_PANICKING.load(Relaxed).into() }
-    fn console_panic_lock_attempts() -> u32 { PANIC_LOCK_TRIES.load(Relaxed) }
+    fn console_in_panic() -> c_int { is_panicking().into() }
     fn console_capture_end() -> c_int {
         CAPTURE.store(core::ptr::null_mut(), Release);
         CAPTURED.load(Relaxed) as c_int

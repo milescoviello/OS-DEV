@@ -1,5 +1,11 @@
 #[repr(C)]
 #[derive(Debug)]
+pub struct app {
+    _unused: [u8; 0],
+}
+pub type app_t = app;
+#[repr(C)]
+#[derive(Debug)]
 pub struct registers {
     pub r15: u64,
     pub r14: u64,
@@ -43,6 +49,16 @@ pub struct pci_device_t {
     pub subclass: u8,
     pub prog_if: u8,
     pub valid: core::ffi::c_int,
+}
+#[repr(C)]
+#[derive(Debug, Copy, Clone)]
+pub struct rtc_time {
+    pub year: core::ffi::c_int,
+    pub month: core::ffi::c_int,
+    pub day: core::ffi::c_int,
+    pub hour: core::ffi::c_int,
+    pub min: core::ffi::c_int,
+    pub sec: core::ffi::c_int,
 }
 pub type smp_fn = ::core::option::Option<
     unsafe extern "C" fn(lo: core::ffi::c_int, hi: core::ffi::c_int, ctx: *mut core::ffi::c_void),
@@ -138,24 +154,59 @@ pub const vga_color_VGA_YELLOW: vga_color = 14;
 pub const vga_color_VGA_WHITE: vga_color = 15;
 pub type vga_color = core::ffi::c_uint;
 unsafe extern "C" {
+    pub fn acpi_madt_ioapic(addr: *mut u32, gsi_base: *mut u32) -> core::ffi::c_int;
+    pub fn acpi_madt_irq_override(irq: u8, gsi: *mut u32, flags: *mut u16) -> core::ffi::c_int;
+    pub fn acpi_hpet_base() -> u64;
+    pub fn acpi_reboot();
     pub fn aes128_ctr(data: *mut u8, len: usize, key: *const u8, nonce: *const u8);
+    pub fn app_fault_signal(r: *mut registers, cr2: u64) -> core::ffi::c_int;
+    pub fn app_title(a: *mut app_t) -> *const core::ffi::c_char;
+    pub fn app_fault_handle(cr2: u64, err: u64) -> core::ffi::c_int;
+    pub fn app_singlestep_trap(r: *mut registers);
+    pub fn app_signal_deliver(r: *mut registers, signo: core::ffi::c_int) -> core::ffi::c_int;
+    pub fn app_timer_tick();
+    pub fn app_describe_fault_addr(cr2: u64);
+    pub fn app_describe_addr(addr: u64);
+    pub fn app_deliver_pending(r: *mut registers) -> core::ffi::c_int;
+    pub fn app_alarm_tick();
+    pub fn app_cpulimit_tick();
+    pub fn app_fault_current(r: *mut registers);
+    pub fn audio_pump();
     pub fn console_init();
     pub fn console_write(s: *const core::ffi::c_char);
     pub fn console_write_n(s: *const core::ffi::c_char, n: core::ffi::c_ulong);
     pub fn console_enable_gfx();
     pub fn console_gfx_release();
-    pub fn console_gfx_reclaim();
     pub fn kprintf(fmt: *const core::ffi::c_char, ...);
     pub fn klog_copy(out: *mut core::ffi::c_char, max: core::ffi::c_int) -> core::ffi::c_int;
     pub fn klog_write(buf: *const core::ffi::c_char, n: core::ffi::c_int);
     pub fn console_capture_begin(buf: *mut core::ffi::c_char, max: core::ffi::c_int);
     pub fn console_capture_end() -> core::ffi::c_int;
     pub fn console_selftest();
-    pub fn console_panic_mode();
     pub fn console_in_panic() -> core::ffi::c_int;
-    pub fn console_panic_lock_attempts() -> core::ffi::c_uint;
     pub fn console_panic_selftest();
     pub fn fbcon_putc(c: core::ffi::c_char);
+    pub fn fpu_init();
+    pub fn fpu_init_ap();
+    pub fn fpu_enable_xsave() -> core::ffi::c_int;
+    pub fn fpu_xcr0() -> u64;
+    pub fn fpu_xsave_size() -> u32;
+    pub fn fpu_save(area: *mut core::ffi::c_void);
+    pub fn fpu_restore(area: *const core::ffi::c_void);
+    pub fn fpu_xsave_to(area: *mut core::ffi::c_void);
+    pub fn fpu_xrstor_from(area: *const core::ffi::c_void);
+    pub fn fpu_xsave_template(area: *mut core::ffi::c_void);
+    pub fn gdbstub_arm();
+    pub fn gdbstub_armed() -> core::ffi::c_int;
+    pub fn gdt_init();
+    pub fn gdt_load_ap();
+    pub fn tss_set_rsp0(rsp0: u64);
+    pub fn hpet_init();
+    pub fn hpet_present() -> core::ffi::c_int;
+    pub fn hpet_hz() -> u64;
+    pub fn hpet_counter() -> u64;
+    pub fn hpet_ns() -> u64;
+    pub fn idt_load();
     pub fn gz_deflate(
         src: *const u8,
         len: core::ffi::c_int,
@@ -168,7 +219,18 @@ unsafe extern "C" {
         out: *mut u8,
         outcap: core::ffi::c_int,
     ) -> core::ffi::c_int;
-    pub fn irq_install_handler(irq: u8, fn_: irq_handler_fn);
+    pub fn interrupts_init();
+    pub fn interrupts_enable();
+    pub fn interrupts_disable();
+    pub fn irq_count(line: core::ffi::c_int) -> u64;
+    pub fn irq_install_handler(line: u8, handler: irq_handler_fn);
+    pub fn irq_route_ioapic(line: u8);
+    pub fn irq_route_ioapic_pci(line: u8);
+    pub fn irq_is_ioapic_routed(line: u8) -> core::ffi::c_int;
+    pub fn msi_irq_count(vector: u8) -> u64;
+    pub fn watchdog_enable(seconds: core::ffi::c_uint);
+    pub fn ioapic_init();
+    pub fn ioapic_present() -> core::ffi::c_int;
     pub fn input_push(c: core::ffi::c_char);
     pub fn kmalloc(size: usize) -> *mut core::ffi::c_void;
     pub fn kfree(ptr: *mut core::ffi::c_void);
@@ -177,6 +239,29 @@ unsafe extern "C" {
     pub fn ksym_lookup(addr: core::ffi::c_ulong, off_out: *mut core::ffi::c_ulong) -> *const core::ffi::c_char;
     pub fn ksym_addr(name: *const core::ffi::c_char) -> core::ffi::c_ulong;
     pub fn backtrace(rip: core::ffi::c_ulong, rbp: core::ffi::c_ulong);
+    pub fn linux_abi_set_kernel_rsp(cpu: core::ffi::c_int, rsp: u64);
+    pub fn lx_trace_dump_fault();
+    pub fn lx_trace_dump_addr(why: *const core::ffi::c_char, addr: core::ffi::c_ulong);
+    pub fn lx_user_backtrace(r: *mut registers);
+    pub fn lx_syscalls_made() -> core::ffi::c_ulong;
+    pub fn pci_read32(bus: u8, slot: u8, func: u8, off: u8) -> u32;
+    pub fn pci_write32(bus: u8, slot: u8, func: u8, off: u8, v: u32);
+    pub fn pci_read8(bus: u8, slot: u8, func: u8, off: u8) -> u8;
+    pub fn pci_read16(bus: u8, slot: u8, func: u8, off: u8) -> u16;
+    pub fn pci_write8(bus: u8, slot: u8, func: u8, off: u8, v: u8);
+    pub fn pci_write16(bus: u8, slot: u8, func: u8, off: u8, v: u16);
+    pub fn pci_find_cap(d: *const pci_device_t, cap_id: u8) -> u8;
+    pub fn pci_find(vendor: u16, device: u16) -> pci_device_t;
+    pub fn pci_find_class(class_id: u8, subclass: u8, prog_if: u8) -> pci_device_t;
+    pub fn pci_bar(d: *const pci_device_t, bar: core::ffi::c_int) -> u32;
+    pub fn pci_irq_line(d: *const pci_device_t) -> u8;
+    pub fn pci_enable_bus_master(d: *const pci_device_t);
+    pub fn pci_enumerate();
+    pub fn pci_collect(out: *mut pci_device_t, max: core::ffi::c_int) -> core::ffi::c_int;
+    pub fn pci_selftest();
+    pub fn msi_x_available(device: *const pci_device_t, table_size: *mut core::ffi::c_int) -> core::ffi::c_int;
+    pub fn msi_alloc_vector(handler: irq_handler_fn) -> core::ffi::c_int;
+    pub fn msi_x_route(device: *const pci_device_t, entry: core::ffi::c_int, vector: u8) -> core::ffi::c_int;
     pub fn cookie_header_for(
         host: *const core::ffi::c_char,
         path: *const core::ffi::c_char,
@@ -203,28 +288,26 @@ unsafe extern "C" {
         hdr: *const core::ffi::c_char,
     ) -> core::ffi::c_int;
     pub fn cookie_reset();
-    pub fn pci_read32(bus: u8, slot: u8, func: u8, off: u8) -> u32;
-    pub fn pci_write32(bus: u8, slot: u8, func: u8, off: u8, v: u32);
-    pub fn pci_read8(bus: u8, slot: u8, func: u8, off: u8) -> u8;
-    pub fn pci_read16(bus: u8, slot: u8, func: u8, off: u8) -> u16;
-    pub fn pci_write8(bus: u8, slot: u8, func: u8, off: u8, v: u8);
-    pub fn pci_write16(bus: u8, slot: u8, func: u8, off: u8, v: u16);
-    pub fn pci_find_cap(d: *const pci_device_t, cap_id: u8) -> u8;
-    pub fn pci_find(vendor: u16, device: u16) -> pci_device_t;
-    pub fn pci_find_class(class_id: u8, subclass: u8, prog_if: u8) -> pci_device_t;
-    pub fn pci_bar(d: *const pci_device_t, bar: core::ffi::c_int) -> u32;
-    pub fn pci_irq_line(d: *const pci_device_t) -> u8;
-    pub fn pci_enable_bus_master(d: *const pci_device_t);
-    pub fn pci_enumerate();
-    pub fn pci_collect(out: *mut pci_device_t, max: core::ffi::c_int) -> core::ffi::c_int;
-    pub fn pci_selftest();
+    pub fn pic_mask(line: u8);
+    pub fn pic_unmask(line: u8);
+    pub fn prof_control(cmd: *const core::ffi::c_char);
+    pub fn prof_format(buf: *mut core::ffi::c_char, max: core::ffi::c_int) -> core::ffi::c_int;
+    pub fn rtc_now(t: *mut rtc_time);
+    pub fn rtc_set(t: *const rtc_time);
+    pub fn rtc_unix() -> u32;
+    pub fn rtc_selftest();
     pub fn serial_enable_rx_irq();
+    pub fn lapic_eoi();
     pub fn smp_parallel_for(n: core::ffi::c_int, fn_: smp_fn, ctx: *mut core::ffi::c_void);
+    pub fn smp_resched_ack(apic: core::ffi::c_int);
+    pub fn smp_send_panic_nmi();
+    pub fn smp_current_cpu() -> core::ffi::c_int;
     pub fn speaker_tone(hz: u32);
     pub fn speaker_off();
     pub fn beep(hz: u32, ms: u32);
     pub fn speaker_chime();
     pub fn strcmp(a: *const core::ffi::c_char, b: *const core::ffi::c_char) -> core::ffi::c_int;
+    pub fn syscall_dispatch(regs: *mut registers);
     pub fn task_create_stack(
         entry: ::core::option::Option<unsafe extern "C" fn()>,
         cr3: u64,
@@ -234,7 +317,34 @@ unsafe extern "C" {
     pub fn task_yield();
     pub fn task_exit();
     pub fn task_current_id() -> core::ffi::c_int;
+    pub fn task_self() -> *mut task_t;
+    pub fn task_fs_base() -> u64;
+    pub fn task_sleep_ms(ms: u64);
+    pub fn task_wake_sleepers();
+    pub fn task_stack_watch();
+    pub fn task_name_of(t: *mut task_t) -> *const core::ffi::c_char;
+    pub fn task_fs_base_live(live: *mut u64, cached: *mut u64, core: *mut core::ffi::c_int);
+    pub fn task_fs_base_last(tid: *mut core::ffi::c_int, seq: *mut u64, now: *mut u64);
+    pub fn task_nswitch_of(t: *mut task_t) -> u64;
+    pub fn loadavg_sample();
+    pub fn task_cpu_tick(ms: u64, user: core::ffi::c_int);
+    pub fn sched_tick();
+    pub fn timer_init();
+    pub fn timer_calibrate_tsc();
     pub fn timer_ticks() -> u64;
+    pub fn timer_ms() -> u64;
+    pub fn timer_ns() -> u64;
+    pub fn timer_res_ns() -> u64;
+    pub fn timer_cycles_per_ms() -> u64;
+    pub fn timer_hz() -> u32;
+    pub fn timer_tick_ms() -> u32;
     pub fn timer_wait(ticks: u64);
+    pub fn vdso_tick(ticks: u64);
     pub fn vga_set_color(fg: vga_color, bg: vga_color);
+    pub fn vmm_map(virt: u64, phys: u64, flags: u64) -> core::ffi::c_int;
+    pub fn kstack_is_guard(addr: u64) -> core::ffi::c_int;
+    pub fn vmm_user_ok(ptr: u64, len: u64) -> core::ffi::c_int;
+    pub fn vmm_pte_raw(virt: u64) -> u64;
+    pub fn vmm_tlb_shootdown_ack();
+    pub fn vmm_tlb_discharge();
 }

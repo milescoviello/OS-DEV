@@ -3,7 +3,9 @@ use core::fmt;
 
 use capi::export;
 
-use crate::bindings::{ksym, ksyms, ksyms_count};
+use crate::bindings::ksym;
+#[cfg(not(test))]
+use crate::bindings::{ksyms, ksyms_count};
 use crate::log;
 
 const MOST_CALLS: usize = 24;
@@ -16,6 +18,12 @@ unsafe extern "C" {
     static stack_top: u8;
 }
 
+#[cfg(test)]
+fn table() -> &'static [ksym] {
+    &[]
+}
+
+#[cfg(not(test))]
 fn table() -> &'static [ksym] {
     // SAFETY: the build generates the table and its length together, and nothing writes to them.
     unsafe { core::slice::from_raw_parts((&raw const ksyms).cast(), usize::try_from(ksyms_count).unwrap_or(0)) }
@@ -32,15 +40,27 @@ fn nearest(table: &[ksym], address: c_ulong) -> Option<(&ksym, c_ulong)> {
     Some((symbol, address - symbol.addr))
 }
 
-struct Place(c_ulong);
+pub struct Name(pub c_ulong);
+
+impl fmt::Display for Name {
+    fn fmt(&self, out: &mut fmt::Formatter) -> fmt::Result {
+        let name = nearest(table(), self.0).map_or(c"?", |(symbol, _)| name(symbol));
+        name.to_bytes().utf8_chunks().try_for_each(|part| out.write_str(part.valid()))
+    }
+}
+
+pub fn start_of_function(address: c_ulong) -> c_ulong {
+    nearest(table(), address).map_or(address, |(symbol, _)| symbol.addr)
+}
+
+pub struct Place(pub c_ulong);
 
 impl fmt::Display for Place {
     fn fmt(&self, out: &mut fmt::Formatter) -> fmt::Result {
-        let Some((symbol, offset)) = nearest(table(), self.0) else { return write!(out, "{:#018x}", self.0) };
-        for part in name(symbol).to_bytes().utf8_chunks() {
-            out.write_str(part.valid())?;
+        match nearest(table(), self.0) {
+            Some((_, offset)) => write!(out, "{}+{offset:#x}", Name(self.0)),
+            None => write!(out, "{:#018x}", self.0),
         }
-        write!(out, "+{offset:#x}")
     }
 }
 
@@ -50,7 +70,7 @@ fn is_on_a_stack(frame: usize) -> bool {
     frame.is_multiple_of(8) && [FIRST_GIBIBYTE, TASK_STACKS, boot_stack].iter().any(|stack| stack.contains(&frame))
 }
 
-fn print_calls(instruction: c_ulong, frame: c_ulong) {
+pub fn print_calls(instruction: c_ulong, frame: c_ulong) {
     log!("  call trace:");
     log!("    [0] {}", Place(instruction));
     let mut frame = frame as usize;
@@ -69,10 +89,6 @@ fn print_calls(instruction: c_ulong, frame: c_ulong) {
         }
         frame = caller as usize;
     }
-}
-
-export! {
-    fn backtrace(instruction: c_ulong, frame: c_ulong) { print_calls(instruction, frame) }
 }
 
 export! {

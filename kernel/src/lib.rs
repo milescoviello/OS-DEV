@@ -7,10 +7,12 @@ mod bindings;
 mod compress;
 mod console;
 mod cookies;
+mod cpu;
 mod disk_cipher;
 #[cfg(not(test))]
 mod heap;
 mod lock;
+mod memory;
 mod once;
 #[cfg(not(test))]
 mod panic;
@@ -18,8 +20,11 @@ mod parallel;
 mod pci;
 mod port;
 mod printf;
+mod profile;
 mod serial;
 mod speaker;
 mod string;
 mod symbols;
 mod text_screen;
+mod timer;
+mod user;

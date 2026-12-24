@@ -71,14 +71,14 @@ impl Config {
 static CONFIG: Lock<Config> = Lock::new(unsafe { Config { address: Port::new(0xCF8), data: Port::new(0xCFC) } });
 
 #[derive(Clone, Copy)]
-struct Device(u32);
+pub struct Device(u32);
 
 impl Device {
     fn new(bus: u8, slot: u8, function: u8) -> Self {
         Self(u32::from(bus) << 8 | u32::from(slot % SLOTS) << 3 | u32::from(function % FUNCTIONS))
     }
 
-    fn read(self, register: u8) -> u32 {
+    pub fn read(self, register: u8) -> u32 {
         CONFIG.lock().read(self, register)
     }
 
@@ -97,7 +97,24 @@ impl Device {
         config.write(self, register, rest | value << shift);
     }
 
-    fn capability(self, wanted: u8) -> Option<u8> {
+    pub fn read_u16(self, register: u8) -> u16 {
+        self.read_part(register) as u16
+    }
+
+    pub fn write_u16(self, register: u8, value: u16) {
+        self.write_part(register, value.into(), 0xFFFF);
+    }
+
+    fn bar(self, index: u8) -> u32 {
+        let value = self.read(BARS + index * 4);
+        value & if value & 1 != 0 { !0x3 } else { !0xF }
+    }
+
+    pub fn memory(self, bar: u8) -> Option<u64> {
+        Some(u64::from(self.bar(bar))).filter(|&address| address != 0)
+    }
+
+    pub fn capability(self, wanted: u8) -> Option<u8> {
         if self.read_part(STATUS) as u16 & HAS_CAPABILITIES == 0 {
             return None;
         }
@@ -172,7 +189,7 @@ fn first(wanted: impl Fn(&pci_device_t) -> bool) -> pci_device_t {
     found().iter().copied().find(|device| wanted(device)).unwrap_or(ABSENT)
 }
 
-fn of(device: &pci_device_t) -> Device {
+pub fn of(device: &pci_device_t) -> Device {
     Device::new(device.bus, device.slot, device.func)
 }
 
@@ -278,10 +295,7 @@ export! {
 
 export! {
     unsafe fn pci_find_cap(d: *const pci_device_t, cap_id: u8) -> u8 { of(&*d).capability(cap_id).unwrap_or(0) }
-    unsafe fn pci_bar(d: *const pci_device_t, bar: c_int) -> u32 {
-        let value = of(&*d).read(BARS + bar as u8 * 4);
-        value & if value & 1 != 0 { !0x3 } else { !0xF }
-    }
+    unsafe fn pci_bar(d: *const pci_device_t, bar: c_int) -> u32 { of(&*d).bar(bar as u8) }
     unsafe fn pci_irq_line(d: *const pci_device_t) -> u8 { of(&*d).read(INTERRUPT_LINE) as u8 }
     unsafe fn pci_enable_bus_master(d: *const pci_device_t) {
         let device = of(&*d);

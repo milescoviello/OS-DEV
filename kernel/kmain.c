@@ -49,7 +49,6 @@
 #include "e1000.h"
 #include "net.h"
 #include "netcon.h"
-#include "watchdog.h"
 #include "fbcon.h"
 #include "fb.h"
 #include "string.h"
@@ -801,7 +800,7 @@ void kmain(uint64_t mb_info, uint64_t magic) {
     fpu_init();
     { extern void fpu_xsave_arm(void); fpu_xsave_arm(); }
     cpu_harden();
-    timer_init(100);
+    timer_init();
     keyboard_init();
     interrupts_enable();
     timer_calibrate_tsc();
