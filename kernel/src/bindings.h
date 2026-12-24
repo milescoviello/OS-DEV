@@ -2,6 +2,8 @@
 #include "console.h"
 #include "inflate.h"
 #include "kheap.h"
+#include "pci.h"
 #include "smp.h"
 #include "speaker.h"
+#include "task.h"
 #include "timer.h"
