@@ -131,6 +131,10 @@ unsafe extern "C" {
     pub fn browser_click(b: *mut browser_t, x: core::ffi::c_int, y: core::ffi::c_int);
     pub fn chacha20_keystream(out: *mut u8, len: usize, key: *const u8, counter: u32, nonce: *const u8);
     pub fn kprintf(fmt: *const core::ffi::c_char, ...);
+    pub static font_width: core::ffi::c_int;
+    pub static font_height: core::ffi::c_int;
+    pub static mut font_glyphs: [[core::ffi::c_uchar; 16usize]; 128usize];
+    pub static mut font_ext: [[core::ffi::c_uchar; 16usize]; 128usize];
     pub fn font_cp_to_glyph(cp: core::ffi::c_ulong) -> core::ffi::c_uchar;
     pub fn decode_image(
         data: *const u8,

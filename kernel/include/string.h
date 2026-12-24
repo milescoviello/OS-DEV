@@ -1,4 +1,3 @@
-/* string.h — the few mem... and str... routines a freestanding kernel needs. */
 #pragma once
 #include <stddef.h>
 

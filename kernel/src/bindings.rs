@@ -1,4 +1,37 @@
 #[repr(C)]
+#[derive(Debug)]
+pub struct registers {
+    pub r15: u64,
+    pub r14: u64,
+    pub r13: u64,
+    pub r12: u64,
+    pub r11: u64,
+    pub r10: u64,
+    pub r9: u64,
+    pub r8: u64,
+    pub rbp: u64,
+    pub rdi: u64,
+    pub rsi: u64,
+    pub rdx: u64,
+    pub rcx: u64,
+    pub rbx: u64,
+    pub rax: u64,
+    pub int_no: u64,
+    pub err_code: u64,
+    pub rip: u64,
+    pub cs: u64,
+    pub rflags: u64,
+    pub rsp: u64,
+    pub ss: u64,
+}
+pub type irq_handler_fn = ::core::option::Option<unsafe extern "C" fn(regs: *mut registers)>;
+#[repr(C)]
+#[derive(Debug, Copy, Clone)]
+pub struct ksym {
+    pub addr: core::ffi::c_ulong,
+    pub name: *const core::ffi::c_char,
+}
+#[repr(C)]
 #[derive(Debug, Copy, Clone)]
 pub struct pci_device_t {
     pub bus: u8,
@@ -20,11 +53,6 @@ pub const task_state_t_TASK_BLOCKED: task_state_t = 2;
 pub const task_state_t_TASK_DEAD: task_state_t = 3;
 pub const task_state_t_TASK_STOPPED: task_state_t = 4;
 pub type task_state_t = core::ffi::c_uint;
-#[repr(C)]
-#[derive(Debug)]
-pub struct registers {
-    _unused: [u8; 0],
-}
 #[repr(C)]
 #[derive(Debug, Copy, Clone)]
 pub struct task {
@@ -92,10 +120,42 @@ pub struct task {
     pub lx_frame_mask_set: core::ffi::c_int,
 }
 pub type task_t = task;
+pub const vga_color_VGA_BLACK: vga_color = 0;
+pub const vga_color_VGA_BLUE: vga_color = 1;
+pub const vga_color_VGA_GREEN: vga_color = 2;
+pub const vga_color_VGA_CYAN: vga_color = 3;
+pub const vga_color_VGA_RED: vga_color = 4;
+pub const vga_color_VGA_MAGENTA: vga_color = 5;
+pub const vga_color_VGA_BROWN: vga_color = 6;
+pub const vga_color_VGA_LIGHT_GREY: vga_color = 7;
+pub const vga_color_VGA_DARK_GREY: vga_color = 8;
+pub const vga_color_VGA_LIGHT_BLUE: vga_color = 9;
+pub const vga_color_VGA_LIGHT_GREEN: vga_color = 10;
+pub const vga_color_VGA_LIGHT_CYAN: vga_color = 11;
+pub const vga_color_VGA_LIGHT_RED: vga_color = 12;
+pub const vga_color_VGA_LIGHT_MAGENTA: vga_color = 13;
+pub const vga_color_VGA_YELLOW: vga_color = 14;
+pub const vga_color_VGA_WHITE: vga_color = 15;
+pub type vga_color = core::ffi::c_uint;
 unsafe extern "C" {
     pub fn aes128_ctr(data: *mut u8, len: usize, key: *const u8, nonce: *const u8);
+    pub fn console_init();
+    pub fn console_write(s: *const core::ffi::c_char);
     pub fn console_write_n(s: *const core::ffi::c_char, n: core::ffi::c_ulong);
+    pub fn console_enable_gfx();
+    pub fn console_gfx_release();
+    pub fn console_gfx_reclaim();
+    pub fn kprintf(fmt: *const core::ffi::c_char, ...);
+    pub fn klog_copy(out: *mut core::ffi::c_char, max: core::ffi::c_int) -> core::ffi::c_int;
+    pub fn klog_write(buf: *const core::ffi::c_char, n: core::ffi::c_int);
+    pub fn console_capture_begin(buf: *mut core::ffi::c_char, max: core::ffi::c_int);
+    pub fn console_capture_end() -> core::ffi::c_int;
+    pub fn console_selftest();
     pub fn console_panic_mode();
+    pub fn console_in_panic() -> core::ffi::c_int;
+    pub fn console_panic_lock_attempts() -> core::ffi::c_uint;
+    pub fn console_panic_selftest();
+    pub fn fbcon_putc(c: core::ffi::c_char);
     pub fn gz_deflate(
         src: *const u8,
         len: core::ffi::c_int,
@@ -108,8 +168,15 @@ unsafe extern "C" {
         out: *mut u8,
         outcap: core::ffi::c_int,
     ) -> core::ffi::c_int;
+    pub fn irq_install_handler(irq: u8, fn_: irq_handler_fn);
+    pub fn input_push(c: core::ffi::c_char);
     pub fn kmalloc(size: usize) -> *mut core::ffi::c_void;
     pub fn kfree(ptr: *mut core::ffi::c_void);
+    pub static ksyms: [ksym; 0usize];
+    pub static ksyms_count: core::ffi::c_int;
+    pub fn ksym_lookup(addr: core::ffi::c_ulong, off_out: *mut core::ffi::c_ulong) -> *const core::ffi::c_char;
+    pub fn ksym_addr(name: *const core::ffi::c_char) -> core::ffi::c_ulong;
+    pub fn backtrace(rip: core::ffi::c_ulong, rbp: core::ffi::c_ulong);
     pub fn cookie_header_for(
         host: *const core::ffi::c_char,
         path: *const core::ffi::c_char,
@@ -151,11 +218,13 @@ unsafe extern "C" {
     pub fn pci_enumerate();
     pub fn pci_collect(out: *mut pci_device_t, max: core::ffi::c_int) -> core::ffi::c_int;
     pub fn pci_selftest();
+    pub fn serial_enable_rx_irq();
     pub fn smp_parallel_for(n: core::ffi::c_int, fn_: smp_fn, ctx: *mut core::ffi::c_void);
     pub fn speaker_tone(hz: u32);
     pub fn speaker_off();
     pub fn beep(hz: u32, ms: u32);
     pub fn speaker_chime();
+    pub fn strcmp(a: *const core::ffi::c_char, b: *const core::ffi::c_char) -> core::ffi::c_int;
     pub fn task_create_stack(
         entry: ::core::option::Option<unsafe extern "C" fn()>,
         cr3: u64,
@@ -164,6 +233,8 @@ unsafe extern "C" {
     ) -> *mut task_t;
     pub fn task_yield();
     pub fn task_exit();
+    pub fn task_current_id() -> core::ffi::c_int;
     pub fn timer_ticks() -> u64;
     pub fn timer_wait(ticks: u64);
+    pub fn vga_set_color(fg: vga_color, bg: vga_color);
 }

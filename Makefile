@@ -1027,8 +1027,6 @@ bignumfuzztest:
 barrettfuzztest:
 	@$(CARGO_BUILD) test -p crypto --lib matches_the_c
 
-stringtest:
-	@tests/run-string-tests.sh
 
 deflatetest: $(HOST_RS)
 	@tests/run-deflate-tests.sh
@@ -1247,7 +1245,7 @@ firefoxconsistencytest:
 	@tests/run-firefox-consistency-test.sh
 
 HOST_SUITES := stackusagetest xkbtest x509test tlsfuzztest nettest tcpreliabletest fstest ext2test \
-	xattrtest iso9660test kattest bignumfuzztest barrettfuzztest stringtest deflatetest ziptest \
+	xattrtest iso9660test kattest bignumfuzztest barrettfuzztest deflatetest ziptest \
 	tartest heaptest journaltest acpiamltest elftest kheaptest \
 	urltest shgreptest shsedtest \
 	shmathtest shsplittest shbracetest shexpandtest shquotetest shtesttest lsfmttest shsorttest shtxttest wsframetest \

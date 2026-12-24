@@ -12,5 +12,8 @@ codec = { path = "../crates/codec" }
 crypto = { path = "../crates/crypto" }
 web = { path = "../crates/web" }
 
+[dev-dependencies]
+testkit = { path = "../crates/testkit" }
+
 [lints]
 workspace = true
