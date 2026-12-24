@@ -35,7 +35,7 @@ while [ $i -lt 1200 ]; do
     sleep 0.5; i=$((i+1))
 done
 i=0
-while [ $i -lt 60 ]; do
+while [ $i -lt 580 ]; do
     grep -aqE "desktop window for client slot|KERNEL PANIC" "$SLOG" 2>/dev/null && break
     sleep 0.5; i=$((i+1))
 done

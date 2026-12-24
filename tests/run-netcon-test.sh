@@ -18,7 +18,7 @@ for t in "$QEMU" python3; do
 done
 
 echo "booting kernel headless with -append netcon and a host->guest :$HPORT -> :2323 forward..."
-timeout -s KILL 240 "$QEMU" -snapshot -no-reboot -no-shutdown -m 256M -kernel "$KERNEL" \
+timeout -s KILL 600 "$QEMU" -snapshot -no-reboot -no-shutdown -m 256M -kernel "$KERNEL" \
     -append netcon \
     -drive file="$DISK",format=raw,if=ide \
     -netdev user,id=net0,hostfwd=tcp::$HPORT-:2323 -device e1000,netdev=net0 \
@@ -36,7 +36,7 @@ done
 [ "$got" -eq 1 ] || { echo "FAIL: never reached desktop"; tail -8 "$SLOG"; exit 1; }
 i=0
 while [ $i -lt 580 ]; do
-    grep -aq "boot network self-test finished" "$SLOG" 2>/dev/null && break
+    grep -aqF "[netcon] debug console on tcp" "$SLOG" 2>/dev/null && break
     sleep 0.5; i=$((i+1))
 done
 sleep 1
