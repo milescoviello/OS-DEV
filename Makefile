@@ -128,7 +128,6 @@ $(GUEST_LOGIN): $(CLAUDE_CREDS)
 endif
 
 GUEST_OPTIONS := login=$(if $(CLAUDE_CREDS),yes,no) mesa=$(if $(MESA_SRC),yes,no)
-.PHONY: FORCE
 $(BUILD)/guest-options: FORCE
 	@mkdir -p $(BUILD)
 	@[ "$$(cat $@ 2>/dev/null)" = "$(GUEST_OPTIONS)" ] || echo "$(GUEST_OPTIONS)" > $@
@@ -490,8 +489,9 @@ $(LXROOT)/ffpage.html: tools/lx/ffpage.html
 
 $(LXROOT)/lxgtk3: tools/lx/lxgtk3.c
 	@mkdir -p $(LXROOT)
-	@$(CC) -O2 -o $@ $< $$(pkg-config --cflags --libs gtk+-3.0) -lwayland-client
-	@echo "  CC      $@ (GTK3 control, dynamic against the host's libgtk-3)"
+	@if pkg-config --exists gtk+-3.0 wayland-client; then \
+	    $(CC) -O2 -o $@ $< $$(pkg-config --cflags --libs gtk+-3.0) -lwayland-client && echo "  HOSTCC  $@ (a GTK 3 client)"; \
+	 else echo "  SKIP    $@ (no GTK 3 headers)"; fi
 
 $(LXROOT)/ffinput.html: tools/lx/ffinput.html
 	@mkdir -p $(LXROOT)
@@ -1322,7 +1322,40 @@ check:
 stackusagetest:
 	@tools/check-stack-usage.py
 
-check-all: stackusagetest guestlogintest waylandtest xkbtest lxinettest jstest imgtest x509test tlsfuzztest nettest tcpreliabletest fstest ext2test xattrtest iso9660test kattest bignumfuzztest barrettfuzztest stringtest svgtest deflatetest pngenctest ziptest tartest heaptest journaltest wavtest acpiamltest webptest elftest httptest kheaptest jsonfuzztest regexfuzztest jssrcfuzztest htmlentfuzztest htmlattrtest urltest colortest csstest csseltest readertest shgreptest shsedtest shmathtest shsplittest shbracetest shexpandtest shquotetest shtesttest lsfmttest shsorttest shtxttest wsframetest wsclienttest usbbottest layouttest sha1test calctest sheettest plottest jsoncoretest difftest mdtest editortest arctest hashtest normpathtest completetest lxargsplittest boottest kstacktest ustacktest wxtest smeptest smpthreadtest smpschedtest journalguesttest fatjournaltest netcontest gdbstubtest rtl8139test virtionettest virtioblktest virtiorngtest virtioconsoletest nvmetest floppytest parttest blockdevtest raidtest ahcitest atapitest atalba48test idedmatest virtiogputest svgatest usbstoragetest ehcitest xhcitest hdatest ipctest faultvaddrtest ext2racetest bcachetest linuxabitest
+.PHONY: cookietest imgsrctest fkeytest udpporttest firefoxconsistencytest
+cookietest:
+	@tests/run-cookie-tests.sh
+
+imgsrctest:
+	@tests/run-imgsrc-tests.sh
+
+fkeytest:
+	@tests/run-fkey-test.sh
+
+udpporttest:
+	@tests/run-udp-port-test.sh
+
+firefoxconsistencytest:
+	@tests/run-firefox-consistency-test.sh
+
+HOST_SUITES := stackusagetest xkbtest jstest imgtest x509test tlsfuzztest nettest tcpreliabletest fstest ext2test \
+	xattrtest iso9660test kattest bignumfuzztest barrettfuzztest stringtest svgtest deflatetest pngenctest ziptest \
+	tartest heaptest journaltest wavtest acpiamltest webptest elftest httptest kheaptest jsonfuzztest regexfuzztest \
+	jssrcfuzztest htmlentfuzztest htmlattrtest urltest colortest csstest csseltest readertest shgreptest shsedtest \
+	shmathtest shsplittest shbracetest shexpandtest shquotetest shtesttest lsfmttest shsorttest shtxttest wsframetest \
+	wsclienttest usbbottest layouttest sha1test calctest sheettest plottest jsoncoretest difftest mdtest editortest \
+	arctest hashtest normpathtest completetest lxargsplittest bcachetest \
+	cookietest imgsrctest
+GUEST_SUITES := guestlogintest waylandtest lxinettest boottest kstacktest ustacktest wxtest smeptest smpthreadtest smpschedtest \
+	journalguesttest fatjournaltest netcontest gdbstubtest rtl8139test virtionettest virtioblktest virtiorngtest \
+	virtioconsoletest nvmetest floppytest parttest blockdevtest raidtest ahcitest atapitest atalba48test idedmatest \
+	virtiogputest svgatest usbstoragetest ehcitest xhcitest hdatest ipctest faultvaddrtest ext2racetest linuxabitest
+
+.PHONY: check-host
+check-host: $(HOST_SUITES)
+	@echo "ALL HOST SUITES PASSED ($(words $^))"
+
+check-all: $(HOST_SUITES) $(GUEST_SUITES)
 	@echo "ALL TESTS PASSED ($(words $^) suites in the parallel pool: $^)"
 
 clean:

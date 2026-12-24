@@ -10,8 +10,8 @@ OS-DEV is a hobby x86-64 operating system. See [README.md](README.md), [docs/arc
 
 ## Check before every push
 
-`make check` must pass with no suite excused except for a missing host tool. CI runs the host tests on every PR;
-VM-boot and bare-metal results are separate evidence and are reported as such.
+`./check.sh` must pass with no suite excused except for a missing host tool. CI runs `./check.sh --no-guest` and a few
+boot suites on every PR; full VM-boot and bare-metal results are separate evidence and are reported as such.
 
 ## Rules
 

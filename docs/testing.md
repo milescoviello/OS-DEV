@@ -1,6 +1,9 @@
 # Testing
 
-`make check` runs everything except the suites listed under "Run on request". A suite whose host tool is missing
+`./check.sh` is the check before every push: Rust formatting, lints and tests, then `make check`. With `--no-guest` it
+leaves out the suites that boot the kernel.
+
+`make check` runs every suite except those listed under "Run on request". A suite whose host tool is missing
 prints `SKIP`, and the run repeats every skip at the end: a skipped suite was not tested.
 
 | Group | What it proves |
@@ -11,7 +14,7 @@ prints `SKIP`, and the run repeats every skip at the end: a skipped suite was no
 | Screen suites | The desktop, browser and page layout, checked from screenshots |
 | Linux suites | Linux programs built on the host and run in the guest; each prints its own result |
 
-CI runs the host suites. The others need QEMU and are run before a merge.
+CI runs `./check.sh --no-guest` and a few boot suites. The rest run before a merge.
 
 ## Run on request
 
@@ -21,7 +24,8 @@ These take long or need more than the repository:
 - `make nodetest`: Node.js with files, sockets and timers.
 - `make firefoxtest`, `make firefoxpagetest`: Firefox starts and shows a page.
 - `make claudetest`, `make claudebashtest`: Claude Code answers and runs a command. Needs a login on the host.
-- `make lanreachabletest`: a connection from another machine.
+- `make lanreachabletest`, `make udpporttest`, `make fkeytest`, `make firefoxconsistencytest`: need a Proxmox host in
+  `PVE_HOST`.
 
 ## Writing a suite
 
