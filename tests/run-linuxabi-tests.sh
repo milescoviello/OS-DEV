@@ -62,7 +62,7 @@ cleanup2() { [ -n "$QPID2" ] && { pkill -KILL -P "$QPID2" 2>/dev/null || true; k
 trap 'rc=$?; cleanup2; exit $rc' EXIT
 
 echo "booting with a deliberately-faulting Linux binary (console-lock deadlock regression)..."
-timeout -s KILL 300 "$QEMU" -snapshot -no-reboot -no-shutdown -m 256M -smp 4 -kernel "$KERNEL" \
+timeout -s KILL 600 "$QEMU" -snapshot -no-reboot -no-shutdown -m 256M -smp 4 -kernel "$KERNEL" \
     -append "lxfaulttest" \
     -drive file="$DISK",format=raw,if=ide \
     -drive file="$EXT2",format=raw,if=ide \
@@ -71,7 +71,7 @@ timeout -s KILL 300 "$QEMU" -snapshot -no-reboot -no-shutdown -m 256M -smp 4 -ke
 QPID2=$!
 i=0
 while [ $i -lt 560 ]; do
-    grep -aq "boot network self-test finished" "$SLOG2" 2>/dev/null && break
+    grep -aq "boot network self-test finished" "$SLOG2" 2>/dev/null && grep -aq "\[fault\].*ring-3 task" "$SLOG2" && break
     sleep 0.5; i=$((i+1))
 done
 
