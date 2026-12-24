@@ -42,6 +42,14 @@ dependencies = [
 ]
 
 [[package]]
+name = "image"
+version = "0.0.0"
+dependencies = [
+ "codec",
+ "testkit",
+]
+
+[[package]]
 name = "kernel"
 version = "0.0.0"
 dependencies = [
