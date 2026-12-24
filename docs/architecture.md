@@ -1,0 +1,75 @@
+# Architecture
+
+## Parts
+
+| Path | What it holds |
+|---|---|
+| `boot/` | Multiboot headers and the switch to 64-bit mode |
+| `kernel/` | The kernel: memory, tasks, drivers, filesystems, network, window manager, both system call layers |
+| `user/` | Programs written for this system, and the runtime they link (`ulib`) |
+| `user/doom`, `user/quake`, `user/nes`, `user/gb`, `user/cc.c` | Third-party programs |
+| `tools/` | Disk image builder, test drivers, and Linux programs that probe the Linux layer (`tools/lx`) |
+| `tests/` | Host suites and guest suites |
+
+Some kernel files are also linked into programs: the JavaScript engine, page renderer, image decoders, TLS and
+crypto. The browser is built from them.
+
+## Boot
+
+1. QEMU or GRUB loads the kernel at 1 MiB and enters `_start` in 32-bit mode.
+2. `boot.asm` builds page tables, turns on long mode and jumps to the kernel's high address.
+3. `kmain` starts the console, memory, interrupts, the other CPUs, devices and disks, then the desktop.
+
+QEMU's own loader refuses 64-bit ELF files, so `kernel.elf` (for debugging) is copied into a 32-bit container,
+`kernel32.elf` (for booting). The code inside is the same.
+
+Words on the kernel command line turn features and tests on. The common ones: `netcon` (debug console over the
+network), `nodisk` (touch no disk), `nonetdemo` (skip the network self-test), `gdbstub` (wait for GDB).
+
+## Memory layout
+
+| Address | Use |
+|---|---|
+| `0x40000000` | Program image |
+| `0x48000000` | Program heap |
+| `0x50000000` | Program stack, with a guard page |
+| `0xB0000000` | Linux dynamic linker |
+| `0x100000000` | `mmap` area |
+| `0xFFFF800000000000` | All physical memory |
+| `0xFFFF900000000000` | Kernel heap |
+| `0xFFFF903000000000` | Memory files |
+| `0xFFFF904000000000` | Kernel stacks, with guard pages |
+| `0xFFFFFFFF80000000` | Kernel image |
+
+Fixed-address Linux programs load where they ask to, below 1 GiB.
+
+## Tasks and system calls
+
+One run queue serves every CPU. The scheduler picks the task that has had the least weighted CPU time; real-time
+tasks go first. Each task has its own kernel stack, 16 KiB unless it asks for more.
+
+Programs written for this system use `int 0x80` (`kernel/syscall.c`). Linux programs use the `syscall` instruction
+(`kernel/linuxabi.c`), so the two number spaces never mix. Both end up in the same process, file and memory code.
+
+## Desktop
+
+The window manager owns the screen. A native program draws into a pixel buffer that the window manager copies. A
+Linux program connects to the built-in Wayland compositor over a Unix socket and shares its buffers.
+
+## What is trusted
+
+| Input from outside | Read by | Runs in |
+|---|---|---|
+| Network frames, DNS, DHCP | `net.c` | Kernel |
+| TLS records, certificates | `tls.c`, `x509.c` | Browser and `httpget`: ring 3. Shell downloads: kernel |
+| Web pages, scripts, images | `browser.c`, `js.c`, decoders | Ring 3, sandboxed. A fallback copy still runs in the kernel (#19) |
+| Disks and partition tables | `fat32.c`, `ext2.c`, `partition.c` | Kernel |
+| Programs | `elf.c` | Kernel |
+| ACPI tables from firmware | `acpi_aml.c` | Kernel |
+| System call arguments | `syscall.c`, `linuxabi.c` | Kernel |
+
+Protections in place: kernel code is read-only and data is not executable; kernel and program stacks have guard
+pages; the CPU refuses to run program pages in ring 0 (SMEP); native programs can give up rights with `pledge` and
+`unveil`. Suites break each of the first three on purpose and expect a fault.
+
+Known gaps: ring 0 can write to read-only pages (#34), and TLS accepts unknown root certificates (#82).

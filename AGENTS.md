@@ -5,8 +5,8 @@ comments, docs, commits, issues, PRs) as neutral project text for any reader. No
 IPs (log excerpts use 192.0.2.x; QEMU's 10.0.2.x is fine), tokens, local setup details, or "you" addressed to a
 maintainer. Machine settings for the test tools come from environment variables (`PVE_HOST`, `PVE_NODE`, ...).
 
-OS-DEV is a hobby x86-64 operating system. See [README.md](README.md), [tests/README.md](tests/README.md), the
-changelog [WHATS-NEXT.md](WHATS-NEXT.md) (newest first) and the per-milestone docs in [docs/](docs/).
+OS-DEV is a hobby x86-64 operating system. See [README.md](README.md), [docs/architecture.md](docs/architecture.md),
+[docs/testing.md](docs/testing.md) and [docs/bare-metal.md](docs/bare-metal.md).
 
 ## Check before every push
 
@@ -15,8 +15,7 @@ VM-boot and bare-metal results are separate evidence and are reported as such.
 
 ## Rules
 
-- Every milestone gets a changelog entry at the top of `WHATS-NEXT.md` and, when it teaches something, a numbered
-  doc in `docs/` indexed from the README table.
+- The PR and the issue are the record of a change. There is no changelog file and there are no per-change documents.
 - A suite that is red has a real cause: find it, never excuse or skip it.
 - Say which evidence a claim rests on: host suite, QEMU boot, or bare metal.
 - Third-party code (DOOM, Quake, ports) keeps its license and notices.
