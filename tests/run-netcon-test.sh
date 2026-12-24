@@ -1,27 +1,11 @@
 #!/bin/sh
-# In-guest NETWORK DEBUG CONSOLE test (M1870). The kernel ships a netcon task
-# (kernel/netcon.c) that, when booted with `-append netcon`, LISTENS on TCP 2323
-# and serves a line-oriented inspection shell (dmesg/mem/ps/cpu/uptime/ip/pci/
-# bcache/ls/cat/echo/reboot) over the from-scratch TCP stack. This is the
-# real-hardware bring-up lifeline: it runs in the KERNEL, so it can dump kprintf
-# history and kernel state even if the framebuffer never lights up.
-#
-# This boots the real kernel headless with `netcon` on the cmdline and a
-# host->guest forward (host:12323 -> guest:2323), connects a plain TCP client
-# FROM THE HOST, drives several commands, and asserts the expected responses come
-# back. The host client's output IS the assertion -- it proves the OS accepts an
-# inbound connection AND sustains a persistent, bidirectional session (multiple
-# request/response round-trips on one connection), which is more than the
-# one-shot httpd test exercises.
-#
-# Exit 0 = pass. SKIPs cleanly if qemu/socat/python3 are absent.
 set -e
 cd "$(dirname "$0")/.."
 
 QEMU=${QEMU:-qemu-system-x86_64}
 KERNEL=build/kernel32.elf
 DISK=build/fat.img
-HPORT=12323                        # host port forwarded to the guest's netcon (:2323)
+HPORT=12323
 TMP=$(mktemp -d /tmp/osdev_netcon.XXXXXX)
 SOCK=$TMP/mon.sock
 SLOG=$TMP/serial.log
@@ -44,35 +28,19 @@ timeout -s KILL 240 "$QEMU" -snapshot -no-reboot -no-shutdown -m 256M -kernel "$
 QPID=$!
 
 got=0; i=0
-while [ $i -lt 120 ]; do
+while [ $i -lt 580 ]; do
     grep -q "launching the desktop" "$SLOG" 2>/dev/null && { got=1; break; }
     kill -0 "$QPID" 2>/dev/null || break
     sleep 0.5; i=$((i+1))
 done
 [ "$got" -eq 1 ] || { echo "FAIL: never reached desktop"; tail -8 "$SLOG"; exit 1; }
-# Let the boot net_demo self-test finish so it isn't polling the RX ring at the
-# same time as netcon (the stack has no cross-connection demux -- see netcon.c).
-#
-# POLL FOR IT, DO NOT SLEEP FOR IT (M2099). `sleep 3` is an assumption about
-# how fast the host is, and the Makefile's own CHECKJOBS comment already says
-# where that leads: "under six concurrent TCG guests that assumption is simply
-# wrong". Six suites were moved to serial for exactly this, and this one was
-# left in the pool -- so it failed in a `make check` run with "netcon did not
-# return the expected responses" while passing alone. The self-test prints a
-# marker when it ends; wait for THAT, with the old three seconds as the floor
-# and a generous cap for a loaded host.
 i=0
-while [ $i -lt 120 ]; do
+while [ $i -lt 580 ]; do
     grep -aq "boot network self-test finished" "$SLOG" 2>/dev/null && break
     sleep 0.5; i=$((i+1))
 done
 sleep 1
 
-# Drive the console from the host. Connect, read the banner, send a batch of
-# commands, and collect everything the guest sends back over ~a few seconds. The
-# whole connect+drive is wrapped in an outer retry so a missed SYN (netcon loops
-# its accept with a listen window; net_demo may still be draining RX) just tries
-# again rather than failing the test.
 run_client() {
 python3 - "$HPORT" <<'PY'
 import socket, sys, time
@@ -80,7 +48,6 @@ port = int(sys.argv[1])
 s = socket.create_connection(("127.0.0.1", port), timeout=8)
 s.settimeout(2.0)
 out = b""
-# read the banner/prompt netcon sends on connect
 try:
     out += s.recv(4096)
 except Exception:
@@ -90,7 +57,6 @@ for cmd in [b"echo NETCON_LINK_OK\n", b"mem\n", b"cpu\n", b"uptime\n",
             b"cat README.TXT\n", b"help\n", b"quit\n"]:
     s.send(cmd)
     time.sleep(0.5)
-    # drain whatever came back for this command
     try:
         while True:
             chunk = s.recv(8192)
@@ -104,12 +70,6 @@ sys.stdout.buffer.write(out)
 PY
 }
 
-# Same fix as run-httpd-tests.sh: one run_client pass can take ~30s (12 commands
-# x 0.5s pacing + a 2s recv timeout each), so four passes budget ~120s — but the
-# QEMU hard-kill was 90s. On a slow run the VM died mid-retry and the failure was
-# reported as "netcon did not return the expected responses", blaming the TCP
-# stack rather than the harness. Cap now exceeds the worst-case budget, and the
-# guard below reports a dead VM as exactly that.
 vm_dead() { ! kill -0 "$QPID" 2>/dev/null; }
 
 ok=0

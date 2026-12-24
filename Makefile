@@ -2,7 +2,7 @@ CC      := gcc
 AS      := nasm
 LD      := ld
 OBJCOPY := objcopy
-QEMU    := qemu-system-x86_64
+export QEMU ?= $(CURDIR)/tools/qemu.sh
 
 # The kernel parses untrusted input with signed arithmetic, so overflow has to wrap (-fwrapv).
 CFLAGS  := -std=gnu11 -ffreestanding -nostdlib \
@@ -20,7 +20,7 @@ LDFLAGS += $(shell $(LD) --help 2>/dev/null | grep -q -- --no-warn-rwx-segments 
 # Quake does not start with QEMU's default 128 MB.
 QEMUFLAGS := -no-reboot -no-shutdown -m 256M -smp 4
 
-ACCEL := $(shell test -w /dev/kvm && echo -enable-kvm -cpu host)
+ACCEL := $(shell test -w /dev/kvm && echo -cpu host)
 
 BUILD   := build
 KERNEL64 := $(BUILD)/kernel.elf

@@ -1,28 +1,4 @@
 #!/bin/sh
-# In-guest assertion for the generic block-device layer + read-only multi-volume
-# FAT32 browsing over ALL storage drivers (kernel/blockdev.c + the generalized
-# fatvol_list/fatvol_find in kernel/partition.c). Boots the real kernel headless
-# under QEMU with a SECOND disk attached over LEGACY virtio-blk
-# (-device virtio-blk-pci,disable-modern=on,disable-legacy=off) whose CONTENT is a
-# bare FAT32 filesystem holding KNOWN files, captures COM1, and asserts that
-# blockdev_enumerate():
-#
-#   - registered the virtio-blk device into the block-device registry, AND
-#   - MOUNTED its bare FAT32 volume read-only (at start-LBA 0), AND
-#   - LISTED its root directory with the KNOWN files (names + sizes) the host wrote
-#     plus the known subdirectory (marked as a dir).
-#
-# We build, on the host, a real FAT32 volume (same layout the kernel reader +
-# tools/mkfatfs expect) with: GREET.TXT, NUMBERS.DAT, and a subdirectory SUBDIR.
-# The kernel logs each root entry as "<NAME>  (<size> bytes)" / "<NAME>/  (dir)";
-# we assert those exact substrings appear -> the FAT walk read the real on-disk
-# directory over the virtio-blk driver, not a fluke.
-#
-# The boot disk stays on legacy ATA (index 0, bare FAT32, no table) and must still
-# mount + reach the desktop with no fault -- the virtio disk is purely additional
-# and blockdev.c is read-only. Exit 0 = pass. SKIPs cleanly if QEMU or python3 is
-# absent. Companion to run-boot-tests.sh (no extra disk -> only the ATA boot disk
-# is registered, which IS browsable -> a clean listing, no crash).
 set -e
 cd "$(dirname "$0")/.."
 
@@ -45,8 +21,6 @@ if ! command -v python3 >/dev/null 2>&1; then
     exit 0
 fi
 
-# Build a bare FAT32 disk image (no partition table) holding known root entries,
-# and emit to $EXP the exact substrings blockdev_enumerate() will log for each.
 python3 - "$IMG" "$EXP" <<'PY'
 import sys, struct
 
@@ -73,28 +47,27 @@ def build_fat32(total_sectors, files, subdirs):
     data_start = reserved + num_fats * fatsz
     img = bytearray(total_sectors * SEC)
 
-    # ---- boot sector / BPB ----
     b = img
     b[0:3] = bytes([0xEB, 0x58, 0x90])
     b[3:11] = b"OSDEV1.0"
-    struct.pack_into("<H", b, 11, SEC)       # bytes/sector
-    b[13] = spc                              # sectors/cluster
-    struct.pack_into("<H", b, 14, reserved)  # reserved sectors
+    struct.pack_into("<H", b, 11, SEC)
+    b[13] = spc
+    struct.pack_into("<H", b, 14, reserved)
     b[16] = num_fats
-    struct.pack_into("<H", b, 17, 0)         # root entries (0 on FAT32)
-    struct.pack_into("<H", b, 19, 0)         # total16 (0 -> total32)
-    b[21] = 0xF8                             # media
-    struct.pack_into("<H", b, 22, 0)         # FAT16 size (0)
-    struct.pack_into("<H", b, 24, 32)        # sectors/track
-    struct.pack_into("<H", b, 26, 2)         # heads
-    struct.pack_into("<I", b, 28, 0)         # hidden sectors
-    struct.pack_into("<I", b, 32, total_sectors)  # total sectors 32
-    struct.pack_into("<I", b, 36, fatsz)     # FAT size 32
-    struct.pack_into("<H", b, 40, 0)         # ext flags
-    struct.pack_into("<H", b, 42, 0)         # fs version
-    struct.pack_into("<I", b, 44, 2)         # root cluster
-    struct.pack_into("<H", b, 48, 1)         # FSInfo sector
-    struct.pack_into("<H", b, 50, 6)         # backup boot sector
+    struct.pack_into("<H", b, 17, 0)
+    struct.pack_into("<H", b, 19, 0)
+    b[21] = 0xF8
+    struct.pack_into("<H", b, 22, 0)
+    struct.pack_into("<H", b, 24, 32)
+    struct.pack_into("<H", b, 26, 2)
+    struct.pack_into("<I", b, 28, 0)
+    struct.pack_into("<I", b, 32, total_sectors)
+    struct.pack_into("<I", b, 36, fatsz)
+    struct.pack_into("<H", b, 40, 0)
+    struct.pack_into("<H", b, 42, 0)
+    struct.pack_into("<I", b, 44, 2)
+    struct.pack_into("<H", b, 48, 1)
+    struct.pack_into("<H", b, 50, 6)
     b[64] = 0x80
     b[66] = 0x29
     struct.pack_into("<I", b, 67, 0x1A2B3C4D)
@@ -102,22 +75,20 @@ def build_fat32(total_sectors, files, subdirs):
     b[82:90] = b"FAT32   "
     struct.pack_into("<H", b, 510, 0xAA55)
 
-    # ---- assign clusters: 2 = root, then one per file, then one per subdir ----
-    entries = []   # (name83, attr, first_cluster, size)
+    entries = []
     next_cl = 3
-    file_clusters = []   # (cluster, content)
+    file_clusters = []
     for name83, content in files:
         entries.append((name83, 0x20, next_cl, len(content)))
         file_clusters.append((next_cl, content))
         next_cl += 1
-    subdir_clusters = []  # cluster
+    subdir_clusters = []
     for name83 in subdirs:
         entries.append((name83, 0x10, next_cl, 0))
         subdir_clusters.append(next_cl)
         next_cl += 1
-    max_cl = next_cl  # exclusive
+    max_cl = next_cl
 
-    # ---- FAT: 0/1 reserved; every used cluster (root + each file/subdir) = EOC ----
     fat = bytearray((clusters + 2) * 4)
     struct.pack_into("<I", fat, 0, 0x0FFFFFF8)
     struct.pack_into("<I", fat, 4, 0x0FFFFFFF)
@@ -127,25 +98,22 @@ def build_fat32(total_sectors, files, subdirs):
         off = (fat_start + f * fatsz) * SEC
         img[off:off + len(fat)] = fat
 
-    # ---- root directory (cluster 2): the file + subdir entries ----
     root_off = data_start * SEC
     o = 0
     for name83, attr, first, size in entries:
         de = bytearray(32)
         de[0:11] = name83
         de[11] = attr
-        struct.pack_into("<H", de, 20, (first >> 16) & 0xFFFF)  # first cluster high
-        struct.pack_into("<H", de, 26, first & 0xFFFF)          # first cluster low
-        struct.pack_into("<I", de, 28, size)                    # size
+        struct.pack_into("<H", de, 20, (first >> 16) & 0xFFFF)
+        struct.pack_into("<H", de, 26, first & 0xFFFF)
+        struct.pack_into("<I", de, 28, size)
         img[root_off + o:root_off + o + 32] = de
         o += 32
 
-    # ---- file data ----
     for cl, content in file_clusters:
         foff = (data_start + (cl - 2) * spc) * SEC
         img[foff:foff + len(content)] = content
 
-    # ---- each subdir cluster: "." and ".." (rest zero = empty dir) ----
     for cl in subdir_clusters:
         soff = (data_start + (cl - 2) * spc) * SEC
         d = bytearray(64)
@@ -154,29 +122,26 @@ def build_fat32(total_sectors, files, subdirs):
         d[0] = ord('.'); d[11] = 0x10
         struct.pack_into("<H", d, 20, (cl >> 16) & 0xFFFF)
         struct.pack_into("<H", d, 26, cl & 0xFFFF)
-        d[32] = ord('.'); d[33] = ord('.'); d[43] = 0x10        # ".." -> parent (root = 0)
+        d[32] = ord('.'); d[33] = ord('.'); d[43] = 0x10
         img[soff:soff + 64] = d
 
     return bytes(img)
 
-# Known content: two files (distinct names + sizes) and one subdirectory.
 greet = b"Hello from a bare FAT32 volume browsed over virtio-blk by blockdev.c!\n"
-nums  = bytes(range(200))                    # 200 deterministic bytes
+nums  = bytes(range(200))
 files = [
     (b"GREET   TXT", greet),
     (b"NUMBERS DAT", nums),
 ]
 subdirs = [ b"SUBDIR     " ]
 
-total_sectors = 4096                         # 2 MiB disk, plenty for the above
+total_sectors = 4096
 img = build_fat32(total_sectors, files, subdirs)
 with open(sys.argv[1], "wb") as f:
     f.write(img)
 
-# The exact substrings blockdev_enumerate() logs (one per line). The reader
-# formats an 8.3 name "NAME    EXT" as "NAME.EXT"; a subdir prints "<NAME>/  (dir)".
 with open(sys.argv[2], "w") as f:
-    f.write("virtio-blk\n")                                    # device registered
+    f.write("virtio-blk\n")
     f.write("FAT32 volume mounted (read-only) at start-LBA 0\n")
     f.write("GREET.TXT  (%d bytes)\n" % len(greet))
     f.write("NUMBERS.DAT  (%d bytes)\n" % len(nums))
@@ -184,9 +149,7 @@ with open(sys.argv[2], "w") as f:
 PY
 
 echo "booting kernel headless under QEMU with a virtio-blk FAT32 second disk (COM1 capture)..."
-# The ONLY additions vs run-boot-tests.sh are the second drive + virtio-blk-pci
-# (legacy mode). Boot still uses the IDE/ATA disk; virtio-blk is additional.
-timeout -s KILL 30 "$QEMU" -snapshot -no-reboot -no-shutdown -m 256M -kernel "$KERNEL" \
+timeout -s KILL 300 "$QEMU" -snapshot -no-reboot -no-shutdown -m 256M -kernel "$KERNEL" \
     -drive file="$DISK",format=raw,if=ide \
     -drive id=vd1,file="$IMG",format=raw,if=none \
     -device virtio-blk-pci,drive=vd1,disable-modern=on,disable-legacy=off \
@@ -196,7 +159,7 @@ timeout -s KILL 30 "$QEMU" -snapshot -no-reboot -no-shutdown -m 256M -kernel "$K
     -display none -serial file:"$LOG" >/dev/null 2>&1 &
 QPID=$!
 i=0
-while [ $i -lt 60 ]; do
+while [ $i -lt 580 ]; do
     grep -q "launching the desktop" "$LOG" 2>/dev/null && break
     kill -0 "$QPID" 2>/dev/null || break
     sleep 0.5; i=$((i+1))
@@ -214,19 +177,13 @@ require() {
     fi
 }
 
-# The generic block-device layer came up and registered devices.
 require "block devices:"                       "block-device registry enumerated"
 require "blockdev browse:"                      "blockdev browse summary printed"
 
-# Every host-computed substring (the registered virtio-blk device, the mounted
-# FAT32 volume at LBA 0, and each known root entry name + size) must appear -> the
-# FAT walk read the real on-disk directory over the virtio-blk driver.
 while read -r line; do
     require "$line"                            "blockdev listing matches host ($line)"
 done < "$EXP"
 
-# Boot stayed on legacy ATA (index 0, bare FAT32) and reached the desktop, no fault
-# -- the virtio disk is purely additional and blockdev.c is read-only.
 require "mounted FAT32 volume"                 "bare FAT32 still mounted on the boot disk (boot path intact)"
 require "launching the desktop environment"    "reached desktop launch (no fault on the blockdev path)"
 

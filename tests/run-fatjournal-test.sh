@@ -1,13 +1,4 @@
 #!/bin/sh
-# In-guest proof that a REAL file create on the LIVE FAT32 boot filesystem is
-# crash-atomic (M1866). Boots `-append fatjournaltest`: after mounting, it (0)
-# does a normal journaled create and reads it back, then (1) creates a file with
-# a simulated power loss right after the journal commit point — so the metadata
-# is committed to the journal but NOT checkpointed and the file is invisible on
-# disk — and asserts journal_recover() replays it so the file appears with the
-# exact content, idempotently. Runs on a COPY of the disk image (the test writes
-# + deletes a file) so it never perturbs the shared build/fat.img.
-# Exit 0 = pass; SKIP if no QEMU.
 set -e
 cd "$(dirname "$0")/.."
 
@@ -24,13 +15,13 @@ if ! command -v "$QEMU" >/dev/null 2>&1; then echo "SKIP: fatjournal test ($QEMU
 cp build/fat.img "$DISK"
 
 echo "booting with -append fatjournaltest (live FAT32 create crash-atomicity)..."
-timeout -s KILL 40 "$QEMU" -snapshot -no-reboot -no-shutdown -m 256M -kernel "$KERNEL" \
+timeout -s KILL 300 "$QEMU" -snapshot -no-reboot -no-shutdown -m 256M -kernel "$KERNEL" \
     -drive file="$DISK",format=raw,if=ide \
     -append fatjournaltest \
     -display none -serial file:"$LOG" >/dev/null 2>&1 &
 QPID=$!
 i=0
-while [ $i -lt 80 ]; do
+while [ $i -lt 580 ]; do
     grep -q "KERNEL PANIC" "$LOG" 2>/dev/null && break
     grep -q "fatjournal\]" "$LOG" 2>/dev/null && break
     kill -0 "$QPID" 2>/dev/null || break

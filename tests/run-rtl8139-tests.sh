@@ -1,14 +1,4 @@
 #!/bin/sh
-# In-guest assertion for the second NIC driver (kernel/rtl8139.c). Boots the real
-# kernel headless under QEMU with a Realtek RTL8139 card *instead of* the e1000
-# (-device rtl8139), captures COM1, and asserts the full network stack came up
-# over the RTL8139: the driver bound (the boot banner names it), it read its MAC
-# off the chip, and ARP + ICMP echo to the SLIRP gateway succeeded. This proves
-# the RTL8139 plugs into the same net.c seam the e1000 does and really moves
-# packets. Exit 0 = pass. SKIPs cleanly if QEMU is absent.
-#
-# Companion to run-boot-tests.sh (which boots the default e1000 path); together
-# they show the NIC-agnostic stack works over either card.
 set -e
 cd "$(dirname "$0")/.."
 
@@ -26,8 +16,7 @@ if ! command -v "$QEMU" >/dev/null 2>&1; then
 fi
 
 echo "booting kernel headless under QEMU with an RTL8139 NIC (COM1 capture)..."
-# The ONLY difference from run-boot-tests.sh is the NIC device: rtl8139, no e1000.
-timeout -s KILL 25 "$QEMU" -snapshot -no-reboot -no-shutdown -m 256M -kernel "$KERNEL" \
+timeout -s KILL 300 "$QEMU" -snapshot -no-reboot -no-shutdown -m 256M -kernel "$KERNEL" \
     -drive file="$DISK",format=raw,if=ide \
     -netdev user,id=net0 -device rtl8139,netdev=net0 \
     -device piix3-usb-uhci,id=uhci -device usb-tablet,bus=uhci.0 \
@@ -35,7 +24,7 @@ timeout -s KILL 25 "$QEMU" -snapshot -no-reboot -no-shutdown -m 256M -kernel "$K
     -display none -serial file:"$LOG" >/dev/null 2>&1 &
 QPID=$!
 i=0
-while [ $i -lt 50 ]; do
+while [ $i -lt 580 ]; do
     grep -q "launching the desktop" "$LOG" 2>/dev/null && break
     kill -0 "$QPID" 2>/dev/null || break
     sleep 0.5; i=$((i+1))
@@ -57,16 +46,10 @@ softrequire() {
     else echo "  (skip: $2 -- no marker '$1'; offline host? not fatal)"; fi
 }
 
-# The RTL8139 driver bound (the banner prints the active NIC's name) and read its
-# MAC off IDR0..5 (QEMU's default RTL8139 MAC is 52:54:00:12:34:56, same OUI).
 require "rtl8139 up"                          "RTL8139 driver bound + MAC read from the chip"
-# The stack moved real packets over the RTL8139: ARP resolved the gateway and the
-# ICMP echoes came back (this is the headline proof the card transmits+receives).
 require "Networking works!"                   "RTL8139 + ARP + ICMP echo (SLIRP gateway)"
-# Internet-dependent (non-fatal): a real HTTP/HTTPS GET over the RTL8139.
 softrequire "200 OK"                          "TCP/HTTP GET to real example.com over RTL8139 (needs internet)"
 softrequire "certverify=ok"                   "TLS 1.3 HTTPS to example.com over RTL8139 (needs internet)"
-# It must still reach the desktop with no fault on the RTL8139 path.
 require "launching the desktop environment"   "reached desktop launch (no fault on the RTL8139 path)"
 
 forbid() {

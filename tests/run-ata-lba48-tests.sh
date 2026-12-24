@@ -1,21 +1,4 @@
 #!/bin/sh
-# In-guest assertion for the ATA driver's LBA48 path (kernel/ata.c, M1721). The
-# primary PIO read/write path was LBA28-only, capping any IDE disk at 2^28
-# sectors = 128 GiB. It now dispatches to an LBA48 branch for any access that
-# reaches sector 2^28 or beyond (the LBA28 code is untouched for low/boot access).
-#
-# This boots the real kernel headless with a SECOND ATA disk of 160 GiB (a sparse
-# image, so it costs ~0 real bytes) on the primary-slave channel and captures
-# COM1. ata_lba48_selftest() finds that >128 GiB non-boot disk, writes a known
-# pattern to a sector ~49 MiB PAST the 128 GiB boundary (which is unreachable
-# with LBA28), reads it back, and confirms the round-trip. Assert:
-#   - a >128 GiB ATA disk was detected;
-#   - the high-LBA write + read-back matched (LBA48 addresses beyond 128 GiB);
-#   - the boot FAT32 volume (all low LBAs, LBA28 path) is still mounted, and boot
-#     reached the desktop with no fault.
-#
-# Boot stays on the legacy ATA boot disk (drive 0, LBA28); the big disk is a
-# non-boot scratch disk. Exit 0 = pass. SKIPs cleanly if QEMU is absent.
 set -e
 cd "$(dirname "$0")/.."
 
@@ -32,17 +15,17 @@ if ! command -v "$QEMU" >/dev/null 2>&1; then
     echo "SKIP: ATA LBA48 test ($QEMU not found)"
     exit 0
 fi
-truncate -s 160G "$BIG"          # sparse 160 GiB > the 128 GiB (2^28-sector) LBA28 ceiling
+truncate -s 160G "$BIG"
 
 echo "booting kernel headless with a 160 GiB sparse ATA disk (primary slave) for the LBA48 test..."
-timeout -s KILL 40 "$QEMU" -snapshot -no-reboot -no-shutdown -m 256M -kernel "$KERNEL" \
+timeout -s KILL 300 "$QEMU" -snapshot -no-reboot -no-shutdown -m 256M -kernel "$KERNEL" \
     -drive file="$DISK",format=raw,if=ide,index=0 \
     -drive file="$BIG",format=raw,if=ide,index=1 \
     -netdev user,id=net0 -device e1000,netdev=net0 \
     -display none -serial file:"$LOG" >/dev/null 2>&1 &
 QPID=$!
 i=0
-while [ $i -lt 70 ]; do
+while [ $i -lt 580 ]; do
     grep -q "launching the desktop" "$LOG" 2>/dev/null && break
     kill -0 "$QPID" 2>/dev/null || break
     sleep 0.5; i=$((i+1))

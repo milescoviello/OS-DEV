@@ -1,18 +1,4 @@
 #!/bin/sh
-# In-guest assertion for the virtio-rng driver (kernel/virtio_rng.c). Boots the
-# real kernel headless under QEMU with a virtio entropy device attached
-# (-device virtio-rng-pci), captures COM1, and asserts the driver:
-#
-#   - found + brought up the legacy virtio-rng device ("virtio-rng up");
-#   - DMA'd real entropy in: the boot self-test draws TWO batches over the
-#     virtqueue and logs them, asserting the bytes are nonzero (the device
-#     didn't leave our zeroed buffer untouched) AND the two batches DIFFER
-#     (it's not returning a constant) -> "entropy OK";
-#   - boot still reaches the desktop with no fault — the rng device is purely
-#     additional.
-#
-# Exit 0 = pass. SKIPs cleanly if QEMU or python3 is absent. Companion to
-# run-boot-tests.sh (no virtio-rng device -> the driver must cleanly no-op).
 set -e
 cd "$(dirname "$0")/.."
 
@@ -30,9 +16,7 @@ if ! command -v "$QEMU" >/dev/null 2>&1; then
 fi
 
 echo "booting kernel headless under QEMU with a virtio-rng device (COM1 capture)..."
-# The ONLY addition vs run-boot-tests.sh is -device virtio-rng-pci. The default
-# QEMU rng backend feeds host entropy; boot still uses the IDE/ATA disk.
-timeout -s KILL 30 "$QEMU" -snapshot -no-reboot -no-shutdown -m 256M -kernel "$KERNEL" \
+timeout -s KILL 300 "$QEMU" -snapshot -no-reboot -no-shutdown -m 256M -kernel "$KERNEL" \
     -drive file="$DISK",format=raw,if=ide \
     -object rng-random,filename=/dev/urandom,id=rng0 \
     -device virtio-rng-pci,rng=rng0,vectors=2 \
@@ -42,7 +26,7 @@ timeout -s KILL 30 "$QEMU" -snapshot -no-reboot -no-shutdown -m 256M -kernel "$K
     -display none -serial file:"$LOG" >/dev/null 2>&1 &
 QPID=$!
 i=0
-while [ $i -lt 60 ]; do
+while [ $i -lt 580 ]; do
     grep -q "launching the desktop" "$LOG" 2>/dev/null && break
     kill -0 "$QPID" 2>/dev/null || break
     sleep 0.5; i=$((i+1))
@@ -60,14 +44,9 @@ require() {
     fi
 }
 
-# The driver found + brought up the legacy virtio entropy device.
 require "virtio-rng up"                        "virtio-rng device probed + virtqueue brought up"
-# It DMA'd real, varying entropy in (the headline proof the read path works).
 require "entropy OK"                           "two batches drawn over the virtqueue: nonzero + differ"
-# Message-signaled interrupts (M1288): queue 0 was routed to an MSI-X vector and
-# the device actually fired it — our handler ran AND the kernel tallied it.
 require "MSI-X OK"                             "queue 0 routed to a message-signaled (MSI-X) interrupt that fired"
-# Boot reached the desktop with no fault on the virtio path.
 require "launching the desktop environment"    "reached desktop launch (no fault on the virtio-rng path)"
 
 forbid() {

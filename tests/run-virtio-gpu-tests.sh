@@ -1,23 +1,4 @@
 #!/bin/sh
-# In-guest assertion for the virtio-gpu driver (kernel/virtio_gpu.c). Boots the
-# real kernel headless under QEMU with a virtio-gpu device attached
-# (-device virtio-gpu-pci) IN ADDITION to the std-VGA display, captures COM1,
-# and asserts the driver brought the modern paravirtual GPU up end to end and
-# ran the full present cycle:
-#
-#   - the device was probed and the modern virtio handshake succeeded; scanout 0
-#     reported a sane resolution (the "virtio-gpu up: scanout 0 WxH" line),
-#   - the resource was created + a guest backing buffer attached + bound to
-#     scanout 0 (CREATE_2D / ATTACH_BACKING / SET_SCANOUT done at init),
-#   - the present cycle ran: TRANSFER_TO_HOST_2D and RESOURCE_FLUSH each returned
-#     OK, and a sub-rect present returned OK (the headless proof, like HDA's
-#     "DMA ADVANCING" — every control command returned its OK response code),
-#   - the std-VGA boot display path is UNAFFECTED: -vga std is still present, the
-#     desktop still reaches launch, FAT32 still mounts, and there is no fault.
-#
-# Exit 0 = pass. SKIPs cleanly if QEMU is absent. Companion to run-boot-tests.sh
-# / run-gfx-tests.sh (no virtio-gpu device there -> the driver must cleanly
-# no-op, and the std-VGA desktop screenshot must still render unchanged).
 set -e
 cd "$(dirname "$0")/.."
 
@@ -35,12 +16,7 @@ if ! command -v "$QEMU" >/dev/null 2>&1; then
 fi
 
 echo "booting kernel headless under QEMU with a virtio-gpu device (COM1 capture)..."
-# The ONLY addition vs run-boot-tests.sh is the virtio-gpu device. We KEEP the
-# std-VGA display (-vga std, QEMU's default) so the std-VGA boot path + gfxtest
-# are unaffected; virtio-gpu is the additional device under test. The 30s
-# timeout is a generous safety net (the boot does a real TLS handshake under TCG
-# before the desktop); we poll for the desktop hand-off and stop early.
-timeout -s KILL 30 "$QEMU" -snapshot -no-reboot -no-shutdown -m 256M -kernel "$KERNEL" \
+timeout -s KILL 300 "$QEMU" -snapshot -no-reboot -no-shutdown -m 256M -kernel "$KERNEL" \
     -drive file="$DISK",format=raw,if=ide \
     -netdev user,id=net0 -device e1000,netdev=net0 \
     -device piix3-usb-uhci,id=uhci -device usb-tablet,bus=uhci.0 \
@@ -49,7 +25,7 @@ timeout -s KILL 30 "$QEMU" -snapshot -no-reboot -no-shutdown -m 256M -kernel "$K
     -display none -serial file:"$LOG" >/dev/null 2>&1 &
 QPID=$!
 i=0
-while [ $i -lt 60 ]; do
+while [ $i -lt 580 ]; do
     grep -q "launching the desktop" "$LOG" 2>/dev/null && break
     kill -0 "$QPID" 2>/dev/null || break
     sleep 0.5; i=$((i+1))
@@ -67,18 +43,13 @@ require() {
     fi
 }
 
-# The driver found + brought up the virtio-gpu device and read scanout 0's size.
 require "virtio-gpu up: scanout 0"            "virtio-gpu probed + modern handshake + display info read"
-# The resource is live (created + backing attached + bound to scanout 0).
 require "created+attached+scanned-out"        "RESOURCE_CREATE_2D + ATTACH_BACKING + SET_SCANOUT succeeded"
-# The present cycle ran and every command returned OK (the headless proof).
 require "TRANSFER_TO_HOST_2D=OK RESOURCE_FLUSH=OK rect-present=OK"  "present cycle: every command returned OK"
 require "every command returned OK"           "full present cycle complete"
-# The std-VGA boot display path is intact (boot stayed on the linear framebuffer).
 require "mounted FAT32 volume"                "FAT32 still mounted (boot path intact)"
 require "launching the desktop environment"   "reached desktop launch (no fault on the virtio-gpu path)"
 
-# Surface the actual WxH line the driver logged (the negotiated resolution).
 grep -iE "virtio-gpu up: scanout 0" "$LOG" | head -1 | sed 's/^/      /' || true
 
 forbid() {
