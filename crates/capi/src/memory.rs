@@ -57,3 +57,56 @@ impl<'a> Buffer<'a> {
         self.end_at(len);
     }
 }
+
+/// # Safety
+/// `len` is zero, or `start` points to that many readable bytes that nobody changes for `'a`.
+pub unsafe fn slice<'a>(start: *const u8, len: usize) -> &'a [u8] {
+    if len == 0 {
+        return &[];
+    }
+    // SAFETY: passed on to the caller.
+    unsafe { core::slice::from_raw_parts(start, len) }
+}
+
+/// # Safety
+/// `start` points to `N` readable bytes that nobody changes for `'a`.
+pub unsafe fn array<'a, const N: usize>(start: *const u8) -> &'a [u8; N] {
+    // SAFETY: passed on to the caller. A byte array has no alignment.
+    unsafe { &*start.cast() }
+}
+
+/// # Safety
+/// `len` is zero, or both pointers have that many bytes, and nobody else uses the ones at `to` for `'a`.
+pub unsafe fn copied<'a>(from: *const u8, to: *mut u8, len: usize) -> &'a mut [u8] {
+    if len == 0 {
+        return &mut [];
+    }
+    // SAFETY: passed on to the caller. `copy` allows overlap.
+    unsafe {
+        core::ptr::copy(from, to, len);
+        core::slice::from_raw_parts_mut(to, len)
+    }
+}
+
+/// # Safety
+/// `len` is zero, or `start` points to that many bytes that nobody else uses for `'a`.
+pub unsafe fn zeroed<'a>(start: *mut u8, len: usize) -> &'a mut [u8] {
+    if len == 0 {
+        return &mut [];
+    }
+    // SAFETY: passed on to the caller.
+    unsafe {
+        start.write_bytes(0, len);
+        core::slice::from_raw_parts_mut(start, len)
+    }
+}
+
+/// # Safety
+/// `len` is zero, or `start` points to that many initialized bytes that nobody else uses for `'a`.
+pub unsafe fn slice_mut<'a>(start: *mut u8, len: usize) -> &'a mut [u8] {
+    if len == 0 {
+        return &mut [];
+    }
+    // SAFETY: passed on to the caller.
+    unsafe { core::slice::from_raw_parts_mut(start, len) }
+}

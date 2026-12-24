@@ -1,5 +1,3 @@
-/* sha512.h — SHA-512 and SHA-384 (FIPS 180-4). 64-bit-word hash, used for
- * certificate signatures that aren't SHA-256. */
 #pragma once
 #include <stdint.h>
 #include <stddef.h>

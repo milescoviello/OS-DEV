@@ -2,6 +2,11 @@ use std::path::Path;
 
 const FOLD_START: u64 = 0xCBF2_9CE4_8422_2325;
 
+pub fn hex(text: &str) -> Vec<u8> {
+    let digits: Vec<u8> = text.chars().map(|digit| digit.to_digit(16).expect("a hex digit") as u8).collect();
+    digits.as_chunks::<2>().0.iter().map(|[high, low]| high << 4 | low).collect()
+}
+
 pub struct Rng(u64);
 
 impl Rng {
@@ -9,7 +14,7 @@ impl Rng {
         Self(seed)
     }
 
-    fn next_u64(&mut self) -> u64 {
+    pub fn next_u64(&mut self) -> u64 {
         self.0 = self.0.wrapping_add(0x9E37_79B9_7F4A_7C15);
         let z = (self.0 ^ (self.0 >> 30)).wrapping_mul(0xBF58_476D_1CE4_E5B9);
         let z = (z ^ (z >> 27)).wrapping_mul(0x94D0_49BB_1331_11EB);
@@ -18,6 +23,10 @@ impl Rng {
 
     pub fn below(&mut self, limit: u32) -> usize {
         (self.next_u64() % u64::from(limit)) as usize
+    }
+
+    pub fn byte(&mut self) -> u8 {
+        self.next_u64() as u8
     }
 
     pub fn pick(&mut self, from: &[u8]) -> u8 {

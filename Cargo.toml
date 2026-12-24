@@ -17,6 +17,7 @@ undocumented_unsafe_blocks = "deny"
 
 [profile.dev]
 panic = "abort"
+opt-level = 1
 
 [profile.release]
 panic = "abort"

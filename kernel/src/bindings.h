@@ -1,3 +1,5 @@
+#include "aes.h"
 #include "console.h"
+#include "smp.h"
 #include "speaker.h"
 #include "timer.h"

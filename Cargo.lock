@@ -6,7 +6,15 @@ version = 4
 name = "capi"
 version = "0.0.0"
 dependencies = [
+ "crypto",
  "web",
+]
+
+[[package]]
+name = "crypto"
+version = "0.0.0"
+dependencies = [
+ "testkit",
 ]
 
 [[package]]
@@ -21,6 +29,7 @@ name = "kernel"
 version = "0.0.0"
 dependencies = [
  "capi",
+ "crypto",
 ]
 
 [[package]]

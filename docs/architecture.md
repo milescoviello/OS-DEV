@@ -6,13 +6,16 @@
 |---|---|
 | `boot/` | Multiboot headers and the switch to 64-bit mode |
 | `kernel/` | The kernel: memory, tasks, drivers, filesystems, network, window manager, both system call layers |
-| `user/` | Programs written for this system, and the runtime they link (`ulib`) |
+| `user/`, `programs/` | Programs written for this system, in C and in Rust, and the C runtime they link (`ulib`) |
 | `user/doom`, `user/quake`, `user/nes`, `user/gb`, `user/cc.c` | Third-party programs |
 | `tools/` | Disk image builder, test drivers, and Linux programs that probe the Linux layer (`tools/lx`) |
 | `tests/` | Host suites and guest suites |
 
-Some kernel files are also linked into programs: the JavaScript engine, page renderer, image decoders, TLS and
-crypto. The browser is built from them.
+Some kernel files are also linked into programs: the JavaScript engine, page renderer, image decoders and TLS. The
+browser is built from them.
+
+Rust code that the kernel and programs share is in `crates/`: `crypto` and `web`. `capi` gives the remaining C the
+same functions as before, and `testkit` replays what the C did.
 
 ## Boot
 

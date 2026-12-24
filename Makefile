@@ -804,24 +804,24 @@ $(BUILD)/imgview.elf: user/imgview.c kernel/png.c kernel/gif.c kernel/jpeg.c ker
 WEBVIEW_CC = $(CC) -ffreestanding -nostdlib -fno-pic -fno-pie -mno-red-zone -std=gnu11 -O2 -msse2 -mfpmath=sse -Ikernel/include -Iuser -w
 WEBVIEW_PARSERS = png gif jpeg bmp svg webp inflate font fontext http cssprop color htmlentity htmlattr reader
 WEBVIEW_TLS_CC = $(CC) -ffreestanding -nostdlib -fno-pic -fno-pie -mno-red-zone -mgeneral-regs-only -std=gnu11 -O2 -Ikernel/include -w
-WEBVIEW_CRYPTO = aes aesgcm bignum chachapoly ecdsa hkdf rsa sha256 sha512 x25519 x509 rootca
+WEBVIEW_CRYPTO = x509 rootca
 $(BUILD)/webview.elf: user/webview.c kernel/browser.c kernel/js.c $(patsubst %,kernel/%.c,$(WEBVIEW_PARSERS)) kernel/tls.c $(patsubst %,kernel/%.c,$(WEBVIEW_CRYPTO)) $(PROGRAM_RS) $(BUILD)/user_ulib.o $(BUILD)/user_umalloc.o user/user.ld Makefile
 	@mkdir -p $(BUILD)
 	$(WEBVIEW_CC) -DBROWSER_RING3 -c kernel/browser.c -o $(BUILD)/webview_browser.o
 	$(WEBVIEW_CC) -DJS_RING3 -DJS_ARENA=16777216 -c kernel/js.c -o $(BUILD)/webview_js.o
 	@for m in $(WEBVIEW_PARSERS); do echo "  CC kernel/$$m.c (ring-3 browser)"; extra=""; [ "$$m" = "jpeg" ] && extra="-DJPEG_THREADED"; [ "$$m" = "png" ] && extra="-DPNG_THREADED"; [ "$$m" = "gif" ] && extra="-DGIF_THREADED"; $(WEBVIEW_CC) $$extra -c kernel/$$m.c -o $(BUILD)/webview_$$m.o || exit 1; done
 	$(WEBVIEW_TLS_CC) -DTLS_RING3 -c kernel/tls.c -o $(BUILD)/webview_tls.o
-	@for m in $(WEBVIEW_CRYPTO); do echo "  CC kernel/$$m.c (ring-3 browser TLS/crypto)"; extra=""; [ "$$m" = "aes" ] && extra="-DAES_RING3"; $(WEBVIEW_TLS_CC) $$extra -c kernel/$$m.c -o $(BUILD)/webview_$$m.o || exit 1; done
+	@for m in $(WEBVIEW_CRYPTO); do echo "  CC kernel/$$m.c (ring-3 browser TLS/crypto)"; $(WEBVIEW_TLS_CC) -c kernel/$$m.c -o $(BUILD)/webview_$$m.o || exit 1; done
 	$(WEBVIEW_CC) -c user/webview.c -o $(BUILD)/webview_app.o
 	$(LD) -T user/user.ld -o $@ $(BUILD)/webview_app.o $(BUILD)/webview_browser.o $(BUILD)/webview_js.o $(patsubst %,$(BUILD)/webview_%.o,$(WEBVIEW_PARSERS)) $(BUILD)/webview_tls.o $(patsubst %,$(BUILD)/webview_%.o,$(WEBVIEW_CRYPTO)) $(BUILD)/user_ulib.o $(BUILD)/user_umalloc.o $(PROGRAM_RS)
 	@echo "Built $@ (ring-3 web browser + ring-3 TLS)"
 
 HTTPGET_CC = $(CC) -ffreestanding -nostdlib -fno-pic -fno-pie -mno-red-zone -mgeneral-regs-only -std=gnu11 -O2 -Ikernel/include
-HTTPGET_CRYPTO = aes aesgcm bignum chachapoly ecdsa hkdf rsa sha256 sha512 x25519 x509 rootca
+HTTPGET_CRYPTO = x509 rootca
 $(BUILD)/httpget.elf: user/httpget.c kernel/tls.c $(PROGRAM_RS) $(patsubst %,kernel/%.c,$(HTTPGET_CRYPTO)) $(BUILD)/user_ulib.o $(BUILD)/user_umalloc.o user/user.ld Makefile
 	@mkdir -p $(BUILD)
 	$(HTTPGET_CC) -w -DTLS_RING3 -c kernel/tls.c -o $(BUILD)/httpget_tls.o
-	@for m in $(HTTPGET_CRYPTO); do echo "  CC kernel/$$m.c (ring-3 crypto)"; extra=""; [ "$$m" = "aes" ] && extra="-DAES_RING3"; $(HTTPGET_CC) -w $$extra -c kernel/$$m.c -o $(BUILD)/httpget_$$m.o || exit 1; done
+	@for m in $(HTTPGET_CRYPTO); do echo "  CC kernel/$$m.c (ring-3 crypto)"; $(HTTPGET_CC) -w -c kernel/$$m.c -o $(BUILD)/httpget_$$m.o || exit 1; done
 	$(HTTPGET_CC) -Wall -c user/httpget.c -o $(BUILD)/httpget_app.o
 	$(LD) -T user/user.ld -o $@ $(BUILD)/httpget_app.o $(BUILD)/httpget_tls.o $(patsubst %,$(BUILD)/httpget_%.o,$(HTTPGET_CRYPTO)) $(BUILD)/user_ulib.o $(BUILD)/user_umalloc.o $(PROGRAM_RS)
 	@echo "Built $@ (ring-3 TLS 1.3 client)"
@@ -1066,13 +1066,13 @@ iso9660test:
 	@tests/run-iso9660-tests.sh
 
 kattest:
-	@tests/run-crypto-tests.sh
+	@$(CARGO_BUILD) test -p crypto --test published --test recorded
 
 bignumfuzztest:
-	@tests/run-bignum-fuzz-tests.sh
+	@$(CARGO_BUILD) test -p crypto --lib matches_python
 
 barrettfuzztest:
-	@tests/run-barrett-fuzz-tests.sh
+	@$(CARGO_BUILD) test -p crypto --lib matches_the_c
 
 stringtest:
 	@tests/run-string-tests.sh
@@ -1210,7 +1210,7 @@ wsclienttest:
 	@tests/run-wsclient-tests.sh
 
 sha1test:
-	@tests/run-sha1-tests.sh
+	@$(CARGO_BUILD) test -p crypto --test published sha1
 
 calctest:
 	@tests/run-calc-tests.sh
