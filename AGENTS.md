@@ -26,6 +26,28 @@ VM-boot and bare-metal results are separate evidence and are reported as such.
 - Short functions and files, clear names, comments only where useful. No dead code. No TODOs: open an issue.
 - Every fixed bug gets a regression test.
 
+## Moving to Rust
+
+The system moves from C to Rust in place, one part at a time (#8).
+
+- **Same behaviour.** A port changes the language and nothing else. A bug found on the way gets its own issue and is
+  fixed after the port, with a regression test.
+- **The C is the reference.** Its suites run the C and the Rust on the same inputs. When they agree, the results stay
+  in `tests/` and the C file, its header and its build lines are deleted in the PR that switches the callers.
+- **No third-party crates.** The kernel, the shared crates and the programs use `core` and `alloc` only.
+- **`unsafe` stays small.** Parsers, codecs, crypto and layout are `#![forbid(unsafe_code)]`. Elsewhere every block has
+  a `SAFETY:` comment, and hardware access sits behind a safe type.
+- **No floating point in the kernel.** Its target has no SSE. Code that needs `f64` runs in ring 3.
+- **Arithmetic says what it means.** The C relies on `-fwrapv`. Write `wrapping_*` where wrapping is intended and
+  `checked_*` for sizes and offsets from outside. Tests run with overflow checks.
+- **No `static mut`.** Shared state sits in a lock type or in per-CPU storage.
+- **Running out of memory is an error.** An allocation whose size comes from a program, a disk or the network is
+  fallible.
+- **Files stay under 1,000 lines.**
+
+Third-party C stays C: DOOM, Quake, the NES and Game Boy emulators and `user/cc.c`. So do the probes in `tools/lx/`,
+which check what an ordinary Linux compiler and libc produce.
+
 ## GitHub workflow
 
 - An issue for every task and bug. One branch per topic, one PR per branch with `Fixes #N`.
