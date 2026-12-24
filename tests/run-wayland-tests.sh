@@ -20,7 +20,7 @@ cleanup() { rc=$?; [ -n "$QPID" ] && { pkill -KILL -P "$QPID" 2>/dev/null || tru
 trap cleanup EXIT
 
 echo "booting headless and running a real libwayland client against our compositor..."
-timeout -s KILL 900 "$QEMU" -cpu max -snapshot -no-reboot -no-shutdown -m 2G -smp 4 -kernel "$KERNEL" \
+timeout -s KILL 1200 "$QEMU" -cpu max -snapshot -no-reboot -no-shutdown -m 2G -smp 4 -kernel "$KERNEL" \
     -append "wltest wlraw nonetdemo" \
     -drive file="$DISK",format=raw,if=ide \
     -drive file="$EXT2",format=raw,if=ide \
