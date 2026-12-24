@@ -56,7 +56,7 @@ TESTAUDIOFLAGS := -device AC97,audiodev=snd0 -audiodev none,id=snd0
 HDAAUDIOFLAGS := -device intel-hda -device hda-output,audiodev=snd0 -audiodev $(AUDIODEV),id=snd0
 TESTHDAFLAGS := -device intel-hda -device hda-output,audiodev=snd0 -audiodev none,id=snd0
 
-C_SRCS  := $(filter-out kernel/testmod.c,$(shell find kernel -name '*.c'))
+C_SRCS  := $(filter-out kernel/testmod.c kernel/browser.c kernel/js.c kernel/reader.c kernel/htmlattr.c kernel/htmlentity.c kernel/cssprop.c kernel/http.c kernel/color.c,$(shell find kernel -name '*.c'))
 ASM_SRCS:= $(filter-out kernel/asm/ap_trampoline.asm,$(shell find boot kernel -name '*.asm'))
 OBJS    := $(patsubst %.c,$(BUILD)/%.o,$(C_SRCS)) \
            $(patsubst %.asm,$(BUILD)/%.o,$(ASM_SRCS))
@@ -802,7 +802,7 @@ $(BUILD)/imgview.elf: user/imgview.c kernel/png.c kernel/gif.c kernel/jpeg.c ker
 	@echo "Built $@ (ring-3 image viewer)"
 
 WEBVIEW_CC = $(CC) -ffreestanding -nostdlib -fno-pic -fno-pie -mno-red-zone -std=gnu11 -O2 -msse2 -mfpmath=sse -Ikernel/include -Iuser -w
-WEBVIEW_PARSERS = png gif jpeg bmp svg webp inflate font fontext http cssprop color htmlentity htmlattr reader
+WEBVIEW_PARSERS = image png gif jpeg bmp svg webp inflate font fontext http cssprop color htmlentity htmlattr reader
 $(BUILD)/webview.elf: user/webview.c kernel/browser.c kernel/js.c $(patsubst %,kernel/%.c,$(WEBVIEW_PARSERS)) $(PROGRAM_RS) $(BUILD)/user_ulib.o $(BUILD)/user_umalloc.o user/user.ld Makefile
 	@mkdir -p $(BUILD)
 	$(WEBVIEW_CC) -DBROWSER_RING3 -c kernel/browser.c -o $(BUILD)/webview_browser.o
