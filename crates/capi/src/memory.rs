@@ -1,4 +1,8 @@
-use core::ffi::{CStr, c_char};
+use core::ffi::{CStr, c_char, c_int};
+
+pub fn length(len: Option<usize>) -> c_int {
+    len.map_or(-1, |len| len as c_int)
+}
 
 /// # Safety
 /// `text` points to a C string that nobody changes for `'a`.

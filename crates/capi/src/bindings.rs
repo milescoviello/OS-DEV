@@ -21,9 +21,47 @@ pub struct rtc_time {
     pub min: core::ffi::c_int,
     pub sec: core::ffi::c_int,
 }
+pub type tar_emit_fn = ::core::option::Option<
+    unsafe extern "C" fn(
+        ctx: *mut core::ffi::c_void,
+        name: *const core::ffi::c_char,
+        namelen: core::ffi::c_int,
+        data: *const u8,
+        datalen: core::ffi::c_int,
+    ),
+>;
+pub type zip_emit_fn = ::core::option::Option<
+    unsafe extern "C" fn(
+        ctx: *mut core::ffi::c_void,
+        name: *const core::ffi::c_char,
+        namelen: core::ffi::c_int,
+        data: *const u8,
+        datalen: core::ffi::c_int,
+    ),
+>;
 unsafe extern "C" {
     pub fn chacha20_keystream(out: *mut u8, len: usize, key: *const u8, counter: u32, nonce: *const u8);
     pub fn kprintf(fmt: *const core::ffi::c_char, ...);
+    pub fn inflate(
+        src: *const u8,
+        srclen: core::ffi::c_int,
+        dst: *mut u8,
+        dstcap: core::ffi::c_int,
+    ) -> core::ffi::c_int;
+    pub fn gz_inflate(gz: *const u8, len: core::ffi::c_int, dst: *mut u8, dstcap: core::ffi::c_int)
+    -> core::ffi::c_int;
+    pub fn gz_deflate(
+        src: *const u8,
+        len: core::ffi::c_int,
+        out: *mut u8,
+        outcap: core::ffi::c_int,
+    ) -> core::ffi::c_int;
+    pub fn raw_deflate(
+        src: *const u8,
+        len: core::ffi::c_int,
+        out: *mut u8,
+        outcap: core::ffi::c_int,
+    ) -> core::ffi::c_int;
     pub fn dns_resolve(host: *const core::ffi::c_char, out_ip: *mut u8) -> core::ffi::c_int;
     pub fn parse_ipv4(s: *const core::ffi::c_char, out: *mut u8) -> core::ffi::c_int;
     pub fn tcp_connect(c: *mut tcp_conn, ip: *const u8, port: u16) -> core::ffi::c_int;
@@ -47,6 +85,12 @@ unsafe extern "C" {
     pub fn sha1_hash(data: *const u8, len: usize, out: *mut u8);
     pub fn sha256(data: *const u8, len: usize, out: *mut u8);
     pub fn sha512(msg: *const u8, len: usize, out: *mut u8);
+    pub fn tar_extract(
+        tar: *const u8,
+        len: core::ffi::c_int,
+        emit: tar_emit_fn,
+        ctx: *mut core::ffi::c_void,
+    ) -> core::ffi::c_int;
     pub fn tls_get(
         host: *const core::ffi::c_char,
         path: *const core::ffi::c_char,
@@ -99,5 +143,13 @@ unsafe extern "C" {
         srcl: core::ffi::c_int,
         out: *mut core::ffi::c_char,
         outsz: core::ffi::c_int,
+    ) -> core::ffi::c_int;
+    pub fn zip_extract(
+        zip: *const u8,
+        ziplen: core::ffi::c_int,
+        emit: zip_emit_fn,
+        ctx: *mut core::ffi::c_void,
+        scratch: *mut u8,
+        scratchcap: core::ffi::c_int,
     ) -> core::ffi::c_int;
 }

@@ -8,6 +8,7 @@ publish.workspace = true
 
 [dependencies]
 capi = { path = "../crates/capi", features = ["tls", "cookies"] }
+codec = { path = "../crates/codec" }
 crypto = { path = "../crates/crypto" }
 
 [lints]
