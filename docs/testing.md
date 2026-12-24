@@ -27,6 +27,17 @@ These take long or need more than the repository:
 - `make lanreachabletest`, `make udpporttest`, `make fkeytest`, `make firefoxconsistencytest`: need a Proxmox host in
   `PVE_HOST`.
 
+## Comparing Rust with the C it replaces
+
+A program in `tests/record/` runs the C on fixed and seeded random inputs and writes what it does to
+`tests/recorded/`. The Rust test makes the same inputs and compares.
+
+- `tests/record.sh url` makes the recording again. It takes the C from the tag `last-c`, so it still works after the
+  C is deleted. It runs with ASan and UBSan.
+- A line holds a name and bytes, or the running hash of a batch of random cases. When a batch differs, record its
+  cases one by one to find the input.
+- A recording changes only when the behaviour is meant to change.
+
 ## Writing a suite
 
 - Prove that it can fail: break the code it guards and see it go red.

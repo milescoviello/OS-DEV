@@ -3,8 +3,33 @@
 version = 4
 
 [[package]]
+name = "capi"
+version = "0.0.0"
+dependencies = [
+ "web",
+]
+
+[[package]]
+name = "host-c"
+version = "0.0.0"
+dependencies = [
+ "capi",
+]
+
+[[package]]
 name = "kernel"
 version = "0.0.0"
+dependencies = [
+ "capi",
+]
+
+[[package]]
+name = "program-c"
+version = "0.0.0"
+dependencies = [
+ "capi",
+ "ulib",
+]
 
 [[package]]
 name = "programs"
@@ -14,5 +39,16 @@ dependencies = [
 ]
 
 [[package]]
+name = "testkit"
+version = "0.0.0"
+
+[[package]]
 name = "ulib"
 version = "0.0.0"
+
+[[package]]
+name = "web"
+version = "0.0.0"
+dependencies = [
+ "testkit",
+]

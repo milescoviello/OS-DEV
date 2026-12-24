@@ -1,3 +1,5 @@
+use capi::export;
+
 use crate::bindings::timer_wait;
 use crate::port::Port;
 
