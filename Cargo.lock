@@ -17,6 +17,7 @@ dependencies = [
 name = "capi"
 version = "0.0.0"
 dependencies = [
+ "browser",
  "codec",
  "crypto",
  "font",

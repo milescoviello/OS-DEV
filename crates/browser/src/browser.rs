@@ -117,6 +117,10 @@ impl<P: Platform> Browser<P> {
         self.document().title()
     }
 
+    pub fn link_count(&mut self) -> usize {
+        self.document().page.links.len()
+    }
+
     pub(crate) fn document(&mut self) -> &mut Document<P> {
         self.engine.host()
     }

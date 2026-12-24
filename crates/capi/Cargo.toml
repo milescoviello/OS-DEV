@@ -14,8 +14,10 @@ tls = ["dep:tls"]
 cookies = []
 deflate = []
 js = ["dep:js"]
+browser = ["dep:browser", "js", "tls"]
 
 [dependencies]
+browser = { path = "../browser", optional = true }
 codec = { path = "../codec" }
 font = { path = "../font" }
 image = { path = "../image" }

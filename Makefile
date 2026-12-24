@@ -56,12 +56,12 @@ TESTAUDIOFLAGS := -device AC97,audiodev=snd0 -audiodev none,id=snd0
 HDAAUDIOFLAGS := -device intel-hda -device hda-output,audiodev=snd0 -audiodev $(AUDIODEV),id=snd0
 TESTHDAFLAGS := -device intel-hda -device hda-output,audiodev=snd0 -audiodev none,id=snd0
 
-C_SRCS  := $(filter-out kernel/testmod.c kernel/browser.c,$(shell find kernel -name '*.c'))
+C_SRCS  := $(filter-out kernel/testmod.c,$(shell find kernel -name '*.c'))
 ASM_SRCS:= $(filter-out kernel/asm/ap_trampoline.asm,$(shell find boot kernel -name '*.asm'))
 OBJS    := $(patsubst %.c,$(BUILD)/%.o,$(C_SRCS)) \
            $(patsubst %.asm,$(BUILD)/%.o,$(ASM_SRCS))
 
-.PHONY: all stackusagetest guestlogintest nodetest selfhosttest linuxabitest run run-rtl8139 run-virtio-net run-hda test rtl8139test virtionettest virtioblktest virtiorngtest virtioconsoletest nvmetest floppytest parttest blockdevtest raidtest ahcitest atapitest atalba48test idedmatest virtiogputest svgatest usbstoragetest usbkbdtest ehcitest xhcitest usbbottest layouttest layoutrendertest desktoptest ipctest hdatest httpdtest lxinettest claudetest waylandtest firefoxtest firefoxpagetest lanreachabletest claudebashtest firefoxonscreentest faultvaddrtest ext2racetest bcachetest check check-all clean
+.PHONY: all stackusagetest guestlogintest nodetest selfhosttest linuxabitest run run-rtl8139 run-virtio-net run-hda test rtl8139test virtionettest virtioblktest virtiorngtest virtioconsoletest nvmetest floppytest parttest blockdevtest raidtest ahcitest atapitest atalba48test idedmatest virtiogputest svgatest usbstoragetest usbkbdtest ehcitest xhcitest usbbottest desktoptest ipctest hdatest httpdtest lxinettest claudetest waylandtest firefoxtest firefoxpagetest lanreachabletest claudebashtest firefoxonscreentest faultvaddrtest ext2racetest bcachetest check check-all clean
 
 all: $(KERNEL) $(DISK)
 
@@ -772,11 +772,10 @@ $(BUILD)/imgview.elf: user/imgview.c $(PROGRAM_RS) $(BUILD)/user_ulib.o $(BUILD)
 	@echo "Built $@ (ring-3 image viewer)"
 
 WEBVIEW_CC = $(CC) -ffreestanding -nostdlib -fno-pic -fno-pie -mno-red-zone -std=gnu11 -O2 -msse2 -mfpmath=sse -Ikernel/include -Iuser -w
-$(BUILD)/webview.elf: user/webview.c kernel/browser.c $(PROGRAM_RS) $(BUILD)/user_ulib.o $(BUILD)/user_umalloc.o user/user.ld Makefile
+$(BUILD)/webview.elf: user/webview.c $(PROGRAM_RS) $(BUILD)/user_ulib.o $(BUILD)/user_umalloc.o user/user.ld Makefile
 	@mkdir -p $(BUILD)
-	$(WEBVIEW_CC) -DBROWSER_RING3 -c kernel/browser.c -o $(BUILD)/webview_browser.o
 	$(WEBVIEW_CC) -c user/webview.c -o $(BUILD)/webview_app.o
-	$(LD) --gc-sections -T user/user.ld -o $@ $(BUILD)/webview_app.o $(BUILD)/webview_browser.o $(BUILD)/user_ulib.o $(BUILD)/user_umalloc.o $(PROGRAM_RS)
+	$(LD) --gc-sections -T user/user.ld -o $@ $(BUILD)/webview_app.o $(BUILD)/user_ulib.o $(BUILD)/user_umalloc.o $(PROGRAM_RS)
 	@echo "Built $@ (ring-3 web browser + ring-3 TLS)"
 
 HTTPGET_CC = $(CC) -ffreestanding -nostdlib -fno-pic -fno-pie -mno-red-zone -mgeneral-regs-only -std=gnu11 -O2 -Ikernel/include
@@ -1058,12 +1057,6 @@ kheaptest:
 urltest:
 	@$(CARGO_BUILD) test -p web --test url
 
-csstest: $(HOST_RS)
-	@tests/run-css-tests.sh
-
-csseltest:
-	@tests/run-cssel-tests.sh
-
 shgreptest:
 	@tests/run-shgrep-tests.sh
 
@@ -1103,12 +1096,6 @@ wsframetest:
 usbbottest:
 	@tests/run-usbbot-tests.sh
 
-layouttest:
-	@tests/run-layout-tests.sh
-
-layoutrendertest: $(KERNEL) $(DISK)
-	@tests/run-layout-render-tests.sh
-
 desktoptest: $(KERNEL) $(DISK)
 	@tests/run-desktop-tests.sh
 
@@ -1144,9 +1131,6 @@ jsoncoretest:
 
 difftest:
 	@tests/run-diff-tests.sh
-
-mdtest:
-	@tests/run-md-tests.sh
 
 editortest:
 	@tests/run-editor-tests.sh
@@ -1237,7 +1221,7 @@ lxinettest: $(KERNEL) $(DISK) $(EXT2IMG)
 
 # These drive the guest through the QEMU monitor with fixed sleeps, which fail when other guests run beside them (#18).
 CHECKJOBS ?= 6
-CHECK_SERIAL := gfxtest browsertest layoutrendertest desktoptest httpdtest usbkbdtest
+CHECK_SERIAL := gfxtest browsertest desktoptest httpdtest usbkbdtest
 check:
 	@mkdir -p $(BUILD)
 	@{ $(MAKE) --no-print-directory -j$(CHECKJOBS) -Otarget check-all 2>&1; echo $$? > $(BUILD)/check.rc; } | tee $(BUILD)/check.log
@@ -1265,9 +1249,9 @@ firefoxconsistencytest:
 HOST_SUITES := stackusagetest xkbtest x509test tlsfuzztest nettest tcpreliabletest fstest ext2test \
 	xattrtest iso9660test kattest bignumfuzztest barrettfuzztest stringtest deflatetest ziptest \
 	tartest heaptest journaltest acpiamltest elftest kheaptest \
-	urltest csstest csseltest shgreptest shsedtest \
+	urltest shgreptest shsedtest \
 	shmathtest shsplittest shbracetest shexpandtest shquotetest shtesttest lsfmttest shsorttest shtxttest wsframetest \
-	wsclienttest usbbottest layouttest sha1test calctest sheettest plottest jsoncoretest difftest mdtest editortest \
+	wsclienttest usbbottest sha1test calctest sheettest plottest jsoncoretest difftest editortest \
 	arctest hashtest normpathtest completetest lxargsplittest bcachetest
 GUEST_SUITES := guestlogintest waylandtest lxinettest boottest kstacktest ustacktest wxtest smeptest smpthreadtest smpschedtest \
 	journalguesttest fatjournaltest netcontest gdbstubtest rtl8139test virtionettest virtioblktest virtiorngtest \

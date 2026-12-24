@@ -7,47 +7,9 @@
 
 #define W 960
 #define H 720
-static uint32_t *CANVAS;
-static unsigned char FONT[128 * 16];
-
 size_t strlen(const char *s) { const char *p = s; while (*p) p++; return (size_t)(p - s); }
 int strcmp(const char *a, const char *b) { while (*a && *a == *b) { a++; b++; } return (int)(unsigned char)*a - (int)(unsigned char)*b; }
 int memcmp(const void *a, const void *b, size_t n) { const unsigned char *x = a, *y = b; for (size_t i = 0; i < n; i++) if (x[i] != y[i]) return (int)x[i] - (int)y[i]; return 0; }
-
-void *kmalloc(size_t n) { return malloc(n); }
-void *kzalloc(size_t n) { void *p = malloc(n); if (p) memset(p, 0, n); return p; }
-void  kfree(void *p) { free(p); }
-
-void kprintf(const char *f, ...) { (void)f; }
-
-int fb_width(void) { return W; }
-int fb_height(void) { return H; }
-void fb_pixel(int x, int y, uint32_t c) { if ((unsigned)x < (unsigned)W && (unsigned)y < (unsigned)H) CANVAS[y * W + x] = c; }
-void fb_fill_rect(int x, int y, int w, int h, uint32_t c) {
-    if (x < 0) { w += x; x = 0; } if (y < 0) { h += y; y = 0; }
-    if (x + w > W) w = W - x; if (y + h > H) h = H - y;
-    for (int j = 0; j < h; j++) for (int i = 0; i < w; i++) CANVAS[(y + j) * W + (x + i)] = c;
-}
-void fb_row(int x, int y, int w, const uint32_t *colors) {
-    if (y < 0 || y >= H) return;
-    int lo = x < 0 ? -x : 0, hi = w;
-    if (x + hi > W) hi = W - x;
-    for (int i = lo; i < hi; i++) CANVAS[y * W + x + i] = colors[i];
-}
-static void g_draw(int x, int y, char ch, uint32_t fg, int hasbg, uint32_t bg, int sc) {
-    unsigned u = (unsigned char)ch; if (u >= 128) u = '?';
-    const unsigned char *g = &FONT[u * 16];
-    for (int r = 0; r < 16; r++) for (int b = 0; b < 8; b++) {
-        int on = (g[r] >> (7 - b)) & 1;
-        if (on || hasbg) {
-            uint32_t col = on ? fg : bg;
-            for (int yy = 0; yy < sc; yy++) for (int xx = 0; xx < sc; xx++) fb_pixel(x + b * sc + xx, y + r * sc + yy, col);
-        }
-    }
-}
-void fb_glyph(int x, int y, char c, uint32_t fg, uint32_t bg) { g_draw(x, y, c, fg, 1, bg, 1); }
-void fb_glyph_fg(int x, int y, char c, uint32_t fg) { g_draw(x, y, c, fg, 0, 0, 1); }
-void fb_text(int x, int y, const char *s, uint32_t c, int sc) { if (sc < 1) sc = 1; for (int i = 0; s[i]; i++) { g_draw(x, y, s[i], c, 0, 0, sc); x += 8 * sc; } }
 
 int http_get(const char *host, const char *path, char *out, int max) { return (int)sys_http(host, path, out, (unsigned long)max); }
 int http_get_sse(const char *host, const char *path, char *out, int max) { return (int)sys_http(host, path, out, (unsigned long)max); }
@@ -90,8 +52,6 @@ int dns_resolve(const char *host, uint8_t out_ip[4]) {
     if (have && oi < 4) out_ip[oi++] = (uint8_t)v;
     return oi == 4 ? 0 : -1;
 }
-int smp_current_cpu(void) { return 0; }
-
 long vfs_read(const char *name, void *buf, unsigned long max) { return sys_readfile(name, buf, max); }
 long vfs_write(const char *name, const void *buf, unsigned long len) { return sys_writefile(name, buf, len); }
 
@@ -120,8 +80,8 @@ task_t *task_create_stack(void (*entry)(void), uint64_t cr3, void *proc, int sz)
 
 int main(void) {
     if (sys_gfx_init(W, H) < 0) { print("webview: gfx init failed\n"); return 1; }
-    CANVAS = (uint32_t *)malloc((unsigned long)W * H * 4);
-    if (!CANVAS || sys_font(FONT, sizeof FONT) < 0) { print("webview: init failed\n"); return 1; }
+    uint32_t *pixels = malloc((unsigned long)W * H * 4);
+    if (!pixels) { print("webview: out of memory\n"); return 1; }
 
     static char address[1024];
     browser_t *b = browser_create(sys_getarg(address, sizeof address) > 0 ? address : 0);
@@ -132,12 +92,12 @@ int main(void) {
     int pb = 0;
     for (;;) {
         browser_poll(b);
-        browser_render(b, 0, 0, W, H);
-        sys_gfx_blit(CANVAS);
+        browser_render(b, pixels, W, H);
+        sys_gfx_blit(pixels);
         int k = sys_pollkey();
         if (k) browser_key(b, k);
         int mx, my, btn = sys_mouse(&mx, &my);
-        if ((btn & 1) && !(pb & 1) && mx >= 0) browser_click(b, mx, my, W, H);
+        if ((btn & 1) && !(pb & 1) && mx >= 0) browser_click(b, mx, my);
         pb = btn;
         sys_sleep(25);
     }
