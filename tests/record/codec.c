@@ -61,7 +61,7 @@ int main(void) {
     record_fold("decompress");
 
     static uint8_t zip[20000], tgz[20000], tar[70000], copy[70000];
-    size_t zip_len = load("tools/test.zip", zip, sizeof zip), tgz_len = load("tools/test.tgz", tgz, sizeof tgz);
+    size_t zip_len = load("disk/TEST.ZIP", zip, sizeof zip), tgz_len = load("disk/TEST.TGZ", tgz, sizeof tgz);
     int tar_len = gz_inflate(tgz, tgz_len, tar, sizeof tar);
     for (int i = 0; i < 4000; i++) {
         memcpy(copy, zip, zip_len);
