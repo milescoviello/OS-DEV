@@ -1,13 +1,4 @@
 #!/bin/sh
-# In-guest assertion that smp_thread (M1530) genuinely runs independent kernel
-# threads across MULTIPLE cores concurrently -- not just smp_parallel_for's
-# split-dispatch-join batch model. Booting `-append smpthreadtest` spawns 4
-# threads (kernel/kmain.c's smpthread_test), each racing to atomically
-# increment a shared counter and recording which core it landed on, with
-# periodic smp_thread_yield() calls so >1 thread can round-robin-share a core.
-# Pass = the counter is exact (no lost/duplicated updates under real
-# concurrency) AND more than one distinct core was used. Exit 0 = pass; SKIP
-# if no QEMU.
 set -e
 cd "$(dirname "$0")/.."
 
@@ -25,13 +16,13 @@ if ! command -v "$QEMU" >/dev/null 2>&1; then
 fi
 
 echo "booting with -append smpthreadtest (4 real kernel threads across -smp 4 cores)..."
-timeout -s KILL 25 "$QEMU" -snapshot -no-reboot -no-shutdown -m 256M -smp 4 -kernel "$KERNEL" \
+timeout -s KILL 300 "$QEMU" -snapshot -no-reboot -no-shutdown -m 256M -smp 4 -kernel "$KERNEL" \
     -drive file="$DISK",format=raw,if=ide \
     -append smpthreadtest \
     -display none -serial file:"$LOG" >/dev/null 2>&1 &
 QPID=$!
 i=0
-while [ $i -lt 50 ]; do
+while [ $i -lt 580 ]; do
     grep -q "KERNEL PANIC" "$LOG" 2>/dev/null && break
     grep -q "smpthreadtest\] counter=" "$LOG" 2>/dev/null && break
     kill -0 "$QPID" 2>/dev/null || break

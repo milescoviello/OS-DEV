@@ -1,9 +1,4 @@
 #!/bin/sh
-# In-guest assertion that SMEP is actually ENFORCED. cpu_harden sets CR4.SMEP,
-# which forbids ring 0 from EXECUTING any user-accessible (PTE_USER) page -- the
-# classic ret2user defence. Booting `-append smeptest` (M1502) maps such a page,
-# puts a RET in it, and calls it from the kernel: that must fault (instruction-
-# fetch #PF, error_code 0x11) instead of running. Exit 0 = pass; SKIP if no QEMU.
 set -e
 cd "$(dirname "$0")/.."
 
@@ -21,17 +16,14 @@ if ! command -v "$QEMU" >/dev/null 2>&1; then
 fi
 
 echo "booting with -append smeptest (kernel executes a user page)..."
-# SMEP is CPUID-gated: cpu_harden only sets CR4.SMEP if the CPU advertises it, and
-# the default TCG CPU does NOT -- so we must request a SMEP-capable model (TCG
-# emulates SMEP enforcement for it). This mirrors real hardware, where SMEP is on.
-timeout -s KILL 25 "$QEMU" -snapshot -no-reboot -no-shutdown -m 256M -kernel "$KERNEL" \
+timeout -s KILL 300 "$QEMU" -snapshot -no-reboot -no-shutdown -m 256M -kernel "$KERNEL" \
     -drive file="$DISK",format=raw,if=ide \
     -cpu qemu64,+smep \
     -append smeptest \
     -display none -serial file:"$LOG" >/dev/null 2>&1 &
 QPID=$!
 i=0
-while [ $i -lt 50 ]; do
+while [ $i -lt 580 ]; do
     grep -q "KERNEL PANIC" "$LOG" 2>/dev/null && break
     grep -q "smeptest] FAILED" "$LOG" 2>/dev/null && break
     kill -0 "$QPID" 2>/dev/null || break
@@ -44,7 +36,6 @@ fail=0
 need() { if grep -qiF "$1" "$LOG"; then echo "  ok: $2"; else echo "  MISSING: $2 (expected '$1')"; fail=1; fi; }
 
 need "[smeptest] executing"  "the SMEP test ran (kernel tried to execute a user page)"
-# The user page must NOT have executed.
 if grep -qiF "[smeptest] FAILED" "$LOG"; then
     echo "  CRASH: SMEP NOT enforced -- ring 0 executed a user page (ret2user open)!"
     fail=1

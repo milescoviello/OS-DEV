@@ -48,13 +48,13 @@ Everything except the ported programs is written for this project, with no third
 
 ## Build and run
 
-Needs GCC, NASM, binutils, GNU make and QEMU for x86-64. With `e2fsprogs` installed, the build also makes the disk
+Needs Rust through `rustup`, GCC, NASM, binutils, GNU make and QEMU for x86-64. With `e2fsprogs` installed, the build also makes the disk
 image that holds the Linux programs, copied from the machine it is built on.
 
 ```sh
 make          # kernel, programs and disk image
 make run      # boot in a window
-make check    # every test suite
+./check.sh    # lints and every test suite
 ```
 
 There is also a [release](https://github.com/milescoviello/OS-DEV/releases/latest) that boots in QEMU without

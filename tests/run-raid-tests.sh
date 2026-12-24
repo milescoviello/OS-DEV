@@ -1,20 +1,4 @@
 #!/bin/sh
-# In-guest assertion for the device-mapper RAID (kernel/dm.c). Boots the real
-# kernel headless with THREE non-boot SATA disks on an AHCI HBA, so dm_selftest()
-# builds RAID-1 / RAID-0 / RAID-5 volumes over them and proves each one's
-# defining property:
-#
-#   - RAID-1 mirror: a write fans out to both members AND a read survives a
-#     member failure (served from the surviving member);
-#   - RAID-0 stripe: consecutive logical sectors land on distinct members
-#     (round-robin distribution), read back correctly;
-#   - RAID-5 parity: rotating XOR parity tolerates ANY single-disk failure — a
-#     failed member's data is reconstructed from parity + the survivors.
-#
-# Boot stays on the legacy ATA disk; the three SATA disks are scratch (8 MiB
-# sparse images created here, removed on exit). Exit 0 = pass. SKIPs cleanly if
-# QEMU is absent. Companion to run-boot-tests.sh (no extra disks -> dm_selftest
-# is a clean no-op there, so the normal boot is unaffected).
 set -e
 cd "$(dirname "$0")/.."
 
@@ -36,7 +20,7 @@ fi
 for f in "$D0" "$D1" "$D2"; do truncate -s 8M "$f"; done
 
 echo "booting kernel headless with 3 SATA disks on an AHCI HBA (COM1 capture)..."
-timeout -s KILL 40 "$QEMU" -snapshot -no-reboot -no-shutdown -m 256M -kernel "$KERNEL" \
+timeout -s KILL 300 "$QEMU" -snapshot -no-reboot -no-shutdown -m 256M -kernel "$KERNEL" \
     -drive file="$DISK",format=raw,if=ide \
     -device ahci,id=ahci0 \
     -drive if=none,id=r0,file="$D0",format=raw -device ide-hd,bus=ahci0.0,drive=r0 \
@@ -46,7 +30,7 @@ timeout -s KILL 40 "$QEMU" -snapshot -no-reboot -no-shutdown -m 256M -kernel "$K
     -display none -serial file:"$LOG" >/dev/null 2>&1 &
 QPID=$!
 i=0
-while [ $i -lt 70 ]; do
+while [ $i -lt 580 ]; do
     grep -q "launching the desktop" "$LOG" 2>/dev/null && break
     kill -0 "$QPID" 2>/dev/null || break
     sleep 0.5; i=$((i+1))

@@ -1,23 +1,4 @@
 #!/bin/sh
-# In-guest assertion for the virtio-blk driver (kernel/virtio_blk.c). Boots the
-# real kernel headless under QEMU with a SECOND disk attached over LEGACY virtio
-# (-device virtio-blk-pci,disable-modern=on,disable-legacy=off), captures COM1,
-# and asserts the driver brought the device up and READ ITS KNOWN CONTENT BACK:
-#
-#   - we build a tiny raw image whose every sector holds a recognizable marker
-#     ("VIRTIO-BLK SECTOR <n>!") plus a deterministic byte pattern, and compute,
-#     on the host, the additive checksum the kernel self-test logs per sector;
-#   - the kernel's virtio_blk_selftest() reads sectors 0..2 off the virtio disk
-#     and logs each sector's checksum + first 16 bytes;
-#   - we assert those logged checksums EXACTLY match the host-computed ones, i.e.
-#     the driver really moved the right bytes off the device (not a fluke);
-#   - we assert the write round-trip (write a marker to the last sector, read it
-#     back, restore) reported OK — proving the write path too;
-#   - boot must still mount FAT32 on the legacy ATA disk and reach the desktop
-#     with no fault — the virtio disk is purely additional.
-#
-# Exit 0 = pass. SKIPs cleanly if QEMU or python3 is absent. Companion to
-# run-boot-tests.sh (no virtio disk -> the driver must cleanly no-op there).
 set -e
 cd "$(dirname "$0")/.."
 
@@ -40,9 +21,6 @@ if ! command -v python3 >/dev/null 2>&1; then
     exit 0
 fi
 
-# Build the known-content image + print the per-sector checksums the kernel will
-# log, so the assertions below compare against host-computed truth (the same
-# generator the driver was verified with). 16 sectors (8 KiB) is tiny but real.
 python3 - "$IMG" "$EXP" <<'PY'
 import sys
 SEC, NSEC = 512, 16
@@ -55,7 +33,6 @@ for s in range(NSEC):
         buf[off+i] = (s*7 + i) & 0xFF
 with open(sys.argv[1], "wb") as f:
     f.write(buf)
-# Emit "sector N sum=XXXXXXXX" lines for 0..2 (substrings of the kernel's log).
 with open(sys.argv[2], "w") as f:
     for s in range(3):
         chk = sum(buf[s*SEC:(s+1)*SEC]) & 0xFFFFFFFF
@@ -63,9 +40,7 @@ with open(sys.argv[2], "w") as f:
 PY
 
 echo "booting kernel headless under QEMU with a virtio-blk second disk (COM1 capture)..."
-# The ONLY additions vs run-boot-tests.sh are the second drive + virtio-blk-pci
-# (legacy mode). Boot still uses the IDE/ATA disk; virtio-blk is additional.
-timeout -s KILL 30 "$QEMU" -snapshot -no-reboot -no-shutdown -m 256M -kernel "$KERNEL" \
+timeout -s KILL 300 "$QEMU" -snapshot -no-reboot -no-shutdown -m 256M -kernel "$KERNEL" \
     -drive file="$DISK",format=raw,if=ide \
     -drive id=vd1,file="$IMG",format=raw,if=none \
     -device virtio-blk-pci,drive=vd1,disable-modern=on,disable-legacy=off \
@@ -75,7 +50,7 @@ timeout -s KILL 30 "$QEMU" -snapshot -no-reboot -no-shutdown -m 256M -kernel "$K
     -display none -serial file:"$LOG" >/dev/null 2>&1 &
 QPID=$!
 i=0
-while [ $i -lt 60 ]; do
+while [ $i -lt 580 ]; do
     grep -q "launching the desktop" "$LOG" 2>/dev/null && break
     kill -0 "$QPID" 2>/dev/null || break
     sleep 0.5; i=$((i+1))
@@ -93,19 +68,13 @@ require() {
     fi
 }
 
-# The driver found + brought up the legacy virtio block device.
 require "virtio-blk up"                       "virtio-blk device probed + virtqueue brought up"
-# It read the RIGHT bytes: every host-computed per-sector checksum must appear in
-# the self-test log (the headline proof the read path moves real disk content).
 while read -r line; do
     require "$line"                           "read-back matches known content ($line)"
 done < "$EXP"
-# The marker string we wrote into the image surfaced in the dumped first-16 bytes.
 require "VIRTIO-BLK SECTO"                     "on-disk marker string read back verbatim"
-# The write path works: write a sector, read it back, compare, restore.
 require "write round-trip on sector"          "write path (round-trip on the last sector)"
 require "OK (wrote+read back+restored)"       "write round-trip verified OK"
-# Boot stayed on legacy ATA and reached the desktop with no fault.
 require "mounted FAT32 volume"                "FAT32 still mounted on legacy ATA (boot path intact)"
 require "launching the desktop environment"   "reached desktop launch (no fault on the virtio path)"
 

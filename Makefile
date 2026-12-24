@@ -2,7 +2,7 @@ CC      := gcc
 AS      := nasm
 LD      := ld
 OBJCOPY := objcopy
-QEMU    := qemu-system-x86_64
+export QEMU ?= $(CURDIR)/tools/qemu.sh
 
 # The kernel parses untrusted input with signed arithmetic, so overflow has to wrap (-fwrapv).
 CFLAGS  := -std=gnu11 -ffreestanding -nostdlib \
@@ -20,7 +20,7 @@ LDFLAGS += $(shell $(LD) --help 2>/dev/null | grep -q -- --no-warn-rwx-segments 
 # Quake does not start with QEMU's default 128 MB.
 QEMUFLAGS := -no-reboot -no-shutdown -m 256M -smp 4
 
-ACCEL := $(shell test -w /dev/kvm && echo -enable-kvm -cpu host)
+ACCEL := $(shell test -w /dev/kvm && echo -cpu host)
 
 BUILD   := build
 KERNEL64 := $(BUILD)/kernel.elf
@@ -128,7 +128,6 @@ $(GUEST_LOGIN): $(CLAUDE_CREDS)
 endif
 
 GUEST_OPTIONS := login=$(if $(CLAUDE_CREDS),yes,no) mesa=$(if $(MESA_SRC),yes,no)
-.PHONY: FORCE
 $(BUILD)/guest-options: FORCE
 	@mkdir -p $(BUILD)
 	@[ "$$(cat $@ 2>/dev/null)" = "$(GUEST_OPTIONS)" ] || echo "$(GUEST_OPTIONS)" > $@
@@ -143,6 +142,11 @@ $(LXROOT)/hellolibc: tools/lx/hellolibc.c
 	@mkdir -p $(LXROOT)
 	$(CC) -static-pie -O2 -o $@ $<
 	@echo "  HOSTCC  $@ (a real static-PIE LIBC binary)"
+
+$(LXROOT)/lxfault: tools/lx/lxfault.c
+	@mkdir -p $(LXROOT)
+	$(CC) -static-pie -O2 -o $@ $<
+	@echo "  HOSTCC  $@ (stops at an invalid instruction)"
 
 $(LXROOT)/lxfileio: tools/lx/lxfileio.c
 	@mkdir -p $(LXROOT)
@@ -451,7 +455,7 @@ $(LXROOT)/lxdyn: tools/lx/lxdyn.c
 	 done
 	@echo "  HOSTCC  $@ (DYNAMICALLY linked, + its ld.so/libc staged)"
 
-LXBINS := $(LXROOT)/lxthread $(LXROOT)/lxdyn $(LXROOT)/hellofree $(LXROOT)/hellolibc $(LXROOT)/lxfileio $(LXROOT)/lxbox $(LXROOT)/lxmmap $(LXROOT)/lxnone $(LXROOT)/lxsigctx $(LXROOT)/lxcowprot $(LXROOT)/lxfmap $(LXROOT)/lxvmagap $(LXROOT)/lxinet $(LXROOT)/lxnopie $(LXROOT)/lxnopiedyn $(LXROOT)/lxscm $(LXROOT)/lxmemfd $(LXROOT)/lxcwd $(LXROOT)/lxcage $(LXROOT)/lxanon $(LXROOT)/lxnbpipe $(LXROOT)/lxpollout $(LXROOT)/lxpty $(LXROOT)/lxshcow $(LXROOT)/lxwait $(LXROOT)/lxepoll $(LXROOT)/lxlongname $(LXROOT)/lxsig $(LXROOT)/lxfutex $(LXROOT)/lxzero $(LXROOT)/lxstack $(LXROOT)/lxtsig $(LXROOT)/lxtls $(LXROOT)/lxlock $(LXROOT)/lxnread $(LXROOT)/lxmadv $(LXROOT)/lxsockopt $(LXROOT)/lxtlsmany $(LXROOT)/lxmsg $(LXROOT)/lxcow $(LXROOT)/lxpriv $(LXROOT)/lxmapcmp $(LXROOT)/lxwrite $(LXROOT)/lxrelo $(LXROOT)/gcstress.js $(LXROOT)/gcstress2.js $(LXROOT)/lxgcage $(LXROOT)/lxcage3 $(LXROOT)/lxtime $(LXROOT)/lxisa $(LXROOT)/lxstress $(LXROOT)/lxwl $(LXROOT)/lxwlraw $(LXROOT)/lxgai $(LXROOT)/lxdns $(LXROOT)/lxport $(LXROOT)/lxdrm $(LXROOT)/lxnvdrm $(LXROOT)/lxgl $(LXROOT)/lxgtk3
+LXBINS := $(LXROOT)/lxfault $(LXROOT)/lxthread $(LXROOT)/lxdyn $(LXROOT)/hellofree $(LXROOT)/hellolibc $(LXROOT)/lxfileio $(LXROOT)/lxbox $(LXROOT)/lxmmap $(LXROOT)/lxnone $(LXROOT)/lxsigctx $(LXROOT)/lxcowprot $(LXROOT)/lxfmap $(LXROOT)/lxvmagap $(LXROOT)/lxinet $(LXROOT)/lxnopie $(LXROOT)/lxnopiedyn $(LXROOT)/lxscm $(LXROOT)/lxmemfd $(LXROOT)/lxcwd $(LXROOT)/lxcage $(LXROOT)/lxanon $(LXROOT)/lxnbpipe $(LXROOT)/lxpollout $(LXROOT)/lxpty $(LXROOT)/lxshcow $(LXROOT)/lxwait $(LXROOT)/lxepoll $(LXROOT)/lxlongname $(LXROOT)/lxsig $(LXROOT)/lxfutex $(LXROOT)/lxzero $(LXROOT)/lxstack $(LXROOT)/lxtsig $(LXROOT)/lxtls $(LXROOT)/lxlock $(LXROOT)/lxnread $(LXROOT)/lxmadv $(LXROOT)/lxsockopt $(LXROOT)/lxtlsmany $(LXROOT)/lxmsg $(LXROOT)/lxcow $(LXROOT)/lxpriv $(LXROOT)/lxmapcmp $(LXROOT)/lxwrite $(LXROOT)/lxrelo $(LXROOT)/gcstress.js $(LXROOT)/gcstress2.js $(LXROOT)/lxgcage $(LXROOT)/lxcage3 $(LXROOT)/lxtime $(LXROOT)/lxisa $(LXROOT)/lxstress $(LXROOT)/lxwl $(LXROOT)/lxwlraw $(LXROOT)/lxgai $(LXROOT)/lxdns $(LXROOT)/lxport $(LXROOT)/lxdrm $(LXROOT)/lxnvdrm $(LXROOT)/lxgl $(LXROOT)/lxgtk3
 
 LXTOOLS := as ld objcopy nasm bash git grep sed awk find ps wc head tail cut sort uniq xargs tr env
 
@@ -490,8 +494,9 @@ $(LXROOT)/ffpage.html: tools/lx/ffpage.html
 
 $(LXROOT)/lxgtk3: tools/lx/lxgtk3.c
 	@mkdir -p $(LXROOT)
-	@$(CC) -O2 -o $@ $< $$(pkg-config --cflags --libs gtk+-3.0) -lwayland-client
-	@echo "  CC      $@ (GTK3 control, dynamic against the host's libgtk-3)"
+	@if pkg-config --exists gtk+-3.0 wayland-client; then \
+	    $(CC) -O2 -o $@ $< $$(pkg-config --cflags --libs gtk+-3.0) -lwayland-client && echo "  HOSTCC  $@ (a GTK 3 client)"; \
+	 else echo "  SKIP    $@ (no GTK 3 headers)"; fi
 
 $(LXROOT)/ffinput.html: tools/lx/ffinput.html
 	@mkdir -p $(LXROOT)
@@ -1322,7 +1327,40 @@ check:
 stackusagetest:
 	@tools/check-stack-usage.py
 
-check-all: stackusagetest guestlogintest waylandtest xkbtest lxinettest jstest imgtest x509test tlsfuzztest nettest tcpreliabletest fstest ext2test xattrtest iso9660test kattest bignumfuzztest barrettfuzztest stringtest svgtest deflatetest pngenctest ziptest tartest heaptest journaltest wavtest acpiamltest webptest elftest httptest kheaptest jsonfuzztest regexfuzztest jssrcfuzztest htmlentfuzztest htmlattrtest urltest colortest csstest csseltest readertest shgreptest shsedtest shmathtest shsplittest shbracetest shexpandtest shquotetest shtesttest lsfmttest shsorttest shtxttest wsframetest wsclienttest usbbottest layouttest sha1test calctest sheettest plottest jsoncoretest difftest mdtest editortest arctest hashtest normpathtest completetest lxargsplittest boottest kstacktest ustacktest wxtest smeptest smpthreadtest smpschedtest journalguesttest fatjournaltest netcontest gdbstubtest rtl8139test virtionettest virtioblktest virtiorngtest virtioconsoletest nvmetest floppytest parttest blockdevtest raidtest ahcitest atapitest atalba48test idedmatest virtiogputest svgatest usbstoragetest ehcitest xhcitest hdatest ipctest faultvaddrtest ext2racetest bcachetest linuxabitest
+.PHONY: cookietest imgsrctest fkeytest udpporttest firefoxconsistencytest
+cookietest:
+	@tests/run-cookie-tests.sh
+
+imgsrctest:
+	@tests/run-imgsrc-tests.sh
+
+fkeytest:
+	@tests/run-fkey-test.sh
+
+udpporttest:
+	@tests/run-udp-port-test.sh
+
+firefoxconsistencytest:
+	@tests/run-firefox-consistency-test.sh
+
+HOST_SUITES := stackusagetest xkbtest jstest imgtest x509test tlsfuzztest nettest tcpreliabletest fstest ext2test \
+	xattrtest iso9660test kattest bignumfuzztest barrettfuzztest stringtest svgtest deflatetest pngenctest ziptest \
+	tartest heaptest journaltest wavtest acpiamltest webptest elftest httptest kheaptest jsonfuzztest regexfuzztest \
+	jssrcfuzztest htmlentfuzztest htmlattrtest urltest colortest csstest csseltest readertest shgreptest shsedtest \
+	shmathtest shsplittest shbracetest shexpandtest shquotetest shtesttest lsfmttest shsorttest shtxttest wsframetest \
+	wsclienttest usbbottest layouttest sha1test calctest sheettest plottest jsoncoretest difftest mdtest editortest \
+	arctest hashtest normpathtest completetest lxargsplittest bcachetest \
+	cookietest imgsrctest
+GUEST_SUITES := guestlogintest waylandtest lxinettest boottest kstacktest ustacktest wxtest smeptest smpthreadtest smpschedtest \
+	journalguesttest fatjournaltest netcontest gdbstubtest rtl8139test virtionettest virtioblktest virtiorngtest \
+	virtioconsoletest nvmetest floppytest parttest blockdevtest raidtest ahcitest atapitest atalba48test idedmatest \
+	virtiogputest svgatest usbstoragetest ehcitest xhcitest hdatest ipctest faultvaddrtest ext2racetest linuxabitest
+
+.PHONY: check-host
+check-host: $(HOST_SUITES)
+	@echo "ALL HOST SUITES PASSED ($(words $^))"
+
+check-all: $(HOST_SUITES) $(GUEST_SUITES)
 	@echo "ALL TESTS PASSED ($(words $^) suites in the parallel pool: $^)"
 
 clean:

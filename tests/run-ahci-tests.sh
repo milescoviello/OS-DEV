@@ -1,23 +1,4 @@
 #!/bin/sh
-# In-guest assertion for the AHCI/SATA driver's IDENTIFY-DEVICE capacity query
-# (kernel/ahci.c, M1715). Before M1715 the AHCI driver never issued IDENTIFY, so
-# blockdev.c registered every SATA disk with capacity 0 (unknown) and could not
-# size or bounds-check it. Now ahci_init() issues IDENTIFY DEVICE per port and
-# ahci_disk_sectors() reports the real 512-byte-sector count.
-#
-# This boots the real kernel headless with ONE non-boot SATA disk of a KNOWN size
-# (8 MiB = 16384 sectors) on an AHCI HBA and captures COM1, then asserts:
-#   - the HBA came up with 1 SATA disk;
-#   - IDENTIFY reported exactly 16384 sectors (the disk's true size);
-#   - the block layer registered that capacity (not 0), so its cache
-#     write+read-back+coherence+durability self-test runs at the TRUE last sector
-#     (lba 16383) and passes -> capacity AND the DMA read/write path are correct
-#     right at the disk boundary.
-#
-# Boot stays on the legacy ATA disk; the SATA disk is scratch (a sparse image made
-# here, removed on exit). Exit 0 = pass. SKIPs cleanly if QEMU is absent.
-# Companion to run-raid-tests.sh (3 SATA disks for RAID) and run-blockdev-tests.sh
-# (a virtio-blk volume); this one pins down the AHCI capacity specifically.
 set -e
 cd "$(dirname "$0")/.."
 
@@ -34,10 +15,10 @@ if ! command -v "$QEMU" >/dev/null 2>&1; then
     echo "SKIP: AHCI test ($QEMU not found)"
     exit 0
 fi
-truncate -s 8M "$SATA"          # 8 MiB = 16384 sectors of 512 bytes
+truncate -s 8M "$SATA"
 
 echo "booting kernel headless with a known-size (16384-sector) SATA disk on an AHCI HBA (COM1 capture)..."
-timeout -s KILL 40 "$QEMU" -snapshot -no-reboot -no-shutdown -m 256M -kernel "$KERNEL" \
+timeout -s KILL 300 "$QEMU" -snapshot -no-reboot -no-shutdown -m 256M -kernel "$KERNEL" \
     -drive file="$DISK",format=raw,if=ide \
     -device ahci,id=ahci0 \
     -drive if=none,id=sata0,file="$SATA",format=raw -device ide-hd,bus=ahci0.0,drive=sata0 \
@@ -45,7 +26,7 @@ timeout -s KILL 40 "$QEMU" -snapshot -no-reboot -no-shutdown -m 256M -kernel "$K
     -display none -serial file:"$LOG" >/dev/null 2>&1 &
 QPID=$!
 i=0
-while [ $i -lt 70 ]; do
+while [ $i -lt 580 ]; do
     grep -q "launching the desktop" "$LOG" 2>/dev/null && break
     kill -0 "$QPID" 2>/dev/null || break
     sleep 0.5; i=$((i+1))

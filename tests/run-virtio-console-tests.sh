@@ -1,17 +1,4 @@
 #!/bin/sh
-# In-guest assertion for the virtio-console driver (kernel/virtio_console.c).
-# Boots the real kernel headless under QEMU with a virtio-serial bus + a console
-# port whose host end is a FILE, captures COM1, and asserts the driver:
-#
-#   - found + brought up the legacy virtio-console device ("virtio-console up");
-#   - actually moved bytes OUT the transmit virtqueue: the boot self-test writes
-#     a recognizable line, and we assert that EXACT line shows up in the host
-#     chardev FILE (proving the guest->host data path through the vring, not just
-#     that the device probed);
-#   - boot still reaches the desktop with no fault — the console is additional.
-#
-# Exit 0 = pass. SKIPs cleanly if QEMU is absent. Companion to run-boot-tests.sh
-# (no virtio-console device -> the driver must cleanly no-op there).
 set -e
 cd "$(dirname "$0")/.."
 
@@ -30,9 +17,7 @@ if ! command -v "$QEMU" >/dev/null 2>&1; then
 fi
 
 echo "booting kernel headless under QEMU with a virtio-console (host sink = file)..."
-# The additions vs run-boot-tests.sh are the virtio-serial bus + a console port
-# whose host end is $VCON (a file). The guest's transmit-queue writes land there.
-timeout -s KILL 30 "$QEMU" -snapshot -no-reboot -no-shutdown -m 256M -kernel "$KERNEL" \
+timeout -s KILL 300 "$QEMU" -snapshot -no-reboot -no-shutdown -m 256M -kernel "$KERNEL" \
     -drive file="$DISK",format=raw,if=ide \
     -device virtio-serial-pci,disable-modern=on,disable-legacy=off \
     -chardev file,id=vcon,path="$VCON" \
@@ -43,7 +28,7 @@ timeout -s KILL 30 "$QEMU" -snapshot -no-reboot -no-shutdown -m 256M -kernel "$K
     -display none -serial file:"$LOG" >/dev/null 2>&1 &
 QPID=$!
 i=0
-while [ $i -lt 60 ]; do
+while [ $i -lt 580 ]; do
     grep -q "launching the desktop" "$LOG" 2>/dev/null && break
     kill -0 "$QPID" 2>/dev/null || break
     sleep 0.5; i=$((i+1))
@@ -52,7 +37,7 @@ sleep 0.4
 pkill -KILL -P "$QPID" 2>/dev/null || true; kill -9 "$QPID" 2>/dev/null || true; wait "$QPID" 2>/dev/null || true; QPID=""
 
 fail=0
-require() {  # substring, description, file
+require() {
     if grep -qiF "$1" "$3"; then
         echo "  ok: $2"
     else
@@ -61,12 +46,8 @@ require() {  # substring, description, file
     fi
 }
 
-# The driver probed + brought up the legacy virtio console (serial log).
 require "virtio-console up"                    "virtio-console device probed + virtqueues brought up" "$LOG"
-# The headline proof: the bytes the guest wrote to the transmit queue arrived in
-# the HOST chardev file.
 require "hello from OS-DEV virtio-console"      "guest transmit-queue bytes reached the host chardev file" "$VCON"
-# Boot reached the desktop with no fault on the virtio-console path.
 require "launching the desktop environment"     "reached desktop launch (no fault on the virtio-console path)" "$LOG"
 
 forbid() {

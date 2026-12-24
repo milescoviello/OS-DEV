@@ -1,31 +1,42 @@
-name: host tests
+name: checks
 
-# Runs only the host-side ASan/UBSan suites (parsers, crypto, string/bignum
-# primitives, shell utilities, ...) — the ~40 suites in `make check` that
-# compile a kernel .c file as a host binary and fuzz/regression-test it
-# directly, no emulator involved. The other ~27 suites boot the real kernel
-# under QEMU and need KVM for a reasonable runtime, which GitHub-hosted
-# runners don't expose (nested virtualization is unavailable), so those stay
-# a local/self-hosted `make check` step rather than running here.
 on:
   push:
     branches: [main]
   pull_request:
     branches: [main]
 
+permissions:
+  contents: read
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+env:
+  BINDGEN_VERSION: 0.72.1
+
 jobs:
   host-tests:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
-      - name: host-side ASan/UBSan suites (parsers, crypto, string/bignum primitives, shell utils)
-        run: |
-          make jstest imgtest x509test tlsfuzztest nettest tcpreliabletest fstest ext2test \
-               xattrtest iso9660test kattest bignumfuzztest barrettfuzztest stringtest svgtest \
-               deflatetest pngenctest ziptest tartest heaptest journaltest wavtest acpiamltest \
-               webptest elftest httptest kheaptest jsonfuzztest regexfuzztest jssrcfuzztest \
-               htmlentfuzztest htmlattrtest urltest colortest csstest csseltest readertest \
-               shgreptest shsedtest shmathtest shsplittest shbracetest shexpandtest shquotetest \
-               shtesttest lsfmttest shsorttest shtxttest wsframetest wsclienttest usbbottest layouttest sha1test \
-               calctest sheettest plottest jsoncoretest difftest mdtest editortest arctest \
-               hashtest normpathtest completetest
+      - uses: actions/cache@v4
+        with:
+          path: |
+            ~/.cargo/bin/bindgen
+            target
+          key: check-${{ env.BINDGEN_VERSION }}-${{ hashFiles('rust-toolchain.toml', 'Cargo.lock') }}
+      - run: command -v bindgen || cargo install bindgen-cli --version "$BINDGEN_VERSION" --locked
+      - run: ./check.sh --no-guest
+
+  boot-tests:
+    runs-on: ubuntu-latest
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@v4
+      - run: sudo chmod 666 /dev/kvm
+      - run: sudo apt-get update && sudo apt-get install -y --no-install-recommends qemu-system-x86 nasm socat
+      - run: make -j"$(nproc)" build/kernel32.elf build/fat.img
+      - run: make -j2 -Otarget boottest wxtest kstacktest smpschedtest virtioblktest
+      - run: make gfxtest
