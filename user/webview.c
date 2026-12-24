@@ -75,7 +75,7 @@ task_t *task_create_stack(void (*entry)(void), uint64_t cr3, void *proc, int sz)
     (void)cr3; (void)proc;
     if (sz <= 0) sz = 256 * 1024;
     char *stk = (char *)malloc((unsigned long)sz);
-    if (stk) sys_clone((void *)entry, stk + sz, 0);
+    if (stk) sys_clone((void *)entry, (void *)((((uintptr_t)stk + sz) & ~15UL) - 8), 0);
     return (task_t *)1;
 }
 
