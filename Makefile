@@ -56,7 +56,7 @@ TESTAUDIOFLAGS := -device AC97,audiodev=snd0 -audiodev none,id=snd0
 HDAAUDIOFLAGS := -device intel-hda -device hda-output,audiodev=snd0 -audiodev $(AUDIODEV),id=snd0
 TESTHDAFLAGS := -device intel-hda -device hda-output,audiodev=snd0 -audiodev none,id=snd0
 
-C_SRCS  := $(filter-out kernel/testmod.c kernel/browser.c kernel/js.c kernel/reader.c kernel/htmlattr.c kernel/htmlentity.c kernel/cssprop.c kernel/http.c,$(shell find kernel -name '*.c'))
+C_SRCS  := $(filter-out kernel/testmod.c kernel/browser.c kernel/js.c,$(shell find kernel -name '*.c'))
 ASM_SRCS:= $(filter-out kernel/asm/ap_trampoline.asm,$(shell find boot kernel -name '*.asm'))
 OBJS    := $(patsubst %.c,$(BUILD)/%.o,$(C_SRCS)) \
            $(patsubst %.asm,$(BUILD)/%.o,$(ASM_SRCS))
@@ -783,14 +783,12 @@ $(BUILD)/imgview.elf: user/imgview.c $(PROGRAM_RS) $(BUILD)/user_ulib.o $(BUILD)
 	@echo "Built $@ (ring-3 image viewer)"
 
 WEBVIEW_CC = $(CC) -ffreestanding -nostdlib -fno-pic -fno-pie -mno-red-zone -std=gnu11 -O2 -msse2 -mfpmath=sse -Ikernel/include -Iuser -w
-WEBVIEW_PARSERS = http cssprop htmlentity htmlattr reader
-$(BUILD)/webview.elf: user/webview.c kernel/browser.c kernel/js.c $(patsubst %,kernel/%.c,$(WEBVIEW_PARSERS)) $(PROGRAM_RS) $(BUILD)/user_ulib.o $(BUILD)/user_umalloc.o user/user.ld Makefile
+$(BUILD)/webview.elf: user/webview.c kernel/browser.c kernel/js.c $(PROGRAM_RS) $(BUILD)/user_ulib.o $(BUILD)/user_umalloc.o user/user.ld Makefile
 	@mkdir -p $(BUILD)
 	$(WEBVIEW_CC) -DBROWSER_RING3 -c kernel/browser.c -o $(BUILD)/webview_browser.o
 	$(WEBVIEW_CC) -DJS_RING3 -DJS_ARENA=16777216 -c kernel/js.c -o $(BUILD)/webview_js.o
-	@for m in $(WEBVIEW_PARSERS); do echo "  CC kernel/$$m.c (ring-3 browser)"; $(WEBVIEW_CC) -c kernel/$$m.c -o $(BUILD)/webview_$$m.o || exit 1; done
 	$(WEBVIEW_CC) -c user/webview.c -o $(BUILD)/webview_app.o
-	$(LD) --gc-sections -T user/user.ld -o $@ $(BUILD)/webview_app.o $(BUILD)/webview_browser.o $(BUILD)/webview_js.o $(patsubst %,$(BUILD)/webview_%.o,$(WEBVIEW_PARSERS)) $(BUILD)/user_ulib.o $(BUILD)/user_umalloc.o $(PROGRAM_RS)
+	$(LD) --gc-sections -T user/user.ld -o $@ $(BUILD)/webview_app.o $(BUILD)/webview_browser.o $(BUILD)/webview_js.o $(BUILD)/user_ulib.o $(BUILD)/user_umalloc.o $(PROGRAM_RS)
 	@echo "Built $@ (ring-3 web browser + ring-3 TLS)"
 
 HTTPGET_CC = $(CC) -ffreestanding -nostdlib -fno-pic -fno-pie -mno-red-zone -mgeneral-regs-only -std=gnu11 -O2 -Ikernel/include
@@ -1069,9 +1067,6 @@ acpiamltest:
 elftest:
 	@tests/run-elf-tests.sh
 
-httptest:
-	@tests/run-http-tests.sh
-
 kheaptest:
 	@tests/run-kheap-tests.sh
 
@@ -1084,12 +1079,6 @@ regexfuzztest:
 jssrcfuzztest:
 	@tests/run-jssrcfuzz-tests.sh
 
-htmlentfuzztest:
-	@tests/run-htmlentfuzz-tests.sh
-
-htmlattrtest:
-	@tests/run-htmlattr-tests.sh
-
 urltest:
 	@$(CARGO_BUILD) test -p web --test url
 
@@ -1098,9 +1087,6 @@ csstest: $(HOST_RS)
 
 csseltest:
 	@tests/run-cssel-tests.sh
-
-readertest:
-	@tests/run-reader-tests.sh
 
 shgreptest:
 	@tests/run-shgrep-tests.sh
@@ -1290,13 +1276,7 @@ check:
 stackusagetest:
 	@tools/check-stack-usage.py
 
-.PHONY: cookietest imgsrctest fkeytest udpporttest firefoxconsistencytest
-cookietest:
-	@tests/run-cookie-tests.sh
-
-imgsrctest:
-	@tests/run-imgsrc-tests.sh
-
+.PHONY: fkeytest udpporttest firefoxconsistencytest
 fkeytest:
 	@tests/run-fkey-test.sh
 
@@ -1308,12 +1288,11 @@ firefoxconsistencytest:
 
 HOST_SUITES := stackusagetest xkbtest jstest x509test tlsfuzztest nettest tcpreliabletest fstest ext2test \
 	xattrtest iso9660test kattest bignumfuzztest barrettfuzztest stringtest deflatetest ziptest \
-	tartest heaptest journaltest acpiamltest elftest httptest kheaptest jsonfuzztest regexfuzztest \
-	jssrcfuzztest htmlentfuzztest htmlattrtest urltest csstest csseltest readertest shgreptest shsedtest \
+	tartest heaptest journaltest acpiamltest elftest kheaptest jsonfuzztest regexfuzztest \
+	jssrcfuzztest urltest csstest csseltest shgreptest shsedtest \
 	shmathtest shsplittest shbracetest shexpandtest shquotetest shtesttest lsfmttest shsorttest shtxttest wsframetest \
 	wsclienttest usbbottest layouttest sha1test calctest sheettest plottest jsoncoretest difftest mdtest editortest \
-	arctest hashtest normpathtest completetest lxargsplittest bcachetest \
-	cookietest imgsrctest
+	arctest hashtest normpathtest completetest lxargsplittest bcachetest
 GUEST_SUITES := guestlogintest waylandtest lxinettest boottest kstacktest ustacktest wxtest smeptest smpthreadtest smpschedtest \
 	journalguesttest fatjournaltest netcontest gdbstubtest rtl8139test virtionettest virtioblktest virtiorngtest \
 	virtioconsoletest nvmetest floppytest parttest blockdevtest raidtest ahcitest atapitest atalba48test idedmatest \

@@ -43,7 +43,61 @@ unsafe extern "C" {
     pub fn chacha20_keystream(out: *mut u8, len: usize, key: *const u8, counter: u32, nonce: *const u8);
     pub fn parse_color(v: *const core::ffi::c_char, vl: core::ffi::c_int) -> u32;
     pub fn kprintf(fmt: *const core::ffi::c_char, ...);
+    pub fn style_prop(
+        s: *const core::ffi::c_char,
+        n: core::ffi::c_int,
+        prop: *const core::ffi::c_char,
+        plen: core::ffi::c_int,
+        vs: *mut core::ffi::c_int,
+        ve: *mut core::ffi::c_int,
+    ) -> core::ffi::c_int;
     pub fn font_cp_to_glyph(cp: core::ffi::c_ulong) -> core::ffi::c_uchar;
+    pub fn find_attr(
+        a: *const core::ffi::c_char,
+        n: core::ffi::c_int,
+        name: *const core::ffi::c_char,
+        val: *mut *const core::ffi::c_char,
+        vlen: *mut core::ffi::c_int,
+    ) -> core::ffi::c_int;
+    pub fn has_attr(
+        a: *const core::ffi::c_char,
+        n: core::ffi::c_int,
+        name: *const core::ffi::c_char,
+    ) -> core::ffi::c_int;
+    pub fn attr_int(
+        a: *const core::ffi::c_char,
+        n: core::ffi::c_int,
+        name: *const core::ffi::c_char,
+    ) -> core::ffi::c_int;
+    pub fn find_href(
+        a: *const core::ffi::c_char,
+        n: core::ffi::c_int,
+        val: *mut *const core::ffi::c_char,
+        vlen: *mut core::ffi::c_int,
+    ) -> core::ffi::c_int;
+    pub fn uni_to_ascii(v: core::ffi::c_uint) -> core::ffi::c_char;
+    pub fn decode_utf8(
+        s: *const core::ffi::c_char,
+        maxlen: core::ffi::c_int,
+        cp: *mut core::ffi::c_uint,
+    ) -> core::ffi::c_int;
+    pub fn decode_entity(
+        s: *const core::ffi::c_char,
+        maxlen: core::ffi::c_int,
+        out: *mut core::ffi::c_char,
+    ) -> core::ffi::c_int;
+    pub fn http_is_chunked(raw: *const core::ffi::c_char, hdr_end: core::ffi::c_int) -> core::ffi::c_int;
+    pub fn http_dechunk(
+        body: *mut core::ffi::c_char,
+        len: core::ffi::c_int,
+        cap: core::ffi::c_uint,
+    ) -> core::ffi::c_int;
+    pub fn http_find_loc(
+        raw: *const core::ffi::c_char,
+        n: core::ffi::c_int,
+        out: *mut core::ffi::c_char,
+        max: core::ffi::c_int,
+    ) -> core::ffi::c_int;
     pub fn decode_image(
         data: *const u8,
         len: core::ffi::c_int,
@@ -111,6 +165,12 @@ unsafe extern "C" {
         path: *const core::ffi::c_char,
         resp: *const core::ffi::c_char,
         len: core::ffi::c_int,
+    ) -> core::ffi::c_int;
+    pub fn reader_main_region(
+        body: *const core::ffi::c_char,
+        len: core::ffi::c_int,
+        lo: *mut core::ffi::c_int,
+        hi: *mut core::ffi::c_int,
     ) -> core::ffi::c_int;
     pub fn rtc_now(t: *mut rtc_time);
     pub fn sha1_hash(data: *const u8, len: usize, out: *mut u8);

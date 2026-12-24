@@ -6,6 +6,7 @@ extern crate capi;
 mod bindings;
 mod compress;
 mod console;
+mod cookies;
 mod disk_cipher;
 #[cfg(not(test))]
 mod heap;

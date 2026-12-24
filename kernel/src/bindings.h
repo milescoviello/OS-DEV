@@ -2,6 +2,7 @@
 #include "console.h"
 #include "inflate.h"
 #include "kheap.h"
+#include "net.h"
 #include "pci.h"
 #include "smp.h"
 #include "speaker.h"

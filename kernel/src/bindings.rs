@@ -110,6 +110,32 @@ unsafe extern "C" {
     ) -> core::ffi::c_int;
     pub fn kmalloc(size: usize) -> *mut core::ffi::c_void;
     pub fn kfree(ptr: *mut core::ffi::c_void);
+    pub fn cookie_header_for(
+        host: *const core::ffi::c_char,
+        path: *const core::ffi::c_char,
+        secure: core::ffi::c_int,
+        out: *mut core::ffi::c_char,
+        max: core::ffi::c_int,
+    ) -> core::ffi::c_int;
+    pub fn cookie_script_view(
+        host: *const core::ffi::c_char,
+        path: *const core::ffi::c_char,
+        secure: core::ffi::c_int,
+        out: *mut core::ffi::c_char,
+        max: core::ffi::c_int,
+    ) -> core::ffi::c_int;
+    pub fn cookie_harvest_from(
+        host: *const core::ffi::c_char,
+        path: *const core::ffi::c_char,
+        resp: *const core::ffi::c_char,
+        len: core::ffi::c_int,
+    ) -> core::ffi::c_int;
+    pub fn cookie_set_one(
+        host: *const core::ffi::c_char,
+        path: *const core::ffi::c_char,
+        hdr: *const core::ffi::c_char,
+    ) -> core::ffi::c_int;
+    pub fn cookie_reset();
     pub fn pci_read32(bus: u8, slot: u8, func: u8, off: u8) -> u32;
     pub fn pci_write32(bus: u8, slot: u8, func: u8, off: u8, v: u32);
     pub fn pci_read8(bus: u8, slot: u8, func: u8, off: u8) -> u8;
@@ -138,5 +164,6 @@ unsafe extern "C" {
     ) -> *mut task_t;
     pub fn task_yield();
     pub fn task_exit();
+    pub fn timer_ticks() -> u64;
     pub fn timer_wait(ticks: u64);
 }

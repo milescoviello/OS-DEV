@@ -10,6 +10,7 @@ publish.workspace = true
 capi = { path = "../crates/capi", features = ["tls", "cookies"] }
 codec = { path = "../crates/codec" }
 crypto = { path = "../crates/crypto" }
+web = { path = "../crates/web" }
 
 [lints]
 workspace = true
