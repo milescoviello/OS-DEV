@@ -1,4 +1,3 @@
-use alloc::vec;
 use alloc::vec::Vec;
 
 use web::{attributes, entity};
@@ -153,7 +152,7 @@ fn walk<'a>(html: &'a [u8], mut each: impl FnMut(Item<'a>)) {
 
 impl<P: Platform> Parser<'_, P> {
     pub fn table(&mut self, html: &[u8]) -> usize {
-        let mut widths = vec![0; MAX_COLUMNS];
+        let mut widths = [0; MAX_COLUMNS];
         let mut len = html.len();
         walk(html, |item| match item {
             Item::Cell { text, span: 1, column, .. } if column < MAX_COLUMNS => {

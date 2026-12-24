@@ -3,6 +3,17 @@
 version = 4
 
 [[package]]
+name = "browser"
+version = "0.0.0"
+dependencies = [
+ "font",
+ "image",
+ "js",
+ "testkit",
+ "web",
+]
+
+[[package]]
 name = "capi"
 version = "0.0.0"
 dependencies = [

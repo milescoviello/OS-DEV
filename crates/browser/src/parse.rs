@@ -10,7 +10,7 @@ use crate::html::{is_space, tag_len};
 use crate::picture::Pictures;
 use crate::platform::Platform;
 use crate::sheet::{Ancestor, Element};
-use crate::style::{Case, Look, Underline};
+use crate::style::{Case, Look};
 use crate::token::{Page, Paint, Target, Token, Word};
 use crate::value::{Viewport, starts};
 
@@ -521,10 +521,6 @@ impl<'a, P: Platform> Parser<'a, P> {
         if self.now.look == Look::Normal {
             self.now.look = look;
         }
-    }
-
-    pub fn underline(&mut self) {
-        self.now.paint.underline = Some(Underline::Line);
     }
 
     pub fn close_clickable(&mut self, tag: &Tag) {

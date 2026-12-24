@@ -231,9 +231,7 @@ pub fn selects(selector: &Selector, element: Element) -> bool {
     if !selector.tag.is_empty() && *selector.tag != *element.tag {
         return false;
     }
-    if !selector.classes.is_empty()
-        && !attribute(b"class").is_some_and(|value| has_classes(value, &selector.classes))
-    {
+    if !selector.classes.is_empty() && !attribute(b"class").is_some_and(|value| has_classes(value, &selector.classes)) {
         return false;
     }
     if !selector.id.is_empty() && !attribute(b"id").is_some_and(|value| is(value, &selector.id)) {
@@ -244,8 +242,9 @@ pub fn selects(selector: &Selector, element: Element) -> bool {
     }
     match selector.operator {
         None => attributes::has(element.attributes, &selector.attribute),
-        Some(operator) => attribute(&selector.attribute)
-            .is_some_and(|value| attribute_matches(value, &selector.value, operator)),
+        Some(operator) => {
+            attribute(&selector.attribute).is_some_and(|value| attribute_matches(value, &selector.value, operator))
+        }
     }
 }
 

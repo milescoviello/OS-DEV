@@ -32,7 +32,17 @@ pub fn tag_len(attributes: &[u8]) -> usize {
 pub fn is_void(tag: &[u8]) -> bool {
     matches!(
         tag,
-        b"input" | b"img" | b"br" | b"hr" | b"meta" | b"link" | b"area" | b"col" | b"base" | b"wbr" | b"embed"
+        b"input"
+            | b"img"
+            | b"br"
+            | b"hr"
+            | b"meta"
+            | b"link"
+            | b"area"
+            | b"col"
+            | b"base"
+            | b"wbr"
+            | b"embed"
             | b"source"
     )
 }
@@ -45,9 +55,33 @@ pub fn is_block(tag: &[u8]) -> bool {
     heading(tag).is_some()
         || matches!(
             tag,
-            b"div" | b"p" | b"section" | b"article" | b"header" | b"footer" | b"nav" | b"main" | b"aside"
-                | b"blockquote" | b"ul" | b"ol" | b"li" | b"dl" | b"dd" | b"dt" | b"table" | b"tr" | b"td" | b"th"
-                | b"figure" | b"form" | b"fieldset" | b"pre" | b"address" | b"details" | b"summary"
+            b"div"
+                | b"p"
+                | b"section"
+                | b"article"
+                | b"header"
+                | b"footer"
+                | b"nav"
+                | b"main"
+                | b"aside"
+                | b"blockquote"
+                | b"ul"
+                | b"ol"
+                | b"li"
+                | b"dl"
+                | b"dd"
+                | b"dt"
+                | b"table"
+                | b"tr"
+                | b"td"
+                | b"th"
+                | b"figure"
+                | b"form"
+                | b"fieldset"
+                | b"pre"
+                | b"address"
+                | b"details"
+                | b"summary"
                 | b"figcaption"
         )
 }

@@ -241,10 +241,7 @@ impl Host for CHost {
         let (color, text) = (CText::new(drawing.color), drawing.text.map(CText::new));
         let text = text.as_ref().map_or(core::ptr::null(), CText::as_ptr);
         let shape = drawing.shape as c_int;
-        call!(
-            self,
-            draw(CText::new(canvas).as_ptr(), shape, a, b, c, d, color.as_ptr(), text, drawing.line_width)
-        );
+        call!(self, draw(CText::new(canvas).as_ptr(), shape, a, b, c, d, color.as_ptr(), text, drawing.line_width));
     }
 
     fn has_network(&self) -> bool {

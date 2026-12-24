@@ -143,9 +143,8 @@ pub struct BoxStyle {
 }
 
 fn look(style: &[u8]) -> Option<Look> {
-    let is_heavy = |value: &[u8]| {
-        is_any(value, &[b"bold", b"bolder"]) || value.len() >= 3 && matches!(value[0], b'6'..=b'9')
-    };
+    let is_heavy =
+        |value: &[u8]| is_any(value, &[b"bold", b"bolder"]) || value.len() >= 3 && matches!(value[0], b'6'..=b'9');
     if property(style, b"font-weight").is_some_and(is_heavy) {
         return Some(Look::Bold);
     }

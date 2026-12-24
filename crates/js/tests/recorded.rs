@@ -132,12 +132,31 @@ impl Runner {
 
     fn documents(&mut self) {
         const WORDS: [&str; 20] = [
-            "{", "}", "[", "]", ",", ":", "\\\"", "1", "0", "-", ".5", "e3", "true", "null", "\\\\n", "a", " ",
-            "\\\\u0041", "\\\"k\\\":", "\\\"v\\\"",
+            "{",
+            "}",
+            "[",
+            "]",
+            ",",
+            ":",
+            "\\\"",
+            "1",
+            "0",
+            "-",
+            ".5",
+            "e3",
+            "true",
+            "null",
+            "\\\\n",
+            "a",
+            " ",
+            "\\\\u0041",
+            "\\\"k\\\":",
+            "\\\"v\\\"",
         ];
         for _ in 0..40_000 {
             let document: String = (0..self.rng.below(9)).map(|_| WORDS[self.rng.below(20)]).collect();
-            let source = format!("try {{ print(JSON.stringify(JSON.parse(\"{document}\"))) }} catch (e) {{ print(e) }}");
+            let source =
+                format!("try {{ print(JSON.stringify(JSON.parse(\"{document}\"))) }} catch (e) {{ print(e) }}");
             self.run(source.as_bytes());
         }
         self.finish("documents");
