@@ -1,0 +1,5 @@
+<h1>Persistent page JS</h1><p>The load script defines <code>greet()</code> and a counter <code>clicks</code>. The button's <code>onclick</code> calls the function and increments the counter &mdash; which works only because the page's JavaScript environment now <b>persists</b> across the load script and every click handler (the counter even survives between clicks, with no localStorage):</p><button onclick="++clicks; var m=greet('Ada'); document.getElementById('out').textContent=m+' (clicks: '+clicks+')'; console.log('click '+clicks+': '+m)">Greet</button><div id="out">(click the button)</div><script>
+function greet(name){ return 'Hello, '+name+'!'; }
+var clicks = 0;
+console.log('load: greet+clicks defined');
+</script>

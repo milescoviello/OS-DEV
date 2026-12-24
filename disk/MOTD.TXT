@@ -1,0 +1,2 @@
+Milestone 10 reached: VFS + FAT32 + ATA driver.
+Try: ls   and   cat hello.txt

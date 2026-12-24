@@ -1,0 +1,12 @@
+<h1>ROT13 Cipher</h1><p>Tab/n to the field, Enter, type a message, Enter, then Encode. ROT13 is its own inverse, so the same button decodes too. Uses <code>charCodeAt</code> + <code>String.fromCharCode</code>.</p><p>Text: <input id="t"></p><p><button onclick="rot()">[ Encode / Decode ]</button></p><h2 id="out">. . .</h2><script>
+function rot(){
+  var s=document.getElementById('t').value, r='';
+  for(var i=0;i<s.length;i++){
+    var c=s.charCodeAt(i);
+    if(c>=65 && c<=90) r+=String.fromCharCode((c-65+13)%26+65);
+    else if(c>=97 && c<=122) r+=String.fromCharCode((c-97+13)%26+97);
+    else r+=String.fromCharCode(c);
+  }
+  document.getElementById('out').textContent=r;
+}
+</script>

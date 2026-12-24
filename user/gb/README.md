@@ -16,7 +16,7 @@ shim + a freely-licensed game on the FAT disk.
 
 ## The game
 
-Ships **Libbet and the Magic Floor** (`tools/libbet.gb`, **Zlib** licensed, by
+Ships **Libbet and the Magic Floor** (`disk/LIBBET.GB`, **Zlib** licensed, by
 Damian Yerrick) — a real Game Boy puzzle game. The emulator is ROM-agnostic:
 drop any supported `.gb` on the disk and it appears in the picker.
 

@@ -109,8 +109,10 @@ $(BUILD)/dlext.so: user/dlext_lib.c Makefile
 	@mkdir -p $(BUILD)
 	$(CC) -shared -fPIC -nostdlib -ffreestanding -fno-stack-protector -mno-red-zone -fno-pie -O2 $< -o $@
 
-$(DISK): $(BUILD)/mkfatfs $(BUILD)/dltest.so $(BUILD)/dlbase.so $(BUILD)/dlext.so $(BUILD)/testmod.ko
-	$(BUILD)/mkfatfs $@
+DISK_FILES := $(sort $(wildcard disk/*)) crates/js/tests/scripts/suite.js $(BUILD)/calc.elf $(BUILD)/dltest.so \
+	$(BUILD)/dlbase.so $(BUILD)/dlext.so $(BUILD)/testmod.ko
+$(DISK): $(BUILD)/mkfatfs $(DISK_FILES)
+	$(BUILD)/mkfatfs $@ $(DISK_FILES)
 
 LXROOT  := $(BUILD)/lxroot
 .PHONY: ff

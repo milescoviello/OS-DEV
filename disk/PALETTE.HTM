@@ -1,0 +1,11 @@
+<h1>Colour Palette</h1><p>Tab/n to Generate for five random hex colour codes &mdash; a quick palette for design work.</p><pre id="p">(click Generate)</pre><p><button onclick="gen()">[ Generate ]</button></p><script>
+var hx='0123456789ABCDEF';
+function gen(){
+  var s='';
+  for(var i=0;i<5;i++){
+    var c='#'; for(var j=0;j<6;j++) c+=hx.charAt(Math.random(16));
+    s+=c+'\n';
+  }
+  document.getElementById('p').textContent=s;
+}
+</script>

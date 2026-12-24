@@ -1,0 +1,6 @@
+<h1>nextElementSibling / previousElementSibling</h1><p>The script reads the siblings of the middle list item &mdash; one before, one after:</p><ul id="list"><li id="a">One</li><li id="b">Two</li><li id="c">Three</li></ul><div id="out">?</div><script>
+var mid = document.getElementById('b');
+var nxt = mid.nextElementSibling, prv = mid.previousElementSibling;
+document.getElementById('out').textContent = 'next = ' + (nxt?nxt.textContent:'null') + ', prev = ' + (prv?prv.textContent:'null');
+console.log('sibling next=' + (nxt?nxt.textContent:'null') + ' prev=' + (prv?prv.textContent:'null'));
+</script>

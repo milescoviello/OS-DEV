@@ -1,0 +1,17 @@
+<h1>Rock Paper Scissors</h1><p>Tab/n to a button, Enter to play. The CPU's move is <code>Math.random(3)</code>; the score persists across clicks via the page's JS environment.</p><p>You played: <b><span id="you">-</span></b> &nbsp;&nbsp; CPU played: <b><span id="cpu">-</span></b></p><h2 id="result">Make your move:</h2><p><button onclick="play(0)">[ Rock ]</button> &nbsp; <button onclick="play(1)">[ Paper ]</button> &nbsp; <button onclick="play(2)">[ Scissors ]</button></p><p>Wins: <b><span id="w">0</span></b> &nbsp; Losses: <b><span id="l">0</span></b> &nbsp; Ties: <b><span id="t">0</span></b></p><script>
+var names=['Rock','Paper','Scissors'];
+var wins=0, losses=0, ties=0;
+function play(you){
+  var cpu=Math.random(3);
+  document.getElementById('you').textContent=names[you];
+  document.getElementById('cpu').textContent=names[cpu];
+  var out;
+  if(you==cpu){ ties=ties+1; out='Tie!'; }
+  else if(cpu==(you+2)%3){ wins=wins+1; out='You win!'; }
+  else { losses=losses+1; out='You lose.'; }
+  document.getElementById('result').textContent=out;
+  document.getElementById('w').textContent=wins;
+  document.getElementById('l').textContent=losses;
+  document.getElementById('t').textContent=ties;
+}
+</script>

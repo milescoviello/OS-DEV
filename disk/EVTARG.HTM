@@ -1,0 +1,4 @@
+<h1>Event argument</h1><p>The handler receives an <code>event</code> object (<code>e.type</code>, <code>e.target</code>) and runs with <code>this</code> bound to the element it fired on:</p><button id="b">Click me</button><div id="out">(click the button)</div><script>
+document.getElementById('b').addEventListener('click', function(e){ var s = 'type=' + e.type + ' target.id=' + e.target.id + ' this.id=' + this.id; document.getElementById('out').textContent = s; console.log('evt ' + s); });
+console.log('event-arg handler attached');
+</script>

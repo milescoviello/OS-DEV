@@ -28,7 +28,7 @@ import sys
 
 TOL = 3          # px slack for integer rounding / odd-slack splits
 
-# Colours must match tools/mkfatfs.c's LAYCHK.HTM exactly.
+# Colours must match disk/LAYCHK.HTM exactly.
 COL = {
     "wide_bg":   (0xfe, 0x06, 0x06),   # padding:40px, no margins -> spans the column
     "wide_in":   (0xfe, 0x07, 0x07),   # a nested <p> background inside it

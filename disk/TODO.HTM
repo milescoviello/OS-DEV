@@ -1,0 +1,5 @@
+<h1>Persistent state: a to-do list</h1><p>Each click pushes onto / pops from a JavaScript <b>array</b> that lives in the page's persistent environment &mdash; no localStorage, and the state is never read back from the DOM; the array object itself survives between clicks &mdash; then a load-defined <code>render()</code> redraws the list:</p><button onclick="todos.push('Task #'+(todos.length+1)); render()">Add a task</button> <button onclick="if(todos.length)todos.pop(); render()">Remove last</button><div id="list">(no tasks yet)</div><script>
+var todos = [];
+function render(){ document.getElementById('list').textContent = todos.length ? todos.join('  |  ') : '(no tasks yet)'; console.log('todos now: '+todos.length); }
+console.log('todo load: array+render defined');
+</script>

@@ -1,0 +1,4 @@
+<h1>Deep recursion guard</h1><p>This page's script recurses 500 deep on purpose. The interpreter must stop it at the depth cap and report an error &mdash; <b>without</b> crashing the OS (the browser runs page scripts on the kernel stack, which has no guard page):</p><script>
+function r(n){ return n <= 0 ? 0 : 1 + r(n - 1); }
+document.write("<p>r(500) = " + r(500) + "</p>");
+</script><p>If you can read this paragraph and the OS is still responsive, the guard held.</p>

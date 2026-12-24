@@ -1,0 +1,7 @@
+<h1>Password Generator</h1><p>Tab/n to Generate for a fresh random 16-character password (ambiguous characters like l/I/O/0/1 are omitted). Uses <code>Math.random</code> + <code>charAt</code>.</p><h2 id="pw">(click Generate)</h2><p><button onclick="gen()">[ Generate ]</button></p><script>
+var cs='abcdefghijkmnpqrstuvwxyzABCDEFGHJKLMNPQRSTUVWXYZ23456789!@#$%&*';
+function gen(){
+  var p=''; for(var i=0;i<16;i++) p+=cs.charAt(Math.random(cs.length));
+  document.getElementById('pw').textContent=p;
+}
+</script>

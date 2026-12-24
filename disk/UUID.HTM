@@ -1,0 +1,13 @@
+<h1>UUID Generator</h1><p>Tab/n to Generate for a fresh random version-4 UUID (8-4-4-4-12 hex, with the version and variant bits set per RFC 4122).</p><h2 id="u">(click Generate)</h2><p><button onclick="gen()">[ Generate ]</button></p><script>
+var hx='0123456789abcdef';
+function gen(){
+  var s='';
+  for(var i=0;i<36;i++){
+    if(i==8||i==13||i==18||i==23) s+='-';
+    else if(i==14) s+='4';
+    else if(i==19) s+=hx.charAt(8+Math.random(4));
+    else s+=hx.charAt(Math.random(16));
+  }
+  document.getElementById('u').textContent=s;
+}
+</script>

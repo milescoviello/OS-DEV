@@ -1,0 +1,17 @@
+<h1>Object-oriented JavaScript in the browser</h1><p>The list below is generated live by a page &lt;script&gt; using classes, inheritance, <code>super</code>, destructuring, spread and template literals:</p><ul><script>
+class Shape {
+  constructor(name){ this.name = name; }
+  describe(){ return this.name; }
+}
+class Circle extends Shape {
+  constructor(r){ super("circle"); this.r = r; }
+  describe(){ return super.describe() + " r=" + this.r + " area=" + (3*this.r*this.r); }
+}
+var shapes = [new Circle(2), new Circle(5)];
+for (var s of shapes) document.write("<li>" + s.describe() + "</li>");
+var [first, ...others] = shapes;
+document.write("<p>first is a " + first.describe() + "; " + others.length + " others</p>");
+var nums = [1, 2, 3];
+document.write("<p>spread: [" + [0, ...nums, 4].join(", ") + "]</p>");
+document.write(`<p>template literal: ${nums.length} numbers, max ${Math.max(...nums)}</p>`);
+</script>

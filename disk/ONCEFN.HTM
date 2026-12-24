@@ -1,0 +1,5 @@
+<h1>Remove a handler (el.onclick = null)</h1><p>This button's onclick removes itself after firing once (<code>el.onclick = null</code>), so a second click does nothing:</p><button id="b">Click (fires once)</button><div id="out">(click the button)</div><script>
+var c = 0;
+document.getElementById('b').onclick = function(){ c++; document.getElementById('out').textContent = 'fired ' + c + ' time(s); handler now removed'; console.log('fired ' + c); document.getElementById('b').onclick = null; };
+console.log('once-handler attached');
+</script>

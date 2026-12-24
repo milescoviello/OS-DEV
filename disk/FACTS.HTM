@@ -1,0 +1,13 @@
+<h1>Number Facts</h1><p>Tab/n to the field, Enter, type a whole number, Enter, then Facts &mdash; computes its factorial, Fibonacci, square, and primality in JS.</p><p>N: <input id="n"></p><p><button onclick="facts()">[ Facts ]</button></p><pre id="out">. . .</pre><script>
+function facts(){
+  var n=parseInt(document.getElementById('n').value), o='';
+  var f=1; for(var i=2;i<=n && i<=20;i++) f=f*i;
+  o+='Factorial: '+(n<=20?f:'(overflows 64-bit)')+'\n';
+  var a=0,b=1; for(var i=0;i<n && i<90;i++){ var t=a+b; a=b; b=t; }
+  o+='Fibonacci: '+a+'\n';
+  o+='Square:    '+(n*n)+'\n';
+  var p=(n>=2); for(var d=2;d*d<=n;d++) if(n%d==0){ p=false; break; }
+  o+='Prime:     '+(p?'yes':'no')+'\n';
+  document.getElementById('out').textContent=o;
+}
+</script>

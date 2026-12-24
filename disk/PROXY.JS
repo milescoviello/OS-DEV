@@ -1,0 +1,1 @@
+var log=[];var p=new Proxy({},{get:function(t,k){return "got:"+k;},set:function(t,k,v){log.push(k+"="+v);t[k]=v;}});p.foo=5;print(p.bar);print(log.join(","));var base={deep:9};var c=base;for(var i=0;i<200;i++)c=new Proxy(c,{});print("chain "+c.deep);

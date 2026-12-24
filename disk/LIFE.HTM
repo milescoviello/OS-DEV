@@ -1,0 +1,27 @@
+<h1>Conway's Game of Life</h1><p>A 24x12 grid, randomly seeded with <code>Math.random</code>. Tab/n to Step, Enter to advance one generation; Reseed for a new board.</p><pre id="grid"></pre><p><button onclick="step()">[ Step ]</button> &nbsp; <button onclick="seed()">[ Reseed ]</button> &nbsp; <button onclick="glider()">[ Glider ]</button></p><p>Generation: <b><span id="gen">0</span></b></p><script>
+var W=24, H=12, g=[], gen=0;
+function seed(){
+  g=[]; for(var y=0;y<H;y++){ var row=[]; for(var x=0;x<W;x++) row.push(Math.random(100)<35?1:0); g.push(row); }
+  gen=0; render();
+}
+function glider(){
+  g=[]; for(var y=0;y<H;y++){ var row=[]; for(var x=0;x<W;x++) row.push(0); g.push(row); }
+  g[0][1]=1; g[1][2]=1; g[2][0]=1; g[2][1]=1; g[2][2]=1;
+  gen=0; render();
+}
+function render(){
+  var s=''; for(var y=0;y<H;y++){ for(var x=0;x<W;x++) s+=g[y][x]?'#':'.'; s+='\n'; }
+  document.getElementById('grid').textContent=s;
+  document.getElementById('gen').textContent=gen;
+}
+function step(){
+  var nn=[]; for(var y=0;y<H;y++){ var row=[]; for(var x=0;x<W;x++){
+    var c=0;
+    for(var dy=-1;dy<=1;dy++) for(var dx=-1;dx<=1;dx++){ if(dx==0&&dy==0) continue;
+      var ny=y+dy, nx=x+dx; if(ny>=0&&ny<H&&nx>=0&&nx<W&&g[ny][nx]) c=c+1; }
+    row.push((g[y][x] && (c==2||c==3)) || (!g[y][x] && c==3) ? 1 : 0);
+  } nn.push(row); }
+  g=nn; gen=gen+1; render();
+}
+seed();
+</script>

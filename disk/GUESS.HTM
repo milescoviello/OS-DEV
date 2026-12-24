@@ -1,0 +1,18 @@
+<h1>Guess the Number</h1><p>I'm thinking of a number from 1 to 100. Tab/n to the field, Enter, type a guess, Enter, then Guess. The secret persists across clicks.</p><p>Your guess: <input id="g"></p><p><button onclick="guess()">[ Guess ]</button> &nbsp; <button onclick="newgame()">[ New game ]</button></p><h2 id="msg">Make your first guess!</h2><p>Tries: <b><span id="cnt">0</span></b></p><script>
+var secret=Math.random(100)+1;
+var tries=0;
+function guess(){
+  var g=parseInt(document.getElementById('g').value);
+  tries=tries+1; document.getElementById('cnt').textContent=tries;
+  var m;
+  if(g==secret) m='Correct! '+secret+' in '+tries+' tries. (New game to replay)';
+  else if(g<secret) m=g+' is too LOW -- guess higher.';
+  else m=g+' is too HIGH -- guess lower.';
+  document.getElementById('msg').textContent=m;
+}
+function newgame(){
+  secret=Math.random(100)+1; tries=0;
+  document.getElementById('cnt').textContent=0;
+  document.getElementById('msg').textContent='New number chosen -- guess!';
+}
+</script>

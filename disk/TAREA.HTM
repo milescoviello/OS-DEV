@@ -1,0 +1,2 @@
+<h1>textarea</h1><p>Click the box to focus it, then type. Enter adds a new line.</p><textarea id="ta" name="msg">Hello there
+second line</textarea><p><button onclick="document.getElementById('o').textContent='len='+document.getElementById('ta').value.length+' first='+document.getElementById('ta').value.split('\n')[0]">[ read .value ]</button></p><p id="o">click read .value</p><p>The box's text is a real multi-line value: JS reads it via <code>.value</code> and a form submits <code>msg=</code>&lt;text&gt;.</p>

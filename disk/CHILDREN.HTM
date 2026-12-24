@@ -1,0 +1,5 @@
+<h1>element.children</h1><p>The script reads the <b>direct</b> child elements of the list &mdash; the nested item is not a direct child, so the count is 3, not 4:</p><ul id="list"><li>One</li><li>Two<ul><li>Nested</li></ul></li><li>Three</li></ul><div id="out">?</div><script>
+var c = document.getElementById('list').children;
+document.getElementById('out').textContent = 'count=' + c.length + ', first=' + c[0].textContent + ', last=' + c[c.length-1].textContent;
+console.log('children count=' + c.length + ' first=' + c[0].textContent + ' last=' + c[c.length-1].textContent);
+</script>

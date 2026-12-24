@@ -1,0 +1,6 @@
+<h1>JS-assigned event handlers</h1><p>The load script attaches handlers to the buttons below via <code>document.getElementById('go').onclick = function(){...}</code> and <code>.addEventListener('click', ...)</code> &mdash; there is <b>no</b> inline <code>onclick=</code> attribute. The handler function (defined at load) is stored and fires on click, its state persisting:</p><button id="go">Run onclick handler</button> <button id="add">addEventListener button</button><div id="out">(no clicks yet)</div><script>
+var n = 0;
+document.getElementById('go').onclick = function(){ n++; document.getElementById('out').textContent = 'onclick fired '+n+' time(s)'; console.log('go clicked: '+n); };
+document.getElementById('add').addEventListener('click', function(){ document.getElementById('out').textContent = 'addEventListener handler ran!'; console.log('add clicked'); });
+console.log('handlers attached');
+</script>
