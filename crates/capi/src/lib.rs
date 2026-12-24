@@ -11,6 +11,8 @@ mod crypto;
 mod export;
 mod font;
 mod image;
+#[cfg(feature = "js")]
+mod js;
 pub mod memory;
 #[cfg(feature = "tls")]
 mod tls;

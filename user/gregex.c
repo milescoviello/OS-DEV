@@ -1,35 +1,8 @@
-/*
- * gregex.c — an interactive regular-expression tester (M1704).
- *
- * The OS has a genuinely serious regular-expression engine — the one inside its
- * from-scratch JavaScript engine (kernel/js.c: alternation, groups incl. named,
- * backreferences, lookaround, character classes, the usual quantifiers). Until
- * now the only way to reach it was to write JavaScript. This surfaces it: type a
- * pattern, flags and a test string, and see the matches highlighted live with
- * their capture groups.
- *
- * Rather than reimplement a weaker matcher, this REUSES that engine: it builds a
- * tiny JS program (`new RegExp(pat,flags)` + an `exec` loop that prints each
- * match's offset/length/groups) and runs it through js_run() — the same ring-3
- * JS path as `jsrun` — then parses the printed result. So the matching is
- * exactly the browser's / JS engine's, not a second implementation.
- *
- * It also does substitution: fill in the `replace` field and the result of
- * subject.replace(re, replacement) is shown live (the engine's real String.replace,
- * so $1/$&/$` capture references work). Keys: type to edit the active field ·
- *   Tab cycles pattern -> flags -> subject -> replace · Backspace deletes · Esc
- *   quits.  Launch: `gregex` or the Apps menu.
- */
 #include "ulib.h"
-#include "js.h"          /* js_run(src, out, outmax) — runs JS, captures print() output */
+#include "js.h"
 #include "rtc.h"
 #include <stddef.h>
 
-/* String/RTC helpers kernel/js.c needs that ulib doesn't provide — identical to
- * jsrun.c's (that app links the same engine the same way). */
-size_t strlen(const char *s) { const char *p = s; while (*p) p++; return (size_t)(p - s); }
-int strcmp(const char *a, const char *b) { while (*a && *a == *b) { a++; b++; } return (int)(unsigned char)*a - (int)(unsigned char)*b; }
-int memcmp(const void *a, const void *b, size_t n) { const unsigned char *x = a, *y = b; for (size_t i = 0; i < n; i++) if (x[i] != y[i]) return (int)x[i] - (int)y[i]; return 0; }
 void rtc_now(struct rtc_time *t) { if (!t) return; t->year = 2026; t->month = 6; t->day = 27; t->hour = 12; t->min = 0; t->sec = 0; }
 
 #define PATMAX  128
@@ -40,22 +13,21 @@ void rtc_now(struct rtc_time *t) { if (!t) return; t->year = 2026; t->month = 6;
 static char pat[PATMAX];   static int patlen;
 static char flags[8] = "g"; static int flagslen = 1;
 static char subj[SUBJMAX]; static int subjlen;
-static char repl[SUBJMAX]; static int repllen;   /* replacement string ($1.. per JS replace) — M1742 */
-static int  field;                         /* 0 = pattern, 1 = flags, 2 = subject, 3 = replacement */
+static char repl[SUBJMAX]; static int repllen;
+static int  field;
 
 static char jsbuf[4096];
 static char out[OUTMAX];
 static char status[80];
 static int  mcount;
 static int  midx[MAXM], mlen[MAXM];
-static char mgrp[MAXM][56];                /* a short "group1 group2 ..." summary per match */
-static char replaced[2048]; static int has_repl;   /* s.replace(re, repl) preview — M1742 */
+static char mgrp[MAXM][56];
+static char replaced[2048]; static int has_repl;
 
 static int  slen(const char *s) { int n = 0; while (s[n]) n++; return n; }
 static void scopy(char *d, const char *s, int max) { int i = 0; for (; s[i] && i < max - 1; i++) d[i] = s[i]; d[i] = 0; }
 static void putn(int v) { char b[12]; int n = 0; if (v == 0) b[n++] = '0'; while (v) { b[n++] = (char)('0' + v % 10); v /= 10; } char c[2] = {0,0}; while (n) { c[0] = b[--n]; print(c); } }
 
-/* Append `s` (length n) to jsbuf[p] as a JS string literal, escaped. */
 static int js_lit(int p, const char *s, int n) {
     jsbuf[p++] = '"';
     for (int i = 0; i < n; i++) {
@@ -72,8 +44,6 @@ static int js_lit(int p, const char *s, int n) {
 }
 static int js_cat(int p, const char *s) { while (*s) jsbuf[p++] = *s++; return p; }
 
-/* Build the JS program that runs the regex and prints one line per match:
- *   "OK\n<index> <len>[\t<group>]...\n..."   |   "NONE"   |   "ERR <message>" */
 static void build_js(void) {
     int p = 0;
     p = js_cat(p, "try{var re=new RegExp(");
@@ -92,9 +62,6 @@ static void build_js(void) {
     jsbuf[p] = 0;
 }
 
-/* Build the JS program that applies the replacement: prints 'R'<result> (the
- * leading R distinguishes it from a catch's 'ERR '). Uses the engine's real
- * String.replace, so $1/$&/$` semantics are exactly the JS engine's. */
 static void build_replace_js(void) {
     int p = 0;
     p = js_cat(p, "try{var re=new RegExp(");
@@ -112,7 +79,7 @@ static void build_replace_js(void) {
 static void run(void) {
     mcount = 0; status[0] = 0; has_repl = 0;
     if (patlen == 0) { scopy(status, "enter a pattern", sizeof status); return; }
-    if (repllen > 0) {                                 /* replacement preview (M1742), independent of the match list */
+    if (repllen > 0) {
         build_replace_js();
         js_run(jsbuf, out, OUTMAX - 1); out[OUTMAX - 1] = 0;
         if (out[0] == 'R') { scopy(replaced, out + 1, sizeof replaced); int e = slen(replaced); if (e > 0 && replaced[e - 1] == '\n') replaced[e - 1] = 0; has_repl = 1; }
@@ -125,14 +92,14 @@ static void run(void) {
     if (!startswith(out, "OK\n")) { scopy(status, "engine error", sizeof status); return; }
     char *c = out + 3;
     while (*c && mcount < MAXM) {
-        if (*c == '\n') { c++; continue; }             /* skip blank lines (e.g. the trailing newline) */
+        if (*c == '\n') { c++; continue; }
         int idx = 0, len = 0, got = 0;
         while (*c >= '0' && *c <= '9') { idx = idx * 10 + (*c - '0'); c++; got = 1; }
-        if (!got) { while (*c && *c != '\n') c++; if (*c == '\n') c++; continue; }   /* not a match line */
+        if (!got) { while (*c && *c != '\n') c++; if (*c == '\n') c++; continue; }
         if (*c == ' ') c++;
         while (*c >= '0' && *c <= '9') { len = len * 10 + (*c - '0'); c++; }
         midx[mcount] = idx; mlen[mcount] = len;
-        int g = 0;                                 /* tab-separated groups -> "g1  g2" */
+        int g = 0;
         while (*c && *c != '\n') {
             char ch = (*c == '\t') ? ' ' : *c;
             if (g < 54) mgrp[mcount][g++] = ch;
@@ -152,7 +119,7 @@ static void field_row(int f, const char *label, const char *val, int vlen) {
     sys_setcolor(f == field ? 1 : 7);
     char c[2] = {0,0};
     for (int i = 0; i < vlen; i++) { c[0] = val[i]; print(c); }
-    if (f == field) { sys_setcolor(4); print("_"); }   /* caret on the active field */
+    if (f == field) { sys_setcolor(4); print("_"); }
     sys_setcolor(0); print("\n");
 }
 
@@ -165,27 +132,24 @@ static void render(void) {
     field_row(3, "replace: ", repl, repllen);
     print("\n");
 
-    /* status line */
     if (startswith(status, "error:")) sys_setcolor(2);
     else if (mcount > 0) sys_setcolor(10);
     else sys_setcolor(8);
     print(" "); print(status[0] ? status : "type a pattern and a subject"); print("\n\n");
     sys_setcolor(0);
 
-    /* the subject with matched ranges highlighted */
     if (subjlen > 0) {
         sys_setcolor(8); print(" match: ");
         char c[2] = {0,0};
         for (int i = 0; i < subjlen; i++) {
             int hit = 0;
             for (int m = 0; m < mcount; m++) if (i >= midx[m] && i < midx[m] + mlen[m]) { hit = 1; break; }
-            sys_setcolor(hit ? 3 : 7);         /* matched chars yellow, rest grey */
+            sys_setcolor(hit ? 3 : 7);
             c[0] = subj[i]; print(c);
         }
         sys_setcolor(0); print("\n\n");
     }
 
-    /* list the first matches with their groups */
     for (int m = 0; m < mcount && m < 11; m++) {
         sys_setcolor(8); print("  @"); putn(midx[m]); print(" ");
         sys_setcolor(3); char c[2] = {0,0};
@@ -196,7 +160,6 @@ static void render(void) {
     }
     if (mcount > 11) { sys_setcolor(8); print("  ... "); putn(mcount - 11); print(" more\n"); sys_setcolor(0); }
 
-    /* replacement result (when the `replace` field is non-empty) — M1742 */
     if (has_repl) {
         sys_setcolor(8); print("\n replaced: "); sys_setcolor(11); print(replaced); sys_setcolor(0); print("\n");
     }
@@ -213,7 +176,7 @@ static void edit_field(int k) {
 }
 
 int main(void) {
-    scopy(pat, "\\w+", PATMAX); patlen = slen(pat);          /* a friendly default */
+    scopy(pat, "\\w+", PATMAX); patlen = slen(pat);
     scopy(subj, "the OS-DEV regex engine, reused from js.c", SUBJMAX); subjlen = slen(subj);
     run();
     render();

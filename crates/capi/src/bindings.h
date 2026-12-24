@@ -8,6 +8,7 @@
 #include "http.h"
 #include "image.h"
 #include "inflate.h"
+#include "js.h"
 #include "net.h"
 #include "reader.h"
 #include "rtc.h"

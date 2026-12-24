@@ -1,5 +1,170 @@
 #[repr(C)]
 #[derive(Debug, Copy, Clone)]
+pub struct js_host {
+    pub get_title: ::core::option::Option<
+        unsafe extern "C" fn(out: *mut core::ffi::c_char, max: core::ffi::c_int) -> core::ffi::c_int,
+    >,
+    pub set_title: ::core::option::Option<unsafe extern "C" fn(title: *const core::ffi::c_char)>,
+    pub stored: ::core::option::Option<unsafe extern "C" fn(key: *const core::ffi::c_char) -> *const core::ffi::c_char>,
+    pub store:
+        ::core::option::Option<unsafe extern "C" fn(key: *const core::ffi::c_char, value: *const core::ffi::c_char)>,
+    pub remove_stored: ::core::option::Option<unsafe extern "C" fn(key: *const core::ffi::c_char)>,
+    pub clear_stored: ::core::option::Option<unsafe extern "C" fn()>,
+    pub content: ::core::option::Option<
+        unsafe extern "C" fn(
+            id: *const core::ffi::c_char,
+            out: *mut core::ffi::c_char,
+            max: core::ffi::c_int,
+            kind: core::ffi::c_int,
+        ) -> core::ffi::c_int,
+    >,
+    pub content_at: ::core::option::Option<
+        unsafe extern "C" fn(
+            at: core::ffi::c_int,
+            out: *mut core::ffi::c_char,
+            max: core::ffi::c_int,
+            kind: core::ffi::c_int,
+        ) -> core::ffi::c_int,
+    >,
+    pub set_content: ::core::option::Option<
+        unsafe extern "C" fn(id: *const core::ffi::c_char, value: *const core::ffi::c_char, kind: core::ffi::c_int),
+    >,
+    pub set_content_at: ::core::option::Option<
+        unsafe extern "C" fn(at: core::ffi::c_int, value: *const core::ffi::c_char, kind: core::ffi::c_int),
+    >,
+    pub attribute: ::core::option::Option<
+        unsafe extern "C" fn(
+            id: *const core::ffi::c_char,
+            name: *const core::ffi::c_char,
+            out: *mut core::ffi::c_char,
+            max: core::ffi::c_int,
+        ) -> core::ffi::c_int,
+    >,
+    pub attribute_at: ::core::option::Option<
+        unsafe extern "C" fn(
+            at: core::ffi::c_int,
+            name: *const core::ffi::c_char,
+            out: *mut core::ffi::c_char,
+            max: core::ffi::c_int,
+        ) -> core::ffi::c_int,
+    >,
+    pub set_attribute: ::core::option::Option<
+        unsafe extern "C" fn(
+            id: *const core::ffi::c_char,
+            name: *const core::ffi::c_char,
+            value: *const core::ffi::c_char,
+        ),
+    >,
+    pub set_attribute_at: ::core::option::Option<
+        unsafe extern "C" fn(at: core::ffi::c_int, name: *const core::ffi::c_char, value: *const core::ffi::c_char),
+    >,
+    pub remove_attribute:
+        ::core::option::Option<unsafe extern "C" fn(id: *const core::ffi::c_char, name: *const core::ffi::c_char)>,
+    pub remove_attribute_at:
+        ::core::option::Option<unsafe extern "C" fn(at: core::ffi::c_int, name: *const core::ffi::c_char)>,
+    pub tag: ::core::option::Option<
+        unsafe extern "C" fn(
+            id: *const core::ffi::c_char,
+            out: *mut core::ffi::c_char,
+            max: core::ffi::c_int,
+        ) -> core::ffi::c_int,
+    >,
+    pub tag_at: ::core::option::Option<
+        unsafe extern "C" fn(
+            at: core::ffi::c_int,
+            out: *mut core::ffi::c_char,
+            max: core::ffi::c_int,
+        ) -> core::ffi::c_int,
+    >,
+    pub query: ::core::option::Option<
+        unsafe extern "C" fn(
+            selector: *const core::ffi::c_char,
+            places: *mut core::ffi::c_int,
+            max: core::ffi::c_int,
+        ) -> core::ffi::c_int,
+    >,
+    pub matches: ::core::option::Option<
+        unsafe extern "C" fn(id: *const core::ffi::c_char, selector: *const core::ffi::c_char) -> core::ffi::c_int,
+    >,
+    pub matches_at: ::core::option::Option<
+        unsafe extern "C" fn(at: core::ffi::c_int, selector: *const core::ffi::c_char) -> core::ffi::c_int,
+    >,
+    pub closest: ::core::option::Option<
+        unsafe extern "C" fn(id: *const core::ffi::c_char, selector: *const core::ffi::c_char) -> core::ffi::c_int,
+    >,
+    pub closest_at: ::core::option::Option<
+        unsafe extern "C" fn(at: core::ffi::c_int, selector: *const core::ffi::c_char) -> core::ffi::c_int,
+    >,
+    pub children: ::core::option::Option<
+        unsafe extern "C" fn(
+            id: *const core::ffi::c_char,
+            places: *mut core::ffi::c_int,
+            max: core::ffi::c_int,
+        ) -> core::ffi::c_int,
+    >,
+    pub children_at: ::core::option::Option<
+        unsafe extern "C" fn(
+            at: core::ffi::c_int,
+            places: *mut core::ffi::c_int,
+            max: core::ffi::c_int,
+        ) -> core::ffi::c_int,
+    >,
+    pub parent: ::core::option::Option<unsafe extern "C" fn(id: *const core::ffi::c_char) -> core::ffi::c_int>,
+    pub parent_at: ::core::option::Option<unsafe extern "C" fn(at: core::ffi::c_int) -> core::ffi::c_int>,
+    pub sibling: ::core::option::Option<
+        unsafe extern "C" fn(id: *const core::ffi::c_char, direction: core::ffi::c_int) -> core::ffi::c_int,
+    >,
+    pub sibling_at: ::core::option::Option<
+        unsafe extern "C" fn(at: core::ffi::c_int, direction: core::ffi::c_int) -> core::ffi::c_int,
+    >,
+    pub draw: ::core::option::Option<
+        unsafe extern "C" fn(
+            canvas: *const core::ffi::c_char,
+            shape: core::ffi::c_int,
+            a: core::ffi::c_int,
+            b: core::ffi::c_int,
+            c: core::ffi::c_int,
+            d: core::ffi::c_int,
+            color: *const core::ffi::c_char,
+            text: *const core::ffi::c_char,
+            line_width: core::ffi::c_int,
+        ),
+    >,
+    pub fetch: ::core::option::Option<
+        unsafe extern "C" fn(
+            url: *const core::ffi::c_char,
+            method: *const core::ffi::c_char,
+            content_type: *const core::ffi::c_char,
+            body: *const core::ffi::c_char,
+            out: *mut core::ffi::c_char,
+            max: core::ffi::c_int,
+            status: *mut core::ffi::c_int,
+        ) -> core::ffi::c_int,
+    >,
+    pub events: ::core::option::Option<
+        unsafe extern "C" fn(
+            url: *const core::ffi::c_char,
+            out: *mut core::ffi::c_char,
+            max: core::ffi::c_int,
+            status: *mut core::ffi::c_int,
+        ) -> core::ffi::c_int,
+    >,
+    pub connect: ::core::option::Option<
+        unsafe extern "C" fn(url: *const core::ffi::c_char, status: *mut core::ffi::c_int) -> core::ffi::c_int,
+    >,
+    pub exchange: ::core::option::Option<
+        unsafe extern "C" fn(
+            socket: core::ffi::c_int,
+            sent: *const core::ffi::c_char,
+            size: core::ffi::c_int,
+            out: *mut core::ffi::c_char,
+            max: core::ffi::c_int,
+            count: *mut core::ffi::c_int,
+        ) -> core::ffi::c_int,
+    >,
+}
+#[repr(C)]
+#[derive(Debug, Copy, Clone)]
 pub struct tcp_conn {
     pub ip: [u8; 4usize],
     pub gw: [u8; 6usize],
@@ -147,6 +312,32 @@ unsafe extern "C" {
         out: *mut u8,
         outcap: core::ffi::c_int,
     ) -> core::ffi::c_int;
+    pub fn js_set_host(host: *const js_host, url: *const core::ffi::c_char);
+    pub fn js_run(
+        source: *const core::ffi::c_char,
+        out: *mut core::ffi::c_char,
+        max: core::ffi::c_int,
+    ) -> core::ffi::c_int;
+    pub fn js_page_load(
+        source: *const core::ffi::c_char,
+        out: *mut core::ffi::c_char,
+        max: core::ffi::c_int,
+        write: ::core::option::Option<unsafe extern "C" fn(arg1: *const core::ffi::c_char)>,
+    ) -> core::ffi::c_int;
+    pub fn js_page_event(
+        source: *const core::ffi::c_char,
+        out: *mut core::ffi::c_char,
+        max: core::ffi::c_int,
+        write: ::core::option::Option<unsafe extern "C" fn(arg1: *const core::ffi::c_char)>,
+    ) -> core::ffi::c_int;
+    pub fn js_fire_event(
+        id: *const core::ffi::c_char,
+        type_: *const core::ffi::c_char,
+        out: *mut core::ffi::c_char,
+        max: core::ffi::c_int,
+        write: ::core::option::Option<unsafe extern "C" fn(arg1: *const core::ffi::c_char)>,
+    ) -> core::ffi::c_int;
+    pub fn js_page_reset();
     pub fn dns_resolve(host: *const core::ffi::c_char, out_ip: *mut u8) -> core::ffi::c_int;
     pub fn parse_ipv4(s: *const core::ffi::c_char, out: *mut u8) -> core::ffi::c_int;
     pub fn tcp_connect(c: *mut tcp_conn, ip: *const u8, port: u16) -> core::ffi::c_int;

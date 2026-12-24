@@ -10,6 +10,7 @@ dependencies = [
  "crypto",
  "font",
  "image",
+ "js",
  "tls",
  "web",
 ]

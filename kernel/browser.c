@@ -2758,13 +2758,32 @@ static void browser_set_title(const char *v) {
     int i = 0; while (v[i] && i < 63) { b->title_js[i] = v[i]; i++; } b->title_js[i] = 0;
     b->title_js_set = 1;
 }
-static void js_bind_storage(browser_t *b){ g_ls_b=b; js_set_storage(browser_ls_get, browser_ls_set, browser_ls_remove, browser_ls_clear); js_set_title(browser_get_title, browser_set_title); js_set_dom(browser_dom_get, browser_dom_set); js_set_dom_attr(browser_dom_getattr, browser_dom_setattr); js_set_dom_pos(browser_dom_get_at, browser_dom_set_at, browser_dom_getattr_at, browser_dom_setattr_at, browser_dom_query); js_set_dom_match(browser_dom_matches, browser_dom_matches_at, browser_dom_closest, browser_dom_closest_at); js_set_dom_rmattr(browser_dom_rmattr, browser_dom_rmattr_at); js_set_dom_children(browser_dom_children, browser_dom_children_at, browser_dom_parent, browser_dom_parent_at, browser_dom_sibling, browser_dom_sibling_at); js_set_dom_tag(browser_dom_tag, browser_dom_tag_at); js_set_location(b->url); js_set_fetch(browser_fetch); js_set_eventsource(browser_eventsource); js_set_websocket(ws_open, ws_exchange); js_set_canvas(browser_canvas_op); }
+static const struct js_host page_host = {
+    .get_title = browser_get_title, .set_title = browser_set_title,
+    .stored = browser_ls_get, .store = browser_ls_set,
+    .remove_stored = browser_ls_remove, .clear_stored = browser_ls_clear,
+    .content = browser_dom_get, .content_at = browser_dom_get_at,
+    .set_content = browser_dom_set, .set_content_at = browser_dom_set_at,
+    .attribute = browser_dom_getattr, .attribute_at = browser_dom_getattr_at,
+    .set_attribute = browser_dom_setattr, .set_attribute_at = browser_dom_setattr_at,
+    .remove_attribute = browser_dom_rmattr, .remove_attribute_at = browser_dom_rmattr_at,
+    .tag = browser_dom_tag, .tag_at = browser_dom_tag_at,
+    .query = browser_dom_query,
+    .matches = browser_dom_matches, .matches_at = browser_dom_matches_at,
+    .closest = browser_dom_closest, .closest_at = browser_dom_closest_at,
+    .children = browser_dom_children, .children_at = browser_dom_children_at,
+    .parent = browser_dom_parent, .parent_at = browser_dom_parent_at,
+    .sibling = browser_dom_sibling, .sibling_at = browser_dom_sibling_at,
+    .draw = browser_canvas_op,
+    .fetch = browser_fetch, .events = browser_eventsource, .connect = ws_open, .exchange = ws_exchange,
+};
+static void bind_page(browser_t *b) { g_ls_b = b; js_set_host(&page_host, b->url); }
 static void run_page_scripts(browser_t *b, int bodyoff, int bodylen) {
     static char jsout[2048];
     int appendpos = bodyoff + bodylen;
     if (appendpos >= RAW_MAX - 1) return;
     g_sw_raw = b->raw; g_sw_pos = appendpos; g_sw_base = appendpos; g_sw_max = RAW_MAX;
-    js_bind_storage(b);
+    bind_page(b);
     js_page_load(b->scripts, jsout, sizeof(jsout), script_write_cb);
     int written = g_sw_pos - g_sw_base;
     g_sw_raw = 0;
@@ -2779,7 +2798,7 @@ static void run_js_handler(browser_t *b, const char *code) {
     int appendpos = b->bodyoff + b->bodylen;
     if (appendpos >= RAW_MAX - 1) return;
     g_sw_raw = b->raw; g_sw_pos = appendpos; g_sw_base = appendpos; g_sw_max = RAW_MAX;
-    js_bind_storage(b);
+    bind_page(b);
     js_page_event(code, jsout, sizeof(jsout), script_write_cb);
     int written = g_sw_pos - g_sw_base;
     g_sw_raw = 0;
@@ -2793,7 +2812,7 @@ static void run_js_event(browser_t *b, const char *id, const char *type) {
     int appendpos = b->bodyoff + b->bodylen;
     if (appendpos >= RAW_MAX - 1) return;
     g_sw_raw = b->raw; g_sw_pos = appendpos; g_sw_base = appendpos; g_sw_max = RAW_MAX;
-    js_bind_storage(b);
+    bind_page(b);
     js_fire_event(id, type, jsout, sizeof(jsout), script_write_cb);
     int written = g_sw_pos - g_sw_base;
     g_sw_raw = 0;
@@ -2819,7 +2838,7 @@ static int fire_handler(browser_t *b, const char *id, const char *attr) {
         int appendpos = b->bodyoff + b->bodylen;
         if (appendpos >= RAW_MAX - 1) return 0;
         g_sw_raw = b->raw; g_sw_pos = appendpos; g_sw_base = appendpos; g_sw_max = RAW_MAX;
-        js_bind_storage(b);
+        bind_page(b);
         int ran = js_fire_event(id, attr + 2, jsout, sizeof(jsout), script_write_cb);
         int written = g_sw_pos - g_sw_base;
         g_sw_raw = 0;

@@ -11,7 +11,7 @@ test = false
 doctest = false
 
 [dependencies]
-capi = { path = "../capi", features = ["tls", "deflate"] }
+capi = { path = "../capi", features = ["tls", "deflate", "js"] }
 ulib = { path = "../ulib" }
 
 [lints]
