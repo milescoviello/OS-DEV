@@ -41,10 +41,8 @@ f9 Apps menu, f12 screenshot-to-disk.
 """
 import argparse, json, os, socket, subprocess, sys, tempfile, time, shutil
 
-SCREEN_W, SCREEN_H = 1280, 960          # the desktop's mode (set by the Bochs VBE driver at boot)
+SCREEN_W, SCREEN_H = 1280, 960
 
-# Map a literal character to its HMP `sendkey` name (so `type` can send URLs,
-# paths, code, etc. — not just lowercase words). Returns None for unknown chars.
 _UNSHIFTED = {" ": "spc", ".": "dot", "/": "slash", "-": "minus", "=": "equal",
               ";": "semicolon", "'": "apostrophe", ",": "comma", "`": "grave_accent",
               "[": "bracket_left", "]": "bracket_right", "\\": "backslash", "\t": "tab"}
@@ -64,7 +62,7 @@ class Mon:
     def __init__(self, path):
         self.s = socket.socket(socket.AF_UNIX); self.s.connect(path)
         self.s.settimeout(5)
-        try: self.s.recv(4096)            # banner
+        try: self.s.recv(4096)
         except OSError: pass
     def cmd(self, line):
         self.s.sendall((line + "\n").encode())
@@ -77,7 +75,7 @@ class Qmp:
     def __init__(self, path):
         self.s = socket.socket(socket.AF_UNIX); self.s.connect(path)
         self.f = self.s.makefile("rw")
-        self.f.readline()                 # greeting
+        self.f.readline()
         self._cmd({"execute": "qmp_capabilities"})
     def _cmd(self, o):
         self.f.write(json.dumps(o) + "\n"); self.f.flush(); self.f.readline()
@@ -100,10 +98,6 @@ class Qmp:
         for k in range(1, 11):
             self._ev(self._abs(x0 + (x1 - x0) * k // 10, y0 + (y1 - y0) * k // 10)); time.sleep(0.04)
         self._ev([{"type": "btn", "data": {"down": False, "button": "left"}}])
-    # Press/release as SEPARATE commands, so a script can screenshot mid-gesture
-    # (drag() presses, moves and releases atomically, which cannot capture
-    # drag-time UI such as the window-snap preview). press -> move... -> shot ->
-    # release is the sequence that verifies anything drawn only while held.
     def press(self, x, y):
         self.move(x, y); time.sleep(0.08)
         self._ev([{"type": "btn", "data": {"down": True, "button": "left"}}]); time.sleep(0.08)
@@ -113,19 +107,16 @@ class Qmp:
         self._ev([{"type": "btn", "data": {"down": False, "button": "left"}}]); time.sleep(0.08)
 
     def mclick(self, x, y):
-        # middle-click at (x,y) — used for clipboard paste
         self._ev(self._abs(x, y)); time.sleep(0.06)
         self._ev([{"type": "btn", "data": {"down": True, "button": "middle"}}])
         self._ev([{"type": "btn", "data": {"down": False, "button": "middle"}}])
         time.sleep(0.05)
     def rclick(self, x, y):
-        # right-click at (x,y) — e.g. copy a browser link's URL
         self._ev(self._abs(x, y)); time.sleep(0.06)
         self._ev([{"type": "btn", "data": {"down": True, "button": "right"}}])
         self._ev([{"type": "btn", "data": {"down": False, "button": "right"}}])
         time.sleep(0.05)
     def wheel(self, x, y, n):
-        # scroll the wheel at (x,y): n>0 = up, n<0 = down
         self._ev(self._abs(x, y)); time.sleep(0.06)
         btn = "wheel-up" if n > 0 else "wheel-down"
         for _ in range(abs(n)):
@@ -161,7 +152,7 @@ def main():
     if args.help:
         print(__doc__); return 0
 
-    qemu = shutil.which("qemu-system-x86_64")
+    qemu = shutil.which(os.environ.get("QEMU", "qemu-system-x86_64"))
     if not qemu:
         print("osdrive: qemu-system-x86_64 not found", file=sys.stderr); return 2
 
@@ -172,7 +163,7 @@ def main():
     mon_sock, qmp_sock, slog, ppm = (os.path.join(tmp, n) for n in
                                      ("mon.sock", "qmp.sock", "serial.log", "shot.ppm"))
     netdev = "user,id=net0" + (",hostfwd=" + args.hostfwd if args.hostfwd else "")
-    qcmd = [qemu, "-no-reboot", "-no-shutdown", "-m", "256M", "-smp", "4", "-kernel", args.kernel,
+    qcmd = [qemu, "-snapshot", "-no-reboot", "-no-shutdown", "-m", "256M", "-smp", "4", "-kernel", args.kernel,
         ] + (["-cpu", args.cpu] if args.cpu else []) + [
         "-drive", "file=%s,format=raw,if=ide" % args.disk,
         "-netdev", netdev, "-device", "e1000,netdev=net0",
@@ -186,13 +177,12 @@ def main():
     if args.disk2:
         qcmd += ["-drive", "file=%s,format=raw,if=none,id=d2,cache=writethrough" % args.disk2,
                  "-device", "virtio-blk-pci,drive=d2"]
-    if args.disk3:   # attach via NVMe so it's a distinct non-boot writable disk (e.g. RAID member B)
+    if args.disk3:
         qcmd += ["-drive", "file=%s,format=raw,if=none,id=d3,cache=writethrough" % args.disk3,
                  "-device", "nvme,drive=d3,serial=osdev-d3"]
     qp = subprocess.Popen(qcmd, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
     rc = 0
     try:
-        # wait for both control sockets
         deadline = time.time() + 10
         while (not os.path.exists(mon_sock) or not os.path.exists(qmp_sock)) and time.time() < deadline:
             time.sleep(0.1)
@@ -211,7 +201,7 @@ def main():
         if not args.no_wait:
             if not wait_for("launching the desktop", args.boot_timeout):
                 print("osdrive: never reached the desktop", file=sys.stderr); rc = 1
-            time.sleep(2)                 # let it paint
+            time.sleep(2)
 
         for c in cmds:
             t = c.split()
@@ -225,13 +215,13 @@ def main():
             elif op == "dblclick": qmp.click(int(t[1]), int(t[2]), 2)
             elif op == "move":     qmp.move(int(t[1]), int(t[2]))
             elif op == "drag":     qmp.drag(int(t[1]), int(t[2]), int(t[3]), int(t[4]))
-            elif op == "press":    qmp.press(int(t[1]), int(t[2]))               # hold the button down
-            elif op == "release":                                                 # release (optionally after a move)
+            elif op == "press":    qmp.press(int(t[1]), int(t[2]))
+            elif op == "release":
                 if len(t) >= 3: qmp.release(int(t[1]), int(t[2]))
                 else:           qmp.release()
-            elif op == "wheel":    qmp.wheel(int(t[1]), int(t[2]), int(t[3]))   # x y n (n>0 up, <0 down)
-            elif op == "mclick":   qmp.mclick(int(t[1]), int(t[2]))             # middle-click (paste)
-            elif op == "rclick":   qmp.rclick(int(t[1]), int(t[2]))             # right-click (copy link)
+            elif op == "wheel":    qmp.wheel(int(t[1]), int(t[2]), int(t[3]))
+            elif op == "mclick":   qmp.mclick(int(t[1]), int(t[2]))
+            elif op == "rclick":   qmp.rclick(int(t[1]), int(t[2]))
             elif op == "sleep":    time.sleep(float(t[1]))
             elif op == "wait-text":
                 ok = wait_for(c[len("wait-text"):].strip(), args.boot_timeout)
@@ -243,7 +233,7 @@ def main():
                 print("osdrive: unknown command:", c, file=sys.stderr); rc = 1
     finally:
         qp.kill(); qp.wait()
-        try: shutil.copyfile(slog, os.path.join(args.out, "serial.log"))  # keep the boot log for debugging
+        try: shutil.copyfile(slog, os.path.join(args.out, "serial.log"))
         except OSError: pass
         shutil.rmtree(tmp, ignore_errors=True)
     return rc
