@@ -104,13 +104,3 @@ pub unsafe fn zeroed<'a>(start: *mut u8, len: usize) -> &'a mut [u8] {
         core::slice::from_raw_parts_mut(start, len)
     }
 }
-
-/// # Safety
-/// `len` is zero, or `start` points to that many initialized bytes that nobody else uses for `'a`.
-pub unsafe fn slice_mut<'a>(start: *mut u8, len: usize) -> &'a mut [u8] {
-    if len == 0 {
-        return &mut [];
-    }
-    // SAFETY: passed on to the caller.
-    unsafe { core::slice::from_raw_parts_mut(start, len) }
-}
