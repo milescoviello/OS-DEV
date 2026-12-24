@@ -1024,23 +1024,6 @@ task_t *task_self(void) {
     return current;
 }
 
-int task_pin_here(void) {
-    uint64_t f = irq_save();
-    rq_lock_take();
-    int saved = current->pin_core;
-    current->pin_core = mycore();
-    rq_lock_give();
-    irq_restore(f);
-    return saved;
-}
-void task_unpin(int saved_pin_core) {
-    uint64_t f = irq_save();
-    rq_lock_take();
-    current->pin_core = saved_pin_core;
-    rq_lock_give();
-    irq_restore(f);
-}
-
 uint64_t task_vruntime_self(void) { return current ? current->vruntime : 0; }
 
 void sched_selftest(void) {
