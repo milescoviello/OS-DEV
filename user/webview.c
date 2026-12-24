@@ -55,6 +55,7 @@ int dns_resolve(const char *host, uint8_t out_ip[4]) {
 long vfs_read(const char *name, void *buf, unsigned long max) { return sys_readfile(name, buf, max); }
 long vfs_write(const char *name, const void *buf, unsigned long len) { return sys_writefile(name, buf, len); }
 
+void kprintf(const char *f, ...) { (void)f; }
 uint64_t timer_ticks(void) { return sys_uptime_ms() / 10; }
 void timer_wait(int t) { sys_sleep(t * 10); }
 
