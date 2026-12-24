@@ -2,6 +2,7 @@
 #include "color.h"
 #include "console.h"
 #include "font.h"
+#include "image.h"
 #include "inflate.h"
 #include "net.h"
 #include "rtc.h"
@@ -11,4 +12,5 @@
 #include "tar.h"
 #include "tls.h"
 #include "url.h"
+#include "wav.h"
 #include "zip.h"

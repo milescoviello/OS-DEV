@@ -1,4 +1,6 @@
-use super::fixed::{Fixed, ONE, SHIFT, add, is_space, limited, mul, number, sine_and_cosine_of_degrees, skip_separators};
+use super::fixed::{
+    Fixed, ONE, SHIFT, add, is_space, limited, mul, number, sine_and_cosine_of_degrees, skip_separators,
+};
 
 const MAX_STEPS: usize = 64;
 
@@ -28,9 +30,7 @@ impl Matrix {
 
     pub fn apply(self, x: Fixed, y: Fixed) -> (Fixed, Fixed) {
         let Self([a, b, c, d, e, f]) = self;
-        let sum = |by_x, by_y, offset| {
-            limited(i64::from(mul(by_x, x)) + i64::from(mul(by_y, y)) + i64::from(offset))
-        };
+        let sum = |by_x, by_y, offset| limited(i64::from(mul(by_x, x)) + i64::from(mul(by_y, y)) + i64::from(offset));
         (sum(a, c, e), sum(b, d, f))
     }
 

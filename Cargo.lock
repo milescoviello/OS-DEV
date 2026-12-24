@@ -9,6 +9,7 @@ dependencies = [
  "codec",
  "crypto",
  "font",
+ "image",
  "tls",
  "web",
 ]
@@ -46,6 +47,7 @@ name = "image"
 version = "0.0.0"
 dependencies = [
  "codec",
+ "font",
  "testkit",
 ]
 

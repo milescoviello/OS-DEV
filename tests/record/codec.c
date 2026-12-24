@@ -5,6 +5,9 @@
 #include <deflate.c>
 #include <zip.c>
 #include <tar.c>
+#define rd16 wav_rd16
+#define rd32 wav_rd32
+#include <wav.c>
 
 static uint8_t data[70000], packed[80000], out[80000];
 
@@ -69,5 +72,17 @@ int main(void) {
         fold_number(tar_extract(copy, i % 5 ? tar_len : (int)rng_below(tar_len), emit, 0));
     }
     record_fold("archives");
+
+    static const uint8_t sound[] = "RIFF....WAVELIST\5\0\0\0infoXYfmt \22\0\0\0\1\0\2\0\x80\xbb\0\0\0\xee\2\0\4\0\20\0\0\0data\12\0\0\0abcdefghij";
+    for (int i = 0; i < 6000; i++) {
+        memcpy(copy, sound, sizeof sound);
+        for (int k = i ? 1 + rng_below(3) : 0; k > 0; k--) { size_t at = rng_below(sizeof sound); copy[at] = (uint8_t)(rng_next() % 5); }
+        int channels = 0, rate = 0, bits = 0;
+        long start = 0, len = 0;
+        int ok = wav_parse(copy, i % 4 ? (int)sizeof sound : (int)rng_below(sizeof sound), &channels, &rate, &bits, &start, &len) == 0;
+        fold_number(ok);
+        if (ok) { fold_number(channels); fold_number(rate); fold_number(start); fold_number(len); }
+    }
+    record_fold("sounds");
     return 0;
 }

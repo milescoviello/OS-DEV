@@ -79,7 +79,8 @@ fn exponent(text: &mut &[u8]) -> i32 {
         return 0;
     }
     *text = rest;
-    let value = digits.iter().fold(0, |value, digit| if value < 30 { value * 10 + i32::from(digit - b'0') } else { value });
+    let value =
+        digits.iter().fold(0, |value, digit| if value < 30 { value * 10 + i32::from(digit - b'0') } else { value });
     if negative { -value } else { value }
 }
 

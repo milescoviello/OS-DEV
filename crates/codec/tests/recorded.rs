@@ -1,7 +1,7 @@
 use std::path::Path;
 
 use codec::deflate::Matcher;
-use codec::{crc32, gzip, inflate::inflate, tar, zip};
+use codec::{crc32, gzip, inflate::inflate, tar, wav, zip};
 use testkit::{Fold, Recording, Rng};
 
 fn fill(rng: &mut Rng, len: usize) -> Vec<u8> {
@@ -99,6 +99,23 @@ fn matches_the_c() {
         fold.number(number(count));
     }
     recording.check_fold("archives", &mut fold);
+
+    let sound = b"RIFF....WAVELIST\x05\0\0\0infoXYfmt \x12\0\0\0\x01\0\x02\0\x80\xbb\0\0\0\xee\x02\0\x04\0\x10\0\0\0\
+        data\x0a\0\0\0abcdefghij\0";
+    for i in 0..6000 {
+        let changes = if i > 0 { 1 + rng.below(3) } else { 0 };
+        let damaged = damage(&mut rng, sound, changes, |rng| rng.below(5) as u8);
+        let len = if i % 4 != 0 { sound.len() } else { rng.below(sound.len() as u32) };
+        let sound = wav::parse(&damaged[..len]);
+        fold.number(sound.is_some());
+        if let Some(sound) = sound {
+            fold.number(sound.channels);
+            fold.number(sound.rate);
+            fold.number(sound.samples.start as i64);
+            fold.number(sound.samples.len() as i64);
+        }
+    }
+    recording.check_fold("sounds", &mut fold);
     recording.finish();
 }
 

@@ -105,7 +105,9 @@ impl<'a> Renderer<'a> {
     fn close_group(&mut self) {
         let Some(depth) = self.depth.checked_sub(1) else { return };
         self.depth = depth;
-        if depth < MAX_GROUPS && let Some(state) = self.groups.pop() {
+        if depth < MAX_GROUPS
+            && let Some(state) = self.groups.pop()
+        {
             self.state = state;
         }
     }
@@ -156,7 +158,8 @@ impl<'a> Renderer<'a> {
         if tag.is(b"text") {
             return self.draw_text(tag, end, style.fill);
         }
-        let mut outline = outline::Outline { shape: &mut self.shape, matrix: self.state.matrix, view: self.canvas.view };
+        let mut outline =
+            outline::Outline { shape: &mut self.shape, matrix: self.state.matrix, view: self.canvas.view };
         let closed = match outline.trace(tag) {
             Some(closed) => closed,
             None => return,

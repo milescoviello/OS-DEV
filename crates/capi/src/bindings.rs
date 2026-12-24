@@ -44,6 +44,35 @@ unsafe extern "C" {
     pub fn parse_color(v: *const core::ffi::c_char, vl: core::ffi::c_int) -> u32;
     pub fn kprintf(fmt: *const core::ffi::c_char, ...);
     pub fn font_cp_to_glyph(cp: core::ffi::c_ulong) -> core::ffi::c_uchar;
+    pub fn decode_image(
+        data: *const u8,
+        len: core::ffi::c_int,
+        ow: *mut core::ffi::c_int,
+        oh: *mut core::ffi::c_int,
+    ) -> *mut u8;
+    pub fn decode_svg(
+        data: *const u8,
+        len: core::ffi::c_int,
+        ow: *mut core::ffi::c_int,
+        oh: *mut core::ffi::c_int,
+    ) -> *mut u8;
+    pub fn gif_decode_anim(
+        data: *const u8,
+        len: core::ffi::c_int,
+        out: *mut u8,
+        out_cap: core::ffi::c_int,
+        w: *mut core::ffi::c_int,
+        h: *mut core::ffi::c_int,
+        delays_cs: *mut core::ffi::c_int,
+        max_frames: core::ffi::c_int,
+    ) -> core::ffi::c_int;
+    pub fn png_encode(
+        rgb: *const u8,
+        w: core::ffi::c_int,
+        h: core::ffi::c_int,
+        out: *mut u8,
+        outcap: core::ffi::c_int,
+    ) -> core::ffi::c_int;
     pub fn inflate(
         src: *const u8,
         srclen: core::ffi::c_int,
@@ -145,6 +174,15 @@ unsafe extern "C" {
         srcl: core::ffi::c_int,
         out: *mut core::ffi::c_char,
         outsz: core::ffi::c_int,
+    ) -> core::ffi::c_int;
+    pub fn wav_parse(
+        data: *const u8,
+        len: core::ffi::c_int,
+        channels: *mut core::ffi::c_int,
+        rate: *mut core::ffi::c_int,
+        bits: *mut core::ffi::c_int,
+        pcm_off: *mut core::ffi::c_long,
+        pcm_len: *mut core::ffi::c_long,
     ) -> core::ffi::c_int;
     pub fn zip_extract(
         zip: *const u8,

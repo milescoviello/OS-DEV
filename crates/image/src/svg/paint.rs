@@ -105,7 +105,7 @@ fn property<'a>(tag: &Tag<'a>, name: &[u8], max: usize) -> Option<&'a [u8]> {
 pub fn opacity(tag: &Tag, name: &[u8]) -> i32 {
     let Some(mut text) = property(tag, name, 63) else { return 255 };
     let value = i64::from(number(&mut text));
-    let alpha = if text.starts_with(b"%") { (value >> SHIFT) * 255 / 100 } else { value * 255 >> SHIFT };
+    let alpha = if text.starts_with(b"%") { (value >> SHIFT) * 255 / 100 } else { (value * 255) >> SHIFT };
     alpha.clamp(0, 255) as i32
 }
 
@@ -125,7 +125,9 @@ impl Style {
         let value = |name| property(tag, name, 255).filter(|value| !value.eq_ignore_ascii_case(b"inherit"));
         if let Some(value) = value(b"fill") {
             style.fill = Paint::parse(value, Paint::BLACK);
-            if starts_with(value, b"url") && let Some(gradient) = gradients.find(value) {
+            if starts_with(value, b"url")
+                && let Some(gradient) = gradients.find(value)
+            {
                 style.fill = Paint { gradient: Some(gradient), visible: true, ..style.fill };
             }
         }
@@ -196,7 +198,7 @@ impl Stop {
         let value = |name| markup::style(style, name, 63).or_else(|| tag.attribute(name, 63));
         let paint = value(b"stop-color").map_or(Paint::BLACK, |colour| Paint::parse(colour, Paint::BLACK));
         let opacity = value(b"stop-opacity")
-            .map_or(255, |text| (i64::from(whole_number(text)) * 255 >> SHIFT).clamp(0, 255) as i32);
+            .map_or(255, |text| ((i64::from(whole_number(text)) * 255) >> SHIFT).clamp(0, 255) as i32);
         let [red, green, blue] = paint.rgb;
         Self {
             offset: tag.attribute(b"offset", 63).map_or(0, coordinate).clamp(0, ONE),
@@ -229,6 +231,10 @@ impl<'a> Gradients<'a> {
         Some(Self(gradients))
     }
 
+    pub const fn none() -> Self {
+        Self(Vec::new())
+    }
+
     fn find(&self, url: &[u8]) -> Option<usize> {
         let id = &url[url.iter().position(|&byte| byte == b'#')? + 1..];
         let id = &id[..id.iter().position(|&byte| byte == b')' || is_space(byte)).unwrap_or(id.len())];
@@ -244,7 +250,8 @@ impl<'a> Gradients<'a> {
             radius = mul(gradient.to[0], view.scale[0]);
         } else {
             let size = [0, 1].map(|i| i64::from(high[i]) - i64::from(low[i]));
-            let along = |point: [Fixed; 2]| [0, 1].map(|i| i64::from(low[i]) + i64::from(mul(point[i], limited(size[i]))));
+            let along =
+                |point: [Fixed; 2]| [0, 1].map(|i| i64::from(low[i]) + i64::from(mul(point[i], limited(size[i]))));
             from = along(gradient.from);
             to = along(gradient.to);
             radius = mul(gradient.to[0], limited((size[0] + size[1]) / 2));
@@ -268,7 +275,7 @@ pub struct Ramp<'a> {
 }
 
 fn blend(from: u8, to: u8, part: Fixed) -> u8 {
-    let change = (i64::from(to) - i64::from(from)) * i64::from(part) >> SHIFT;
+    let change = ((i64::from(to) - i64::from(from)) * i64::from(part)) >> SHIFT;
     (i64::from(from) + change).clamp(0, 255) as u8
 }
 
@@ -284,7 +291,7 @@ impl Ramp<'_> {
                 let [dx, dy] = self.step;
                 match (dx * dx + dy * dy) >> SHIFT {
                     ..=0 => 0,
-                    length => (across * dx + down * dy >> SHIFT) * one / length,
+                    length => ((across * dx + down * dy) >> SHIFT) * one / length,
                 }
             }
         };

@@ -11,7 +11,7 @@ test = false
 doctest = false
 
 [dependencies]
-capi = { path = "../capi", features = ["heap"] }
+capi = { path = "../capi", features = ["deflate"] }
 
 [lints]
 workspace = true

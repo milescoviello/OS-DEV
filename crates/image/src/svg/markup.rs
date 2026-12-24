@@ -65,9 +65,11 @@ impl<'a> Iterator for Tags<'a> {
             }
             let closes = tag[0] == b'/';
             let body = &tag[usize::from(closes)..];
-            let name = &body[..body.iter().position(|&byte| is_space(byte) || b">/".contains(&byte)).unwrap_or(body.len())];
+            let name =
+                &body[..body.iter().position(|&byte| is_space(byte) || b">/".contains(&byte)).unwrap_or(body.len())];
             self.at = self.after(start + 1 + usize::from(closes) + name.len(), b">");
-            let body = &body[..body[name.len()..].iter().position(|&byte| byte == b'>').map_or(body.len(), |at| name.len() + at)];
+            let body = &body
+                [..body[name.len()..].iter().position(|&byte| byte == b'>').map_or(body.len(), |at| name.len() + at)];
             return Some(Tag { name, closes, body, start, end: self.at });
         }
         None
@@ -108,8 +110,8 @@ pub fn style<'a>(style: &'a [u8], name: &[u8], max: usize) -> Option<&'a [u8]> {
 }
 
 pub fn find_definition(text: &[u8], id: &[u8]) -> Option<Range<usize>> {
-    let definition = Tags::new(text, 0)
-        .find(|tag| !tag.closes && !tag.name.is_empty() && tag.attribute(b"id", 63) == Some(id))?;
+    let definition =
+        Tags::new(text, 0).find(|tag| !tag.closes && !tag.name.is_empty() && tag.attribute(b"id", 63) == Some(id))?;
     if definition.is_empty() {
         return Some(definition.start..definition.end);
     }

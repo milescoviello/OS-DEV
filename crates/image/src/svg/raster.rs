@@ -108,7 +108,7 @@ impl Canvas {
                     continue;
                 }
                 let along = (i64::from(y - from_y) << SHIFT) / i64::from(to_y - from_y);
-                let across = i64::from(to_x - from_x) * along >> SHIFT;
+                let across = (i64::from(to_x - from_x) * along) >> SHIFT;
                 self.crossings.push((i64::from(from_x) + across) as Fixed);
             }
         }

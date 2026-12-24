@@ -1,0 +1,5 @@
+<svg width="90" height="70" opacity="0.9"><symbol id="s"><rect width="8" height="6" fill="green"/><g><circle cx="12" cy="3" r="3"/></g></symbol>
+<defs><g id="leaf" fill="lime"><path d="M0 0 6 3 0 6z"/><use href="#s" x="8"/></g></defs>
+<g transform="translate(5 5)" fill="red" stroke="blue" opacity="80%"><use href="#leaf"/><g transform="rotate(-20)" fill="orange"><use xlink:href="#leaf" x="10" y="20" transform="scale(9)"/><text x="4" y="40" font-size="18">Hi &amp; b</text></g>
+<text x="30" y="20" style="font-size: 12.5px; fill: #808">two
+lines</text></g><use href="#loop"/><g id="loop"><rect x="60" y="50" width="9" height="9"/><use href="#loop" x="3" y="-4"/></g><g/><text x="2" y="66" fill="none">no</text><text x="50" y="66">end</text></svg>

@@ -1,5 +1,5 @@
 use super::fixed::{
-    Fixed, ONE, SHIFT, add, limited, mul_unlimited, number, reflect, sine_and_cosine, skip_separators, whole_number,
+    Fixed, ONE, SHIFT, add, mul_unlimited, number, reflect, sine_and_cosine, skip_separators, whole_number,
 };
 use super::markup::Tag;
 use super::raster::{Shape, View};
@@ -117,10 +117,7 @@ impl Outline<'_> {
         }
         for step in 0..=ELLIPSE_STEPS {
             let (sine, cosine) = sine_and_cosine(step * 256 / ELLIPSE_STEPS);
-            self.push([
-                add(centre[0], mul_unlimited(radii[0], cosine)),
-                add(centre[1], mul_unlimited(radii[1], sine)),
-            ]);
+            self.push([add(centre[0], mul_unlimited(radii[0], cosine)), add(centre[1], mul_unlimited(radii[1], sine))]);
         }
     }
 
@@ -155,13 +152,17 @@ impl Outline<'_> {
             let before = text.len();
             let origin = if command.is_ascii_lowercase() { at } else { [0; 2] };
             let relative = |text: &mut &[u8], axis: usize| add(number(text), origin[axis]);
-            let mut point = |text: &mut &[u8]| [relative(text, 0), relative(text, 1)];
+            let point = |text: &mut &[u8]| [relative(text, 0), relative(text, 1)];
             let mut next_control = None;
             match command.to_ascii_uppercase() {
                 b'M' => {
                     at = point(&mut text);
                     start = at;
-                    if moved { self.shape.begin() } else { self.shape.clear() }
+                    if moved {
+                        self.shape.begin()
+                    } else {
+                        self.shape.clear()
+                    }
                     moved = true;
                     self.push(at);
                     command = if command == b'm' { b'l' } else { b'L' };
@@ -179,7 +180,8 @@ impl Outline<'_> {
                     self.push(at);
                 }
                 b'C' | b'S' => {
-                    let near = if command.eq_ignore_ascii_case(&b'C') { point(&mut text) } else { mirrored(at, control) };
+                    let near =
+                        if command.eq_ignore_ascii_case(&b'C') { point(&mut text) } else { mirrored(at, control) };
                     let far = point(&mut text);
                     let end = point(&mut text);
                     self.cubic([at, near, far, end]);
@@ -187,7 +189,8 @@ impl Outline<'_> {
                     at = end;
                 }
                 b'Q' | b'T' => {
-                    let near = if command.eq_ignore_ascii_case(&b'Q') { point(&mut text) } else { mirrored(at, control) };
+                    let near =
+                        if command.eq_ignore_ascii_case(&b'Q') { point(&mut text) } else { mirrored(at, control) };
                     let end = point(&mut text);
                     self.quadratic([at, near, end]);
                     next_control = Some(near);

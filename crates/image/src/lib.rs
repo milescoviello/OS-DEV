@@ -7,6 +7,7 @@ mod bmp;
 pub mod gif;
 mod jpeg;
 pub mod png;
+pub mod svg;
 mod webp;
 
 use alloc::vec::Vec;
@@ -49,6 +50,7 @@ pub fn decode(data: &[u8]) -> Option<Image> {
         [b'B', b'M', ..] => bmp::decode(data),
         [0x89, b'P', b'N', b'G', ..] => png::decode(data),
         [b'G', b'I', b'F', b'8', ..] => gif::decode(data),
+        _ if svg::looks_like_svg(data) => svg::decode(data),
         _ => None,
     }
 }

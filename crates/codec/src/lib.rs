@@ -5,6 +5,7 @@ pub mod deflate;
 pub mod gzip;
 pub mod inflate;
 pub mod tar;
+pub mod wav;
 pub mod zip;
 
 const LENGTHS: [(u16, u8); 29] = [

@@ -2,13 +2,7 @@
 #include "browser.h"
 #include "net.h"
 #include "fb.h"
-#include "png.h"
-#include "gif.h"
-#include "jpeg.h"
 #include "layout.h"
-#include "svg.h"
-#include "bmp.h"
-#include "webp.h"
 #include "image.h"
 #include "tls.h"
 #include "js.h"
@@ -3147,12 +3141,8 @@ static int try_image(browser_t *b, const uint8_t *data, int len) {
             int maxf = 64;
             while (maxf > 1 && fsz * maxf > 8L*1024*1024) maxf--;
             uint8_t *frames = kmalloc((unsigned long)(fsz * maxf));
-            uint8_t *scr    = kmalloc((unsigned long)(fsz + (long)W * H));
-            if (frames && scr) {
-                int w, h, nf = gif_decode_anim(data, len, frames, (int)(fsz * maxf),
-                                               scr, (int)(fsz + (long)W * H), &w, &h,
-                                               b->framedelay, maxf);
-                kfree(scr);
+            if (frames) {
+                int w, h, nf = gif_decode_anim(data, len, frames, (int)(fsz * maxf), &w, &h, b->framedelay, maxf);
                 if (nf >= 1) {
                     drop_image(b); drop_image_slots(b);
                     b->framebuf = frames; b->nframes = nf; b->curframe = 0;
@@ -3162,7 +3152,7 @@ static int try_image(browser_t *b, const uint8_t *data, int len) {
                     return 1;
                 }
                 kfree(frames);
-            } else { if (frames) kfree(frames); if (scr) kfree(scr); }
+            }
         }
     }
     int ow, oh;

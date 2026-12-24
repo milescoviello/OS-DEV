@@ -12,11 +12,12 @@ doctest = false
 [features]
 tls = ["dep:tls"]
 cookies = []
-heap = []
+deflate = []
 
 [dependencies]
 codec = { path = "../codec" }
 font = { path = "../font" }
+image = { path = "../image" }
 crypto = { path = "../crypto" }
 tls = { path = "../tls", optional = true }
 web = { path = "../web" }

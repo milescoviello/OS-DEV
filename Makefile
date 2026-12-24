@@ -764,44 +764,31 @@ $(BUILD)/gregex.elf: user/gregex.c kernel/js.c $(BUILD)/user_ulib.o $(BUILD)/use
 	@echo "Built $@ (regex tester)"
 
 IMGDEC_CC = $(CC) -ffreestanding -nostdlib -fno-pic -fno-pie -mno-red-zone -std=gnu11 -O2 -msse2 -mfpmath=sse -Ikernel/include -Iuser
-$(BUILD)/imgdec.elf: user/imgdec.c kernel/png.c kernel/gif.c kernel/jpeg.c kernel/bmp.c kernel/svg.c kernel/webp.c $(PROGRAM_RS) $(BUILD)/user_ulib.o $(BUILD)/user_umalloc.o user/user.ld Makefile
+$(BUILD)/imgdec.elf: user/imgdec.c $(PROGRAM_RS) $(BUILD)/user_ulib.o $(BUILD)/user_umalloc.o user/user.ld Makefile
 	@mkdir -p $(BUILD)
-	$(IMGDEC_CC) -w -DPNG_THREADED -c kernel/png.c     -o $(BUILD)/imgdec_png.o
-	$(IMGDEC_CC) -w -DGIF_THREADED -c kernel/gif.c     -o $(BUILD)/imgdec_gif.o
-	$(IMGDEC_CC) -w -DJPEG_THREADED -c kernel/jpeg.c    -o $(BUILD)/imgdec_jpeg.o
-	$(IMGDEC_CC) -w -c kernel/bmp.c     -o $(BUILD)/imgdec_bmp.o
-	$(IMGDEC_CC) -w -c kernel/svg.c     -o $(BUILD)/imgdec_svg.o
-	$(IMGDEC_CC) -w -c kernel/webp.c    -o $(BUILD)/imgdec_webp.o
 	$(IMGDEC_CC) -Wall -c user/imgdec.c -o $(BUILD)/imgdec_app.o
-	$(LD) --gc-sections -T user/user.ld -o $@ $(BUILD)/imgdec_app.o $(BUILD)/imgdec_png.o $(BUILD)/imgdec_gif.o $(BUILD)/imgdec_jpeg.o $(BUILD)/imgdec_bmp.o $(BUILD)/imgdec_svg.o $(BUILD)/imgdec_webp.o $(BUILD)/user_ulib.o $(BUILD)/user_umalloc.o $(PROGRAM_RS)
+	$(LD) --gc-sections -T user/user.ld -o $@ $(BUILD)/imgdec_app.o $(BUILD)/user_ulib.o $(BUILD)/user_umalloc.o $(PROGRAM_RS)
 	@echo "Built $@ (ring-3 image decoders)"
 
-$(BUILD)/gpaint.elf: user/gpaint.c kernel/png_encode.c $(PROGRAM_RS) $(BUILD)/user_ulib.o $(BUILD)/user_umalloc.o user/user.ld Makefile
+$(BUILD)/gpaint.elf: user/gpaint.c $(PROGRAM_RS) $(BUILD)/user_ulib.o $(BUILD)/user_umalloc.o user/user.ld Makefile
 	@mkdir -p $(BUILD)
-	$(IMGDEC_CC) -w -c kernel/png_encode.c -o $(BUILD)/gpaint_pngenc.o
 	$(IMGDEC_CC) -Wall -c user/gpaint.c    -o $(BUILD)/gpaint_app.o
-	$(LD) --gc-sections -T user/user.ld -o $@ $(BUILD)/gpaint_app.o $(BUILD)/gpaint_pngenc.o $(BUILD)/user_ulib.o $(BUILD)/user_umalloc.o $(PROGRAM_RS)
+	$(LD) --gc-sections -T user/user.ld -o $@ $(BUILD)/gpaint_app.o $(BUILD)/user_ulib.o $(BUILD)/user_umalloc.o $(PROGRAM_RS)
 	@echo "Built $@ (paint, with PNG export)"
 
-$(BUILD)/imgview.elf: user/imgview.c kernel/png.c kernel/gif.c kernel/jpeg.c kernel/bmp.c kernel/svg.c kernel/webp.c $(PROGRAM_RS) $(BUILD)/user_ulib.o $(BUILD)/user_umalloc.o user/user.ld Makefile
+$(BUILD)/imgview.elf: user/imgview.c $(PROGRAM_RS) $(BUILD)/user_ulib.o $(BUILD)/user_umalloc.o user/user.ld Makefile
 	@mkdir -p $(BUILD)
-	$(IMGDEC_CC) -w -DPNG_THREADED -c kernel/png.c     -o $(BUILD)/imgview_png.o
-	$(IMGDEC_CC) -w -DGIF_THREADED -c kernel/gif.c     -o $(BUILD)/imgview_gif.o
-	$(IMGDEC_CC) -w -DJPEG_THREADED -c kernel/jpeg.c    -o $(BUILD)/imgview_jpeg.o
-	$(IMGDEC_CC) -w -c kernel/bmp.c     -o $(BUILD)/imgview_bmp.o
-	$(IMGDEC_CC) -w -c kernel/svg.c     -o $(BUILD)/imgview_svg.o
-	$(IMGDEC_CC) -w -c kernel/webp.c    -o $(BUILD)/imgview_webp.o
 	$(IMGDEC_CC) -Wall -c user/imgview.c -o $(BUILD)/imgview_app.o
-	$(LD) --gc-sections -T user/user.ld -o $@ $(BUILD)/imgview_app.o $(BUILD)/imgview_png.o $(BUILD)/imgview_gif.o $(BUILD)/imgview_jpeg.o $(BUILD)/imgview_bmp.o $(BUILD)/imgview_svg.o $(BUILD)/imgview_webp.o $(BUILD)/user_ulib.o $(BUILD)/user_umalloc.o $(PROGRAM_RS)
+	$(LD) --gc-sections -T user/user.ld -o $@ $(BUILD)/imgview_app.o $(BUILD)/user_ulib.o $(BUILD)/user_umalloc.o $(PROGRAM_RS)
 	@echo "Built $@ (ring-3 image viewer)"
 
 WEBVIEW_CC = $(CC) -ffreestanding -nostdlib -fno-pic -fno-pie -mno-red-zone -std=gnu11 -O2 -msse2 -mfpmath=sse -Ikernel/include -Iuser -w
-WEBVIEW_PARSERS = image png gif jpeg bmp svg webp http cssprop htmlentity htmlattr reader
+WEBVIEW_PARSERS = http cssprop htmlentity htmlattr reader
 $(BUILD)/webview.elf: user/webview.c kernel/browser.c kernel/js.c $(patsubst %,kernel/%.c,$(WEBVIEW_PARSERS)) $(PROGRAM_RS) $(BUILD)/user_ulib.o $(BUILD)/user_umalloc.o user/user.ld Makefile
 	@mkdir -p $(BUILD)
 	$(WEBVIEW_CC) -DBROWSER_RING3 -c kernel/browser.c -o $(BUILD)/webview_browser.o
 	$(WEBVIEW_CC) -DJS_RING3 -DJS_ARENA=16777216 -c kernel/js.c -o $(BUILD)/webview_js.o
-	@for m in $(WEBVIEW_PARSERS); do echo "  CC kernel/$$m.c (ring-3 browser)"; extra=""; [ "$$m" = "jpeg" ] && extra="-DJPEG_THREADED"; [ "$$m" = "png" ] && extra="-DPNG_THREADED"; [ "$$m" = "gif" ] && extra="-DGIF_THREADED"; $(WEBVIEW_CC) $$extra -c kernel/$$m.c -o $(BUILD)/webview_$$m.o || exit 1; done
+	@for m in $(WEBVIEW_PARSERS); do echo "  CC kernel/$$m.c (ring-3 browser)"; $(WEBVIEW_CC) -c kernel/$$m.c -o $(BUILD)/webview_$$m.o || exit 1; done
 	$(WEBVIEW_CC) -c user/webview.c -o $(BUILD)/webview_app.o
 	$(LD) --gc-sections -T user/user.ld -o $@ $(BUILD)/webview_app.o $(BUILD)/webview_browser.o $(BUILD)/webview_js.o $(patsubst %,$(BUILD)/webview_%.o,$(WEBVIEW_PARSERS)) $(BUILD)/user_ulib.o $(BUILD)/user_umalloc.o $(PROGRAM_RS)
 	@echo "Built $@ (ring-3 web browser + ring-3 TLS)"
@@ -1013,9 +1000,6 @@ test: $(KERNEL) $(DISK)
 jstest:
 	@tests/run-js-tests.sh
 
-imgtest: $(HOST_RS)
-	@tests/run-img-tests.sh
-
 x509test:
 	@$(CARGO_BUILD) test -p tls matches_the_c
 
@@ -1064,14 +1048,8 @@ barrettfuzztest:
 stringtest:
 	@tests/run-string-tests.sh
 
-svgtest:
-	@tests/run-svg-tests.sh
-
 deflatetest: $(HOST_RS)
 	@tests/run-deflate-tests.sh
-
-pngenctest: $(HOST_RS)
-	@tests/run-pngenc-tests.sh
 
 ziptest: $(HOST_RS)
 	@tests/run-zip-tests.sh
@@ -1085,14 +1063,8 @@ heaptest:
 journaltest:
 	@tests/run-journal-tests.sh
 
-wavtest:
-	@tests/run-wav-tests.sh
-
 acpiamltest:
 	@tests/run-acpiaml-tests.sh
-
-webptest:
-	@tests/run-webp-tests.sh
 
 elftest:
 	@tests/run-elf-tests.sh
@@ -1334,9 +1306,9 @@ udpporttest:
 firefoxconsistencytest:
 	@tests/run-firefox-consistency-test.sh
 
-HOST_SUITES := stackusagetest xkbtest jstest imgtest x509test tlsfuzztest nettest tcpreliabletest fstest ext2test \
-	xattrtest iso9660test kattest bignumfuzztest barrettfuzztest stringtest svgtest deflatetest pngenctest ziptest \
-	tartest heaptest journaltest wavtest acpiamltest webptest elftest httptest kheaptest jsonfuzztest regexfuzztest \
+HOST_SUITES := stackusagetest xkbtest jstest x509test tlsfuzztest nettest tcpreliabletest fstest ext2test \
+	xattrtest iso9660test kattest bignumfuzztest barrettfuzztest stringtest deflatetest ziptest \
+	tartest heaptest journaltest acpiamltest elftest httptest kheaptest jsonfuzztest regexfuzztest \
 	jssrcfuzztest htmlentfuzztest htmlattrtest urltest csstest csseltest readertest shgreptest shsedtest \
 	shmathtest shsplittest shbracetest shexpandtest shquotetest shtesttest lsfmttest shsorttest shtxttest wsframetest \
 	wsclienttest usbbottest layouttest sha1test calctest sheettest plottest jsoncoretest difftest mdtest editortest \
