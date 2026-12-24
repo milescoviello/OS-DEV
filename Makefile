@@ -65,6 +65,26 @@ OBJS    := $(patsubst %.c,$(BUILD)/%.o,$(C_SRCS)) \
 
 all: $(KERNEL) $(DISK)
 
+CARGO ?= cargo
+CARGO_OUT := $(BUILD)/cargo
+CARGO_BUILD = $(CARGO) --locked --offline --quiet
+KERNEL_RS := $(CARGO_OUT)/x86_64-unknown-none/release/libkernel.a
+PROGRAMS_OUT := $(CARGO_OUT)/x86_64-unknown-linux-gnu/release
+RUST_PROGRAMS := gfxdemo
+
+.PHONY: FORCE
+$(KERNEL_RS): FORCE
+	@$(CARGO_BUILD) rustc -p kernel --lib --crate-type staticlib --release --target x86_64-unknown-none --target-dir $(CARGO_OUT)
+
+PROGRAM_LINK := -Crelocation-model=static -Clinker=$(LD) -Clinker-flavor=ld -Cdefault-linker-libraries=no \
+	-Clink-arg=-T$(abspath user/user.ld) -Clink-arg=$(abspath $(BUILD)/user_ulib.o) -Clink-arg=$(abspath $(BUILD)/user_umalloc.o)
+$(PROGRAMS_OUT)/.built: $(BUILD)/user_ulib.o $(BUILD)/user_umalloc.o user/user.ld FORCE
+	@CARGO_TARGET_X86_64_UNKNOWN_LINUX_GNU_RUSTFLAGS="$(PROGRAM_LINK)" \
+	    $(CARGO_BUILD) build -p programs --release --target x86_64-unknown-linux-gnu --target-dir $(CARGO_OUT)
+	@touch $@
+$(RUST_PROGRAMS:%=$(BUILD)/%.elf): $(BUILD)/%.elf: $(PROGRAMS_OUT)/.built
+	@cmp -s $(PROGRAMS_OUT)/$* $@ || cp $(PROGRAMS_OUT)/$* $@
+
 $(BUILD)/mkfatfs: tools/mkfatfs.c
 	@mkdir -p $(BUILD)
 	$(CC) -O2 -Wall -o $@ $<
@@ -864,14 +884,14 @@ KSYMSC  := $(BUILD)/ksyms_table.c
 KSYMSO  := $(BUILD)/ksyms_table.o
 # Two link passes: the first fixes the function addresses for the symbol table, which lands after .text
 # and so moves none of them.
-$(KERNEL64): $(OBJS) linker.ld tools/gen_ksyms.sh
+$(KERNEL64): $(OBJS) $(KERNEL_RS) linker.ld tools/gen_ksyms.sh
 	@mkdir -p $(dir $@)
 	@printf '#include "ksyms.h"\nconst struct ksym ksyms[]={{0,0}};\nconst int ksyms_count=0;\n' > $(KSYMSC)
 	$(CC) $(filter-out -MMD -MP,$(CFLAGS)) -c $(KSYMSC) -o $(KSYMSO)
-	$(LD) $(LDFLAGS) -o $(BUILD)/kernel_pass1.elf $(OBJS) $(KSYMSO)
-	@nm -n $(BUILD)/kernel_pass1.elf | sh tools/gen_ksyms.sh > $(KSYMSC)
+	$(LD) $(LDFLAGS) -o $(BUILD)/kernel_pass1.elf $(OBJS) $(KSYMSO) $(KERNEL_RS)
+	@nm -n --demangle $(BUILD)/kernel_pass1.elf | sh tools/gen_ksyms.sh > $(KSYMSC)
 	$(CC) $(filter-out -MMD -MP,$(CFLAGS)) -c $(KSYMSC) -o $(KSYMSO)
-	$(LD) $(LDFLAGS) -o $@ $(OBJS) $(KSYMSO)
+	$(LD) $(LDFLAGS) -o $@ $(OBJS) $(KSYMSO) $(KERNEL_RS)
 
 $(KERNEL): $(KERNEL64)
 	$(OBJCOPY) -I elf64-x86-64 -O elf32-i386 $< $@
