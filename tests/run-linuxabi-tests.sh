@@ -112,6 +112,7 @@ if "$QEMU" -cpu help 2>/dev/null | grep -q '^  max'; then
     lxfull_markers="fpu: XSAVE enabled, XCR0=
 static-PIE LIBC binary: argc=1 argv0=/hellolibc
 LXIO: wrote+read 200 lines
+LXIO: reading a directory while deleting it returned every entry
 LXBOX: pipeline wc=4 writer=0
 LXBOX: DUP3 OK
 LXMMAP: MAP_FIXED honoured
