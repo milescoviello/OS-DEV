@@ -2,10 +2,9 @@ use core::ffi::c_int;
 
 use capi::export;
 
-use crate::bindings::acpi_hpet_base;
-use crate::log;
 use crate::memory::map_device;
 use crate::once::Once;
+use crate::{acpi, log};
 
 const SIZE: u64 = 0x400;
 const CAPABILITIES: usize = 0x000;
@@ -41,12 +40,10 @@ impl Hpet {
     }
 
     fn find() -> Option<Self> {
-        // SAFETY: only reads the firmware's tables.
-        let start = unsafe { acpi_hpet_base() };
-        if start == 0 {
+        let Some(start) = acpi::hpet() else {
             log!("[hpet] no HPET table (high-res clock unavailable; PIT tick still used).");
             return None;
-        }
+        };
         // SAFETY: the firmware's table says the timer's registers are at this address.
         let mut hpet = Self { registers: unsafe { map_device(start..start + SIZE) }, period_fs: 0 };
         let capabilities = hpet.read(CAPABILITIES);

@@ -3,10 +3,9 @@ use core::ffi::c_int;
 use capi::export;
 
 use super::pic;
-use crate::bindings::acpi_madt_ioapic;
 use crate::lock::Lock;
-use crate::log;
 use crate::memory::map_device;
+use crate::{acpi, log};
 
 const REGISTERS_SIZE: u64 = 0x20;
 const VERSION: u32 = 0x01;
@@ -70,11 +69,9 @@ pub fn route(input: u32, vector: u8, is_active_low: bool, is_level: bool) {
 }
 
 fn start() {
-    let (mut address, mut first_input) = (0, 0);
-    // SAFETY: both pointers are valid for the call.
-    if unsafe { acpi_madt_ioapic(&raw mut address, &raw mut first_input) } == 0 {
+    let Some((address, first_input)) = acpi::io_apic() else {
         return log!("[ioapic] no I/O APIC in the ACPI MADT (interrupts stay on the 8259 PIC).\n");
-    }
+    };
     let start = u64::from(address);
     // SAFETY: the firmware's table says the controller's registers are at this address.
     let registers = unsafe { map_device(start..start + REGISTERS_SIZE) };

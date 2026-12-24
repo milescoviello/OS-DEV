@@ -154,10 +154,15 @@ pub const vga_color_VGA_YELLOW: vga_color = 14;
 pub const vga_color_VGA_WHITE: vga_color = 15;
 pub type vga_color = core::ffi::c_uint;
 unsafe extern "C" {
-    pub fn acpi_madt_ioapic(addr: *mut u32, gsi_base: *mut u32) -> core::ffi::c_int;
-    pub fn acpi_madt_irq_override(irq: u8, gsi: *mut u32, flags: *mut u16) -> core::ffi::c_int;
-    pub fn acpi_hpet_base() -> u64;
+    pub fn acpi_init();
+    pub fn acpi_madt_lapics(ids: *mut u8, max: core::ffi::c_int) -> core::ffi::c_int;
+    pub fn acpi_s5_values() -> core::ffi::c_int;
+    pub fn acpi_poweroff();
     pub fn acpi_reboot();
+    pub fn aml_count(type_: core::ffi::c_int) -> core::ffi::c_int;
+    pub fn aml_has(seg4: *const core::ffi::c_char) -> core::ffi::c_int;
+    pub fn aml_obj(i: core::ffi::c_int, name_out: *mut core::ffi::c_char) -> core::ffi::c_int;
+    pub fn aml_eval_s5() -> core::ffi::c_long;
     pub fn aes128_ctr(data: *mut u8, len: usize, key: *const u8, nonce: *const u8);
     pub fn app_fault_signal(r: *mut registers, cr2: u64) -> core::ffi::c_int;
     pub fn app_title(a: *mut app_t) -> *const core::ffi::c_char;

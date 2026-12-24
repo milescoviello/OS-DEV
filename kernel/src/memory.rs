@@ -16,3 +16,11 @@ pub unsafe fn map_device<T>(range: Range<u64>) -> *mut T {
     }
     core::ptr::with_exposed_provenance_mut((PHYSICAL_MEMORY + range.start) as usize)
 }
+
+/// # Safety
+/// The range is memory that nothing writes to while the kernel runs.
+pub unsafe fn physical(start: u64, len: usize) -> &'static [u8] {
+    let start = core::ptr::with_exposed_provenance((PHYSICAL_MEMORY + start) as usize);
+    // SAFETY: the window maps all of physical memory, and the caller vouches that the range stays as it is.
+    unsafe { core::slice::from_raw_parts(start, len) }
+}

@@ -1043,8 +1043,6 @@ heaptest:
 journaltest:
 	@tests/run-journal-tests.sh
 
-acpiamltest:
-	@tests/run-acpiaml-tests.sh
 
 elftest:
 	@tests/run-elf-tests.sh
@@ -1246,7 +1244,7 @@ firefoxconsistencytest:
 
 HOST_SUITES := stackusagetest xkbtest x509test tlsfuzztest nettest tcpreliabletest fstest ext2test \
 	xattrtest iso9660test kattest bignumfuzztest barrettfuzztest deflatetest ziptest \
-	tartest heaptest journaltest acpiamltest elftest kheaptest \
+	tartest heaptest journaltest elftest kheaptest \
 	urltest shgreptest shsedtest \
 	shmathtest shsplittest shbracetest shexpandtest shquotetest shtesttest lsfmttest shsorttest shtxttest wsframetest \
 	wsclienttest usbbottest sha1test calctest sheettest plottest jsoncoretest difftest editortest \

@@ -11,7 +11,7 @@ impl<T> Port<T> {
     }
 }
 
-macro_rules! accesses {
+macro_rules! writes {
     ($value:ty, $register:tt) => {
         impl Port<$value> {
             pub fn write(&self, value: $value) {
@@ -21,7 +21,13 @@ macro_rules! accesses {
                         options(nomem, nostack, preserves_flags));
                 }
             }
+        }
+    };
+}
 
+macro_rules! reads {
+    ($value:ty, $register:tt) => {
+        impl Port<$value> {
             pub fn read(&self) -> $value {
                 let value;
                 // SAFETY: `new` made the caller vouch for this port.
@@ -35,5 +41,8 @@ macro_rules! accesses {
     };
 }
 
-accesses!(u8, "al");
-accesses!(u32, "eax");
+writes!(u8, "al");
+reads!(u8, "al");
+writes!(u16, "ax");
+writes!(u32, "eax");
+reads!(u32, "eax");

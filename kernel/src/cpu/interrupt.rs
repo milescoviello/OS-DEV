@@ -6,7 +6,7 @@ use capi::export;
 
 use super::{MOST_CPUS, fault, io_apic, pic, this, vectors};
 use crate::bindings::{self, irq_handler_fn, registers};
-use crate::timer;
+use crate::{acpi, timer};
 
 pub const SYSTEM_CALL: usize = 0x80;
 const WAKE: usize = 0x40;
@@ -179,9 +179,7 @@ fn move_to_io_apic(line: u8, bus: Bus) {
     if usize::from(line) >= LINES || !io_apic::is_present() {
         return;
     }
-    let (mut input, mut flags) = (u32::from(line), 0);
-    // SAFETY: both pointers are valid for the call.
-    unsafe { bindings::acpi_madt_irq_override(line, &raw mut input, &raw mut flags) };
+    let (input, flags) = acpi::input_of_line(line).unwrap_or((line.into(), 0));
     let (polarity, trigger) = (flags & 3, flags >> 2 & 3);
     let (is_active_low, is_level) = match bus {
         Bus::Isa => (polarity == 3, trigger == 3),

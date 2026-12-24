@@ -1,0 +1,218 @@
+use core::ffi::{c_char, c_int, c_long};
+
+use acpi::{
+    ApicRecord, Fixed, Kind, Machine, Method, Namespace, Reset, Root, apic_records, hpet_address, table_addresses,
+};
+use capi::export;
+
+use crate::cpu::halt;
+use crate::log;
+use crate::memory::{map_device, physical};
+use crate::once::Once;
+use crate::port::Port;
+
+const HEADER: usize = 36;
+const LARGEST_TABLE: usize = 16 << 20;
+const EXTENDED_BIOS_SEGMENT: u64 = 0x40E;
+const EXTENDED_BIOS_SIZE: u64 = 1024;
+const BIOS: core::ops::Range<u64> = 0xE0000..0x10_0000;
+const ROOT_ALIGN: usize = 16;
+
+const SLEEP: u16 = 1 << 13;
+const RESET_CONTROL: u16 = 0xCF9;
+const FULL_RESET: u8 = 0x06;
+const KEYBOARD_COMMAND: u16 = 0x64;
+const PULSE_RESET_LINE: u8 = 0xFE;
+const EMULATOR_POWER_OFF: [(u16, u16); 3] = [(0x604, 0x2000), (0xB004, 0x2000), (0x4004, 0x3400)];
+
+struct Firmware {
+    fixed: Fixed,
+    sleep: Option<[u8; 2]>,
+    namespace: Option<Namespace<'static>>,
+}
+
+static FIRMWARE: Once<Option<Firmware>> = Once::new();
+
+fn bytes(start: u64, len: usize) -> &'static [u8] {
+    // SAFETY: the firmware's tables are in memory that the kernel never gives out, and nothing writes to them.
+    unsafe { physical(start, len) }
+}
+
+fn root() -> Option<Root> {
+    let segment = u16::from_le_bytes(*bytes(EXTENDED_BIOS_SEGMENT, 2).first_chunk()?);
+    let extended = u64::from(segment) << 4;
+    let places = [(segment != 0).then_some(extended..extended + EXTENDED_BIOS_SIZE), Some(BIOS)];
+    places.into_iter().flatten().find_map(|place| {
+        (place.start..place.end).step_by(ROOT_ALIGN).find_map(|start| Root::parse(bytes(start, Root::SIZE)))
+    })
+}
+
+fn table(address: u64) -> Option<&'static [u8]> {
+    let len = u32::from_le_bytes(*bytes(address, HEADER)[4..].first_chunk()?) as usize;
+    (HEADER..LARGEST_TABLE).contains(&len).then(|| bytes(address, len))
+}
+
+fn find(root: Root, signature: [u8; 4]) -> Option<&'static [u8]> {
+    let short = Some(u64::from(root.short)).filter(|&address| address != 0);
+    [(root.long, b"XSDT"), (short, b"RSDT")].into_iter().find_map(|(address, kind)| {
+        let list = table(address?).filter(|list| list.starts_with(kind))?;
+        table_addresses(list).find_map(|address| table(address).filter(|table| table.starts_with(&signature)))
+    })
+}
+
+fn apics() -> impl Iterator<Item = ApicRecord> {
+    apic_records(root().and_then(|root| find(root, *b"APIC")).unwrap_or_default())
+}
+
+fn read_firmware() -> Option<Firmware> {
+    let Some(root) = root() else {
+        log!("[acpi] no RSDP found (poweroff falls back to emulator ports).");
+        return None;
+    };
+    let Some(fixed) = find(root, *b"FACP").and_then(Fixed::parse) else {
+        log!("[acpi] no FADT found.");
+        return None;
+    };
+    let definitions = Some(fixed.definitions).filter(|&address| address != 0).and_then(table);
+    let definitions = definitions.filter(|table| table.starts_with(b"DSDT"));
+    let namespace = definitions.map(Namespace::parse);
+    if let Some(namespace) = &namespace {
+        log!(
+            "[ ok ] ACPI AML: parsed DSDT namespace -- {} objects ({} devices, {} methods)",
+            namespace.objects.len(),
+            namespace.of_kind(Kind::Device).count(),
+            namespace.of_kind(Kind::Method).count()
+        );
+        test_methods(namespace);
+    }
+    let sleep = definitions.and_then(acpi::sleep_values);
+    match sleep {
+        Some([value, _]) => log!(
+            "[ ok ] ACPI: S5 power-off ready (PM1a={:#x} SLP_TYPa={value}){}.",
+            fixed.power_controls[0],
+            if fixed.reset.is_some() { ", reset reg present" } else { "" }
+        ),
+        None => log!("[acpi] FADT found but \\_S5 not parsed; using emulator poweroff fallback."),
+    }
+    Some(Firmware { fixed, sleep, namespace })
+}
+
+fn test_methods(namespace: &Namespace) {
+    let methods = [
+        Method {
+            name: *b"FACT",
+            arguments: 1,
+            code: b"\xA0\x07\x95\x68\x0A\x02\xA4\x01\xA4\x77\x68FACT\x74\x68\x01\x00\x00",
+        },
+        Method {
+            name: *b"SUMN",
+            arguments: 1,
+            code: b"\x70\x00\x60\x70\x68\x61\xA2\x0A\x94\x61\x00\x72\x60\x61\x60\x76\x61\xA4\x60",
+        },
+    ];
+    let [factorial, sum] = [*b"FACT", *b"SUMN"].map(|name| Machine::new(namespace, &methods).call(name, &[5]));
+    if (factorial, sum) == (Some(120), Some(15)) {
+        log!(
+            "[ ok ] ACPI AML eval: FACT(5)=120 (recursion/If) + SUMN(5)=15 (While/Store/Add) -- AML method evaluation \
+             OK"
+        );
+    } else {
+        log!("[acpi-aml] AML EVAL FAILED: FACT(5)={factorial:?} (want 120) SUMN(5)={sum:?} (want 15)");
+    }
+}
+
+fn firmware() -> Option<&'static Firmware> {
+    FIRMWARE.get(read_firmware).as_ref()
+}
+
+fn namespace() -> Option<&'static Namespace<'static>> {
+    firmware()?.namespace.as_ref()
+}
+
+fn power_off() -> ! {
+    let write = |port, value| {
+        // SAFETY: the firmware, or one of the emulators, turns the machine off through this port.
+        unsafe { Port::<u16>::new(port) }.write(value);
+    };
+    if let Some(Firmware { fixed, sleep: Some(values), .. }) = firmware() {
+        let ports = fixed.power_controls.into_iter().zip(values).take_while(|(port, _)| *port != 0);
+        ports.for_each(|(port, value)| write(port, u16::from(*value) << 10 | SLEEP));
+    }
+    EMULATOR_POWER_OFF.iter().for_each(|&(port, value)| write(port, value));
+    halt()
+}
+
+pub fn restart() -> ! {
+    let write = |port, value| {
+        // SAFETY: the firmware, the chipset or the keyboard controller restarts the machine through this port.
+        unsafe { Port::<u8>::new(port) }.write(value);
+    };
+    match firmware().and_then(|firmware| firmware.fixed.reset) {
+        Some(Reset { is_port: true, address, value }) => write(address as u16, value),
+        Some(Reset { address, value, .. }) => {
+            // SAFETY: the firmware says that a write here restarts the machine.
+            unsafe { map_device::<u8>(address..address + 1).write_volatile(value) };
+        }
+        None => {}
+    }
+    write(RESET_CONTROL, FULL_RESET);
+    write(KEYBOARD_COMMAND, PULSE_RESET_LINE);
+    halt()
+}
+
+pub fn io_apic() -> Option<(u32, u32)> {
+    apics().find_map(|record| match record {
+        ApicRecord::IoApic { address, first_input } => Some((address, first_input)),
+        _ => None,
+    })
+}
+
+pub fn input_of_line(wanted: u8) -> Option<(u32, u16)> {
+    apics().find_map(|record| match record {
+        ApicRecord::Override { line, input, flags } if line == wanted => Some((input, flags)),
+        _ => None,
+    })
+}
+
+pub fn hpet() -> Option<u64> {
+    find(root()?, *b"HPET").and_then(hpet_address)
+}
+
+fn packed([a, b]: [u8; 2]) -> c_long {
+    c_long::from(a) | c_long::from(b) << 8
+}
+
+export! {
+    fn acpi_init() { firmware(); }
+    fn acpi_poweroff() { power_off() }
+    fn acpi_reboot() { restart() }
+    fn acpi_s5_values() -> c_int { firmware().and_then(|firmware| firmware.sleep).map_or(-1, |values| packed(values) as c_int) }
+    fn aml_eval_s5() -> c_long { namespace().and_then(Namespace::sleep_values).map_or(-1, packed) }
+    fn aml_count(kind: c_int) -> c_int {
+        let objects = namespace().map_or(&[][..], |namespace| &namespace.objects);
+        objects.iter().filter(|object| kind == 0 || object.kind as c_int == kind).count() as c_int
+    }
+}
+
+export! {
+    unsafe fn acpi_madt_lapics(ids: *mut u8, room: c_int) -> c_int {
+        let cpus = apics().filter_map(|record| if let ApicRecord::Cpu { id } = record { Some(id) } else { None });
+        let mut count = 0;
+        for id in cpus.take(usize::try_from(room).unwrap_or(0)) {
+            ids.add(count).write(id);
+            count += 1;
+        }
+        count as c_int
+    }
+    unsafe fn aml_has(name: *const c_char) -> c_int {
+        let name = *name.cast::<[u8; 4]>();
+        namespace().is_some_and(|namespace| namespace.objects.iter().any(|object| object.name == name)).into()
+    }
+    unsafe fn aml_obj(index: c_int, name: *mut c_char) -> c_int {
+        let object = usize::try_from(index).ok().and_then(|index| namespace()?.objects.get(index));
+        let Some(object) = object else { return -1 };
+        let [a, b, c, d] = object.name;
+        name.cast::<[u8; 5]>().write([a, b, c, d, 0]);
+        object.kind as c_int
+    }
+}

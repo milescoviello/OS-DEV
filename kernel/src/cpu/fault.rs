@@ -8,7 +8,7 @@ use capi::export;
 use super::interrupt::{self, is_from_ring_3};
 use super::{faulting_address, gdb, gfni, halt, time_stamp};
 use crate::bindings::{self, registers};
-use crate::{console, log, symbols, user};
+use crate::{acpi, console, log, symbols, user};
 
 const DEBUG: usize = 1;
 const BREAKPOINT: usize = 3;
@@ -249,8 +249,7 @@ fn in_kernel(registers: &registers) -> ! {
         (0..RESTART_DELAY).for_each(|turn| {
             black_box(turn);
         });
-        // SAFETY: nothing is left to save.
-        unsafe { bindings::acpi_reboot() };
+        acpi::restart();
     }
     let refused = console::refused_turns();
     if refused != 0 {

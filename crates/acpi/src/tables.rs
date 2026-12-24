@@ -62,9 +62,9 @@ impl Fixed {
     pub fn parse(table: &[u8]) -> Option<Self> {
         let reset = || {
             let has_register = u32_at(table, 112)? & HAS_RESET_REGISTER != 0;
-            let reset = Reset { is_port: table[116] == 1, address: u64_at(table, 120)?, value: *table.get(128)? };
-            let is_reachable = table[116] <= 1 && reset.address != 0;
-            Some(reset).filter(|_| has_register && is_reachable)
+            let (space, address) = (*table.get(116)?, u64_at(table, 120)?);
+            let reset = Reset { is_port: space == 1, address, value: *table.get(128)? };
+            (has_register && space <= 1 && address != 0).then_some(reset)
         };
         let long = u64_at(table, 140).filter(|address| (1..1 << 32).contains(address));
         Some(Self {
