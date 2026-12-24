@@ -36,8 +36,8 @@ timeout 25 gdb -nx -batch "$ELF" \
     -ex 'continue' \
     -ex 'info registers rip' \
     -ex 'stepi' \
-    -ex 'set {unsigned long}($rsp-512) = 0xcafef00d' \
-    -ex 'x/1xg $rsp-512' \
+    -ex 'set {unsigned long}($rsp-65536) = 0xcafef00d' \
+    -ex 'x/1xg $rsp-65536' \
     -ex 'detach' > "$OUT" 2>&1
 
 if ! { grep -q 'kmain' "$OUT" && grep -qE 'rip[[:space:]]+0x[0-9a-f]' "$OUT"; }; then
