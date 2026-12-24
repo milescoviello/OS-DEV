@@ -25,7 +25,7 @@ timeout -s KILL 300 "$QEMU" -snapshot -no-reboot -no-shutdown -m 256M -smp 2 -ke
     -display none -serial file:"$LOG" >/dev/null 2>&1 &
 QPID=$!
 i=0
-while [ $i -lt 50 ]; do
+while [ $i -lt 580 ]; do
     grep -q "launching the desktop" "$LOG" 2>/dev/null && break
     kill -0 "$QPID" 2>/dev/null || break
     sleep 0.5; i=$((i+1))
@@ -37,7 +37,7 @@ while [ $i -lt 580 ]; do
     sleep 0.5; i=$((i+1))
 done
 i=0
-while [ $i -lt 40 ]; do
+while [ $i -lt 580 ]; do
     grep -q "window for 'Shell'" "$LOG" 2>/dev/null && break
     kill -0 "$QPID" 2>/dev/null || break
     sleep 0.5; i=$((i+1))

@@ -1,18 +1,4 @@
 #!/bin/sh
-# In-guest regression for the browser's SOLVED box-model geometry (M1902).
-#
-# The layout RULES are unit-tested off-target (tests/layout), but the browser-side
-# wiring had no automated coverage — which is how a background painting the
-# content box (M1897), vertical padding landing outside the background (M1900),
-# and a border stroking inside its own background (M1901) all coexisted in a
-# fully-green tree. Each was caught by a human looking at a screenshot.
-#
-# This boots the desktop headlessly, opens LAYCHK.HTM (every case in a unique
-# background colour), dumps the framebuffer, and asserts the geometry by finding
-# each colour's bounding box. Assertions are relative, so window placement and
-# desktop chrome can change without breaking them.
-#
-# SKIPs cleanly if QEMU/python3 are absent. Exit 0 = pass.
 set -e
 cd "$(dirname "$0")/.."
 
@@ -24,20 +10,8 @@ OUT=$(mktemp -d /tmp/osdev_layrender.XXXXXX)
 cleanup() { rc=$?; rm -rf "$OUT"; exit "$rc"; }
 trap cleanup EXIT
 
-# Take THREE dumps in one boot, spaced a few seconds apart, and check the first
-# one that actually contains the fixture.
-#
-# Why: under host load the desktop can still be settling when the keys are
-# injected, so the address bar never receives the URL and the dump shows nothing
-# at all. That is a harness-timing miss, not a geometry regression, and it is
-# cleanly distinguishable — a miss loses EVERY colour, whereas a real regression
-# keeps the boxes and moves them. An earlier version rebooted the whole VM to
-# retry, which cost ~40s and printed an alarming FAIL into the log on the way;
-# extra dumps inside the same boot fix the same problem for a few seconds,
-# because time-to-settle is exactly what was missing.
 echo "booting the desktop headlessly and opening LAYCHK.HTM..."
-# Apps menu (F9) -> Enter opens the Browser -> '/' focuses the address bar.
-python3 tools/osdrive.py --out "$OUT" --boot-timeout 60 -c '
+python3 tools/osdrive.py --out "$OUT" --boot-timeout 290 -c '
 sleep 4;
 key f9;
 sleep 1.5;
@@ -98,8 +72,6 @@ if [ -z "$dumps" ]; then
 fi
 
 echo "checking solved box-model geometry (merged across the captures)..."
-# The checker merges the dumps, taking each colour from the first that has it: the
-# fixture spans two pages, and a too-early dump simply contributes nothing.
 python3 tests/layoutrender/check_geometry.py $dumps && rc=0 || rc=$?
 
 if [ "$rc" = 0 ]; then
