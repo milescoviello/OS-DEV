@@ -9,8 +9,10 @@ use js::Message;
 const WIDTH: usize = 640;
 const HEIGHT: usize = 480;
 
+type Saved = Vec<(String, Vec<u8>)>;
+
 #[derive(Clone, Default)]
-struct Files(Rc<RefCell<Vec<(String, Vec<u8>)>>>);
+struct Files(Rc<RefCell<Saved>>);
 
 impl Platform for Files {
     fn read_file(&mut self, name: &[u8], _: usize) -> Option<Vec<u8>> {
