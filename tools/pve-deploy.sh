@@ -1,25 +1,7 @@
 #!/bin/sh
-# pve-deploy.sh — the reliable change->check loop for OS-DEV running as a
-# first-class KVM guest on Proxmox.
-#
-# OS-DEV runs as a Proxmox VM ("osdev") on the real LAN: it takes a real DHCP
-# lease and listens on the netcon debug console (tcp :2323), and `qm reset` gives
-# out-of-band power control so even a hung build recovers (no watchdog needed).
-# This script: rebuild -> upload the kernel -> hard-reset the VM -> read the boot
-# log back over the network -> netcon-ping it to confirm it's alive.
-#
-# Config (override via env):
-#   PVE_HOST   Proxmox node reached as ssh root@HOST   (default 192.168.1.5)
-#   VMID       the osdev VM's id                        (default 122)
-#   PVE_DIR    where the kernel/disk live on the node   (default /root/osdev)
-#   CAP        seconds of serial to capture after reset (default 40)
-#   SEND_DISK  1 = also re-upload fat.img (rarely needed; default 0)
-#
-# Usage:  tools/pve-deploy.sh            # build, deploy, reset, verify
-#         VMID=130 tools/pve-deploy.sh   # target a different VM
 set -e
 
-PVE_HOST=${PVE_HOST:-192.168.1.5}
+PVE_HOST=${PVE_HOST:?set PVE_HOST to the Proxmox host}
 VMID=${VMID:-122}
 PVE_DIR=${PVE_DIR:-/root/osdev}
 CAP=${CAP:-40}

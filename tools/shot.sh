@@ -1,16 +1,7 @@
 #!/bin/bash
-# shot — screendump the running VM and convert to PNG. LOOKING at the screen
-# is the confirmation of last resort: a log grep for a marker this build does
-# not emit reports "no page on screen" for a page that is rendering perfectly,
-# which is exactly what happened before this script existed.
 set -e
-H=${PVE_HOST:-192.168.1.5}; V=${VMID:-122}; D=/root/osdev
+H=${PVE_HOST:?set PVE_HOST to the Proxmox host}; V=${VMID:-122}; D=/root/osdev
 OUT=${1:-/tmp/shot.png}
-# RETRY, AND WAIT LONGER (M2367). One attempt with an ~18 s budget failed
-# mid-page-load: `qm monitor` is slow to answer while the guest is busy, the
-# file had not appeared yet, and the caller reported "screendump failed" for a
-# VM that was perfectly healthy -- a measurement lost to the instrument, not
-# to the thing measured. At 2560x1440 the file is 11 MB, so give it room.
 ssh -o BatchMode=yes -o ConnectTimeout=30 root@$H "
   for try in 1 2 3; do
     rm -f $D/shot.ppm

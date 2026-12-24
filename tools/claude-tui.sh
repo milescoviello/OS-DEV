@@ -1,21 +1,7 @@
 #!/bin/sh
-# claude-tui.sh -- drive the REAL interactive Claude Code, the way a person does.
-#
-# Every Claude demo in this tree is `claude -p`: one prompt in, one answer out,
-# no terminal. That is the headless path, and it is the only one with a test.
-# The thing a person actually wants is to type `claude` at the OS-DEV shell,
-# get the TUI, type a question, and read the answer -- which exercises a
-# completely different stack: raw-mode terminal, ANSI rendering, the alternate
-# screen, streaming output, arrow keys, Ctrl+C, SIGWINCH. None of that is
-# touched by -p, and none of it has been verified since M2006.
-#
-# So this types at it. No markers to game: the oracle is the screen.
-#
-#   tools/claude-tui.sh              # boot, run claude, ask it something
-#   Q="what is 2+2" tools/claude-tui.sh
 set -e
 cd "$(dirname "$0")/.."
-H=${PVE_HOST:-192.168.1.5}
+H=${PVE_HOST:?set PVE_HOST to the Proxmox host}
 VMID=${VMID:-122}
 D=${PVE_DIR:-/root/osdev}
 SSH="ssh -o BatchMode=yes root@$H"
@@ -25,7 +11,6 @@ Q=${Q:-"reply with exactly the word OSDEVTUI and nothing else"}
 CAP=${CAP:-900}
 
 key()  { $SSH "echo 'sendkey $1' | qm monitor $VMID >/dev/null 2>&1"; }
-# Type an ASCII string with QEMU key names. Only what a prompt needs.
 typestr() {
     s=$1
     while [ -n "$s" ]; do
@@ -77,8 +62,6 @@ echo "    desktop at ~${i}s"
 sleep 20
 shot desktop
 
-# Focus the shell window. The desktop opens one for the Linux environment;
-# click its middle rather than guessing which is on top.
 GEO=$($SSH "grep -a 'window for .Shell' $D/boot.log | tail -1" || true)
 echo "    shell window: ${GEO:-<not logged, clicking screen centre>}"
 $SSH "printf '{\"execute\":\"qmp_capabilities\"}\n{\"execute\":\"input-send-event\",\"arguments\":{\"events\":[{\"type\":\"abs\",\"data\":{\"axis\":\"x\",\"value\":16000}},{\"type\":\"abs\",\"data\":{\"axis\":\"y\",\"value\":16000}}]}}\n{\"execute\":\"input-send-event\",\"arguments\":{\"events\":[{\"type\":\"btn\",\"data\":{\"down\":true,\"button\":\"left\"}}]}}\n{\"execute\":\"input-send-event\",\"arguments\":{\"events\":[{\"type\":\"btn\",\"data\":{\"down\":false,\"button\":\"left\"}}]}}\n' | socat - UNIX-CONNECT:/var/run/qemu-server/$VMID.qmp" >/dev/null 2>&1 || true
@@ -87,11 +70,6 @@ sleep 3
 echo "==> typing: claude"
 typestr "claude"; key ret
 echo "    waiting for the TUI to come up (this is a 214 MB binary starting)"
-# THREE SECONDS, NOT TWENTY (M2361). The goal's threshold for this number is
-# 20 s, and a poll that samples every 20 s cannot distinguish 5 s from 19 s --
-# it can only say "somewhere under twenty", which is the answer and the
-# threshold being the same number by coincidence. A screendump round trip is
-# ~2 s, so 3 s is about as fine as this oracle goes.
 w=0; PREV=desktop
 while [ $w -lt 420 ]; do
     sleep 3; w=$((w+3))
@@ -99,24 +77,11 @@ while [ $w -lt 420 ]; do
     D1=$(changed "$PREV" "tui-$w")
     echo "    ...${w}s: $D1 px changed since the last look"
     PREV="tui-$w"
-    # The TUI is a big box: once a lot of the screen is painted and then stops
-    # changing, it is up and idle at its prompt.
     [ "$D1" -lt 2000 ] && [ $w -ge 60 ] && break
 done
 shot tui-ready
 echo "    screen vs bare desktop: $(changed desktop tui-ready) px"
 
-# THE TRUST PROMPT IS PART OF THE REAL THING (M2299).
-#
-# The first run of this harness typed its question straight into Claude
-# Code's "Is this a project you created or one you trust?" dialog and then
-# reported 300 seconds of ~80px changes, which I could have read as "the TUI
-# does not respond". It responds fine; it was waiting for an answer nobody
-# gave it. `claude -p` never sees this because it runs with
-# --dangerously-skip-permissions.
-#
-# Answering it is also a better test than skipping it: it needs ARROW KEYS
-# and Enter through the raw-mode terminal, which -p exercises nothing of.
 echo "==> answering the trust prompt (down, then Enter)"
 key down; sleep 2; shot trust-sel
 echo "    after Down: $(changed tui-ready trust-sel) px changed"

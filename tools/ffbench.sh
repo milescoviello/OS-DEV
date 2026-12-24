@@ -1,30 +1,7 @@
 #!/bin/sh
-# ffbench — measure the FRAME RATE of a page in OS-DEV's Firefox, unattended.
-#
-#   tools/ffbench.sh https://example.com/          boot it, let it run, report fps
-#   RUNFOR=90 tools/ffbench.sh URL                 how long to watch (default 60 s)
-#   NOBUILD=1 tools/ffbench.sh URL                 skip the build
-#   KEEP=1    tools/ffbench.sh URL                 leave the VM up to look at
-#   FFAPPEND="ffgl" tools/ffbench.sh URL             extra -append words (e.g. ffgl for
-#                                                    Firefox's own GL decision log)
-#   CLICK=594,518 tools/ffbench.sh URL               click there (PAGE pixels) first,
-#                                                    then measure -- for a benchmark
-#                                                    that waits behind a Start button
-#
-# Why this and not tools/ff.sh: ff.sh is for LOOKING at the browser, so it
-# leaves the VM running and opens a console. A frame-rate number must not come
-# through noVNC -- the console's own network latency and its own repaint rate
-# are both in the way, and neither is the guest's. So: boot, wait for the
-# WINDOW (a real site never prints "PAGE ON SCREEN"), watch the guest's own
-# [fps] lines on the serial log for RUNFOR seconds, screendump it so the number
-# can be checked against a picture, and stop.
-#
-# THE INSTRUMENT CAN REPORT FAILURE, and that is the point. [fps] comes from
-# wl_surface.commit, so a page that renders nothing commits nothing and prints
-# NO LINE -- reported here as "NO FRAMES", never as 0 fps by omission.
 set -e
 cd "$(dirname "$0")/.."
-H=${PVE_HOST:-192.168.1.5}; V=${VMID:-122}; D=/root/osdev
+H=${PVE_HOST:?set PVE_HOST to the Proxmox host}; V=${VMID:-122}; D=/root/osdev
 RUNFOR=${RUNFOR:-60}
 S=$(mktemp -d); SSH="ssh -o BatchMode=yes root@$H"
 
@@ -35,7 +12,6 @@ echo "==> $(grep -c . ffurl.txt) tab(s), $RUNFOR s of frames"
 APPEND="ffshow ffurl nonetdemo ${FFAPPEND:-}" CORES=${CORES:-8} MEM=${MEM:-8192} \
   PVE_HOST="$H" VMID="$V" NOBUILD="${NOBUILD:-0}" tools/pve-show.sh >/dev/null
 
-# WAIT FOR THE WINDOW, NOT A DURATION.
 STATE=$($SSH '
   n=0
   while [ $n -lt 150 ]; do
@@ -46,19 +22,8 @@ STATE=$($SSH '
 echo "==> window: $STATE"
 [ "$STATE" = DIED ] && { $SSH "grep -aE 'CRASHED with signal|KERNEL PANIC|process is GONE' $D/boot.log | tr -d '\000' | tail -3"; $SSH "qm stop $V" >/dev/null 2>&1 || true; exit 1; }
 
-# A BENCHMARK BEHIND A START BUTTON (M2345). The first reading taken here was
-# 27.9 fps mean / 103 fps peak on volumeshaderbm, and it was measuring NOTHING
-# TO DO WITH THE SHADER: the page had rendered, the Standard preset was already
-# selected, and the canvas was sitting there waiting to be started. Those were
-# load-and-layout commits. The screendump said so and the fps line could not.
-# So: click, settle, THEN mark the log.
 if [ -n "${CLICK:-}" ]; then
     CX=$(echo "$CLICK" | cut -d, -f1); CY=$(echo "$CLICK" | cut -d, -f2)
-    # THE SCREEN IS NOT ALWAYS 1280x960 (M2367). These divisors were hardcoded,
-    # so the moment the display moved to 2560x1440 every click landed at half
-    # the intended position -- silently, because a click on empty page
-    # background looks exactly like a click that worked. Read the real
-    # geometry out of a screendump instead of assuming it.
     $SSH "rm -f $D/geom.ppm; echo 'screendump $D/geom.ppm' | qm monitor $V >/dev/null 2>&1;
           n=0; while [ \$n -lt 40 ]; do a=\$(stat -c %s $D/geom.ppm 2>/dev/null||echo 0); sleep 0.3;
             b=\$(stat -c %s $D/geom.ppm 2>/dev/null||echo 0);
@@ -71,13 +36,6 @@ if [ -n "${CLICK:-}" ]; then
     Q="socat - UNIX-CONNECT:/var/run/qemu-server/$V.qmp"
     printf '{"execute":"qmp_capabilities"}\n{"execute":"input-send-event","arguments":{"events":[{"type":"abs","data":{"axis":"x","value":%s}},{"type":"abs","data":{"axis":"y","value":%s}}]}}\n' "$AX" "$AY" | $SSH "$Q" >/dev/null 2>&1
     sleep 1
-    # CLICK TWICE (M2367). The first click on an unfocused window is consumed
-    # by click-to-focus -- the compositor activates the window and the press
-    # never reaches the client. Verified by screendump: cursor sitting exactly
-    # on the Start button, title bar newly highlighted, canvas still black.
-    # The second click is the one the page sees. A benchmark that silently
-    # measured an idle canvas is precisely the failure this script exists to
-    # refuse, so do not rely on the window happening to be focused already.
     printf '{"execute":"qmp_capabilities"}\n{"execute":"input-send-event","arguments":{"events":[{"type":"btn","data":{"down":true,"button":"left"}}]}}\n{"execute":"input-send-event","arguments":{"events":[{"type":"btn","data":{"down":false,"button":"left"}}]}}\n' | $SSH "$Q" >/dev/null 2>&1
     sleep 2
     printf '{"execute":"qmp_capabilities"}\n{"execute":"input-send-event","arguments":{"events":[{"type":"btn","data":{"down":true,"button":"left"}}]}}\n' | $SSH "$Q" >/dev/null 2>&1
@@ -87,18 +45,6 @@ if [ -n "${CLICK:-}" ]; then
     sleep "${SETTLE:-8}"
 fi
 
-# DID THE PAGE ACTUALLY LOAD? (M2345)
-#
-# The second reading taken with this script was "mean 20.5 fps, max 50" on
-# volumeshaderbm, and the page it was measuring was Firefox's own "Server Not
-# Found" -- DNS had hung, five threads parked in the resolver, and the fps
-# counter faithfully reported the error page repainting. The number was real
-# and it described nothing anybody asked about.
-#
-# So the harness asks the browser what it is showing. The compositor logs every
-# xdg_toplevel.set_title, and a failed load renames the window -- "Problem
-# loading page", "Server Not Found" -- which is an oracle the guest hands over
-# for free and which cannot be satisfied by a page that merely repaints.
 TITLE=$($SSH "grep -a 'toplevel title:' $D/boot.log | tr -d '\000' | tail -1" 2>/dev/null)
 echo "==> window title: $TITLE"
 case "$TITLE" in
@@ -109,20 +55,6 @@ case "$TITLE" in
       exit 3 ;;
 esac
 
-# DID THE BENCHMARK ACTUALLY START? (M2362)
-#
-# Every volumeshaderbm number reported before this check was the IDLE PAGE.
-# The click went to (594,518), which was the Start button's centre in one
-# layout and ~26 px left of it in the one the browser actually renders at
-# 1280 px wide -- so the screendumps showed a black canvas with the Start
-# button still on it, and the [fps] meter dutifully counted the page's own
-# repaints. Three separate "3-7 fps" and "13.5 fps" readings, none of them the
-# shader.
-#
-# A running volumetric shader fills the canvas with bright colour; a stopped
-# one is near-black. Sample the canvas centre and refuse to report a frame
-# rate when it is dark, because "the benchmark is slow" and "the benchmark is
-# not running" are opposite conclusions that look identical in a frame count.
 if [ -n "${CANVAS:-1}" ]; then
     $SSH "rm -f $D/c.ppm; echo 'screendump $D/c.ppm' | qm monitor $V >/dev/null 2>&1;
           n=0; while [ \$n -lt 40 ]; do a=\$(stat -c %s $D/c.ppm 2>/dev/null||echo 0); sleep 0.3;
@@ -166,8 +98,6 @@ PY
     fi
 fi
 
-# MARK THE LOG, so the frames counted are the ones AFTER the page had a window
-# -- the load itself commits plenty and would inflate the number.
 MARK=$($SSH "grep -ac '\[fps\]' $D/boot.log 2>/dev/null || echo 0")
 echo "==> watching for $RUNFOR s (log already had $MARK fps lines)"
 sleep "$RUNFOR"

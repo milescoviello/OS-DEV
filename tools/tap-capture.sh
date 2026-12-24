@@ -1,30 +1,10 @@
 #!/bin/bash
-# tap-capture — what does the WIRE say? Run a page load with tcpdump running on
-# the host, so "our SYN never went out", "no SYN-ACK came back" and "a SYN-ACK
-# came back and we lost it inside our stack" can be told apart. Those are three
-# different bugs with opposite fixes, and the guest cannot distinguish them.
-#
-# WHY THE BRIDGE AND NOT THE TAP (this instrument's own first version was
-# WRONG and reported "SYN out: 0" for a run that demonstrably connected twice):
-# pve-run.sh STOPS the VM first, which DESTROYS tap122i0 and creates a new one
-# on restart. Waiting for the tap to "exist" returns INSTANTLY because the
-# PREVIOUS run's tap is still there -- tcpdump then binds to an interface that
-# is about to be torn down and captures a 24-byte pcap containing nothing.
-# vmbr0 outlives the VM, so capture there and select the VM by MAC instead.
-#
-# Also: `pkill -x tcpdump`, never `pkill -f` -- a -f pattern over a process
-# list matches the invoking shell itself and kills the session.
 set -e
 cd "$(dirname "$0")/.."
-H=${PVE_HOST:-192.168.1.5}; V=${VMID:-122}
+H=${PVE_HOST:?set PVE_HOST to the Proxmox host}; V=${VMID:-122}
 SSH="ssh -o BatchMode=yes -o ConnectTimeout=20 root@$H"
 URL=${URL:-https://volumeshaderbm.com/start/}
 
-# BUILD BEFORE ARMING (M2365). tcpdump was started first with `timeout 300`,
-# and a cold build+rsync takes far longer than that -- so the capture expired
-# before the VM booted and the wire totals covered only the first seconds of
-# the run. The arithmetic caught it: the guest logged 45 connects (28 ok, 17
-# failed = ~96 SYNs) against 48 SYNs on the wire. Build first, then arm.
 make build/kernel32.elf >/dev/null || { echo "FATAL: build failed"; exit 2; }
 make lxroot-ready    >/dev/null || { echo "FATAL: ext2 build failed"; exit 2; }
 
@@ -34,7 +14,6 @@ echo "==> VM $V is $MAC; capturing on vmbr0 (survives the VM restart)"
 
 : > ffurl.txt; printf '%s\n' "$URL" >> ffurl.txt
 
-# Arm FIRST -- the bridge already exists, so there is no race to lose.
 $SSH "pkill -x tcpdump >/dev/null 2>&1 || true; sleep 1; rm -f /tmp/cap.pcap
       setsid nohup timeout 900 tcpdump -i vmbr0 -n -s 96 \
         'ether host $MAC' -w /tmp/cap.pcap >/dev/null 2>&1 </dev/null &

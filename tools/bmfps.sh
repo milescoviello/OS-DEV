@@ -1,25 +1,7 @@
 #!/bin/bash
-# bmfps — measure volumeshaderbm's frame rate, and REFUSE to report one unless
-# the shader is demonstrably running.
-#
-# Three previous oracles in this tool family reported a frame rate for a
-# benchmark that was not running:
-#   1. a fixed pixel box written for 1280x960, which at 2560x1440 sampled
-#      browser chrome (bright) instead of the canvas;
-#   2. the "fraction of the screen" replacement, which sampled white page
-#      background because the canvas is positioned by the WINDOW, and the
-#      window is not maximised;
-#   3. a fixed 8 s settle before clicking, which clicked while the page was
-#      still showing "Transferring data from volumeshaderbm.com..." -- the
-#      canvas was WHITE, read as bright, and 172 fps of blank-page repaints
-#      got reported as a shader rate.
-#
-# So: find the canvas in the image instead of assuming where it is, wait for
-# the page by its TITLE instead of by a clock, and compare the SAME box before
-# and after. A canvas that does not change is a benchmark that did not run.
 set -e
 cd "$(dirname "$0")/.."
-H=${PVE_HOST:-192.168.1.5}; V=${VMID:-122}; D=/root/osdev
+H=${PVE_HOST:?set PVE_HOST to the Proxmox host}; V=${VMID:-122}; D=/root/osdev
 SSH="ssh -o BatchMode=yes -o ConnectTimeout=20 root@$H"
 Q="socat - UNIX-CONNECT:/var/run/qemu-server/$V.qmp"
 RUNFOR=${RUNFOR:-60}
@@ -42,12 +24,6 @@ echo "==> page title seen; letting layout settle"; sleep 8
 
 shot() { tools/shot.sh "$S/$1.png" >/dev/null || { echo ">>> screendump failed"; exit 6; }; }
 
-# Locate the canvas (the big dark rectangle) and the Start button inside it.
-# Find the canvas. TWO STEPS, because one step picked the DESKTOP: the
-# wallpaper is dark and runs to the screen edge, so "largest dark run"
-# chose [1488,459..2560,648] -- off the right of the screen, nowhere near
-# Firefox. Locate the BROWSER first (a big light rectangle against a dark
-# desktop), then find the dark canvas strictly inside it.
 findcanvas() { python3 - "$S/$1.ppm" <<'CANV'
 import sys
 d=open(sys.argv[1],'rb').read(); p=d.split(b'\n',3)
@@ -93,7 +69,6 @@ read CX0 CY0 CX1 CY1 <<< "$(findcanvas before)"
 [ "$CX0" = "NONE" ] || [ -z "$CX1" ] && { echo ">>> could not find the canvas in the image"; exit 7; }
 echo "==> canvas found at [$CX0,$CY0 .. $CX1,$CY1]"
 
-# Start button: the blue blob inside the canvas.
 read BX BY <<< "$(python3 - "$S/before.ppm" "$CX0" "$CY0" "$CX1" "$CY1" <<'PY'
 import sys
 d=open(sys.argv[1],'rb').read(); p=d.split(b'\n',3)

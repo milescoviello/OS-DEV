@@ -1,30 +1,7 @@
 #!/bin/sh
-# gtksub-ab.sh -- does Gecko's SHAPE break input, in a program small enough to read?
-#
-# lxgtk3 responds to a click. Firefox does not. Same compositor, same
-# libgtk-3.so.0, same keymap, same seat. Eliminating compositor hypotheses one
-# ten-minute boot at a time has produced a long list of things that are not
-# it, so this goes the other way: make the control look like Gecko and see
-# which change breaks it.
-#
-# The difference this arm tests is the one the compositor's own log shows:
-#
-#   [wl] surface 18 is a subsurface (role object 30)
-#   [wl] subsurface 30: surface 18 is now a child of surface 33
-#   [wl] set_input_region on surface 18 -> an EMPTY region -- takes no input
-#   [wl] commit: 1280x960 ... (surface 18, subsurface)
-#
-# Gecko paints into a subsurface it creates OUTSIDE GDK, declares that the
-# subsurface takes no input, and leaves it covering the whole window. lxgtk3
-# --subsurface does exactly that to itself. Same binary both arms, so the
-# toolkit, the libraries and the build are held constant by construction --
-# which is the mistake M2250 made by using zenity (GTK4) as a GTK3 control.
-#
-# A: -append lxgtk3   plain, the known-good control
-# B: -append gtksub   the same program with Gecko's subsurface in front
 set -e
 cd "$(dirname "$0")/.."
-H=${PVE_HOST:-192.168.1.5}
+H=${PVE_HOST:?set PVE_HOST to the Proxmox host}
 VMID=${VMID:-122}
 D=${PVE_DIR:-/root/osdev}
 SSH="ssh -o BatchMode=yes root@$H"
@@ -45,8 +22,6 @@ arm() {                       # arm <name> <append-flag>
     [ $i -lt 180 ] || { echo "  FAIL: no lxgtk3 window in ${i}s"; wait $RUN; return 1; }
     sleep 6
 
-    # AIM FROM THE COMPOSITOR'S OWN REPORT, not from a guess. M2297 made the
-    # window line carry the content origin for exactly this.
     GEO=$($SSH "grep -a 'desktop window for client' $D/boot.log | grep -a OSDEV-GTK3 | tail -1")
     echo "  $GEO"
     CX=$(echo "$GEO" | sed -E 's/.*content origin ([0-9]+),([0-9]+).*/\1/')
@@ -76,12 +51,6 @@ arm() {                       # arm <name> <append-flag>
     echo
 }
 
-# THE IMAGE HAS TO CARRY THE BINARY BEING TESTED. The first run of this
-# script used NOBUILD=1 throughout, which skips `make build/ext2.img` -- so
-# /disk2/lxgtk3 was still the build from before --subsurface existed, it
-# ignored the argument, and arm B printed the same CLICKED as arm A while
-# testing nothing at all. The kernel had even logged that it passed the flag.
-# A control whose binary is stale is the M2297 lesson twice in one hour.
 [ -n "${ARMS:-}" ] || ARMS="A-plain:lxgtk3 B-subsurf:gtksub"
 for a in $ARMS; do arm "${a%%:*}" "${a##*:}"; done
 echo "==> logs in $S"

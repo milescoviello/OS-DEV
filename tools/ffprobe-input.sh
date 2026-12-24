@@ -1,32 +1,9 @@
 #!/bin/sh
-# ffprobe-input.sh -- does Firefox ACT on input? A test that cannot pass or
-# fail by accident.
-#
-# WHY THIS REPLACES THE LAST ONE. tools/ffinput.sh drove a click at a fixed
-# screen coordinate and a wheel at whatever page happened to be loaded. On
-# example.com that click landed on blank page and the document was shorter
-# than the window, so there was nothing to scroll. Both arms correctly
-# produced no change on screen -- which is exactly what a browser ignoring
-# input produces, and I read it that way for two rounds.
-#
-# So: a page built for this (tools/lx/ffinput.html, -append ffin), pure CSS,
-# no JavaScript that could be disabled --
-#
-#   :hover   a full-width 300px band turns BRIGHT GREEN under the pointer,
-#            with no click at all. This is the pure wl_pointer.motion test.
-#   :active  the same band turns MAGENTA while a button is held.
-#   :focus   a text box draws a thick YELLOW ring when it has keyboard focus.
-#   scroll   the body is 6000px tall in solid colour bands.
-#
-# And the harness FINDS ITS TARGET instead of assuming one: it locates the
-# band by its resting colour (#333344) in a screenshot and aims at the middle
-# of it. If it cannot find the band it says so and stops, rather than
-# clicking somewhere and reporting a null.
 set -e
 cd "$(dirname "$0")/.."
 S=${SCRATCH:-/tmp/claude-1000/-home-miles-OS-DEV/026bcdb5-8d88-4ad7-9f23-58649bf4f353/scratchpad}/ffprobe
 mkdir -p "$S"
-H=${PVE_HOST:-192.168.1.5}
+H=${PVE_HOST:?set PVE_HOST to the Proxmox host}
 VMID=${VMID:-122}
 D=${PVE_DIR:-/root/osdev}
 SSH="ssh -o BatchMode=yes root@$H"
@@ -52,7 +29,6 @@ down() { qmp '{"type":"btn","data":{"down":true,"button":"left"}}'; }
 up()   { qmp '{"type":"btn","data":{"down":false,"button":"left"}}'; }
 key()  { $SSH "echo 'sendkey $1' | qm monitor $VMID >/dev/null 2>&1"; }
 
-# count pixels of a colour, and the bounding box, in one shot
 px() { python3 - "$S/$1.ppm" "$2" "$3" "$4" <<'PY'
 import sys
 d=open(sys.argv[1],'rb').read(); f=d.split(b'\n',3)
@@ -68,10 +44,6 @@ print("%d %d %d"%(n,y0 if y1>=0 else -1,y1))
 PY
 }
 
-# EXTRA=ffnowr / ffptroot / ffalone / ffe10s -- the flags that were each
-# "ruled out" for Firefox input using a page that could not show a positive
-# result. None of those negatives mean anything and they all have to be taken
-# again against this probe.
 AP="ffin lxout nonetdemo${EXTRA:+ $EXTRA}"
 echo "==> booting -append '$AP' (the CSS input probe page)"
 WAIT=full NOBUILD=${NOBUILD:-1} APPEND="$AP" CORES=${CORES:-8} \
@@ -87,11 +59,6 @@ done
 [ $i -lt 300 ] || { echo "NO WINDOW in ${i}s"; wait $RUN; exit 1; }
 echo "    window at ~${i}s; waiting for the page to actually paint"
 
-# POLL FOR THE BAND, DO NOT GUESS A SETTLE TIME. The first cut slept a fixed
-# forty seconds and then declared the page absent -- on a boot where the
-# window manager was still showing "waiting for a client to commit a
-# surface". A fixed wait turns "not yet" into "never", which is the same
-# false negative this whole probe exists to stop making.
 move 30000 1200; sleep 2
 BAND_N=0; BAND_Y0=-1; BAND_Y1=-1; w=0
 while [ $w -lt 200 ]; do
@@ -129,11 +96,6 @@ set -- $(px active 255 0 204)
 printf '%-26s %s\n' "BUTTON HELD (:active)" "$1 px MAGENTA  $( [ "$1" -gt 50000 ] && echo '<-- BUTTON WORKS' || echo '(band did not change)')"
 up; sleep 2
 
-# FIND THE TEXT BOX, DO NOT GUESS AN OFFSET BELOW THE BAND. `BAND_Y1 + 70`
-# missed whenever the band sat lower -- the page's vertical position moves
-# with Firefox's notification bars -- and a missed click reports "no focus
-# ring", which is indistinguishable from the bug. Its unfocused border is
-# #00cccc, a colour nothing else on the page uses.
 shot findbox
 set -- $(px findbox 0 204 204)
 BOX_N=$1; BOX_Y0=$2; BOX_Y1=$3
@@ -162,19 +124,7 @@ print("%d px changed %s" % (n, "<-- KEYSTROKES PAINTED" if n>300 else "(nothing 
 PY
 )"
 
-# PARK THE POINTER, THEN TAKE THE BASELINE (M2301).
-#
-# This compared the post-scroll shot against `hover`, which was taken with
-# the band lit bright green. Any later shot differs from it by the whole
-# 374000-pixel band regardless of whether the page moved, so the arm reported
-# "SCROLL WORKS" on a page that had not scrolled at all. A baseline has to be
-# taken in the same state as the thing it is compared with.
 move 16383 $AY; sleep 4; shot prescroll
-# AND PROVE THE PAGE CAN SCROLL AT ALL BEFORE ASKING WHETHER IT DID. A wheel
-# arm on an unscrollable document cannot fail, which is how the first cut of
-# this page shipped: everything was position:absolute, so the document had
-# almost no in-flow height, no scrollbar existed, and "the page did not move"
-# was the correct behaviour rather than a bug.
 SB=$(python3 tools/scrollbar-px.py "$S/prescroll.ppm")
 echo "    right-edge scrollbar: $SB px of non-background"
 if [ "${SB:-0}" -lt 100 ]; then

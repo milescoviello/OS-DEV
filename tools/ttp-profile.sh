@@ -1,30 +1,12 @@
 #!/bin/bash
-# ttp-profile — WHERE do the 27.76 seconds of time-to-page go?
-#
-# The [budget] block says this boot is 89% idle, so it is latency-bound: the
-# time is spent WAITING, not computing, and no amount of making the named
-# costs cheaper moves it. That is a shape, not an answer. This builds the
-# timeline the shape implies -- every event on the critical path, in order,
-# with the gap to the previous one -- so the biggest WAIT can be named instead
-# of guessed at.
-#
-# Every "obvious" hot spot in this project has been wrong at least once, so
-# this deliberately does not assume the disk, the network or the compositor.
-# It prints what happened and when.
 set -e
 cd "$(dirname "$0")/.."
-H=${PVE_HOST:-192.168.1.5}; V=${VMID:-122}; D=/root/osdev
+H=${PVE_HOST:?set PVE_HOST to the Proxmox host}; V=${VMID:-122}; D=/root/osdev
 SSH="ssh -o BatchMode=yes -o ConnectTimeout=20 root@$H"
 
 [ "${NOBOOT:-0}" = 1 ] || {
   : > ffurl.txt; printf '%s\n' "${URL:-https://example.com}" >> ffurl.txt
   echo "==> booting ${URL:-https://example.com}"
-  # NO `|| true`, AND CHECK THE LOG IS FRESH. The first cut swallowed
-  # pve-run.sh's exit status and then read a boot.log left by the PREVIOUS
-  # run -- 892 lines of a boot that never started Firefox -- and reported "no
-  # timeline events" as though that were a finding about the page load. The
-  # harness has a freshness guard precisely for this; hiding its exit status
-  # disabled it.
   T0=$(date -u +%s)
   WAIT=full APPEND="ffshow ffurl nonetdemo" CORES=8 MEM=8192 CAP=${CAP:-150} \
     tools/pve-run.sh > /tmp/ttp-run.txt 2>&1 || {

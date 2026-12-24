@@ -1,10 +1,6 @@
 #!/bin/sh
 cd /home/miles/OS-DEV
 S=/tmp/claude-1000/-home-miles-OS-DEV/026bcdb5-8d88-4ad7-9f23-58649bf4f353/scratchpad
-# A SERIES IS ONLY A SERIES IF EVERY RUN USED THE SAME BINARY (M2191, and I did
-# it again). pve-run.sh with NOBUILD=1 does not rebuild but it DOES rsync
-# build/kernel32.elf, so rebuilding while a series is in flight silently splits
-# it across two kernels. Pin the digest at the start and stop if it moves.
 PIN=$(md5sum build/kernel32.elf | cut -d' ' -f1)
 echo "series pinned to kernel $PIN"
 TAG=${TAG:-m2202}
@@ -20,7 +16,7 @@ while [ $i -le $N ]; do
         exit 1
     fi
     WAIT=full NOBUILD=1 APPEND="ffwl lxout nonetdemo" CORES=$CORES CAP=$CAP tools/pve-run.sh >/dev/null 2>&1
-    scp -q root@192.168.1.5:/root/osdev/boot.log $S/$TAG-c$CORES-r$i.log
+    scp -q root@"${PVE_HOST:?set PVE_HOST to the Proxmox host}":/root/osdev/boot.log $S/$TAG-c$CORES-r$i.log
     L=$S/$TAG-c$CORES-r$i.log
     printf '%s c%s run %s: page=%s samples=%s crash=%s spin=%s paint_ms=%s page_ms=%s unshared=%s sharedcow=%s napms=%s\n' \
         "$TAG" "$CORES" "$i" \
