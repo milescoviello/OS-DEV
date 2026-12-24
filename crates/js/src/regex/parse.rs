@@ -33,7 +33,7 @@ impl Set {
                 set.add(b'0'..=b'9');
                 set.add(b'a'..=b'z');
                 set.add(b'A'..=b'Z');
-                set.add([b'_']);
+                set.add(*b"_");
             }
             _ => set.add(*b" \t\n\r\x0C\x0B"),
         }
@@ -293,7 +293,9 @@ impl<'a> Parser<'a> {
         let negated = self.take(b"^");
         while !self.take(b"]") {
             let mut from = self.next()?;
-            if from == b'\\' && let Some(byte) = self.next() {
+            if from == b'\\'
+                && let Some(byte) = self.next()
+            {
                 if b"dwsDWS".contains(&byte) {
                     set.add_set(Set::named(byte), byte.is_ascii_uppercase());
                     continue;

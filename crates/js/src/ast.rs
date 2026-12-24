@@ -1,5 +1,7 @@
 use alloc::vec::Vec;
 
+use core::num::NonZeroU32;
+
 use crate::Stop;
 use crate::heap::{Str, ids};
 
@@ -110,8 +112,8 @@ pub enum Node {
     Block { statements: List, has_scope: bool },
     If { test: NodeId, yes: NodeId, no: Option<NodeId> },
     While { test: NodeId, body: NodeId, label: Option<Str>, test_first: bool },
-    For { head: ForHead, body: NodeId, label: Option<Str>, scope_per_turn: bool },
-    ForEach { binding: Binding, over: NodeId, body: NodeId, label: Option<Str>, keys: bool, scope_per_turn: bool },
+    For { head: ForHead, body: NodeId, label: Option<Str>, scopes: LoopScopes },
+    ForEach { target: NodeId, over: NodeId, keys: bool, body: NodeId, label: Option<Str>, scopes: LoopScopes },
     Switch { value: NodeId, cases: List },
     Case { test: Option<NodeId>, body: List },
     Try { block: NodeId, name: Option<Str>, handler: Option<NodeId>, finally: Option<NodeId> },
@@ -129,10 +131,11 @@ pub struct ForHead {
     pub step: Option<NodeId>,
 }
 
-#[derive(Clone, Copy)]
-pub enum Binding {
-    Name(Str),
-    Pattern(NodeId),
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub enum LoopScopes {
+    None,
+    One,
+    PerTurn,
 }
 
 #[derive(Clone, Copy)]
@@ -159,6 +162,7 @@ pub struct Names {
 pub struct Class {
     pub name: Option<Str>,
     pub parent: Option<NodeId>,
+    pub constructor: Option<FunctionId>,
     pub methods: List,
     pub fields: List,
     pub statics: List,
@@ -217,6 +221,10 @@ impl Ast {
 
     pub fn item(&self, list: List, at: usize) -> Option<NodeId> {
         self.items(list).get(at).copied()
+    }
+
+    pub fn is_empty(&self, list: List) -> bool {
+        list.len == 0
     }
 
     pub fn items(&self, list: List) -> &[NodeId] {

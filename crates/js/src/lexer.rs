@@ -5,14 +5,44 @@ use crate::heap::{Heap, Str};
 use crate::number::{decimal, digit, integer};
 
 const KEYWORDS: [&[u8]; 33] = [
-    b"var", b"let", b"const", b"function", b"return", b"if", b"else", b"while", b"for", b"true", b"false", b"null",
-    b"undefined", b"break", b"continue", b"typeof", b"switch", b"case", b"default", b"do", b"try", b"catch",
-    b"finally", b"throw", b"this", b"new", b"class", b"extends", b"super", b"delete", b"in", b"instanceof", b"void",
+    b"var",
+    b"let",
+    b"const",
+    b"function",
+    b"return",
+    b"if",
+    b"else",
+    b"while",
+    b"for",
+    b"true",
+    b"false",
+    b"null",
+    b"undefined",
+    b"break",
+    b"continue",
+    b"typeof",
+    b"switch",
+    b"case",
+    b"default",
+    b"do",
+    b"try",
+    b"catch",
+    b"finally",
+    b"throw",
+    b"this",
+    b"new",
+    b"class",
+    b"extends",
+    b"super",
+    b"delete",
+    b"in",
+    b"instanceof",
+    b"void",
 ];
 const SYMBOLS: [&[u8]; 33] = [
-    b"===", b"!==", b"<<=", b">>>=", b">>=", b"...", b"**=", b"**", b"==", b"!=", b"<=", b">=", b"||=", b"&&=",
-    b"??=", b"&&", b"||", b"??", b"?.", b"++", b"--", b"+=", b"-=", b"*=", b"/=", b"%=", b"&=", b"|=", b"^=", b"<<",
-    b">>>", b">>", b"=>",
+    b"===", b"!==", b"<<=", b">>>=", b">>=", b"...", b"**=", b"**", b"==", b"!=", b"<=", b">=", b"||=", b"&&=", b"??=",
+    b"&&", b"||", b"??", b"?.", b"++", b"--", b"+=", b"-=", b"*=", b"/=", b"%=", b"&=", b"|=", b"^=", b"<<", b">>>",
+    b">>", b"=>",
 ];
 const BEFORE_DIVISION: [&[u8]; 10] =
     [b")", b"]", b"++", b"--", b"this", b"true", b"false", b"null", b"undefined", b"super"];
@@ -172,7 +202,9 @@ impl<'a> Lexer<'a> {
                 self.at = (end + 1).min(self.source.len());
                 Token::new(Kind::Template, &self.source[start + 1..end])
             }
-            [first, ref rest @ ..] if is_word_start(first) || first == b'#' && rest.first().is_some_and(|&byte| is_word_start(byte)) => {
+            [first, ref rest @ ..]
+                if is_word_start(first) || first == b'#' && rest.first().is_some_and(|&byte| is_word_start(byte)) =>
+            {
                 self.at += 1;
                 self.take_while(is_word);
                 let text = &self.source[start..self.at];

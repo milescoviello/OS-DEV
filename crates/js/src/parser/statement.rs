@@ -2,7 +2,7 @@ use alloc::vec::Vec;
 
 use super::{Parser, push};
 use crate::Stop;
-use crate::ast::{Binding, ForHead, List, Node, NodeId};
+use crate::ast::{ForHead, List, LoopScopes, Node, NodeId};
 use crate::heap::Str;
 use crate::lexer::Kind;
 
@@ -17,7 +17,11 @@ impl Parser<'_, '_> {
                     let name = parser.name(token)?;
                     return parser.labelled(name);
                 }
+                let is_function = token.text == b"async" && parser.at_keyword(b"function")?;
                 parser.go_back(place);
+                if is_function {
+                    return parser.primary();
+                }
             }
             if token.is_symbol(b"{") {
                 return parser.block();
@@ -159,10 +163,15 @@ impl Parser<'_, '_> {
         self.ast.add(Node::While { test, body, label: None, test_first: false })
     }
 
-    fn body_with_functions(&mut self) -> Result<(NodeId, bool), Stop> {
+    fn loop_body(&mut self, block_scoped: bool) -> Result<(NodeId, LoopScopes), Stop> {
         let before = self.ast.function_count();
         let body = self.statement()?;
-        Ok((body, self.ast.function_count() > before))
+        let scopes = match block_scoped {
+            true if self.ast.function_count() > before => LoopScopes::PerTurn,
+            true => LoopScopes::One,
+            false => LoopScopes::None,
+        };
+        Ok((body, scopes))
     }
 
     fn for_each(&mut self) -> Result<Option<NodeId>, Stop> {
@@ -171,31 +180,25 @@ impl Parser<'_, '_> {
         if is_var || block_scoped {
             self.advance()?;
         }
-        let binding = if self.at_pattern()? {
-            Binding::Pattern(self.primary()?)
-        } else {
-            let token = self.peek()?;
-            if token.kind != Kind::Word {
-                return Ok(None);
-            }
-            self.advance()?;
-            Binding::Name(self.name(token)?)
-        };
+        let is_pattern = self.at_pattern()?;
+        if !is_pattern && self.peek()?.kind != Kind::Word {
+            return Ok(None);
+        }
+        let target = self.primary()?;
         let keys = self.at_keyword(b"in")?;
-        if !self.peek()?.is_word(b"of") && !(keys && matches!(binding, Binding::Name(_))) {
+        if !self.peek()?.is_word(b"of") && !(keys && !is_pattern) {
             return Ok(None);
         }
         self.advance()?;
-        if let Binding::Name(name) = binding
+        if let Node::Identifier(name) = self.ast.node(target)
             && !block_scoped
         {
             self.declare(name)?;
         }
         let over = self.expression()?;
         self.expect(b")")?;
-        let (body, has_functions) = self.body_with_functions()?;
-        let scope_per_turn = block_scoped && has_functions;
-        self.ast.add(Node::ForEach { binding, over, body, label: None, keys, scope_per_turn }).map(Some)
+        let (body, scopes) = self.loop_body(block_scoped)?;
+        self.ast.add(Node::ForEach { target, over, keys, body, label: None, scopes }).map(Some)
     }
 
     fn for_loop(&mut self) -> Result<NodeId, Stop> {
@@ -219,9 +222,8 @@ impl Parser<'_, '_> {
         self.expect(b";")?;
         let step = if self.at(b")")? { None } else { Some(self.expression()?) };
         self.expect(b")")?;
-        let (body, has_functions) = self.body_with_functions()?;
-        let scope_per_turn = block_scoped && has_functions;
-        self.ast.add(Node::For { head: ForHead { start, test, step }, body, label: None, scope_per_turn })
+        let (body, scopes) = self.loop_body(block_scoped)?;
+        self.ast.add(Node::For { head: ForHead { start, test, step }, body, label: None, scopes })
     }
 
     fn case_body(&mut self) -> Result<List, Stop> {

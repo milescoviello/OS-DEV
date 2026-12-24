@@ -1,5 +1,5 @@
 use crate::heap::{Kind, ObjectId, Str};
-use crate::page::Engine;
+use crate::machine::Machine;
 use crate::value::Value;
 use crate::{Eval, Host, MAX_PROTOTYPES, Stop, names};
 
@@ -18,7 +18,7 @@ impl core::ops::Deref for Name {
     }
 }
 
-impl<H: Host> Engine<H> {
+impl<H: Host> Machine<H> {
     /// A copy, so that a `match` on it does not borrow the heap. No built-in name is as long as the ones it cuts.
     pub fn name(&self, name: Str) -> Name {
         let text = self.heap.text(name);
@@ -161,8 +161,9 @@ impl<H: Host> Engine<H> {
             Value::Function(id) => match &*self.name(name) {
                 b"prototype" => self.prototype_of_function(id).map(Value::Object),
                 b"name" => {
-                    let function = self.heap.object(id).callable().function;
-                    let name = function.and_then(|function| self.ast.function(function).name);
+                    let callable = self.heap.object(id).callable();
+                    let name = callable.class.and_then(|class| self.ast.class(class).name);
+                    let name = name.or_else(|| self.ast.function(callable.function?).name);
                     Ok(Value::String(name.unwrap_or(Str::EMPTY)))
                 }
                 _ => Ok(self.static_member(id, name).unwrap_or(Value::Undefined)),
@@ -193,8 +194,8 @@ impl<H: Host> Engine<H> {
                 return Ok(object.regex.as_ref().map_or(0, |state| state.last_index).into());
             }
             (Kind::Element, _) => return self.element_member(id, &text),
-            (Kind::Plain, b"title") if self.document == Some(id) => {
-                let title = self.host.title().unwrap_or_default();
+            (_, b"title") if self.document == Some(id) => {
+                let title = self.host.title();
                 return self.heap.string(&title).map(Value::String);
             }
             _ => {}

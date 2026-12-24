@@ -31,6 +31,12 @@ pub struct Captures {
 }
 
 impl Captures {
+    pub fn of(whole: core::ops::Range<usize>) -> Self {
+        let mut slots = [None; SLOTS];
+        (slots[0], slots[1]) = (Some(whole.start), Some(whole.end));
+        Self { slots }
+    }
+
     pub fn group(&self, group: usize) -> Option<core::ops::Range<usize>> {
         let (start, end) = (self.slots[2 * group]?, self.slots[2 * group + 1]?);
         (start <= end).then_some(start..end)
@@ -106,9 +112,7 @@ impl Matcher<'_> {
                 Instruction::Byte(wanted) => byte.filter(|&byte| self.same(byte, *wanted)).map(|_| at + 1),
                 Instruction::Any => byte.filter(|&byte| self.flags.dot_all || byte != b'\n').map(|_| at + 1),
                 Instruction::Class { set, negated } => {
-                    let has = |byte: u8| {
-                        set.has(byte) || self.flags.ignore_case && set.has(swap_case(byte))
-                    };
+                    let has = |byte: u8| set.has(byte) || self.flags.ignore_case && set.has(swap_case(byte));
                     byte.filter(|&byte| has(byte) != *negated).map(|_| at + 1)
                 }
                 Instruction::LineStart => self.at_line_start(at).then_some(at),
@@ -168,14 +172,6 @@ impl Regex {
         let Some(pattern) = parse::parse(source) else { return Self { flags, groups: 0, names, program: None } };
         names.clone_from_slice(&pattern.names);
         Self { flags, groups: pattern.groups, names, program: Program::new(&pattern) }
-    }
-
-    pub fn is_valid(&self) -> bool {
-        self.program.is_some()
-    }
-
-    pub fn has_names(&self) -> bool {
-        self.names.iter().any(Option::is_some)
     }
 
     pub fn search(&self, text: &[u8], start: usize) -> Option<Captures> {

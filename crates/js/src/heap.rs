@@ -93,7 +93,7 @@ pub struct Callable {
     pub methods: Option<ObjectId>,
     pub super_class: Option<ObjectId>,
     pub parent: Option<ObjectId>,
-    pub fields: Option<ClassId>,
+    pub class: Option<ClassId>,
     pub statics: Option<ObjectId>,
     pub prototype: Option<ObjectId>,
 }
@@ -154,31 +154,39 @@ pub struct Heap {
 
 const START: usize = 4;
 
-pub fn push<T>(items: &mut Vec<T>, item: T, used: &mut usize, limit: usize) -> Result<(), Stop> {
+fn charge(used: &mut usize, limit: usize, bytes: usize) -> Result<(), Stop> {
+    *used = used.checked_add(bytes).filter(|&used| used <= limit).ok_or(Stop::OutOfMemory)?;
+    Ok(())
+}
+
+fn push<T>(items: &mut Vec<T>, item: T, used: &mut usize, limit: usize) -> Result<(), Stop> {
     if items.len() == items.capacity() {
         let more = items.len().max(START);
-        *used += more * size_of::<T>();
-        if *used > limit || items.try_reserve_exact(more).is_err() {
-            return Err(Stop::OutOfMemory);
-        }
+        charge(used, limit, more.saturating_mul(size_of::<T>()))?;
+        items.try_reserve_exact(more).map_err(|_| Stop::OutOfMemory)?;
     }
     items.push(item);
     Ok(())
 }
 
+pub fn copy<T: Copy>(items: &[T]) -> Result<Vec<T>, Stop> {
+    let mut copy = Vec::new();
+    copy.try_reserve_exact(items.len()).map_err(|_| Stop::OutOfMemory)?;
+    copy.extend_from_slice(items);
+    Ok(copy)
+}
+
 impl Heap {
-    pub fn new(limit: usize) -> Result<Self, Stop> {
-        let mut heap =
-            Self { text: Vec::new(), objects: Vec::new(), scopes: Vec::new(), buffers: Vec::new(), used: 0, limit };
-        for name in names::ALL {
-            heap.string(name.as_bytes())?;
-        }
-        Ok(heap)
+    pub fn empty(limit: usize) -> Self {
+        Self { text: Vec::new(), objects: Vec::new(), scopes: Vec::new(), buffers: Vec::new(), used: 0, limit }
+    }
+
+    pub fn add_names(&mut self) -> Result<(), Stop> {
+        names::ALL.iter().try_for_each(|name| self.string(name.as_bytes()).map(drop))
     }
 
     fn charge(&mut self, bytes: usize) -> Result<(), Stop> {
-        self.used = self.used.saturating_add(bytes);
-        if self.used > self.limit { Err(Stop::OutOfMemory) } else { Ok(()) }
+        charge(&mut self.used, self.limit, bytes)
     }
 
     fn reserve_text(&mut self, len: usize) -> Result<Str, Stop> {
@@ -204,6 +212,19 @@ impl Heap {
             self.text.extend_from_within(part.range());
         }
         Ok(place)
+    }
+
+    pub fn cycle_text(&mut self, pattern: Str, len: usize) -> Result<Str, Stop> {
+        let place = self.reserve_text(len)?;
+        for _ in 0..len.checked_div(pattern.len()).unwrap_or(0) {
+            self.text.extend_from_within(pattern.range());
+        }
+        self.text.extend_from_within(pattern.slice(0, len.checked_rem(pattern.len()).unwrap_or(0)).range());
+        Ok(place)
+    }
+
+    pub fn limit(&self) -> usize {
+        self.limit
     }
 
     pub fn map_text(&mut self, text: Str, change: fn(&mut [u8])) -> Result<Str, Stop> {
@@ -244,6 +265,24 @@ impl Heap {
         let object = &mut self.objects[id.index()];
         object.values.try_reserve(values.len()).map_err(|_| Stop::OutOfMemory)?;
         object.values.extend_from_slice(values);
+        Ok(())
+    }
+
+    pub fn splice(&mut self, id: ObjectId, start: usize, count: usize, values: &[Value]) -> Result<Vec<Value>, Stop> {
+        let removed = copy(&self.object(id).values[start..start + count])?;
+        self.charge(size_of_val(values))?;
+        let known = &mut self.object_mut(id).values;
+        known.try_reserve(values.len()).map_err(|_| Stop::OutOfMemory)?;
+        known.splice(start..start + count, values.iter().copied());
+        Ok(removed)
+    }
+
+    pub fn copy_entries(&mut self, from: ObjectId, to: ObjectId) -> Result<(), Stop> {
+        let mut at = 0;
+        while let Some(&key) = self.object(from).keys.get(at) {
+            self.set(to, key, self.object(from).values[at])?;
+            at += 1;
+        }
         Ok(())
     }
 
@@ -307,6 +346,21 @@ impl Heap {
         ScopeId::new(self.scopes.len() - 1).ok_or(Stop::OutOfMemory)
     }
 
+    pub fn fork_scope(&mut self, from: ScopeId) -> Result<ScopeId, Stop> {
+        let fork = self.new_scope(self.scope(from).parent)?;
+        for at in 0..self.scope(from).names.len() {
+            let known = self.scope(from);
+            self.define(fork, known.names[at], known.values[at])?;
+        }
+        Ok(fork)
+    }
+
+    pub fn join_scope(&mut self, fork: ScopeId, into: ScopeId) {
+        for at in 0..self.scope(into).values.len() {
+            self.scope_mut(into).values[at] = self.scope(fork).values[at];
+        }
+    }
+
     pub fn own_variable(&self, scope: ScopeId, name: Str) -> Option<usize> {
         self.scope(scope).names.iter().position(|&known| self.is_same(known, name))
     }
@@ -343,12 +397,9 @@ impl Heap {
         scope
     }
 
-    pub fn new_buffer(&mut self, len: usize) -> Result<BufferId, Stop> {
-        self.charge(len)?;
-        let mut bytes = Vec::new();
-        bytes.try_reserve_exact(len).map_err(|_| Stop::OutOfMemory)?;
-        bytes.resize(len, 0);
-        push(&mut self.buffers, bytes, &mut self.used, self.limit)?;
+    pub fn new_buffer(&mut self, bytes: &[u8]) -> Result<BufferId, Stop> {
+        self.charge(bytes.len())?;
+        push(&mut self.buffers, copy(bytes)?, &mut self.used, self.limit)?;
         BufferId::new(self.buffers.len() - 1).ok_or(Stop::OutOfMemory)
     }
 

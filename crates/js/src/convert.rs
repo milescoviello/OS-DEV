@@ -2,13 +2,13 @@ use alloc::vec::Vec;
 
 use crate::heap::{Kind, ObjectId, Str};
 use crate::library::date;
-use crate::page::Engine;
+use crate::machine::Machine;
 use crate::parser::push;
 use crate::value::Value;
 use crate::{Eval, Host, MAX_DEPTH, Stop, names, number};
 
-impl<H: Host> Engine<H> {
-    pub fn to_text(&mut self, value: Value) -> Result<Str, Stop> {
+impl<H: Host> Machine<H> {
+    pub fn as_text(&mut self, value: Value) -> Result<Str, Stop> {
         if self.depth >= MAX_DEPTH {
             return Ok(names::TOO_DEEP);
         }
@@ -43,7 +43,7 @@ impl<H: Host> Engine<H> {
             if at > 0 {
                 push(&mut parts, separator)?;
             }
-            let part = if value.is_nullish() { Str::EMPTY } else { self.to_text(value)? };
+            let part = if value.is_nullish() { Str::EMPTY } else { self.as_text(value)? };
             push(&mut parts, part)?;
             at += 1;
         }
@@ -65,7 +65,7 @@ impl<H: Host> Engine<H> {
             _ => {}
         }
         if let Some(text) = self.primitive_from(id, names::TO_STRING)? {
-            return self.to_text(text);
+            return self.as_text(text);
         }
         self.error_text(id)
     }
@@ -90,7 +90,7 @@ impl<H: Host> Engine<H> {
         Ok(Some(value).filter(|value| !value.is_object()))
     }
 
-    pub fn to_number(&mut self, value: Value) -> Result<f64, Stop> {
+    pub fn as_number(&mut self, value: Value) -> Result<f64, Stop> {
         Ok(match value {
             Value::Undefined => f64::NAN,
             Value::Number(number) => number,
@@ -102,7 +102,7 @@ impl<H: Host> Engine<H> {
             Value::Object(id) => {
                 for method in [names::VALUE_OF, names::TO_STRING] {
                     if let Some(value) = self.primitive_from(id, method)? {
-                        return self.to_number(value);
+                        return self.as_number(value);
                     }
                 }
                 0.0
@@ -111,11 +111,11 @@ impl<H: Host> Engine<H> {
         })
     }
 
-    pub fn to_int(&mut self, value: Value) -> Result<i32, Stop> {
-        self.to_number(value).map(number::to_int)
+    pub fn as_int(&mut self, value: Value) -> Result<i32, Stop> {
+        self.as_number(value).map(number::to_int)
     }
 
-    pub fn to_primitive(&mut self, value: Value) -> Eval {
+    pub fn as_primitive(&mut self, value: Value) -> Eval {
         if !value.is_object() {
             return Ok(value);
         }
@@ -125,7 +125,7 @@ impl<H: Host> Engine<H> {
         {
             return Ok(value);
         }
-        self.to_text(value).map(Value::String)
+        self.as_text(value).map(Value::String)
     }
 
     pub fn is_loosely_equal(&mut self, a: Value, b: Value) -> Result<bool, Stop> {
@@ -141,20 +141,20 @@ impl<H: Host> Engine<H> {
         match (a.object(), b.object()) {
             (Some(a), Some(b)) => Ok(a == b),
             (Some(_), None) => {
-                let a = self.to_primitive(a)?;
+                let a = self.as_primitive(a)?;
                 self.is_loosely_equal(a, b)
             }
             (None, Some(_)) => {
-                let b = self.to_primitive(b)?;
+                let b = self.as_primitive(b)?;
                 self.is_loosely_equal(a, b)
             }
-            (None, None) => Ok(self.to_number(a)? == self.to_number(b)?),
+            (None, None) => Ok(self.as_number(a)? == self.as_number(b)?),
         }
     }
 
     /// Property names of symbols start with `@@`, which keeps them out of loops and JSON.
-    pub fn to_key(&mut self, value: Value) -> Result<Str, Stop> {
-        let Value::Symbol(id, _) = value else { return self.to_text(value) };
+    pub fn as_key(&mut self, value: Value) -> Result<Str, Stop> {
+        let Value::Symbol(id, _) = value else { return self.as_text(value) };
         let mut key = b"@@sym:".to_vec();
         key.extend_from_slice(&number::to_text(f64::from(id)));
         self.heap.string(&key)

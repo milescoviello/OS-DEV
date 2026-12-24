@@ -2,8 +2,8 @@ use alloc::vec::Vec;
 
 use super::{FunctionKind, Parser, push};
 use crate::Stop;
-use crate::ast::{Accessor, Assign, Binary, Class, Key, List, Logical, Node, NodeId, Unary};
-use crate::heap::{Heap, Str};
+use crate::ast::{Accessor, Assign, Binary, Class, FunctionId, Key, List, Logical, Node, NodeId, Unary};
+use crate::heap::Heap;
 use crate::lexer::{Kind, Lexer, Token, end_of_hole, unescape, unicode_escape};
 use crate::names;
 
@@ -416,8 +416,8 @@ impl<'a> Parser<'a, '_> {
         self.ast.add(Node::New { callee, arguments })
     }
 
-    fn method(&mut self, name: Option<Str>, kind: FunctionKind) -> Result<NodeId, Stop> {
-        let function = self.function(name, kind)?;
+    fn method(&mut self, kind: FunctionKind) -> Result<NodeId, Stop> {
+        let function = self.function(None, kind)?;
         self.ast.add(Node::Function(function))
     }
 
@@ -426,7 +426,7 @@ impl<'a> Parser<'a, '_> {
         if self.at(b"[")? {
             let key = self.computed_key()?;
             let value = if self.at(b"(")? {
-                self.method(None, kind)?
+                self.method(kind)?
             } else {
                 self.expect(b":")?;
                 self.assignment()?
@@ -434,7 +434,7 @@ impl<'a> Parser<'a, '_> {
             return self.ast.add(Node::Property { key, value, accessor: None });
         }
         if let Some((accessor, name)) = self.accessor()? {
-            let value = self.method(None, FunctionKind::default())?;
+            let value = self.method(FunctionKind::default())?;
             return self.ast.add(Node::Property { key: Key::Named(name), value, accessor: Some(accessor) });
         }
         let is_arguments = self.peek()?.is_word(b"arguments");
@@ -442,7 +442,7 @@ impl<'a> Parser<'a, '_> {
         let value = if self.take(b":")? {
             self.assignment()?
         } else if self.at(b"(")? {
-            self.method(None, kind)?
+            self.method(kind)?
         } else {
             self.function.uses_arguments |= is_arguments;
             let target = self.ast.add(Node::Identifier(name))?;
@@ -486,6 +486,7 @@ impl<'a> Parser<'a, '_> {
         let class = Class {
             name,
             parent,
+            constructor: members.constructor,
             methods: self.ast.add_list(&members.methods)?,
             fields: self.ast.add_list(&members.fields)?,
             statics: self.ast.add_list(&members.statics)?,
@@ -499,14 +500,18 @@ impl<'a> Parser<'a, '_> {
         key: Key,
         accessor: Option<Accessor>,
         kind: FunctionKind,
-        into: &mut Vec<NodeId>,
+        members: &mut ClassMembers,
     ) -> Result<(), Stop> {
         let name = if let Key::Named(name) = key { Some(name) } else { None };
         let function = self.function(name, kind)?;
+        if name.is_some_and(|name| self.heap.is_same(name, names::CONSTRUCTOR)) {
+            members.constructor = Some(function);
+            return Ok(());
+        }
         let method = self.ast.function_mut(function);
         (method.key, method.accessor) = (Some(key), accessor);
         let node = self.ast.add(Node::Function(function))?;
-        push(into, node)
+        push(&mut members.methods, node)
     }
 
     fn class_member(&mut self, members: &mut ClassMembers) -> Result<(), Stop> {
@@ -514,7 +519,7 @@ impl<'a> Parser<'a, '_> {
         if self.at(b"[")? {
             let key = self.computed_key()?;
             if self.at(b"(")? {
-                return self.class_method(key, None, kind, &mut members.methods);
+                return self.class_method(key, None, kind, members);
             }
             return self.skip_semicolons();
         }
@@ -524,17 +529,19 @@ impl<'a> Parser<'a, '_> {
             self.go_back(place);
         }
         if let Some((accessor, name)) = self.accessor()? {
-            let mut ignored = Vec::new();
-            let into = if is_static { &mut ignored } else { &mut members.methods };
-            return self.class_method(Key::Named(name), Some(accessor), FunctionKind::default(), into);
+            let mut ignored = ClassMembers::default();
+            let members = if is_static { &mut ignored } else { members };
+            return self.class_method(Key::Named(name), Some(accessor), FunctionKind::default(), members);
         }
         let token = self.advance()?;
         let name = self.name(token)?;
         if self.at(b"(")? {
             if !is_static {
-                return self.class_method(Key::Named(name), None, kind, &mut members.methods);
+                return self.class_method(Key::Named(name), None, kind, members);
             }
-            let value = self.method(Some(name), kind)?;
+            let function = self.function(Some(name), kind)?;
+            self.ast.function_mut(function).key = Some(Key::Named(name));
+            let value = self.ast.add(Node::Function(function))?;
             let property = self.ast.add(Node::Property { key: Key::Named(name), value, accessor: None })?;
             return push(&mut members.statics, property);
         }
@@ -619,11 +626,8 @@ impl<'a> Parser<'a, '_> {
 
 #[derive(Default)]
 struct ClassMembers {
+    constructor: Option<FunctionId>,
     methods: Vec<NodeId>,
     fields: Vec<NodeId>,
     statics: Vec<NodeId>,
-}
-
-pub fn is_constructor(heap: &Heap, key: Option<Key>) -> bool {
-    matches!(key, Some(Key::Named(name)) if heap.is_same(name, names::CONSTRUCTOR))
 }

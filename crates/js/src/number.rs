@@ -129,7 +129,7 @@ pub fn exp(x: f64) -> f64 {
     }
     let doublings = to_int(doublings);
     let factor = if doublings >= 0 { 2.0 } else { 0.5 };
-    let mut power = 1.0;
+    let mut power = 1.0_f64;
     for _ in 0..doublings.unsigned_abs() {
         power *= factor;
         if power == 0.0 || power.is_infinite() {
@@ -529,9 +529,10 @@ pub fn digit(byte: u8, radix: u8) -> Option<u8> {
 pub fn integer(text: &[u8], radix: u8) -> (Option<i64>, &[u8]) {
     let count = text.iter().take_while(|&&byte| digit(byte, radix).is_some()).count();
     let (digits, rest) = text.split_at(count);
-    let value = digits.iter().filter_map(|&byte| digit(byte, radix)).fold(0_i64, |value, digit| {
-        value.wrapping_mul(i64::from(radix)).wrapping_add(i64::from(digit))
-    });
+    let value = digits
+        .iter()
+        .filter_map(|&byte| digit(byte, radix))
+        .fold(0_i64, |value, digit| value.wrapping_mul(i64::from(radix)).wrapping_add(i64::from(digit)));
     ((count > 0).then_some(value), rest)
 }
 

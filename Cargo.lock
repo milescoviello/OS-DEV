@@ -52,6 +52,13 @@ dependencies = [
 ]
 
 [[package]]
+name = "js"
+version = "0.0.0"
+dependencies = [
+ "testkit",
+]
+
+[[package]]
 name = "kernel"
 version = "0.0.0"
 dependencies = [
