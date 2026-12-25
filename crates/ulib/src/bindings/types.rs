@@ -8,6 +8,7 @@ pub const SYS_time: u32 = 7;
 pub const SYS_beep: u32 = 8;
 pub const SYS_sysinfo: u32 = 9;
 pub const SYS_clear: u32 = 10;
+pub const SYS_reboot: u32 = 11;
 pub const SYS_writefile: u32 = 12;
 pub const SYS_ping: u32 = 13;
 pub const SYS_resolve: u32 = 14;
@@ -58,6 +59,7 @@ pub const SYS_savebmp: u32 = 60;
 pub const SYS_setwall: u32 = 61;
 pub const SYS_lspci: u32 = 62;
 pub const SYS_lsblk: u32 = 63;
+pub const SYS_poweroff: u32 = 64;
 pub const SYS_kill: u32 = 65;
 pub const SYS_mounts: u32 = 66;
 pub const SYS_mmap: u32 = 67;
@@ -73,11 +75,13 @@ pub const SYS_jail: u32 = 76;
 pub const SYS_ringbuf: u32 = 77;
 pub const SYS_mprotect: u32 = 78;
 pub const SYS_bind: u32 = 79;
+pub const SYS_dhcp: u32 = 80;
 pub const SYS_cas_store: u32 = 81;
 pub const SYS_cas_fetch: u32 = 82;
 pub const SYS_tftp: u32 = 83;
 pub const SYS_madvise: u32 = 84;
 pub const SYS_alarm: u32 = 85;
+pub const SYS_sntp: u32 = 86;
 pub const SYS_swapout: u32 = 87;
 pub const SYS_losetup: u32 = 88;
 pub const SYS_shm_open: u32 = 89;
@@ -429,6 +433,7 @@ pub const SIGTSTP: u32 = 20;
 pub const LOCK_EX: u32 = 2;
 pub const LOCK_NB: u32 = 4;
 pub const LOCK_UN: u32 = 8;
+pub const ICANON: u32 = 2;
 pub const SCHED_OTHER: u32 = 0;
 pub const SCHED_FIFO: u32 = 1;
 pub const SCHED_RR: u32 = 2;
@@ -446,6 +451,9 @@ pub const IPC_NOWAIT: u32 = 2048;
 pub const IPC_RMID: u32 = 0;
 pub const GETVAL: u32 = 12;
 pub const SETVAL: u32 = 16;
+pub const FALLOC_FL_KEEP_SIZE: u32 = 1;
+pub const FALLOC_FL_PUNCH_HOLE: u32 = 2;
+pub const FIEMAP_EXTENT_LAST: u32 = 1;
 pub const RUSAGE_SELF: u32 = 0;
 pub const IO_RING_N: u32 = 16;
 pub const IOSQE_IO_LINK: u32 = 1;
@@ -508,6 +516,12 @@ pub struct pollfd {
 }
 #[repr(C)]
 #[derive(Debug, Copy, Clone)]
+pub struct termios {
+    pub c_lflag: core::ffi::c_uint,
+    pub c_cc: [core::ffi::c_uchar; 8usize],
+}
+#[repr(C)]
+#[derive(Debug, Copy, Clone)]
 pub struct statx {
     pub stx_mode: core::ffi::c_uint,
     pub stx_nlink: core::ffi::c_uint,
@@ -532,6 +546,15 @@ pub struct sembuf {
     pub sem_num: core::ffi::c_short,
     pub sem_op: core::ffi::c_short,
     pub sem_flg: core::ffi::c_short,
+}
+#[repr(C)]
+#[derive(Debug, Copy, Clone)]
+pub struct fiemap_extent {
+    pub fe_logical: core::ffi::c_ulong,
+    pub fe_physical: core::ffi::c_ulong,
+    pub fe_length: core::ffi::c_ulong,
+    pub fe_flags: core::ffi::c_uint,
+    pub _pad: core::ffi::c_uint,
 }
 #[repr(C)]
 #[derive(Debug, Copy, Clone)]

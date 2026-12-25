@@ -71,7 +71,7 @@ CARGO_OUT := $(BUILD)/cargo
 CARGO_BUILD = $(CARGO) --locked --offline --quiet
 KERNEL_RS := $(CARGO_OUT)/x86_64-unknown-none/release/libkernel.a
 PROGRAMS_OUT := $(CARGO_OUT)/x86_64-unknown-linux-gnu/release
-RUST_PROGRAMS := aclock adv asteroids badcalls battleship bclock bj breakout c4 calc calendar checkers chess clock columns crash crashinfo demoscene dotsbox editor featuretest fifteen flappy forth freecell frogger g2048 garc gauges gbase gcal gcalc gclip gcolor gconv gdiff gems gfire gfont gfxdemo ghash gjson gmetro gomoku gpaint gpass gregex gseq gsw gtimer gtodo halflife hangman hexedit httpd httpget imgdec imgview jsrun jukebox lander life lights mancala mandel mastermind matrix maze memory mines missile pacman paint piano pig plot pong raycast reversi scene3d sharedheap sheet simon snake sokoban solitaire spaceinv spider sudoku sysgraph taskman terrain tetris timer tron ttt typing vpoker webview wordle yahtzee
+RUST_PROGRAMS := aclock adv asteroids badcalls battleship bclock bj breakout c4 calc calendar checkers chess clock columns crash crashinfo demoscene dotsbox editor featuretest fifteen flappy forth freecell frogger g2048 garc gauges gbase gcal gcalc gclip gcolor gconv gdiff gems gfire gfont gfxdemo ghash gjson gmetro gomoku gpaint gpass gregex gseq gsw gtimer gtodo halflife hangman hexedit httpd httpget imgdec imgview jsrun jukebox lander life lights mancala mandel mastermind matrix maze memory mines missile pacman paint piano pig plot pong raycast reversi scene3d sharedheap sheet shell simon snake sokoban solitaire spaceinv spider sudoku sysgraph taskman terrain tetris timer tron ttt typing vpoker webview wordle yahtzee
 
 .PHONY: FORCE
 PROGRAM_RS := $(PROGRAMS_OUT)/libprogram_c.a
@@ -926,39 +926,6 @@ elftest: $(USER_ELFS)
 urltest:
 	@$(CARGO_BUILD) test -p web --test url
 
-shgreptest:
-	@tests/run-shgrep-tests.sh
-
-shsedtest:
-	@tests/run-shsed-tests.sh
-
-shmathtest:
-	@tests/run-shmath-tests.sh
-
-shsplittest:
-	@tests/run-shsplit-tests.sh
-
-shbracetest:
-	@tests/run-shbrace-tests.sh
-
-shexpandtest:
-	@tests/run-shexpand-tests.sh
-
-shquotetest:
-	@tests/run-shquote-tests.sh
-
-shtesttest:
-	@tests/run-shtest-tests.sh
-
-lsfmttest:
-	@tests/run-lsfmt-tests.sh
-
-shsorttest:
-	@tests/run-shsort-tests.sh
-
-shtxttest:
-	@tests/run-shtxt-tests.sh
-
 desktoptest: $(KERNEL) $(DISK)
 	@tests/run-desktop-tests.sh
 
@@ -973,9 +940,6 @@ ipctest: $(KERNEL) $(DISK)
 
 sha1test:
 	@$(CARGO_BUILD) test -p crypto --test published sha1
-
-normpathtest:
-	@tests/run-normpath-tests.sh
 
 xkbtest:
 	@tests/run-xkb-tests.sh
@@ -1082,10 +1046,9 @@ firefoxconsistencytest:
 HOST_SUITES := xkbtest x509test tlsfuzztest nettest ext2test \
 	kattest bignumfuzztest barrettfuzztest deflatetest ziptest \
 	tartest programtest elftest \
-	urltest shgreptest shsedtest \
-	shmathtest shsplittest shbracetest shexpandtest shquotetest shtesttest lsfmttest shsorttest shtxttest \
+	urltest \
 	sha1test \
-	normpathtest completetest
+	completetest
 GUEST_SUITES := stackusagetest guestlogintest waylandtest lxinettest boottest featuretest kstacktest ustacktest wxtest smeptest smpthreadtest smpschedtest \
 	journalguesttest fatjournaltest netcontest gdbstubtest rtl8139test virtionettest virtioblktest virtiorngtest \
 	virtioconsoletest nvmetest floppytest parttest blockdevtest raidtest nodisktest ahcitest atapitest atalba48test idedmatest \

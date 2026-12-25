@@ -1,10 +1,10 @@
-use std::collections::BTreeMap;
 use std::fmt::Write;
 
 use terminal::Terminal;
-use testkit::Fold;
+use testkit::{Fold, Rng};
 
 use crate::bindings::*;
+use crate::files::{Files, Found};
 use crate::memory;
 use crate::session::Session;
 
@@ -13,6 +13,41 @@ const TICK_MS: u64 = 10;
 const SCREEN: u64 = 1;
 const MOST_CLOCK_READS: u32 = 100_000;
 const TASKS: &str = "  [0] ready  (kernel)\n  [3] run    taskman\n  [4] block  shell\n  [12] stop   snake\n";
+
+const CALLS_WITH_NAMES: &[(u32, usize)] = &[
+    (SYS_bind, 2),
+    (SYS_browse, 1),
+    (SYS_crypt, 2),
+    (SYS_find, 1),
+    (SYS_gunzip, 2),
+    (SYS_gzip, 2),
+    (SYS_jail, 3),
+    (SYS_link, 2),
+    (SYS_linux_run, 2),
+    (SYS_losetup, 1),
+    (SYS_pinghost, 1),
+    (SYS_rename, 2),
+    (SYS_resolve, 1),
+    (SYS_screenshot, 1),
+    (SYS_setwall, 1),
+    (SYS_sha1, 1),
+    (SYS_sha256, 1),
+    (SYS_sha512, 1),
+    (SYS_spawn, 2),
+    (SYS_symlink, 2),
+    (SYS_unzip, 1),
+    (SYS_ws_open, 1),
+];
+
+fn hide_address(word: u64) -> String {
+    const LOWEST_ADDRESS: u64 = 0x10000;
+    let number = word as i64;
+    if number.unsigned_abs() < LOWEST_ADDRESS { number.to_string() } else { "memory".to_owned() }
+}
+
+fn outcome(is_done: bool) -> i64 {
+    if is_done { 0 } else { FAILED }
+}
 
 struct Picture {
     size: [usize; 2],
@@ -26,7 +61,8 @@ pub struct World {
     terminal: Terminal,
     picture: Option<Picture>,
     clipboard: Vec<u8>,
-    files: BTreeMap<String, Vec<u8>>,
+    files: Files,
+    random: Rng,
     lines_read: usize,
     keys_read: usize,
     events_read: usize,
@@ -66,7 +102,8 @@ impl World {
     pub fn new(session: Session, wanted: Option<usize>) -> Self {
         Self {
             now_ms: session.start_ms,
-            files: session.files.clone(),
+            files: Files::new(session.files.clone()),
+            random: Rng::new(session.start_ms),
             session,
             clock_reads: 0,
             terminal: Terminal::new(),
@@ -202,8 +239,7 @@ impl World {
     fn write_file(&mut self, name: String, bytes: Vec<u8>) -> i64 {
         self.note(&format!("writes {name}: {}", bytes.escape_ascii()));
         let len = bytes.len() as i64;
-        self.files.insert(name, bytes);
-        len
+        if self.files.write(&name, bytes) { len } else { FAILED }
     }
 
     fn processor_line(&self, name: &str, load: u64) -> String {
@@ -238,14 +274,32 @@ impl World {
 
     fn read_file(&self, name: &str, out: u64, room: u64) -> i64 {
         let system = self.system_file(name).map(String::into_bytes);
-        let Some(bytes) = system.as_ref().or_else(|| self.files.get(name)) else { return FAILED };
+        let Some(bytes) = system.as_ref().or_else(|| self.files.read(name)) else { return FAILED };
         let bytes = &bytes[..bytes.len().min(room as usize)];
         memory::write(out, bytes);
         bytes.len() as i64
     }
 
-    fn list_files(&self) -> String {
-        self.files.iter().map(|(name, bytes)| format!("{name} {}\n", bytes.len())).collect()
+    fn describe(&self, path: &str, out: u64) -> i64 {
+        const WORDS: usize = 18;
+        const READ_AND_WRITE: u32 = 0o644;
+        let (kind, len) = match self.files.find(path) {
+            None => return FAILED,
+            Some(Found::Directory) => (0x4000, 0),
+            Some(Found::File(len)) => (0x8000, len as u32),
+        };
+        let time = (self.session.start_ms * 977 + u64::from(len) * 3600) as u32;
+        let mut words = [0_u32; WORDS];
+        [words[0], words[1], words[2], words[4]] = [kind | READ_AND_WRITE, 1, len, len.div_ceil(512)];
+        [words[6], words[8], words[10], words[13]] = [time, time, time, 4096];
+        memory::write(out, words.map(u32::to_ne_bytes).as_flattened());
+        0
+    }
+
+    fn fill_with_random(&mut self, out: u64, len: u64) -> i64 {
+        let bytes: Vec<_> = (0..len).map(|_| self.random.byte()).collect();
+        memory::write(out, &bytes);
+        len as i64
     }
 
     fn start_picture(&mut self, width: u64, height: u64) -> i64 {
@@ -307,8 +361,21 @@ impl World {
                 self.note(&format!("ends task {}", a as i32));
                 0
             }
+            SYS_getpid => 1,
             SYS_getarg => Self::print_text(&self.session.argument, a, b),
-            SYS_list => Self::print_text(&self.list_files(), b, c),
+            SYS_list => Self::print_text(&self.files.list(), b, c),
+            SYS_chdir => outcome(self.files.enter(&text(a))),
+            SYS_mkdir => {
+                self.note(&format!("makes directory {}", text(a)));
+                outcome(self.files.make_directory(&text(a)))
+            }
+            SYS_delete => {
+                self.note(&format!("removes {}", text(a)));
+                outcome(self.files.remove(&text(a)))
+            }
+            SYS_statx => self.describe(&text(a), b),
+            SYS_getrandom => self.fill_with_random(a, b),
+            SYS_gethostname => outcome(Self::print_text("player", a, b) > 0),
             SYS_readfile => self.read_file(&text(a), b, c),
             SYS_writefile => self.write_file(text(a), memory::read(b, c as usize)),
             SYS_clip_get => Self::print_text(&String::from_utf8_lossy(&self.clipboard), a, b),
@@ -334,7 +401,11 @@ impl World {
             SYS_sbrk => memory::grow_heap(a as i64),
             SYS_mmap => memory::map(a),
             _ => {
-                self.note(&format!("makes call {call}"));
+                let names = CALLS_WITH_NAMES.iter().find(|(number, _)| *number == call).map_or(0, |(_, count)| *count);
+                let words = [a, b, c].into_iter().enumerate();
+                let words =
+                    words.map(|(at, word)| if at < names && word != 0 { text(word) } else { hide_address(word) });
+                self.note(&format!("makes call {call} with {}", words.collect::<Vec<_>>().join(", ")));
                 FAILED
             }
         }
