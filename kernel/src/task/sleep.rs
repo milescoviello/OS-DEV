@@ -4,8 +4,8 @@ use super::queue::{QUEUE, is_on_a_cpu, ring};
 use super::switch::{exit, switch};
 use super::*;
 use crate::cpu::{local_apic, start, time_stamp};
+use crate::timer::NS_PER_MS;
 
-const NS_PER_MS: u64 = 1_000_000;
 const NO_LIMIT: u64 = 0;
 
 /// The nearest time that a sleeper asked for, or 0. It spares the timer a walk over every task on every tick.

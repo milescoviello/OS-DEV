@@ -1,20 +1,9 @@
-pub const ATA_MAX_DRIVES: u32 = 4;
-pub const ATAPI_MAX: u32 = 4;
 #[repr(C)]
 #[derive(Debug)]
 pub struct app {
     _unused: [u8; 0],
 }
 pub type app_t = app;
-#[repr(C)]
-#[derive(Debug, Copy, Clone)]
-pub struct ata_drive_info {
-    pub present: core::ffi::c_int,
-    pub drive: core::ffi::c_int,
-    pub sectors: u64,
-    pub lba48: core::ffi::c_int,
-    pub model: [core::ffi::c_char; 41usize],
-}
 pub type blk_read_fn = ::core::option::Option<
     unsafe extern "C" fn(
         ctx: *mut core::ffi::c_void,

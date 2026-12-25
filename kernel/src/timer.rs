@@ -15,6 +15,7 @@ use crate::{log, profile, task};
 
 pub const HZ: u64 = 100;
 pub const TICK_MS: u64 = 1000 / HZ;
+pub const NS_PER_MS: u64 = 1_000_000;
 const TICK_NS: u64 = 1_000_000_000 / HZ;
 const SQUARE_WAVE: u8 = 0x36;
 const CALIBRATION_TICKS: u64 = 4;
@@ -98,6 +99,22 @@ fn measure() -> u64 {
 pub fn ns() -> u64 {
     let now = measure();
     now.max(LATEST.fetch_max(now, SeqCst))
+}
+
+/// It looks once more when the time is up, because this CPU may not have run for a while. The limit on the number of
+/// looks ends the wait on a machine whose clock stands still.
+pub fn poll<T>(most_ms: u64, mut look: impl FnMut() -> Option<T>) -> Option<T> {
+    const MOST_LOOKS: u32 = 100_000_000;
+    let end = ns() + most_ms * NS_PER_MS;
+    for _ in 0..MOST_LOOKS {
+        let is_late = ns() >= end;
+        let found = look();
+        if found.is_some() || is_late {
+            return found;
+        }
+        spin_loop();
+    }
+    None
 }
 
 fn resolution_ns() -> u64 {

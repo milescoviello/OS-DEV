@@ -1,8 +1,14 @@
+mod ahci;
+mod ata;
 mod cache;
+mod cd;
+pub mod check;
 mod counters;
 mod driver;
+mod floppy;
 mod list;
 mod mount;
+mod nvme;
 mod raid;
 
 use core::ffi::{CStr, c_char, c_int, c_void};
@@ -12,7 +18,7 @@ use core::sync::atomic::{AtomicU64, AtomicUsize, Ordering::*};
 use capi::export;
 use disk::{Disk, SECTOR};
 
-use crate::bindings::{ata_dma_max_sectors, ata_read_drive_pio, blockdev_t};
+use crate::bindings::blockdev_t;
 use crate::lock::TaskLock;
 use crate::log;
 use crate::once::Once;
@@ -20,7 +26,8 @@ use counters::{Refusal, refuse};
 use driver::Driver;
 
 const MOST_DEVICES: usize = 8;
-const MOST_CACHED_AT_ONCE: usize = 256;
+/// As much as one DMA buffer of a driver holds.
+pub const MOST_AT_ONCE: usize = 128;
 const FIRST_OWN_CACHE_OWNER: u32 = 16;
 const SMALLEST_UNSIZED: u64 = 2048;
 
@@ -111,7 +118,7 @@ impl Device {
     /// The ATA driver keeps its sectors in the cache itself, under the number of the drive.
     fn cache_owner(&self) -> u32 {
         match self.driver {
-            Driver::Ata(drive) => drive.into(),
+            Driver::Ata(drive) => drive.index() as u32,
             _ => FIRST_OWN_CACHE_OWNER + self.index as u32,
         }
     }
@@ -142,9 +149,7 @@ impl Device {
     }
 
     fn read_in_batches(&self, first: u64, out: &mut [u8], mut done: impl FnMut(u64, &[u8])) -> Option<()> {
-        // SAFETY: only reads a number.
-        let most = unsafe { ata_dma_max_sectors() }.max(1) as usize;
-        for (batch, first) in out.chunks_mut(most * SECTOR).zip((first..).step_by(most)) {
+        for (batch, first) in out.chunks_mut(MOST_AT_ONCE * SECTOR).zip((first..).step_by(MOST_AT_ONCE)) {
             self.read_batch(first, batch)?;
             done(first, batch);
         }
@@ -159,11 +164,7 @@ impl Device {
             let owner = self.cache_owner();
             let known = cache::copy_known(owner, first, out);
             let rest = &mut out[known * SECTOR..];
-            self.read_in_batches(first + known as u64, rest, |first, batch| {
-                if batch.len() <= MOST_CACHED_AT_ONCE * SECTOR {
-                    cache::keep(owner, first, batch);
-                }
-            })?;
+            self.read_in_batches(first + known as u64, rest, |first, batch| cache::keep(owner, first, batch))?;
         }
         self.shown.reads.fetch_add(1, Relaxed);
         self.shown.sectors_read.fetch_add((out.len() / SECTOR) as u64, Relaxed);
@@ -182,7 +183,9 @@ impl Device {
         } else {
             let _turn = self.turn.lock();
             cache::forget(self.cache_owner(), first, count as u32);
-            self.driver.write(first, data)?;
+            data.chunks(MOST_AT_ONCE * SECTOR)
+                .zip((first..).step_by(MOST_AT_ONCE))
+                .try_for_each(|(batch, first)| self.driver.write(first, batch))?;
         }
         self.shown.writes.fetch_add(1, Relaxed);
         self.shown.sectors_written.fetch_add(count, Relaxed);
@@ -293,10 +296,7 @@ export! {
             let (device, sectors) = (device(index)?, sectors_at(out, count)?);
             device.check(first, count.into()).ok()?;
             match device.driver {
-                Driver::Ata(drive) => {
-                    let result = ata_read_drive_pio(drive.into(), u32::try_from(first).ok()?, count, out);
-                    (result >= 0).then_some(())
-                }
+                Driver::Ata(drive) => ata::read_directly(drive, first, sectors),
                 _ => device.read_batch(first, sectors),
             }
         };

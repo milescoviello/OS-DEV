@@ -30,6 +30,12 @@ impl Shared {
         Self { start: unsafe { map_device(range) }, len }
     }
 
+    /// # Safety
+    /// The memory from `start` stays for as long as the kernel runs, and only this value uses it.
+    pub const unsafe fn over(start: *mut u8, len: usize) -> Self {
+        Self { start, len }
+    }
+
     fn at<T>(&self, offset: usize, count: usize) -> *mut T {
         let size = count * size_of::<T>();
         assert!(offset <= self.len && size <= self.len - offset, "{size} bytes at {offset} of {}", self.len);
@@ -76,6 +82,10 @@ impl Buffer {
     pub fn new(len: usize) -> Option<Self> {
         let start = Box::leak(vec![0u64; len.div_ceil(8)].into_boxed_slice()).as_mut_ptr().cast();
         Some(Self { memory: Shared { start, len }, address: start.expose_provenance() as u64 })
+    }
+
+    pub fn is_below_4_gib(&self) -> bool {
+        self.address + self.memory.len as u64 <= 1 << 32
     }
 
     pub fn address(&self) -> u64 {

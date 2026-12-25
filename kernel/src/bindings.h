@@ -20,6 +20,7 @@
 #include "fbcon.h"
 #include "fifo.h"
 #include "flock.h"
+#include "floppy.h"
 #include "fpu.h"
 #include "fsevents.h"
 #include "gdbstub.h"

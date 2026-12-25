@@ -6,9 +6,7 @@ use disk::fat::Volume;
 use disk::partition::{self, Partition, Scheme};
 use disk::{Disk, SECTOR, has_boot_signature};
 
-use super::driver::ATA_NAMES;
-use super::{Device, devices, find_all_once, mount};
-use crate::bindings::{ata_drive, ata_drive_info, ata_identify_all, ata_read_drive};
+use super::{Device, ata, devices, find_all_once, mount};
 use crate::log;
 use crate::text::print_to;
 
@@ -138,30 +136,15 @@ fn print_all(out: &mut impl Write) -> fmt::Result {
     Ok(())
 }
 
-struct AtaDisk(c_int);
-
-impl Disk for AtaDisk {
-    fn read(&self, first: u64, out: &mut [u8]) -> Option<()> {
-        let first = u32::try_from(first).ok().filter(|&first| u64::from(first) < LEAST_LBA48_SECTOR)?;
-        // SAFETY: the buffer has room for the sectors.
-        let result = unsafe { ata_read_drive(self.0, first, (out.len() / SECTOR) as u32, out.as_mut_ptr().cast()) };
-        (result >= 0).then_some(())
-    }
-
-    fn write(&self, _: u64, _: &[u8]) -> Option<()> {
-        None
-    }
-}
-
-fn log_partition(disk: AtaDisk, index: usize, scheme: &str, partition: &Partition) {
+fn log_partition(drive: ata::Drive, index: usize, scheme: &str, partition: &Partition) {
     let Partition { start, sectors, kind } = *partition;
     log!(
         "      part {index}: {scheme} drive {} type {kind:#04x} start-LBA {start} sectors {sectors} ({} MiB)",
-        disk.0,
+        drive.index(),
         sectors / SECTORS_PER_MIB
     );
-    let first = disk.sector(start).filter(has_boot_signature);
-    match (Volume::open(disk, start).and_then(|volume| volume.find(b"HELLO.TXT")), first) {
+    let first = drive.sector(start).filter(has_boot_signature);
+    match (Volume::open(drive, start).and_then(|volume| volume.find(b"HELLO.TXT")), first) {
         (Some(file), _) => log!("        FAT32 volume at start-LBA {start}: found HELLO.TXT ({} bytes)", file.size),
         (None, Some(first)) => {
             let kind = if first[FAT32_NAME_AT..].starts_with(FAT32_NAME) { " (FAT32 BPB)" } else { "" };
@@ -171,17 +154,12 @@ fn log_partition(disk: AtaDisk, index: usize, scheme: &str, partition: &Partitio
     }
 }
 
-fn log_ata_drive(drive: c_int, place: &str, info: &ata_drive_info) {
-    let sectors = info.sectors;
-    let addressing = if info.lba48 != 0 { " [LBA48]" } else { "" };
-    let model = info.model.map(c_char::cast_unsigned);
-    let model = model.split(|&byte| byte == 0).next().unwrap_or_default().escape_ascii();
-    log!(
-        "  ata{drive} ({place}): {sectors} sectors ({} MiB){addressing}, model \"{model}\"",
-        sectors / SECTORS_PER_MIB
-    );
-    let end = if sectors == 0 { LEAST_LBA48_SECTOR } else { sectors.min(LEAST_LBA48_SECTOR) };
-    let table = partition::scan(&AtaDisk(drive), |partition| partition.is_inside(end));
+fn log_ata_drive(drive: ata::Drive, place: &str, info: &ata::Info) {
+    let (index, sectors, model) = (drive.index(), info.sectors, info.model().escape_ascii());
+    let addresses = if info.has_long_addresses { " [LBA48]" } else { "" };
+    log!("  ata{index} ({place}): {sectors} sectors ({} MiB){addresses}, model \"{model}\"", sectors / SECTORS_PER_MIB);
+    let end = sectors.min(LEAST_LBA48_SECTOR);
+    let table = partition::scan(&drive, |partition| partition.is_inside(end));
     let scheme = match table.scheme {
         Scheme::None => "none",
         Scheme::Mbr => "MBR",
@@ -189,20 +167,16 @@ fn log_ata_drive(drive: c_int, place: &str, info: &ata_drive_info) {
     };
     log!("    partition table: {scheme}, {} partition(s)", table.partitions().len());
     for (index, partition) in table.partitions().iter().enumerate() {
-        log_partition(AtaDisk(drive), index, scheme, partition);
+        log_partition(drive, index, scheme, partition);
     }
 }
 
 fn log_ata_drives() {
-    const PLACES: [&str; ATA_NAMES.len()] = ["primary master", "primary slave", "secondary master", "secondary slave"];
-    // SAFETY: looks for drives, which can be done again at any time.
-    let present = unsafe { ata_identify_all() };
-    log!("[ ok ] ATA drives: {present} present (probed all 4 legacy slots).");
-    for (drive, place) in (0..).zip(PLACES) {
-        // SAFETY: the table of drives is not freed.
-        if let Some(info) = unsafe { ata_drive(drive).as_ref() }.filter(|info| info.present != 0) {
-            log_ata_drive(drive, place, info);
-        }
+    let drives = || ata::Drive::ALL.into_iter().filter_map(|drive| Some((drive, ata::info(drive)?)));
+    log!("[ ok ] ATA drives: {} present (probed all 4 legacy slots).", drives().count());
+    for (drive, info) in drives() {
+        let place = ["primary master", "primary slave", "secondary master", "secondary slave"][drive.index()];
+        log_ata_drive(drive, place, info);
     }
 }
 

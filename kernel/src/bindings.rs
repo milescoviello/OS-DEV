@@ -11,10 +11,8 @@ unsafe extern "C" {
     pub fn aml_obj(i: core::ffi::c_int, name_out: *mut core::ffi::c_char) -> core::ffi::c_int;
     pub fn aml_eval_s5() -> core::ffi::c_long;
     pub fn aes128_ctr(data: *mut u8, len: usize, key: *const u8, nonce: *const u8);
-    pub fn ahci_disk_count() -> core::ffi::c_int;
-    pub fn ahci_disk_sectors(disk: core::ffi::c_int) -> u64;
-    pub fn ahci_read(disk: core::ffi::c_int, lba: u64, count: u32, buf: *mut core::ffi::c_void) -> core::ffi::c_int;
-    pub fn ahci_write(disk: core::ffi::c_int, lba: u64, count: u32, buf: *const core::ffi::c_void) -> core::ffi::c_int;
+    pub fn ahci_init() -> core::ffi::c_int;
+    pub fn ahci_selftest();
     pub fn app_fault_signal(r: *mut registers, cr2: u64) -> core::ffi::c_int;
     pub fn app_title(a: *mut app_t) -> *const core::ffi::c_char;
     pub fn app_sys_getpid() -> core::ffi::c_int;
@@ -43,33 +41,26 @@ unsafe extern "C" {
     pub fn app_unveil_ok(
         a: *mut app_t, path: *const core::ffi::c_char, need_write: core::ffi::c_int,
     ) -> core::ffi::c_int;
-    pub fn ata_read_drive(
-        drive: core::ffi::c_int, lba: u32, count: u32, buf: *mut core::ffi::c_void,
-    ) -> core::ffi::c_int;
-    pub fn ata_write_drive(
-        drive: core::ffi::c_int, lba: u32, count: u32, buf: *const core::ffi::c_void,
-    ) -> core::ffi::c_int;
-    pub fn ata_identify_all() -> core::ffi::c_int;
-    pub fn ata_drive(drive: core::ffi::c_int) -> *const ata_drive_info;
-    pub fn ata_dma_max_sectors() -> u32;
-    pub fn ata_read_drive_pio(
-        drive: core::ffi::c_int, lba: u32, count: u32, buf: *mut core::ffi::c_void,
-    ) -> core::ffi::c_int;
-    pub fn atapi_init();
-    pub fn atapi_present(slot: core::ffi::c_int) -> core::ffi::c_int;
-    pub fn atapi_capacity512(slot: core::ffi::c_int) -> u32;
-    pub fn atapi_read10(
-        slot: core::ffi::c_int, lba: u32, count: u16, buf: *mut u8, buflen: core::ffi::c_int,
-    ) -> core::ffi::c_int;
+    pub fn ata_read(lba: u32, count: u8, buf: *mut core::ffi::c_void) -> core::ffi::c_int;
+    pub fn ata_write(lba: u32, count: u8, buf: *const core::ffi::c_void) -> core::ffi::c_int;
+    pub fn ata_cache_flush();
+    pub fn ata_cache_selftest();
+    pub fn ata_dma_selftest();
+    pub fn ata_lba48_selftest();
+    pub fn ata_diskbench();
+    pub fn ata_io_stats(cmds: *mut u64, sectors: *mut u64, hits: *mut u64, cyc_xfer: *mut u64, cyc_hit: *mut u64);
+    pub fn ata_dma_commands() -> u64;
+    pub fn ata_dma_short_count() -> u64;
+    pub fn ata_error_counts(retries: *mut u64, failures: *mut u64);
+    pub fn ata_last_failure(
+        stage: *mut core::ffi::c_uint, status: *mut core::ffi::c_uint, error: *mut core::ffi::c_uint,
+    );
+    pub fn ata_fail_stage_name() -> *const core::ffi::c_char;
+    pub fn atapi_selftest();
     pub fn audio_pump();
     pub fn bcache_init();
     pub fn bcache_selftest();
-    pub fn bcache_lookup(owner: u32, lba: u64, buf: *mut core::ffi::c_void) -> core::ffi::c_int;
-    pub fn bcache_install(owner: u32, lba: u64, buf: *const core::ffi::c_void);
-    pub fn bcache_inval_range(owner: u32, lba: u64, count: u32);
-    pub fn bcache_flush();
     pub fn bcache_stats(out: *mut core::ffi::c_char, max: core::ffi::c_int) -> core::ffi::c_int;
-    pub fn bcache_counts(hits: *mut u64, miss: *mut u64);
     pub fn partition_enumerate();
     pub fn blockdev_init() -> core::ffi::c_int;
     pub fn blockdev_count() -> core::ffi::c_int;
@@ -348,6 +339,8 @@ unsafe extern "C" {
         len: core::ffi::c_long, out_pid: *mut core::ffi::c_int, out_type: *mut core::ffi::c_int,
         out_start: *mut core::ffi::c_long, out_len: *mut core::ffi::c_long,
     ) -> core::ffi::c_int;
+    pub fn floppy_init() -> core::ffi::c_int;
+    pub fn floppy_selftest();
     pub fn fpu_init();
     pub fn fpu_xcr0() -> u64;
     pub fn fsevents_record(op: core::ffi::c_char, path: *const core::ffi::c_char);
@@ -499,10 +492,8 @@ unsafe extern "C" {
     ) -> core::ffi::c_long;
     pub fn notify_format(out: *mut core::ffi::c_char, max: core::ffi::c_int) -> core::ffi::c_int;
     pub fn notify_ready(name: *const core::ffi::c_char) -> core::ffi::c_int;
-    pub fn nvme_present() -> core::ffi::c_int;
-    pub fn nvme_capacity() -> u64;
-    pub fn nvme_read(lba: u64, count: u32, buf: *mut core::ffi::c_void) -> core::ffi::c_int;
-    pub fn nvme_write(lba: u64, count: u32, buf: *const core::ffi::c_void) -> core::ffi::c_int;
+    pub fn nvme_init() -> core::ffi::c_int;
+    pub fn nvme_selftest();
     pub fn pci_read32(bus: u8, slot: u8, func: u8, off: u8) -> u32;
     pub fn pci_write32(bus: u8, slot: u8, func: u8, off: u8, v: u32);
     pub fn pci_read8(bus: u8, slot: u8, func: u8, off: u8) -> u8;
@@ -763,10 +754,8 @@ unsafe extern "C" {
     pub fn vfs_write(
         name: *const core::ffi::c_char, buf: *const core::ffi::c_void, len: core::ffi::c_ulong,
     ) -> core::ffi::c_long;
-    pub fn virtio_blk_present() -> core::ffi::c_int;
-    pub fn virtio_blk_capacity() -> u64;
-    pub fn virtio_blk_read(lba: u64, count: u32, buf: *mut core::ffi::c_void) -> core::ffi::c_int;
-    pub fn virtio_blk_write(lba: u64, count: u32, buf: *const core::ffi::c_void) -> core::ffi::c_int;
+    pub fn virtio_blk_init() -> core::ffi::c_int;
+    pub fn virtio_blk_selftest();
     pub fn virtio_console_init() -> core::ffi::c_int;
     pub fn virtio_console_selftest();
     pub fn virtio_rng_init() -> core::ffi::c_int;

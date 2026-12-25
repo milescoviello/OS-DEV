@@ -1819,7 +1819,7 @@ void kmain(uint64_t mb_info, uint64_t magic) {
     if (!g_nodisk) nvme_selftest();
 
     floppy_init();
-    floppy_selftest();
+    if (!g_nodisk) floppy_selftest();
 
     virtio_gpu_init();
     virtio_gpu_selftest();

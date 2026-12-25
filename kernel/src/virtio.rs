@@ -1,3 +1,4 @@
+pub mod block;
 mod console;
 mod entropy;
 mod ring;
@@ -19,6 +20,7 @@ const STATUS: u16 = 0x12;
 const INTERRUPT: u16 = 0x13;
 const CHANGE_MESSAGE: u16 = 0x14;
 const QUEUE_MESSAGE: u16 = 0x16;
+const SETTINGS: u16 = 0x14;
 
 const NOTICED: u8 = 0x01;
 const HAS_DRIVER: u8 = 0x02;
@@ -58,14 +60,24 @@ impl Device {
         self.status().write(self.status().read() | bits);
     }
 
+    fn stop(self) {
+        self.status().write(0);
+    }
+
+    /// The message registers move the settings, so this is for devices that do not use them.
+    fn setting_u64(self, offset: u16) -> u64 {
+        let word = |at| u64::from(self.port::<u32>(SETTINGS + offset + at).read());
+        word(0) | word(4) << 32
+    }
+
     fn accept(self, features: u32) {
         self.port::<u32>(FEATURES).write(features);
     }
 
-    fn queue(self, index: u16) -> Option<Queue> {
+    fn queue(self, index: u16, least_size: u16) -> Option<Queue> {
         self.port::<u16>(QUEUE).write(index);
         let size = self.port::<u16>(QUEUE_SIZE).read();
-        let Some(ring) = Some(size).filter(|&size| size != 0).and_then(Ring::new) else {
+        let Some(ring) = Some(size).filter(|&size| size >= least_size).and_then(Ring::new) else {
             self.add_status(FAILED);
             return None;
         };

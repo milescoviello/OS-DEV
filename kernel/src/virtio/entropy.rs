@@ -49,7 +49,7 @@ impl Source {
     fn start() -> Option<Self> {
         let device = Device::find(ID)?;
         device.accept(0);
-        let queue = device.queue(0)?;
+        let queue = device.queue(0, 1)?;
         let vector = msi::connect(device.pci, 0, Some(count_signal)).filter(|_| device.can_signal(&queue));
         let source = Self { queue, buffer: Buffer::new(BATCH)?, vector };
         device.add_status(READY);

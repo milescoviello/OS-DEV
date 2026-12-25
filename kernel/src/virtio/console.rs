@@ -24,8 +24,8 @@ impl Console {
     fn start() -> Option<Self> {
         let device = Device::find(ID)?;
         device.accept(0);
-        device.queue(INPUT)?;
-        let console = Self { output: device.queue(OUTPUT)?, buffer: Buffer::new(MESSAGE.len())? };
+        device.queue(INPUT, 1)?;
+        let console = Self { output: device.queue(OUTPUT, 1)?, buffer: Buffer::new(MESSAGE.len())? };
         device.add_status(READY);
         Some(console)
     }

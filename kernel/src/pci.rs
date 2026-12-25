@@ -125,6 +125,10 @@ impl Device {
         self.write(COMMAND, self.read(COMMAND) | features);
     }
 
+    pub fn enable_memory(self) {
+        self.enable(MEMORY_AND_BUS_MASTER);
+    }
+
     pub fn enable_ports_and_memory(self) {
         self.enable(PORTS | MEMORY_AND_BUS_MASTER);
     }
@@ -198,6 +202,10 @@ fn found() -> &'static [pci_device_t] {
     static FOUND: Once<Found> = Once::new();
     let found = FOUND.get(Found::scan);
     &found.devices[..found.count]
+}
+
+pub fn find_class(class: [u8; 3]) -> Option<Device> {
+    found().iter().find(|found| [found.class_id, found.subclass, found.prog_if] == class).map(of)
 }
 
 fn first(wanted: impl Fn(&pci_device_t) -> bool) -> pci_device_t {

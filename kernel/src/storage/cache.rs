@@ -1,12 +1,12 @@
-use core::ffi::{c_char, c_int, c_void};
+use core::ffi::{c_char, c_int};
 use core::fmt::Write;
 use core::sync::atomic::{AtomicI32, Ordering::Relaxed};
 
 use capi::export;
 use disk::cache::{Cache, Key};
-use disk::{SECTOR, Sector};
+use disk::{Disk, SECTOR, Sector};
 
-use crate::bindings::ata_read_drive;
+use super::ata;
 use crate::lock::Lock;
 use crate::log;
 use crate::memory::frames;
@@ -60,6 +60,11 @@ pub fn forget_owner(owner: u32) {
     CACHE.lock().forget_where(|key| key.owner == owner);
 }
 
+pub fn hits_and_misses() -> (u64, u64) {
+    let counts = CACHE.lock().counts();
+    (counts.hits, counts.misses)
+}
+
 pub fn forget_all() {
     CACHE.lock().forget_where(|_| true);
 }
@@ -75,17 +80,15 @@ fn print(out: &mut impl Write) -> core::fmt::Result {
 fn self_test() {
     const SECTORS: u32 = 2048;
     const LEAST_PERCENT: u64 = 90;
-    let mut sector = [0; SECTOR];
-    // SAFETY: the buffer has room for the one sector.
-    let mut read_all = || (0..SECTORS).all(|at| unsafe { ata_read_drive(0, at, 1, sector.as_mut_ptr().cast()) } == 0);
+    let read_all = || (0..SECTORS).all(|at| ata::Drive::ALL[0].sector(at.into()).is_some());
     forget_all();
     if !read_all() {
         return log!("BCACHESELF: SKIP (no readable ata0)");
     }
-    let before = CACHE.lock().counts();
+    let before = hits_and_misses();
     read_all();
-    let after = CACHE.lock().counts();
-    let (hits, misses) = (after.hits - before.hits, after.misses - before.misses);
+    let after = hits_and_misses();
+    let (hits, misses) = (after.0 - before.0, after.1 - before.1);
     let percent = (hits * 100).checked_div(hits + misses).unwrap_or(0);
     let (sectors, span) = (CACHE.lock().len(), (SECTORS as usize * SECTOR) >> 10);
     let result = if percent >= LEAST_PERCENT { "PASSED" } else { "FAILED: the cache cannot hold 1 MiB" };
@@ -98,22 +101,9 @@ fn self_test() {
 export! {
     fn bcache_init() { start() }
     fn bcache_selftest() { self_test() }
-    fn bcache_flush() { forget_all() }
-    fn bcache_inval_range(owner: u32, first: u64, count: u32) { forget(owner, first, count) }
 }
 
 export! {
-    unsafe fn bcache_lookup(owner: u32, sector: u64, out: *mut c_void) -> c_int {
-        CACHE.lock().get(Key { owner, sector }).map(|data| out.cast::<Sector>().write_unaligned(*data)).is_some().into()
-    }
-    unsafe fn bcache_install(owner: u32, sector: u64, data: *const c_void) {
-        CACHE.lock().put(Key { owner, sector }, &data.cast::<Sector>().read_unaligned());
-    }
-    unsafe fn bcache_counts(hits: *mut u64, misses: *mut u64) {
-        let counts = CACHE.lock().counts();
-        hits.write(counts.hits);
-        misses.write(counts.misses);
-    }
     unsafe fn bcache_stats(out: *mut c_char, size: c_int) -> c_int { print_to(out, size, |out| print(out)) }
     unsafe fn blockdev_cache_format(out: *mut c_char, size: c_int) -> c_int { print_to(out, size, |out| print(out)) }
 }

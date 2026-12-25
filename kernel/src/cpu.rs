@@ -16,7 +16,7 @@ use core::arch::asm;
 use core::sync::atomic::{AtomicI32, Ordering::*};
 
 pub use interrupt::{install_line, is_from_ring_3, move_isa_line_to_io_apic};
-pub use pic::unmask as unmask_line;
+pub use pic::{mask as mask_line, unmask as unmask_line};
 
 pub const MOST_CPUS: usize = 16;
 
