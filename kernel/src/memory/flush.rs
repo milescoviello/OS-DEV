@@ -5,28 +5,20 @@ use core::sync::atomic::{AtomicBool, AtomicU64, Ordering::*};
 use capi::export;
 
 use super::tables::forget_all;
-use crate::bindings::{smp_cpu_count, smp_current_cpu, smp_send_tlb_shootdown_ipi};
+use crate::cpu::{self, MOST_CPUS, local_apic, this};
 use crate::log;
 
-const CPUS: usize = 32;
 const MOST_POLLS: u32 = 2_000_000;
 const TEST_POLLS: u32 = 2000;
 
 /// A CPU that does not answer in time still has its flush to do, and does it at its next timer tick.
-static OWES_FLUSH: [AtomicBool; CPUS] = [const { AtomicBool::new(false) }; CPUS];
+static OWES_FLUSH: [AtomicBool; MOST_CPUS] = [const { AtomicBool::new(false) }; MOST_CPUS];
 static IS_ASKING: AtomicBool = AtomicBool::new(false);
 static ASKED: AtomicU64 = AtomicU64::new(0);
 
-fn this() -> usize {
-    // SAFETY: only reads which CPU runs this.
-    unsafe { smp_current_cpu() as usize % CPUS }
-}
-
 fn others() -> impl Iterator<Item = &'static AtomicBool> {
-    // SAFETY: the count changes only while the CPUs start, before anything here runs.
-    let count = unsafe { smp_cpu_count } as usize;
     let this = this();
-    OWES_FLUSH.iter().take(count).enumerate().filter(move |(cpu, _)| *cpu != this).map(|(_, owes)| owes)
+    OWES_FLUSH.iter().take(cpu::count()).enumerate().filter(move |(cpu, _)| *cpu != this).map(|(_, owes)| owes)
 }
 
 fn owing() -> usize {
@@ -53,8 +45,7 @@ fn ask_others(interrupts_them: bool, polls: u32) -> bool {
     others().for_each(|owes| owes.store(true, Release));
     ASKED.fetch_add(1, Relaxed);
     if interrupts_them {
-        // SAFETY: the handler only flushes.
-        unsafe { smp_send_tlb_shootdown_ipi() };
+        local_apic::flush_others();
     }
     let _ = (0..polls).take_while(|_| owing() > 0).map(|_| spin_loop()).count();
     let left = owing();
@@ -66,6 +57,14 @@ fn ask_others(interrupts_them: bool, polls: u32) -> bool {
     }
     IS_ASKING.store(false, Release);
     left == 0
+}
+
+pub fn others_forget() -> bool {
+    ask_others(true, MOST_POLLS)
+}
+
+pub fn count() -> u64 {
+    ASKED.load(Relaxed)
 }
 
 fn test() -> bool {
@@ -97,8 +96,8 @@ fn test() -> bool {
 }
 
 export! {
-    fn vmm_tlb_shootdown() -> c_int { ask_others(true, MOST_POLLS).into() }
+    fn vmm_tlb_shootdown() -> c_int { others_forget().into() }
     fn vmm_tlb_discharge() { pay() }
-    fn vmm_tlb_shootdown_count() -> c_ulong { ASKED.load(Relaxed) }
+    fn vmm_tlb_shootdown_count() -> c_ulong { count() }
     fn vmm_tlb_selftest() -> c_int { (!test()).into() }
 }

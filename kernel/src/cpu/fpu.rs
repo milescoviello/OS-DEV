@@ -1,7 +1,7 @@
 use core::arch::asm;
 use core::arch::x86_64::{__cpuid, __cpuid_count};
 use core::cell::UnsafeCell;
-use core::ffi::{c_int, c_void};
+use core::ffi::c_void;
 
 use capi::export;
 
@@ -27,10 +27,8 @@ struct Template<const SIZE: usize>(UnsafeCell<[u8; SIZE]>);
 // SAFETY: a template is written once, before the first task that copies it.
 unsafe impl<const SIZE: usize> Sync for Template<SIZE> {}
 
-#[unsafe(no_mangle)]
-static fpu_template: Template<LEGACY_SIZE> = Template(UnsafeCell::new([0; LEGACY_SIZE]));
-#[unsafe(no_mangle)]
-static fpu_xtemplate: Template<MOST_STATE> = Template(UnsafeCell::new([0; MOST_STATE]));
+static EMPTY_SMALL: Template<LEGACY_SIZE> = Template(UnsafeCell::new([0; LEGACY_SIZE]));
+static EMPTY_WHOLE: Template<MOST_STATE> = Template(UnsafeCell::new([0; MOST_STATE]));
 
 fn control_4() -> u64 {
     let value;
@@ -51,7 +49,7 @@ fn reset() {
     unsafe { asm!("fninit", "ldmxcsr [{}]", in(reg) &raw const ALL_EXCEPTIONS_MASKED, options(readonly, nostack)) };
 }
 
-fn turn_on() {
+pub fn turn_on() {
     // SAFETY: every x86-64 CPU has the floating-point unit and SSE.
     unsafe {
         let mut control_0: u64;
@@ -69,7 +67,7 @@ fn wanted_state(supported: u32) -> u32 {
     supported & (X87_SSE_AVX | avx_512)
 }
 
-fn turn_on_xsave() -> bool {
+pub fn turn_on_xsave() -> bool {
     if __cpuid(1).ecx & HAS_XSAVE_AND_AVX != HAS_XSAVE_AND_AVX {
         return false;
     }
@@ -114,27 +112,41 @@ pub unsafe fn restore(area: *const c_void) {
     unsafe { asm!("xrstor [{}]", in(reg) area, in("eax") u32::MAX, in("edx") u32::MAX, options(nostack)) };
 }
 
+/// # Safety
+/// `area` is 16-byte aligned and has room for 512 bytes.
+pub unsafe fn save_small(area: *mut c_void) {
+    // SAFETY: passed on to the caller.
+    unsafe { asm!("fxsave [{}]", in(reg) area, options(nostack)) };
+}
+
+/// # Safety
+/// `area` holds what `save_small` wrote.
+pub unsafe fn restore_small(area: *const c_void) {
+    // SAFETY: passed on to the caller.
+    unsafe { asm!("fxrstor [{}]", in(reg) area, options(nostack)) };
+}
+
+pub fn empty_small() -> *const u8 {
+    EMPTY_SMALL.0.get().cast()
+}
+
+pub fn empty_whole() -> *const u8 {
+    EMPTY_WHOLE.0.get().cast()
+}
+
+pub fn save_empty_whole() {
+    reset();
+    // SAFETY: the template is aligned and has room for every state that this kernel turns on.
+    unsafe { save(EMPTY_WHOLE.0.get().cast()) };
+}
+
 export! {
     fn fpu_init() {
         turn_on();
         // SAFETY: the template has the size and alignment the instruction needs.
-        unsafe { asm!("fxsave [{}]", in(reg) fpu_template.0.get(), options(nostack)) };
+        unsafe { save_small(EMPTY_SMALL.0.get().cast()) };
     }
-    fn fpu_init_ap() { turn_on() }
-    fn fpu_enable_xsave() -> c_int { turn_on_xsave().into() }
     fn fpu_xcr0() -> u64 { enabled_state() }
-    fn fpu_xsave_size() -> u32 { state_size() as u32 }
-}
-
-export! {
-    unsafe fn fpu_save(area: *mut c_void) { asm!("fxsave [{}]", in(reg) area, options(nostack)) }
-    unsafe fn fpu_restore(area: *const c_void) { asm!("fxrstor [{}]", in(reg) area, options(nostack)) }
-    unsafe fn fpu_xsave_to(area: *mut c_void) { save(area) }
-    unsafe fn fpu_xrstor_from(area: *const c_void) { restore(area) }
-    unsafe fn fpu_xsave_template(area: *mut c_void) {
-        reset();
-        save(area);
-    }
 }
 
 #[cfg(test)]

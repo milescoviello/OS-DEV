@@ -5,7 +5,6 @@ use core::sync::atomic::{AtomicU32, AtomicU64, Ordering::Relaxed};
 use capi::export;
 
 use super::{MOST_CPUS, this};
-use crate::bindings::linux_abi_set_kernel_rsp;
 
 pub const KERNEL_CODE: u16 = 0x08;
 pub const KERNEL_DATA: u16 = 0x10;
@@ -122,17 +121,25 @@ fn load(task_state: u16) {
     }
 }
 
+pub fn load_this_cpu() {
+    load(FIRST_TASK_STATE + 16 * this() as u16);
+}
+
+#[cfg(test)]
+pub fn set_kernel_stack(_: u64) {}
+
+#[cfg(not(test))]
+pub fn set_kernel_stack(stack: u64) {
+    let cpu = this();
+    set_address(&TASK_STATES[cpu], RING_0_STACK, stack);
+    // SAFETY: this CPU's Linux system calls start on the same stack as its interrupts.
+    unsafe { crate::bindings::linux_abi_set_kernel_rsp(cpu as i32, stack) };
+}
+
 export! {
     fn gdt_init() {
         fill();
         load(FIRST_TASK_STATE);
-    }
-    fn gdt_load_ap() { load(FIRST_TASK_STATE + 16 * this() as u16) }
-    fn tss_set_rsp0(stack: u64) {
-        let cpu = this();
-        set_address(&TASK_STATES[cpu], RING_0_STACK, stack);
-        // SAFETY: this CPU's Linux system calls start on the same stack as its interrupts.
-        unsafe { linux_abi_set_kernel_rsp(cpu as i32, stack) };
     }
 }
 

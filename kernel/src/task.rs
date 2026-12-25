@@ -1,0 +1,199 @@
+mod account;
+mod float_state;
+mod new;
+mod queue;
+mod sleep;
+mod stop;
+mod switch;
+#[cfg(test)]
+mod tests;
+mod thread_pointer;
+mod threads;
+
+use core::ffi::{CStr, c_char, c_int, c_long};
+use core::ptr::null_mut;
+use core::sync::atomic::{AtomicPtr, AtomicU64, Ordering::*};
+
+use capi::export;
+
+pub use account::{count_tick, sample_load, watch_stack};
+pub use float_state::use_whole as use_whole_float_state;
+pub use new::adopt_this_cpu;
+pub use sleep::{sleep_ms, wake_sleepers};
+pub use switch::{give_way, tick};
+
+use crate::bindings::{
+    registers, task_state_t, task_state_t_TASK_BLOCKED, task_state_t_TASK_DEAD, task_state_t_TASK_READY,
+    task_state_t_TASK_RUNNING, task_state_t_TASK_STOPPED, task_t,
+};
+use crate::cpu::{self, MOST_CPUS};
+use crate::lock::NoInterrupts;
+use crate::timer;
+
+pub type Task = task_t;
+
+const READY: task_state_t = task_state_t_TASK_READY;
+const RUNNING: task_state_t = task_state_t_TASK_RUNNING;
+const BLOCKED: task_state_t = task_state_t_TASK_BLOCKED;
+const DEAD: task_state_t = task_state_t_TASK_DEAD;
+const STOPPED: task_state_t = task_state_t_TASK_STOPPED;
+
+const NORMAL: c_int = 0;
+const FIRST_IN_FIRST_OUT: c_int = 1;
+const ROUND_ROBIN: c_int = 2;
+const ROUND_TICKS: c_int = 5;
+const REAL_TIME_PRIORITIES: core::ops::RangeInclusive<c_int> = 1..=99;
+
+const NICE: core::ops::RangeInclusive<c_int> = -20..=19;
+const NORMAL_WEIGHT: u32 = 1024;
+const WEIGHTS: [u32; 40] = [
+    88761, 71755, 56483, 46273, 36291, 29154, 23254, 18705, 14949, 11916, 9548, 7620, 6100, 4904, 3906, 3121, 2501,
+    1991, 1586, 1277, 1024, 820, 655, 526, 423, 335, 272, 215, 172, 137, 110, 87, 70, 56, 45, 36, 29, 23, 18, 15,
+];
+
+/// A task's registers are saved only after another task is chosen. Until the switch is over, `before`, `leaving` and
+/// `dying` keep other CPUs from running it, or freeing its stack, too early.
+struct Cpu {
+    current: AtomicPtr<Task>,
+    before: AtomicPtr<Task>,
+    leaving: AtomicPtr<Task>,
+    dying: AtomicPtr<Task>,
+    idle: AtomicPtr<Task>,
+    root: AtomicU64,
+    user_ms: AtomicU64,
+    system_ms: AtomicU64,
+}
+
+impl Cpu {
+    const fn new() -> Self {
+        Self {
+            current: AtomicPtr::new(null_mut()),
+            before: AtomicPtr::new(null_mut()),
+            leaving: AtomicPtr::new(null_mut()),
+            dying: AtomicPtr::new(null_mut()),
+            idle: AtomicPtr::new(null_mut()),
+            root: AtomicU64::new(0),
+            user_ms: AtomicU64::new(0),
+            system_ms: AtomicU64::new(0),
+        }
+    }
+
+    fn uses(&self, task: *mut Task) -> bool {
+        [&self.current, &self.leaving, &self.before, &self.dying].iter().any(|slot| slot.load(Acquire) == task)
+    }
+}
+
+static CPUS: [Cpu; MOST_CPUS] = [const { Cpu::new() }; MOST_CPUS];
+
+fn this_cpu() -> &'static Cpu {
+    &CPUS[cpu::this()]
+}
+
+/// Which CPU this is and which task it runs are read with interrupts off: a task that moves to another CPU between the
+/// two would get that CPU's old task.
+pub fn current() -> *mut Task {
+    let _interrupts = NoInterrupts::new();
+    this_cpu().current.load(Relaxed)
+}
+
+fn with_current<T>(or: T, read: impl FnOnce(&mut Task) -> T) -> T {
+    // SAFETY: the running task stays while it runs, and only it changes the fields that these callers use.
+    unsafe { current().as_mut() }.map_or(or, read)
+}
+
+fn set_nice(nice: c_int) -> c_int {
+    with_current(0, |task| {
+        task.nice = nice.clamp(*NICE.start(), *NICE.end());
+        task.weight = WEIGHTS[(task.nice - NICE.start()) as usize];
+        task.nice
+    })
+}
+
+fn set_policy(policy: c_int, priority: c_int) -> c_int {
+    with_current(-1, |task| {
+        match policy {
+            NORMAL => {
+                task.policy = NORMAL;
+                task.rt_priority = 0;
+                queue::catch_up(task);
+            }
+            FIRST_IN_FIRST_OUT | ROUND_ROBIN => {
+                task.policy = policy;
+                task.rt_priority = priority.clamp(*REAL_TIME_PRIORITIES.start(), *REAL_TIME_PRIORITIES.end());
+                task.rt_ticks = ROUND_TICKS;
+            }
+            _ => return -1,
+        }
+        0
+    })
+}
+
+fn priorities(policy: c_int) -> Option<core::ops::RangeInclusive<c_int>> {
+    match policy {
+        NORMAL => Some(0..=0),
+        FIRST_IN_FIRST_OUT | ROUND_ROBIN => Some(REAL_TIME_PRIORITIES),
+        _ => None,
+    }
+}
+
+fn online() -> u32 {
+    (1 << cpu::count().clamp(1, MOST_CPUS)) - 1
+}
+
+fn set_affinity(mask: u32) -> c_int {
+    let mask = mask & online();
+    let is_set = with_current(false, |task| {
+        if mask != 0 {
+            task.affinity = mask;
+        }
+        mask != 0
+    });
+    if !is_set {
+        return -1;
+    }
+    if mask >> cpu::this() & 1 == 0 {
+        give_way();
+    }
+    0
+}
+
+pub fn id() -> c_int {
+    with_current(0, |task| task.id)
+}
+
+export! {
+    fn task_self() -> *mut Task { current() }
+    fn task_current_id() -> c_int { id() }
+    fn task_set_nice(nice: c_int) -> c_int { set_nice(nice) }
+    fn task_get_nice() -> c_int { with_current(0, |task| task.nice) }
+    fn task_set_sched(policy: c_int, priority: c_int) -> c_int { set_policy(policy, priority) }
+    fn task_get_sched() -> c_int { with_current(-1, |task| task.policy) }
+    fn task_get_sched_priority() -> c_int { with_current(-1, |task| task.rt_priority) }
+    fn task_sched_get_priority_max(policy: c_int) -> c_int { priorities(policy).map_or(-1, |range| *range.end()) }
+    fn task_sched_get_priority_min(policy: c_int) -> c_int { priorities(policy).map_or(-1, |range| *range.start()) }
+    fn task_set_affinity(mask: u32) -> c_int { set_affinity(mask) }
+    fn task_get_affinity() -> u32 { with_current(0, |task| task.affinity & online()) }
+    fn task_set_robust(list: u64) { with_current((), |task| task.robust = list) }
+    fn task_robust() -> u64 { with_current(0, |task| task.robust) }
+}
+
+export! {
+    unsafe fn task_name_of(task: *mut Task) -> *const c_char {
+        task.as_ref().map_or(c"".as_ptr(), |task| task.name.as_ptr())
+    }
+    unsafe fn task_nswitch_of(task: *mut Task) -> u64 { task.as_ref().map_or(0, |task| task.nswitch) }
+    unsafe fn task_uframe(task: *mut Task) -> *mut registers { task.as_ref().map_or(null_mut(), |task| task.uframe) }
+    unsafe fn task_set_name(name: *const c_char) {
+        let name = if name.is_null() { return } else { CStr::from_ptr(name).to_bytes() };
+        with_current((), |task| {
+            task.name.fill(0);
+            let room = task.name.len() - 1;
+            task.name.iter_mut().zip(&name[..name.len().min(room)]).for_each(|(slot, &byte)| *slot = byte.cast_signed());
+        });
+    }
+    unsafe fn task_sched_rr_get_interval(seconds: *mut c_long, ns: *mut c_long) {
+        let ms = ROUND_TICKS as c_long * timer::TICK_MS as c_long;
+        seconds.write(ms / 1000);
+        ns.write(ms % 1000 * 1_000_000);
+    }
+}

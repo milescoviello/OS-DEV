@@ -160,6 +160,10 @@ pub fn restart() -> ! {
     halt()
 }
 
+pub fn cpus() -> impl Iterator<Item = u8> {
+    apics().filter_map(|record| if let ApicRecord::Cpu { id } = record { Some(id) } else { None })
+}
+
 pub fn io_apic() -> Option<(u32, u32)> {
     apics().find_map(|record| match record {
         ApicRecord::IoApic { address, first_input } => Some((address, first_input)),
@@ -195,15 +199,6 @@ export! {
 }
 
 export! {
-    unsafe fn acpi_madt_lapics(ids: *mut u8, room: c_int) -> c_int {
-        let cpus = apics().filter_map(|record| if let ApicRecord::Cpu { id } = record { Some(id) } else { None });
-        let mut count = 0;
-        for id in cpus.take(usize::try_from(room).unwrap_or(0)) {
-            ids.add(count).write(id);
-            count += 1;
-        }
-        count as c_int
-    }
     unsafe fn aml_has(name: *const c_char) -> c_int {
         let name = *name.cast::<[u8; 4]>();
         namespace().is_some_and(|namespace| namespace.objects.iter().any(|object| object.name == name)).into()

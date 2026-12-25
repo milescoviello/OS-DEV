@@ -4,17 +4,18 @@ use core::sync::atomic::{AtomicPtr, AtomicU8, AtomicU32, AtomicU64, Ordering::*}
 
 use capi::export;
 
-use super::{MOST_CPUS, fault, io_apic, pic, this, vectors};
+use super::{MOST_CPUS, fault, io_apic, local_apic, pic, this, vectors};
 use crate::bindings::{self, irq_handler_fn, registers};
+use crate::lock::NoInterrupts;
 use crate::memory::flush;
-use crate::{acpi, timer};
+use crate::{acpi, task, timer};
 
 pub const SYSTEM_CALL: usize = 0x80;
-const WAKE: usize = 0x40;
-const FLUSH_MAPPINGS: usize = 0x41;
-const CPU_TIMER: usize = 0x42;
-const RESCHEDULE: usize = 0x43;
-const SPURIOUS: usize = 0xFF;
+pub const WAKE: usize = 0x40;
+pub const FLUSH_MAPPINGS: usize = 0x41;
+pub const CPU_TIMER: usize = 0x42;
+pub const RESCHEDULE: usize = 0x43;
+pub const SPURIOUS: usize = 0xFF;
 const NON_MASKABLE: usize = 2;
 
 const EXCEPTIONS: usize = 32;
@@ -89,18 +90,18 @@ fn is_on_io_apic(line: u8) -> bool {
 fn cpu_tick(registers: &registers) {
     // SAFETY: these are the kernel's own timer hooks, called from the timer interrupt.
     unsafe {
-        bindings::lapic_eoi();
-        bindings::task_wake_sleepers();
+        local_apic::acknowledge();
+        task::wake_sleepers();
         let ticks = &CPU_TICKS[this()];
         if ticks.load(Relaxed) + 1 < CPU_TICKS_PER_TICK {
             ticks.store(ticks.load(Relaxed) + 1, Relaxed);
-            return bindings::sched_tick();
+            return task::tick();
         }
         ticks.store(0, Relaxed);
-        bindings::task_cpu_tick(timer::TICK_MS, is_from_ring_3(registers).into());
+        task::count_tick(timer::TICK_MS, is_from_ring_3(registers));
         bindings::app_alarm_tick();
         bindings::app_cpulimit_tick();
-        bindings::sched_tick();
+        task::tick();
     }
 }
 
@@ -108,8 +109,7 @@ fn line_interrupt(line: u8, registers: &mut registers) {
     let source = &LINE_SOURCES[usize::from(line)];
     source.count();
     if is_on_io_apic(line) {
-        // SAFETY: this interrupt came through this CPU's own controller.
-        unsafe { bindings::lapic_eoi() };
+        local_apic::acknowledge();
     } else {
         pic::acknowledge(line);
     }
@@ -126,28 +126,28 @@ pub unsafe extern "C" fn dispatch(registers: &mut registers) {
             super::halt();
         }
         if is_from_ring_3(registers)
-            && let Some(task) = bindings::task_self().as_mut()
+            && let Some(task) = task::current().as_mut()
         {
             task.uframe = registers;
         }
         match vector {
             SYSTEM_CALL => bindings::syscall_dispatch(registers),
-            WAKE => bindings::lapic_eoi(),
+            WAKE => local_apic::acknowledge(),
             FLUSH_MAPPINGS => {
                 flush::pay();
-                bindings::lapic_eoi();
+                local_apic::acknowledge();
             }
             RESCHEDULE => {
-                bindings::lapic_eoi();
-                bindings::smp_resched_ack(bindings::smp_current_cpu());
-                bindings::sched_tick();
+                local_apic::acknowledge();
+                local_apic::is_awake();
+                task::tick();
             }
             CPU_TIMER => cpu_tick(registers),
             FIRST_MESSAGE.. if vector < FIRST_MESSAGE + MESSAGES => {
                 let source = &MESSAGE_SOURCES[vector - FIRST_MESSAGE];
                 source.count();
                 source.handle(registers);
-                bindings::lapic_eoi();
+                local_apic::acknowledge();
             }
             0..EXCEPTIONS => fault::handle(registers),
             _ if vector < EXCEPTIONS + LINES => line_interrupt((vector - EXCEPTIONS) as u8, registers),
@@ -159,15 +159,6 @@ pub unsafe extern "C" fn dispatch(registers: &mut registers) {
 pub fn disable() {
     // SAFETY: the caller turns them on again or never needs them.
     unsafe { asm!("cli", options(nomem, nostack)) }
-}
-
-pub fn without_interrupts(work: impl FnOnce()) {
-    let flags: u64;
-    // SAFETY: the flags are put back below.
-    unsafe { asm!("pushfq", "pop {}", "cli", out(reg) flags) };
-    work();
-    // SAFETY: these are the flags from above.
-    unsafe { asm!("push {}", "popfq", in(reg) flags) };
 }
 
 #[derive(Clone, Copy)]
@@ -186,11 +177,10 @@ fn move_to_io_apic(line: u8, bus: Bus) {
         Bus::Isa => (polarity == 3, trigger == 3),
         Bus::Pci => (polarity != 1, trigger != 1),
     };
-    without_interrupts(|| {
-        LINES_ON_IO_APIC.fetch_or(1 << line, Relaxed);
-        pic::mask(line);
-        io_apic::route(input, (EXCEPTIONS + usize::from(line)) as u8, is_active_low, is_level);
-    });
+    let _interrupts = NoInterrupts::new();
+    LINES_ON_IO_APIC.fetch_or(1 << line, Relaxed);
+    pic::mask(line);
+    io_apic::route(input, (EXCEPTIONS + usize::from(line)) as u8, is_active_low, is_level);
 }
 
 export! {
@@ -198,10 +188,7 @@ export! {
         vectors::fill();
         pic::start();
     }
-    fn interrupts_enable() {
-        // SAFETY: the vectors are filled in before the first caller.
-        unsafe { asm!("sti", options(nomem, nostack)) }
-    }
+    fn interrupts_enable() { super::enable_interrupts() }
     fn interrupts_disable() { disable() }
     fn irq_count(line: c_int) -> u64 {
         usize::try_from(line).ok().and_then(|line| LINE_SOURCES.get(line)).map_or(0, |source| source.count.load(Relaxed))

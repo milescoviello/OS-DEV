@@ -126,9 +126,13 @@ pub struct rtc_time {
     pub min: core::ffi::c_int,
     pub sec: core::ffi::c_int,
 }
-pub type smp_fn = ::core::option::Option<
-    unsafe extern "C" fn(lo: core::ffi::c_int, hi: core::ffi::c_int, ctx: *mut core::ffi::c_void),
->;
+#[repr(C)]
+#[derive(Debug)]
+pub struct smp_thread {
+    _unused: [u8; 0],
+}
+pub type smp_thread_t = smp_thread;
+pub type smp_thread_fn = ::core::option::Option<unsafe extern "C" fn(arg: *mut core::ffi::c_void)>;
 pub const task_state_t_TASK_READY: task_state_t = 0;
 pub const task_state_t_TASK_RUNNING: task_state_t = 1;
 pub const task_state_t_TASK_BLOCKED: task_state_t = 2;
@@ -140,7 +144,6 @@ pub type task_state_t = core::ffi::c_uint;
 pub struct task {
     pub rsp: u64,
     pub next: *mut task,
-    pub entry: ::core::option::Option<unsafe extern "C" fn()>,
     pub stack_base: u64,
     pub kstack_top: u64,
     pub cr3: u64,
@@ -202,6 +205,20 @@ pub struct task {
     pub lx_frame_mask_set: core::ffi::c_int,
 }
 pub type task_t = task;
+#[repr(C)]
+#[derive(Debug, Copy, Clone)]
+pub struct task_info_t {
+    pub id: core::ffi::c_int,
+    pub state: core::ffi::c_int,
+    pub proc_: *mut core::ffi::c_void,
+    pub run_ms: u64,
+    pub nswitch: u64,
+    pub rq_wait_ms: u64,
+    pub wchan: u64,
+    pub nice: core::ffi::c_int,
+    pub policy: core::ffi::c_int,
+    pub rt_priority: core::ffi::c_int,
+}
 pub const vga_color_VGA_BLACK: vga_color = 0;
 pub const vga_color_VGA_BLUE: vga_color = 1;
 pub const vga_color_VGA_GREEN: vga_color = 2;
@@ -229,7 +246,6 @@ pub struct vmm_wss_t {
 }
 unsafe extern "C" {
     pub fn acpi_init();
-    pub fn acpi_madt_lapics(ids: *mut u8, max: core::ffi::c_int) -> core::ffi::c_int;
     pub fn acpi_s5_values() -> core::ffi::c_int;
     pub fn acpi_poweroff();
     pub fn acpi_reboot();
@@ -271,26 +287,15 @@ unsafe extern "C" {
     pub fn console_panic_selftest();
     pub fn fbcon_putc(c: core::ffi::c_char);
     pub fn fpu_init();
-    pub fn fpu_init_ap();
-    pub fn fpu_enable_xsave() -> core::ffi::c_int;
     pub fn fpu_xcr0() -> u64;
-    pub fn fpu_xsave_size() -> u32;
-    pub fn fpu_save(area: *mut core::ffi::c_void);
-    pub fn fpu_restore(area: *const core::ffi::c_void);
-    pub fn fpu_xsave_to(area: *mut core::ffi::c_void);
-    pub fn fpu_xrstor_from(area: *const core::ffi::c_void);
-    pub fn fpu_xsave_template(area: *mut core::ffi::c_void);
     pub fn gdbstub_arm();
     pub fn gdbstub_armed() -> core::ffi::c_int;
     pub fn gdt_init();
-    pub fn gdt_load_ap();
-    pub fn tss_set_rsp0(rsp0: u64);
     pub fn hpet_init();
     pub fn hpet_present() -> core::ffi::c_int;
     pub fn hpet_hz() -> u64;
     pub fn hpet_counter() -> u64;
     pub fn hpet_ns() -> u64;
-    pub fn idt_load();
     pub fn inflate(
         src: *const u8,
         srclen: core::ffi::c_int,
@@ -326,6 +331,7 @@ unsafe extern "C" {
     pub fn ksym_lookup(addr: core::ffi::c_ulong, off_out: *mut core::ffi::c_ulong) -> *const core::ffi::c_char;
     pub fn ksym_addr(name: *const core::ffi::c_char) -> core::ffi::c_ulong;
     pub fn backtrace(rip: core::ffi::c_ulong, rbp: core::ffi::c_ulong);
+    pub fn linux_abi_init_this_cpu();
     pub fn linux_abi_set_kernel_rsp(cpu: core::ffi::c_int, rsp: u64);
     pub fn lx_trace_dump_fault();
     pub fn lx_trace_dump_addr(why: *const core::ffi::c_char, addr: core::ffi::c_ulong);
@@ -395,12 +401,14 @@ unsafe extern "C" {
     pub fn rtc_selftest();
     pub fn serial_enable_rx_irq();
     pub static mut smp_cpu_count: core::ffi::c_int;
-    pub fn lapic_eoi();
-    pub fn smp_parallel_for(n: core::ffi::c_int, fn_: smp_fn, ctx: *mut core::ffi::c_void);
-    pub fn smp_send_tlb_shootdown_ipi();
-    pub fn smp_resched_ack(apic: core::ffi::c_int);
-    pub fn smp_send_panic_nmi();
+    pub static mut smp_selftest_cores: core::ffi::c_int;
+    pub static mut smp_selftest_ok: core::ffi::c_int;
+    pub fn smp_init();
     pub fn smp_current_cpu() -> core::ffi::c_int;
+    pub fn smp_tlb_shootdown_selftest();
+    pub fn smp_thread_spawn(fn_: smp_thread_fn, arg: *mut core::ffi::c_void) -> *mut smp_thread_t;
+    pub fn smp_thread_yield();
+    pub fn smp_thread_join(t: *mut smp_thread_t);
     pub fn speaker_tone(hz: u32);
     pub fn speaker_off();
     pub fn beep(hz: u32, ms: u32);
@@ -412,27 +420,86 @@ unsafe extern "C" {
     pub fn swap_release(slot: core::ffi::c_int);
     pub fn swap_format(out: *mut core::ffi::c_char, max: core::ffi::c_int) -> core::ffi::c_int;
     pub fn syscall_dispatch(regs: *mut registers);
+    pub fn sched_init();
+    pub fn task_finish_switch();
+    pub fn task_create(
+        entry: ::core::option::Option<unsafe extern "C" fn()>,
+        cr3: u64,
+        proc_: *mut core::ffi::c_void,
+    ) -> *mut task_t;
     pub fn task_create_stack(
         entry: ::core::option::Option<unsafe extern "C" fn()>,
         cr3: u64,
         proc_: *mut core::ffi::c_void,
         stack_size: core::ffi::c_int,
     ) -> *mut task_t;
+    pub fn task_create_stack_suspended(
+        entry: ::core::option::Option<unsafe extern "C" fn()>,
+        cr3: u64,
+        proc_: *mut core::ffi::c_void,
+        stack_size: core::ffi::c_int,
+    ) -> *mut task_t;
+    pub fn schedule();
     pub fn task_yield();
     pub fn task_exit();
+    pub fn task_free(t: *mut task_t);
     pub fn task_current_id() -> core::ffi::c_int;
     pub fn task_self() -> *mut task_t;
+    pub fn task_is_on_cpu(t: *mut task_t) -> core::ffi::c_int;
+    pub fn task_cr3_borrow(cr3: u64) -> u64;
+    pub fn task_cr3_return(prev: u64);
+    pub fn task_set_fs_base(b: u64);
+    pub fn task_copy_tls(dst: *mut task_t, src: *mut task_t);
     pub fn task_fs_base() -> u64;
+    pub fn task_set_robust(r: u64);
+    pub fn task_robust() -> u64;
+    pub fn task_block();
+    pub fn task_block_timeout(deadline_ms: u64);
+    pub fn task_wake(t: *mut task_t);
     pub fn task_sleep_ms(ms: u64);
-    pub fn task_wake_sleepers();
-    pub fn task_stack_watch();
+    pub fn task_stack_low_water(who: *mut *const core::ffi::c_char, total: *mut u64) -> u64;
+    pub fn task_set_name(n: *const core::ffi::c_char);
     pub fn task_name_of(t: *mut task_t) -> *const core::ffi::c_char;
+    pub fn task_fs_base_live_value() -> u64;
     pub fn task_fs_base_live(live: *mut u64, cached: *mut u64, core: *mut core::ffi::c_int);
     pub fn task_fs_base_last(tid: *mut core::ffi::c_int, seq: *mut u64, now: *mut u64);
+    pub fn task_fs_base_stamp(seq: *mut u64, core: *mut core::ffi::c_int);
     pub fn task_nswitch_of(t: *mut task_t) -> u64;
-    pub fn loadavg_sample();
-    pub fn task_cpu_tick(ms: u64, user: core::ffi::c_int);
-    pub fn sched_tick();
+    pub fn task_kernel_enter();
+    pub fn task_kernel_leave();
+    pub fn task_copy_fpu(dst: *mut task_t, src: *mut task_t);
+    pub fn task_fpu_area_size() -> u32;
+    pub fn task_fpu_is_xsave() -> core::ffi::c_int;
+    pub fn task_fpu_snapshot() -> *const core::ffi::c_void;
+    pub fn task_fpu_install(src: *const core::ffi::c_void, len: u32, fx_only: core::ffi::c_int);
+    pub fn task_uframe(t: *mut task_t) -> *mut registers;
+    pub fn task_stop(t: *mut task_t);
+    pub fn task_report_why_idle(t: *mut task_t);
+    pub fn task_off_stack(t: *mut task_t) -> core::ffi::c_int;
+    pub fn task_cont(t: *mut task_t);
+    pub fn task_count() -> core::ffi::c_int;
+    pub fn sched_selftest();
+    pub fn fpu_xsave_arm();
+    pub fn task_snapshot(out: *mut task_info_t, max: core::ffi::c_int) -> core::ffi::c_int;
+    pub fn task_idle_ms() -> u64;
+    pub fn task_idle_hlt_ms() -> u64;
+    pub fn idle_hlt();
+    pub fn task_runnable_count() -> core::ffi::c_int;
+    pub fn task_ctxt_count() -> u64;
+    pub fn task_total_spawned() -> u64;
+    pub fn task_percore_times(core: core::ffi::c_int, user_ms: *mut u64, sys_ms: *mut u64, idle_ms: *mut u64);
+    pub fn task_blocked_count() -> core::ffi::c_int;
+    pub fn task_loadavg(out: *mut u64);
+    pub fn task_set_nice(nice: core::ffi::c_int) -> core::ffi::c_int;
+    pub fn task_get_nice() -> core::ffi::c_int;
+    pub fn task_set_sched(policy: core::ffi::c_int, rt_priority: core::ffi::c_int) -> core::ffi::c_int;
+    pub fn task_sched_get_priority_max(policy: core::ffi::c_int) -> core::ffi::c_int;
+    pub fn task_sched_get_priority_min(policy: core::ffi::c_int) -> core::ffi::c_int;
+    pub fn task_get_sched() -> core::ffi::c_int;
+    pub fn task_get_sched_priority() -> core::ffi::c_int;
+    pub fn task_sched_rr_get_interval(sec: *mut core::ffi::c_long, nsec: *mut core::ffi::c_long);
+    pub fn task_set_affinity(mask: u32) -> core::ffi::c_int;
+    pub fn task_get_affinity() -> u32;
     pub fn timer_init();
     pub fn timer_calibrate_tsc();
     pub fn timer_ticks() -> u64;
@@ -479,4 +546,5 @@ unsafe extern "C" {
     pub fn vmm_tlb_discharge();
     pub fn vmm_tlb_shootdown_count() -> core::ffi::c_ulong;
     pub fn vmm_tlb_selftest() -> core::ffi::c_int;
+    pub fn cpu_harden_ap();
 }

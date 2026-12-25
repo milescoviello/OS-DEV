@@ -2,8 +2,6 @@ use core::arch::{asm, global_asm, naked_asm};
 use core::mem::offset_of;
 use core::sync::atomic::{AtomicU64, Ordering::Relaxed};
 
-use capi::export;
-
 use super::interrupt::{self, dispatch};
 use super::segments::{KERNEL_CODE, TablePointer, USER_DATA};
 use crate::bindings::registers;
@@ -126,14 +124,10 @@ pub fn fill() {
     load();
 }
 
-fn load() {
+pub fn load() {
     let pointer = TablePointer::new(&GATES);
     // SAFETY: the table stays for good, and its gates lead to the stubs above.
     unsafe { asm!("lidt [{}]", in(reg) &raw const pointer, options(readonly, nostack, preserves_flags)) };
-}
-
-export! {
-    fn idt_load() { load() }
 }
 
 #[cfg(test)]

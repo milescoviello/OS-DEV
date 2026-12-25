@@ -1,6 +1,6 @@
 pub mod flush;
 pub mod frames;
-mod heap;
+pub mod heap;
 mod image;
 mod space;
 pub mod stacks;

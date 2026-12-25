@@ -1,9 +1,9 @@
 use core::cell::UnsafeCell;
 use core::sync::atomic::{AtomicBool, Ordering::Relaxed};
 
-use super::interrupt::without_interrupts;
 use super::{MOST_CPUS, fpu, this};
 use crate::bindings::registers;
+use crate::lock::NoInterrupts;
 use crate::{log, user};
 
 const AVX: u64 = 1 << 2;
@@ -178,7 +178,8 @@ pub fn emulate(registers: &mut registers) -> bool {
     }
     let code = Code { registers, len: 0, read: user::read };
     let Some(instruction) = code.decode() else { return false };
-    without_interrupts(|| {
+    {
+        let _interrupts = NoInterrupts::new();
         let area = AREAS[this()].0.get();
         // SAFETY: interrupts are off, so only this CPU uses its area, which is aligned and large enough for the state.
         unsafe {
@@ -188,7 +189,7 @@ pub fn emulate(registers: &mut registers) -> bool {
             instruction.run(&mut State { bytes: &mut *area, high_halves: fpu::avx_offset() });
             fpu::restore(area.cast());
         }
-    });
+    }
     if !IS_REPORTED.swap(true, Relaxed) {
         log!(
             "[vexemu] completing vgf2p8affineqb in software -- this CPU does not implement GFNI, and every binary \

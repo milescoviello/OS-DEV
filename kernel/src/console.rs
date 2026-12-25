@@ -7,8 +7,8 @@ use capi::export;
 
 mod selftest;
 
-use crate::bindings::{fbcon_putc, task_current_id};
-use crate::{printf, serial, text_screen};
+use crate::bindings::fbcon_putc;
+use crate::{printf, serial, task, text_screen};
 
 const LOG_SIZE: usize = 65536;
 const NOBODY: i32 = -1;
@@ -44,8 +44,7 @@ impl Turn {
             PANIC_LOCK_TRIES.fetch_add(1, Relaxed);
             return Self { is_holder: false };
         }
-        // SAFETY: only reads which task runs here.
-        let task = unsafe { task_current_id() };
+        let task = task::id();
         if HOLDER.load(Relaxed) == task && IS_HELD.load(Relaxed) {
             return Self { is_holder: false };
         }

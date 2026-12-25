@@ -20,7 +20,7 @@ fn pages(start: u64, size: u64) -> impl Iterator<Item = u64> {
     (start..start + size.next_multiple_of(PAGE)).step_by(PAGE as usize)
 }
 
-fn free(start: u64, size: u64) {
+pub fn free(start: u64, size: u64) {
     for page in pages(start, size) {
         let frame = translate(root(), page);
         unmap(page);
@@ -30,7 +30,7 @@ fn free(start: u64, size: u64) {
     }
 }
 
-fn new(size: u64) -> Option<u64> {
+pub fn new(size: u64) -> Option<u64> {
     if size == 0 {
         return None;
     }

@@ -52,7 +52,6 @@ pub struct registers {
 pub struct task {
     pub rsp: u64,
     pub next: *mut task,
-    pub entry: ::core::option::Option<unsafe extern "C" fn()>,
     pub stack_base: u64,
     pub kstack_top: u64,
     pub cr3: u64,

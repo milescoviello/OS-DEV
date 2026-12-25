@@ -25,6 +25,7 @@ mod serial;
 mod speaker;
 mod string;
 mod symbols;
+mod task;
 mod text;
 mod text_screen;
 mod timer;

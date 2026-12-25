@@ -8,7 +8,6 @@ struct registers;
 typedef struct task {
     uint64_t      rsp;
     struct task  *next;
-    void        (*entry)(void);
     uint64_t      stack_base;
     uint64_t      kstack_top;
     uint64_t      cr3;
@@ -65,7 +64,6 @@ typedef struct task {
 } task_t;
 
 void    sched_init(void);
-void    task_register_ap_core(void);
 void    task_finish_switch(void);
 task_t *task_create(void (*entry)(void), uint64_t cr3, void *proc);
 task_t *task_create_stack(void (*entry)(void), uint64_t cr3, void *proc, int stack_size);
@@ -89,8 +87,6 @@ void    task_block_timeout(uint64_t deadline_ms);
 void    task_wake(task_t *t);
 static inline task_state_t task_state_of(task_t *t) { return t->state; }
 void    task_sleep_ms(uint64_t ms);
-void    task_wake_sleepers(void);
-void     task_stack_watch(void);
 uint64_t task_stack_low_water(const char **who, uint64_t *total);
 void    task_set_name(const char *n);
 const char *task_name_of(task_t *t);
@@ -101,7 +97,6 @@ void    task_fs_base_stamp(uint64_t *seq, int *core);
 uint64_t task_nswitch_of(task_t *t);
 void    task_kernel_enter(void);
 void    task_kernel_leave(void);
-int     task_stop_pending(void);
 void    task_copy_fpu(task_t *dst, task_t *src);
 uint32_t    task_fpu_area_size(void);
 int         task_fpu_is_xsave(void);
@@ -111,11 +106,10 @@ struct registers *task_uframe(task_t *t);
 void    task_stop(task_t *t);
 void    task_report_why_idle(task_t *t);
 int     task_off_stack(task_t *t);
-int     task_retire_stopped(task_t *t);
 void    task_cont(task_t *t);
 int     task_count(void);
-uint64_t task_vruntime_self(void);
 void     sched_selftest(void);
+void     fpu_xsave_arm(void);
 
 typedef struct { int id; int state; void *proc; uint64_t run_ms; uint64_t nswitch; uint64_t rq_wait_ms; uint64_t wchan; int nice; int policy; int rt_priority; } task_info_t;
 int     task_snapshot(task_info_t *out, int max);
@@ -127,9 +121,7 @@ uint64_t task_ctxt_count(void);
 uint64_t task_total_spawned(void);
 void     task_percore_times(int core, uint64_t *user_ms, uint64_t *sys_ms, uint64_t *idle_ms);
 int     task_blocked_count(void);
-void    loadavg_sample(void);
 void    task_loadavg(uint64_t out[3]);
-void    task_cpu_tick(uint64_t ms, int user);
 int     task_set_nice(int nice);
 int     task_get_nice(void);
 int     task_set_sched(int policy, int rt_priority);
@@ -141,4 +133,3 @@ void    task_sched_rr_get_interval(long *sec, long *nsec);
 int      task_set_affinity(uint32_t mask);
 uint32_t task_get_affinity(void);
 
-void    sched_tick(void);

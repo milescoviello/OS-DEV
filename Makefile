@@ -57,7 +57,7 @@ HDAAUDIOFLAGS := -device intel-hda -device hda-output,audiodev=snd0 -audiodev $(
 TESTHDAFLAGS := -device intel-hda -device hda-output,audiodev=snd0 -audiodev none,id=snd0
 
 C_SRCS  := $(filter-out kernel/testmod.c,$(shell find kernel -name '*.c'))
-ASM_SRCS:= $(filter-out kernel/asm/ap_trampoline.asm,$(shell find boot kernel -name '*.asm'))
+ASM_SRCS:= $(shell find boot kernel -name '*.asm')
 OBJS    := $(patsubst %.c,$(BUILD)/%.o,$(C_SRCS)) \
            $(patsubst %.asm,$(BUILD)/%.o,$(ASM_SRCS))
 
@@ -845,11 +845,6 @@ $(BUILD)/plot.elf: user/plot.c user/ploteval.h user/dmath.h $(BUILD)/user_ulib.o
 	@echo "Built $@ (graphing calculator)"
 
 $(BUILD)/kernel/asm/user_blob.o: $(USER_ELFS)
-
-$(BUILD)/ap_trampoline.bin: kernel/asm/ap_trampoline.asm
-	@mkdir -p $(BUILD)
-	$(AS) -f bin $< -o $@
-$(BUILD)/kernel/asm/ap_blob.o: $(BUILD)/ap_trampoline.bin
 
 KSYMSC  := $(BUILD)/ksyms_table.c
 KSYMSO  := $(BUILD)/ksyms_table.o

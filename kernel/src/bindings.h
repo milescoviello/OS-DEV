@@ -10,7 +10,6 @@
 #include "gdbstub.h"
 #include "gdt.h"
 #include "hpet.h"
-#include "idt.h"
 #include "inflate.h"
 #include "interrupts.h"
 #include "ioapic.h"
@@ -28,6 +27,7 @@
 #include "rtc.h"
 #include "serial.h"
 #include "smp.h"
+#include "smpthread.h"
 #include "speaker.h"
 #include "string.h"
 #include "swap.h"
@@ -37,3 +37,4 @@
 #include "vdso.h"
 #include "vga.h"
 #include "vmm.h"
+void cpu_harden_ap(void);

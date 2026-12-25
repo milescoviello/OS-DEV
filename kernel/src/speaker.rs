@@ -1,24 +1,16 @@
 use capi::export;
 
-use crate::bindings::timer_wait;
-use crate::port::Port;
+use crate::task;
+use crate::timer::{self, pit};
 
-const PIT_HZ: u32 = 1_193_182;
 const PIT_CHANNEL_2_SQUARE_WAVE: u8 = 0xB6;
 const GATE_AND_SPEAKER: u8 = 0x03;
 const TICKS_PER_SECOND: u32 = 100;
 const CHIME_HZ: [u32; 4] = [523, 659, 784, 1047];
 const CHIME_NOTE_MS: u32 = 90;
 
-// SAFETY: these are the PC's timer channel 2 and speaker gate, which only this module uses for sound.
-const PIT_COMMAND: Port<u8> = unsafe { Port::new(0x43) };
-// SAFETY: as above.
-const PIT_CHANNEL_2: Port<u8> = unsafe { Port::new(0x42) };
-// SAFETY: as above.
-const SPEAKER_GATE: Port<u8> = unsafe { Port::new(0x61) };
-
 fn divisor(hz: u32) -> u16 {
-    u16::try_from(PIT_HZ / hz).unwrap_or(u16::MAX)
+    u16::try_from(pit::HZ / hz).unwrap_or(u16::MAX)
 }
 
 fn wait_ticks(ms: u32) -> u64 {
@@ -26,7 +18,7 @@ fn wait_ticks(ms: u32) -> u64 {
 }
 
 fn off() {
-    SPEAKER_GATE.write(SPEAKER_GATE.read() & !GATE_AND_SPEAKER);
+    pit::SPEAKER_GATE.write(pit::SPEAKER_GATE.read() & !GATE_AND_SPEAKER);
 }
 
 fn tone(hz: u32) {
@@ -34,16 +26,15 @@ fn tone(hz: u32) {
         return off();
     }
     let [low, high] = divisor(hz).to_le_bytes();
-    PIT_COMMAND.write(PIT_CHANNEL_2_SQUARE_WAVE);
-    PIT_CHANNEL_2.write(low);
-    PIT_CHANNEL_2.write(high);
-    SPEAKER_GATE.write(SPEAKER_GATE.read() | GATE_AND_SPEAKER);
+    pit::COMMAND.write(PIT_CHANNEL_2_SQUARE_WAVE);
+    pit::CHANNEL_2.write(low);
+    pit::CHANNEL_2.write(high);
+    pit::SPEAKER_GATE.write(pit::SPEAKER_GATE.read() | GATE_AND_SPEAKER);
 }
 
 fn play(hz: u32, ms: u32) {
     tone(hz);
-    // SAFETY: waiting only needs the timer interrupt, which runs before the first sound.
-    unsafe { timer_wait(wait_ticks(ms)) };
+    task::sleep_ms(wait_ticks(ms) * timer::TICK_MS);
     off();
 }
 

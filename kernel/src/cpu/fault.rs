@@ -6,7 +6,7 @@ use core::sync::atomic::{AtomicBool, AtomicI32, AtomicU32, AtomicU64, Ordering::
 use capi::export;
 
 use super::interrupt::{self, is_from_ring_3};
-use super::{faulting_address, gdb, gfni, halt, time_stamp};
+use super::{faulting_address, gdb, gfni, halt, local_apic, time_stamp};
 use crate::bindings::{self, registers};
 use crate::memory::{stacks, tables};
 use crate::{acpi, console, log, symbols, user};
@@ -224,8 +224,7 @@ fn in_kernel(registers: &registers) -> ! {
         halt();
     }
     console::start_panic();
-    // SAFETY: stops the other CPUs, which must not change what the report shows.
-    unsafe { bindings::smp_send_panic_nmi() };
+    local_apic::stop_others();
     log!("\n*** KERNEL PANIC: CPU EXCEPTION ***");
     log!("  {name} (vector {vector})   error_code={error:#x}");
     if vector == PAGE_FAULT {

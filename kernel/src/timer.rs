@@ -1,5 +1,6 @@
 pub mod clock_chip;
 mod hpet;
+pub mod pit;
 
 use core::hint::spin_loop;
 use core::sync::atomic::{AtomicU64, Ordering::*};
@@ -10,21 +11,18 @@ use crate::bindings::{self, registers};
 use crate::cpu::{is_from_ring_3, time_stamp};
 use crate::memory::{flush, time_page};
 use crate::port::Port;
-use crate::{log, profile};
+use crate::{log, profile, task};
 
 pub const HZ: u64 = 100;
 pub const TICK_MS: u64 = 1000 / HZ;
 const TICK_NS: u64 = 1_000_000_000 / HZ;
-const PIT_HZ: u32 = 1_193_182;
 const SQUARE_WAVE: u8 = 0x36;
 const CALIBRATION_TICKS: u64 = 4;
 const SLOWEST_CPU_HZ: u64 = 1_000_000;
 const FASTEST_CPU_HZ: u64 = 100_000_000_000;
 const FRACTION_BITS: u32 = 16;
 
-// SAFETY: these are the PC's timer channel 0 and its command register.
-const COMMAND: Port<u8> = unsafe { Port::new(0x43) };
-// SAFETY: as above.
+// SAFETY: this is the PC's timer channel 0, which only this module uses.
 const CHANNEL_0: Port<u8> = unsafe { Port::new(0x40) };
 
 static TICKS: AtomicU64 = AtomicU64::new(0);
@@ -40,15 +38,15 @@ unsafe extern "C" fn tick(registers: *mut registers) {
     // SAFETY: the interrupt passes the registers of what it interrupted, and the rest are the kernel's timer hooks.
     unsafe {
         profile::sample(&*registers);
-        bindings::task_cpu_tick(TICK_MS, is_from_ring_3(&*registers).into());
+        task::count_tick(TICK_MS, is_from_ring_3(&*registers));
         bindings::audio_pump();
-        bindings::task_stack_watch();
-        bindings::task_wake_sleepers();
+        task::watch_stack();
+        task::wake_sleepers();
         bindings::app_alarm_tick();
         bindings::app_timer_tick();
         bindings::app_cpulimit_tick();
-        bindings::loadavg_sample();
-        bindings::sched_tick();
+        task::sample_load();
+        task::tick();
     }
 }
 
@@ -56,9 +54,22 @@ pub fn ticks() -> u64 {
     TICKS.load(Relaxed)
 }
 
+pub fn ms() -> u64 {
+    ticks() * TICK_MS
+}
+
+pub fn cycles_per_ms() -> u64 {
+    CYCLES_PER_TICK.load(Relaxed) / TICK_MS
+}
+
+#[cfg(test)]
+pub fn pass(ticks: u64) {
+    TICKS.fetch_add(ticks, Relaxed);
+}
+
 fn start() {
-    let [low, high] = ((PIT_HZ / HZ as u32) as u16).to_le_bytes();
-    COMMAND.write(SQUARE_WAVE);
+    let [low, high] = ((pit::HZ / HZ as u32) as u16).to_le_bytes();
+    pit::COMMAND.write(SQUARE_WAVE);
     CHANNEL_0.write(low);
     CHANNEL_0.write(high);
     crate::cpu::install_line(0, Some(tick));
@@ -84,7 +95,7 @@ fn measure() -> u64 {
 }
 
 /// The CPUs' counters differ a little, and the clock must not go back when a task moves to another CPU.
-fn ns() -> u64 {
+pub fn ns() -> u64 {
     let now = measure();
     now.max(LATEST.fetch_max(now, SeqCst))
 }
@@ -128,14 +139,11 @@ export! {
     fn timer_ticks() -> u64 { ticks() }
     fn timer_hz() -> u32 { HZ as u32 }
     fn timer_tick_ms() -> u32 { TICK_MS as u32 }
-    fn timer_ms() -> u64 { ticks() * TICK_MS }
+    fn timer_ms() -> u64 { ms() }
     fn timer_ns() -> u64 { ns() }
     fn timer_res_ns() -> u64 { resolution_ns() }
-    fn timer_cycles_per_ms() -> u64 { CYCLES_PER_TICK.load(Relaxed) / TICK_MS }
-    fn timer_wait(ticks: u64) {
-        // SAFETY: the caller is a task that may sleep.
-        unsafe { bindings::task_sleep_ms(ticks * TICK_MS) }
-    }
+    fn timer_cycles_per_ms() -> u64 { cycles_per_ms() }
+    fn timer_wait(ticks: u64) { task::sleep_ms(ticks * TICK_MS) }
 }
 
 #[cfg(test)]
