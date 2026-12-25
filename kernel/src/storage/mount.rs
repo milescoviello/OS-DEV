@@ -1,4 +1,4 @@
-mod ext2;
+pub mod ext2;
 
 use core::ffi::c_int;
 use core::fmt::{self, Write};

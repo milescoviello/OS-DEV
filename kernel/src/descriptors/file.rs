@@ -26,7 +26,7 @@ pub struct RegularFile {
 }
 
 pub struct MemoryFile {
-    file: memory_files::File,
+    file: memory_files::Shared,
     at: Position,
 }
 
@@ -177,17 +177,11 @@ impl File for RegularFile {
 
 impl MemoryFile {
     pub fn new(file: memory_files::File) -> Self {
-        Self { file, at: Position(AtomicI64::new(0)) }
+        Self { file: memory_files::Shared::from_owned(file), at: Position(AtomicI64::new(0)) }
     }
 
     pub fn file(&self) -> memory_files::File {
-        self.file
-    }
-}
-
-impl Drop for MemoryFile {
-    fn drop(&mut self) {
-        self.file.release();
+        self.file.file()
     }
 }
 
@@ -197,11 +191,11 @@ impl Seek for MemoryFile {
     }
 
     fn size(&self) -> Option<u64> {
-        Some(self.file.info().size)
+        Some(self.file().info().size)
     }
 
     fn find(&self, from: u64, wants_hole: bool) -> Option<u64> {
-        let size = self.file.info().size;
+        let size = self.file().info().size;
         (from < size).then_some(if wants_hole { size } else { from })
     }
 }
@@ -209,13 +203,13 @@ impl Seek for MemoryFile {
 impl File for MemoryFile {
     fn read(&self, _: Caller, out: &mut [u8]) -> Step {
         let Some(at) = self.at.at() else { return FAILED };
-        let len = self.file.read(at, out);
+        let len = self.file().read(at, out);
         self.at.go_to(at + len as u64);
         Step::Done(Ok(len))
     }
 
     fn write(&self, _: Caller, data: &[u8]) -> Step {
-        let Some(at) = self.at.at().filter(|&at| self.file.write(at, data).is_some()) else { return FAILED };
+        let Some(at) = self.at.at().filter(|&at| self.file().write(at, data).is_some()) else { return FAILED };
         self.at.go_to(at + data.len() as u64);
         Step::Done(Ok(data.len()))
     }
@@ -229,7 +223,7 @@ impl File for MemoryFile {
     }
 
     fn print(&self, out: &mut dyn Write) -> fmt::Result {
-        write!(out, "memory file {} @{}", self.file.index(), self.at.0.load(Relaxed))
+        write!(out, "memory file {} @{}", self.file().index(), self.at.0.load(Relaxed))
     }
 }
 

@@ -26,6 +26,7 @@ mod files;
 mod input;
 mod ipc;
 mod lock;
+mod mappings;
 mod measure;
 mod memory;
 mod memory_files;

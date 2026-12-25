@@ -12,7 +12,6 @@ unsafe extern "C" {
     pub fn aes128_ctr(data: *mut u8, len: usize, key: *const u8, nonce: *const u8);
     pub fn ahci_init() -> core::ffi::c_int;
     pub fn ahci_selftest();
-    pub fn app_owns_address(a: *mut app_t, address: u64) -> core::ffi::c_int;
     pub fn signals_handler(a: *mut app_t, signo: core::ffi::c_int) -> u64;
     pub fn signals_reset(a: *mut app_t);
     pub fn signals_reset_task();
@@ -37,16 +36,16 @@ unsafe extern "C" {
     pub fn app_task(a: *mut app_t) -> *mut core::ffi::c_void;
     pub fn app_cr3(a: *mut app_t) -> u64;
     pub fn app_faults(a: *mut app_t, minflt: *mut u64, majflt: *mut u64);
-    pub fn app_format_smaps(a: *mut app_t, b: *mut core::ffi::c_char, max: core::ffi::c_int) -> core::ffi::c_int;
-    pub fn app_format_pagemap(a: *mut app_t, b: *mut core::ffi::c_char, max: core::ffi::c_int) -> core::ffi::c_int;
     pub fn app_heap_bytes(a: *mut app_t) -> u64;
     pub fn app_nfd_max() -> core::ffi::c_int;
     pub fn app_vma_count(a: *mut app_t) -> core::ffi::c_int;
+    pub fn app_vma_info(
+        a: *mut app_t, i: core::ffi::c_int, start: *mut u64, len: *mut u64, prot: *mut core::ffi::c_int,
+    ) -> core::ffi::c_int;
     pub fn app_ppid(a: *mut app_t) -> core::ffi::c_int;
     pub fn app_io_counts(a: *mut app_t, rc: *mut u64, wc: *mut u64);
     pub fn app_pgid_of(a: *mut app_t) -> core::ffi::c_int;
     pub fn app_sid_of(a: *mut app_t) -> core::ffi::c_int;
-    pub fn app_format_maps(a: *mut app_t, buf: *mut core::ffi::c_char, max: core::ffi::c_int) -> core::ffi::c_int;
     pub fn app_format_fds(a: *mut app_t, buf: *mut core::ffi::c_char, max: core::ffi::c_int) -> core::ffi::c_int;
     pub fn app_shows_caret(a: *mut app_t) -> core::ffi::c_int;
     pub fn app_request_kill(a: *mut app_t);
@@ -108,6 +107,11 @@ unsafe extern "C" {
     ) -> core::ffi::c_int;
     pub fn app_unix_peek_fd(sockfd: core::ffi::c_int) -> core::ffi::c_int;
     pub fn app_scm_capacity() -> core::ffi::c_int;
+    pub fn app_fault_kinds(maj: *mut u64, min: *mut u64, cow: *mut u64, spur: *mut u64, repairs: *mut u64);
+    pub fn mappings_test_library_address();
+    pub fn app_memfd_mapper_at(
+        mfd: core::ffi::c_int, off: core::ffi::c_ulong, out_va: *mut u64, out_phys: *mut u64,
+    ) -> core::ffi::c_int;
     pub fn app_scm_give_kernel_memfd(
         ep: core::ffi::c_int, name: *const core::ffi::c_char, data: *const core::ffi::c_void, len: core::ffi::c_ulong,
     ) -> core::ffi::c_int;
@@ -149,12 +153,40 @@ unsafe extern "C" {
     ) -> core::ffi::c_int;
     pub fn app_getsockname(fd: core::ffi::c_int, out: *mut core::ffi::c_uchar) -> core::ffi::c_int;
     pub fn app_getpeername(fd: core::ffi::c_int, out: *mut core::ffi::c_uchar) -> core::ffi::c_int;
+    pub fn app_sbrk(inc: core::ffi::c_long) -> u64;
+    pub fn app_heap_base() -> u64;
+    pub fn app_set_break(addr: u64);
+    pub fn app_mmap(len: u64) -> u64;
+    pub fn app_mmap_fixed(addr: u64, len: u64) -> u64;
+    pub fn app_mmap_huge(len: u64) -> u64;
+    pub fn app_mmap_file(path: *const core::ffi::c_char, len: u64, shared: core::ffi::c_int) -> u64;
+    pub fn app_mmap_file_at(
+        path: *const core::ffi::c_char, addr: u64, len: u64, off: u64, shared: core::ffi::c_int,
+    ) -> u64;
+    pub fn app_msync(addr: u64, len: u64) -> core::ffi::c_int;
+    pub fn app_ringbuf(len: u64) -> u64;
+    pub fn app_mprotect(addr: u64, len: u64, prot: core::ffi::c_int) -> core::ffi::c_int;
+    pub fn app_munmap(addr: u64, len: u64) -> core::ffi::c_int;
+    pub fn app_mremap(old_addr: u64, old_len: u64, new_len: u64, flags: core::ffi::c_int) -> u64;
+    pub fn app_mseal(addr: u64, len: u64) -> core::ffi::c_int;
+    pub fn app_uffd_register(addr: u64, len: u64) -> core::ffi::c_int;
+    pub fn app_uffd_read() -> core::ffi::c_long;
+    pub fn app_uffd_copy(addr: u64, data: *const core::ffi::c_void, len: u64) -> core::ffi::c_int;
+    pub fn app_madvise(addr: u64, len: u64, advice: core::ffi::c_int) -> core::ffi::c_int;
+    pub fn app_process_madvise(
+        pidfd: core::ffi::c_int, addr: u64, len: u64, advice: core::ffi::c_int,
+    ) -> core::ffi::c_int;
+    pub fn app_mincore(addr: u64, len: u64, vec: *mut u8) -> core::ffi::c_int;
+    pub fn app_mlock(addr: u64, len: u64) -> core::ffi::c_int;
+    pub fn app_munlock(addr: u64, len: u64) -> core::ffi::c_int;
+    pub fn app_mlockall(flags: core::ffi::c_int) -> core::ffi::c_int;
+    pub fn app_munlockall() -> core::ffi::c_int;
+    pub fn app_swap_out(addr: u64, len: u64) -> core::ffi::c_int;
     pub fn app_shm_open(name: *const core::ffi::c_char, size: u64) -> u64;
     pub fn app_shm_fd(
         name: *const core::ffi::c_char, o_creat: core::ffi::c_int, o_excl: core::ffi::c_int,
     ) -> core::ffi::c_int;
     pub fn app_shm_unlink(name: *const core::ffi::c_char) -> core::ffi::c_int;
-    pub fn app_fault_handle(cr2: u64, err: u64) -> core::ffi::c_int;
     pub fn app_format_limits(a: *mut app_t, b: *mut core::ffi::c_char, max: core::ffi::c_int) -> core::ffi::c_int;
     pub fn app_format_auxv(a: *mut app_t, b: *mut core::ffi::c_char, max: core::ffi::c_int) -> core::ffi::c_int;
     pub fn app_singlestep_trap(r: *mut registers);
@@ -212,12 +244,12 @@ unsafe extern "C" {
     pub static mut g_net_trace: core::ffi::c_int;
     pub fn app_fd_nonblock(fd: core::ffi::c_int) -> core::ffi::c_int;
     pub fn app_fd_set_nonblock(fd: core::ffi::c_int, on: core::ffi::c_int) -> core::ffi::c_int;
+    pub fn app_mmap_drm(fd: core::ffi::c_int, len: u64, off: u64) -> u64;
     pub fn app_fd_obj(fd: core::ffi::c_int) -> core::ffi::c_int;
     pub fn app_fd_type(fd: core::ffi::c_int) -> core::ffi::c_int;
     pub fn app_memfd_size(fd: core::ffi::c_int) -> core::ffi::c_long;
+    pub fn app_mmap_hint(addr: u64, len: u64) -> u64;
     pub fn app_current_pid() -> core::ffi::c_int;
-    pub fn app_describe_fault_addr(cr2: u64);
-    pub fn app_describe_addr(addr: u64);
     pub fn app_fd_set_cloexec(fd: core::ffi::c_int, on: core::ffi::c_int) -> core::ffi::c_int;
     pub fn app_fd_nread(fd: core::ffi::c_int, out: *mut core::ffi::c_long) -> core::ffi::c_int;
     pub fn app_console_nread() -> core::ffi::c_long;
@@ -236,6 +268,9 @@ unsafe extern "C" {
     pub fn app_memfd_create(name: *const core::ffi::c_char, flags: core::ffi::c_int) -> core::ffi::c_int;
     pub fn app_memfd_seal(fd: core::ffi::c_int, add: core::ffi::c_uint) -> core::ffi::c_long;
     pub fn app_ftruncate(fd: core::ffi::c_int, len: core::ffi::c_long) -> core::ffi::c_long;
+    pub fn app_mmap_memfd_ex(
+        fd: core::ffi::c_int, len: u64, off: u64, prot: core::ffi::c_int, priv_: core::ffi::c_int,
+    ) -> u64;
     pub fn app_fsync(fd: core::ffi::c_int) -> core::ffi::c_long;
     pub fn app_timerfd_create() -> core::ffi::c_int;
     pub fn app_timerfd_settime(
@@ -259,6 +294,7 @@ unsafe extern "C" {
     pub fn app_pidfd_open(pid: core::ffi::c_int) -> core::ffi::c_int;
     pub fn app_pidfd_send_signal(pidfd: core::ffi::c_int, sig: core::ffi::c_int) -> core::ffi::c_int;
     pub fn app_pidfd_getfd(pidfd: core::ffi::c_int, targetfd: core::ffi::c_int) -> core::ffi::c_int;
+    pub fn app_aslr_base(pid: core::ffi::c_int) -> u64;
     pub fn app_epoll_create() -> core::ffi::c_int;
     pub fn app_epoll_ctl(
         epfd: core::ffi::c_int, op: core::ffi::c_int, fd: core::ffi::c_int, events: core::ffi::c_uint,
@@ -461,6 +497,19 @@ unsafe extern "C" {
     pub fn descriptors_exec(a: *mut app);
     pub fn descriptors_end(a: *mut app);
     pub fn descriptors_streams(a: *mut app) -> core::ffi::c_int;
+    pub fn mappings_start(a: *mut app);
+    pub fn mappings_choose_address(a: *mut app);
+    pub fn mappings_add(a: *mut app, start: u64, len: u64, prot: core::ffi::c_int) -> core::ffi::c_int;
+    pub fn mappings_add_file(
+        a: *mut app, path: *const core::ffi::c_char, start: u64, len: u64, offset: u64, filled: u64,
+        prot: core::ffi::c_int,
+    ) -> core::ffi::c_int;
+    pub fn mappings_fork(child: *mut app, parent: *mut app) -> core::ffi::c_int;
+    pub fn mappings_begin_exec(a: *mut app);
+    pub fn mappings_finish_exec(a: *mut app, is_started: core::ffi::c_int);
+    pub fn mappings_end(a: *mut app);
+    pub fn mappings_is_shared(at: u64) -> core::ffi::c_int;
+    pub fn mappings_place(a: *mut app, at: u64, path: *mut core::ffi::c_char, offset: *mut u64) -> core::ffi::c_int;
     pub fn ata_read(lba: u32, count: u8, buf: *mut core::ffi::c_void) -> core::ffi::c_int;
     pub fn ata_write(lba: u32, count: u8, buf: *const core::ffi::c_void) -> core::ffi::c_int;
     pub fn ata_cache_flush();
@@ -735,9 +784,6 @@ unsafe extern "C" {
     pub fn sem_named_post(idx: core::ffi::c_int) -> core::ffi::c_int;
     pub fn sem_named_getvalue(idx: core::ffi::c_int, out: *mut core::ffi::c_int) -> core::ffi::c_int;
     pub fn serial_enable_rx_irq();
-    pub fn shm_get(
-        name: *const core::ffi::c_char, size: u64, frames: *mut *mut u64, npages: *mut core::ffi::c_int,
-    ) -> core::ffi::c_int;
     pub fn shm_unlink(name: *const core::ffi::c_char) -> core::ffi::c_int;
     pub fn shm_max_bytes() -> u64;
     pub fn shm_selftest();
@@ -756,10 +802,7 @@ unsafe extern "C" {
     pub fn speaker_chime();
     pub fn strace_record(pid: core::ffi::c_int, name: *const core::ffi::c_char, a: u64, b: u64, c: u64, ret: u64);
     pub fn strcmp(a: *const core::ffi::c_char, b: *const core::ffi::c_char) -> core::ffi::c_int;
-    pub fn swap_active() -> core::ffi::c_int;
     pub fn swap_out(phys: u64) -> core::ffi::c_int;
-    pub fn swap_in(slot: core::ffi::c_int, phys: u64) -> core::ffi::c_int;
-    pub fn swap_release(slot: core::ffi::c_int);
     pub fn sysv_semget(key: core::ffi::c_int, nsems: core::ffi::c_int, flags: core::ffi::c_int) -> core::ffi::c_int;
     pub fn sysv_semop(id: core::ffi::c_int, sops: *mut sembuf, nsops: core::ffi::c_uint) -> core::ffi::c_int;
     pub fn sysv_semctl(
@@ -851,7 +894,6 @@ unsafe extern "C" {
     pub fn vmm_set_pte_in(cr3: u64, virt: u64, pte: u64) -> core::ffi::c_int;
     pub fn vmm_unmap_huge(virt: u64);
     pub fn vmm_pt_phys_in(cr3: u64, virt: u64) -> u64;
-    pub fn vmm_fork_cow(child_cr3: u64) -> core::ffi::c_int;
     pub fn vmm_protect(virt: u64, flags: u64) -> core::ffi::c_int;
     pub fn vmm_harden_kernel();
     pub fn kstack_alloc(size: u64) -> *mut core::ffi::c_void;
@@ -874,6 +916,8 @@ unsafe extern "C" {
     pub fn drm_is_node_path(path: *const core::ffi::c_char) -> core::ffi::c_int;
     pub fn drm_open_node() -> core::ffi::c_int;
     pub fn drm_close_node(id: core::ffi::c_int);
+    pub fn drm_map_frame_ref(node: core::ffi::c_int, off: u64, page: u64) -> u64;
+    pub fn drm_map_size(node: core::ffi::c_int, off: u64) -> u64;
     pub fn app_drm_prime_fd(bo_handle: u32) -> core::ffi::c_int;
     pub fn app_drm_prime_handle_of(fd: core::ffi::c_int) -> core::ffi::c_int;
 }

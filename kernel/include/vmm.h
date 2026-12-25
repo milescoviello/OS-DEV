@@ -31,7 +31,6 @@ uint64_t vmm_pte_in(uint64_t cr3, uint64_t virt);
 int      vmm_set_pte_in(uint64_t cr3, uint64_t virt, uint64_t pte);
 void     vmm_unmap_huge(uint64_t virt);
 uint64_t vmm_pt_phys_in(uint64_t cr3, uint64_t virt);
-int      vmm_fork_cow(uint64_t child_cr3);
 int      vmm_protect(uint64_t virt, uint64_t flags);
 void     vmm_harden_kernel(void);
 

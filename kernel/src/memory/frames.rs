@@ -3,6 +3,7 @@ use core::sync::atomic::{AtomicBool, AtomicU8, Ordering::Relaxed};
 
 use capi::export;
 
+use super::tables::HUGE_PAGE;
 use super::{PAGE, window};
 use crate::bindings::{multiboot_info, multiboot_mmap_entry};
 use crate::lock::Lock;
@@ -94,6 +95,19 @@ impl Frame {
         Some(frame)
     }
 
+    /// Takes over a reference that the caller has.
+    pub fn from_address(address: u64) -> Self {
+        Self(address)
+    }
+
+    /// One more user of a frame that is already in use.
+    pub fn shared(address: u64) -> Option<Self> {
+        is_counted(address).then(|| {
+            share(address);
+            Self(address)
+        })
+    }
+
     pub fn address(&self) -> u64 {
         self.0
     }
@@ -140,6 +154,19 @@ pub fn release(address: u64) {
         }
     }
     frames.give(address / PAGE);
+}
+
+pub fn others(address: u64) -> u64 {
+    sharers(address).map_or(0, |sharers| sharers.load(Relaxed).into())
+}
+
+pub fn has_others(address: u64) -> bool {
+    others(address) != 0
+}
+
+pub fn huge_run() -> Option<u64> {
+    const PAGES: u64 = HUGE_PAGE / PAGE;
+    FRAMES.lock().take_run(PAGES, PAGES).map(|frame| frame * PAGE)
 }
 
 pub fn zeroed_run(len: u64) -> Option<u64> {

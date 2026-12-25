@@ -269,6 +269,12 @@ pub fn status(name: &[u8], follows: bool) -> Result<(Status, Path)> {
     Ok((system.status(&path, follows)?, name))
 }
 
+pub fn forget_cached(name: &[u8]) {
+    if let Some((mount, _)) = name.strip_prefix(b"/").and_then(crate::storage::mount::by_name) {
+        mount.forget_cached();
+    }
+}
+
 pub fn list(name: &[u8], show: &mut dyn FnMut(&Entry) -> bool) -> Result<()> {
     on(name, |system, path| system.list(path, show))
 }
@@ -432,11 +438,7 @@ export! {
     unsafe fn vfs_overlay_mount(lower: *const c_char, upper: *const c_char) {
         overlay::mount(text(lower), text(upper))
     }
-    unsafe fn vfs_drop_caches_for(name: *const c_char) {
-        if let Some((mount, _)) = text(name).strip_prefix(b"/").and_then(crate::storage::mount::by_name) {
-            mount.forget_cached();
-        }
-    }
+    unsafe fn vfs_drop_caches_for(name: *const c_char) { forget_cached(text(name)) }
 }
 
 export! {

@@ -56,6 +56,37 @@ pub struct Info {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct File(usize);
 
+/// Counts as one user of the file.
+#[derive(Debug, PartialEq, Eq)]
+pub struct Shared(File);
+
+impl Shared {
+    pub fn new(file: File) -> Self {
+        file.share();
+        Self(file)
+    }
+
+    pub fn from_owned(file: File) -> Self {
+        Self(file)
+    }
+
+    pub fn file(&self) -> File {
+        self.0
+    }
+}
+
+impl Clone for Shared {
+    fn clone(&self) -> Self {
+        Self::new(self.0)
+    }
+}
+
+impl Drop for Shared {
+    fn drop(&mut self) {
+        self.0.release();
+    }
+}
+
 static ENTRIES: Lock<[Entry; MOST]> = Lock::new([const { Entry::FREE }; MOST]);
 /// Growing takes memory page by page, which can take long.
 static GROWING: [TaskLock<()>; MOST] = [const { TaskLock::new(()) }; MOST];

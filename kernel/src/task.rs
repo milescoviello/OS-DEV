@@ -26,6 +26,7 @@ pub use sleep::WouldWait;
 pub use sleep::{do_not_wait, forget_wake, sleep_ms, sleep_until_woken, wait as block, wake, wake_sleepers};
 pub use stop::{enter_kernel, leave_kernel, resume, stop};
 pub use switch::{give_way, give_way_to_all, tick};
+pub use thread_pointer::{REPAIRS, repair as repair_thread_pointer};
 
 use crate::bindings::{
     registers, task_state_t, task_state_t_TASK_BLOCKED, task_state_t_TASK_DEAD, task_state_t_TASK_READY,
@@ -99,6 +100,13 @@ fn this_cpu() -> &'static Cpu {
 pub fn current() -> *mut Task {
     let _interrupts = NoInterrupts::new();
     this_cpu().current.load(Relaxed)
+}
+
+/// # Safety
+/// `task` is null or allocated.
+pub unsafe fn is_alive(task: *mut Task) -> bool {
+    // SAFETY: passed on to the caller.
+    unsafe { task.as_ref() }.is_some_and(|task| task.state != DEAD)
 }
 
 #[cfg(test)]

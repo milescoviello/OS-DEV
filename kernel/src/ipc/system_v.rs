@@ -6,8 +6,10 @@ use capi::export;
 use capi::memory::slice;
 
 use super::{Name, shared_memory};
-use crate::bindings::{app_shm_open, sembuf};
+use crate::bindings::sembuf;
 use crate::lock::Lock;
+use crate::mappings;
+use crate::processes::Process;
 use crate::task::Task;
 use crate::wait::{Waiters, wait};
 
@@ -210,11 +212,8 @@ fn segment_name(id: c_int) -> Name<15> {
 
 fn attach(id: c_int) -> u64 {
     let Some(size) = content(&mut ALL_SEGMENTS.lock(), id).map(|segment| segment.size) else { return 0 };
-    let mut name = [0; 16];
-    let text = segment_name(id);
-    name[..text.len].copy_from_slice(text.as_bytes());
-    // SAFETY: the name ends in a zero, and no lock is held.
-    unsafe { app_shm_open(name.as_ptr().cast(), size) }
+    let map = |process| mappings::map_named(process, segment_name(id).as_bytes(), size);
+    Process::current().and_then(map).unwrap_or(0)
 }
 
 fn remove_segment(id: c_int) -> Option<()> {

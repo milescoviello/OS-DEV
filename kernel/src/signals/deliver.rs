@@ -5,8 +5,9 @@ use capi::export;
 
 use super::settings::change_mask;
 use super::{NEVER_BLOCKED, Signal, action_of, linux, own_task, pending, pending_of, with};
-use crate::bindings::{app_kill_check, app_owns_address, registers};
+use crate::bindings::{app_kill_check, registers};
 use crate::cpu::is_from_ring_3;
+use crate::mappings;
 use crate::memory::heap;
 use crate::processes::Process;
 use crate::task::Task;
@@ -209,8 +210,7 @@ fn signal_of_fault(now: &registers, page_address: u64) -> Option<Signal> {
         }
         return Some(BAD_ACCESS);
     }
-    // SAFETY: only looks the address up.
-    let is_own = || unsafe { app_owns_address(process.as_ptr(), page_address) } != 0;
+    let is_own = || mappings::has_mapping(process, page_address);
     let (signal, code, address) = match now.int_no {
         0 => (8, 1, now.rip),
         6 => (4, 2, now.rip),

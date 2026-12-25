@@ -40,7 +40,6 @@
 #define WL_SURFACE_COMMIT        6
 unsigned long g_wl_shm_mismatch, g_wl_shm_ok;
 extern uint64_t vmm_translate(uint64_t virt);
-extern int app_memfd_mapper_at(int mfd, unsigned long off, uint64_t *out_va, uint64_t *out_phys);
 #define WL_BUFFER_DESTROY        0
 #define WL_BUFFER_EV_RELEASE     0
 #define WL_REGION_DESTROY        0

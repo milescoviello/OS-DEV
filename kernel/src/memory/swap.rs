@@ -1,10 +1,8 @@
 use alloc::boxed::Box;
 use alloc::vec::Vec;
-use core::ffi::c_int;
 use core::fmt::{self, Write};
 
-use capi::export;
-
+use super::frames::Frame;
 use super::{PAGE, window};
 use crate::lock::Lock;
 use crate::storage::ScratchDisk;
@@ -157,28 +155,28 @@ impl Swap {
     }
 }
 
-fn index(slot: c_int) -> Option<usize> {
-    usize::try_from(slot).ok()
+/// The caller owns the frame, and nobody writes to it meanwhile.
+pub fn put(frame: u64) -> Option<usize> {
+    // SAFETY: the window maps every frame.
+    let page = unsafe { &*window::<Page>(frame) };
+    SWAP.lock().put(page)
 }
 
-export! {
-    fn swap_active() -> c_int { 1 }
-    fn swap_out(frame: u64) -> c_int {
-        // SAFETY: the caller owns the frame, which the window maps.
-        let page = unsafe { &*window::<Page>(frame) };
-        SWAP.lock().put(page).map_or(-1, |slot| slot as c_int)
-    }
-    fn swap_in(slot: c_int, frame: u64) -> c_int {
-        // SAFETY: as above.
-        let page = unsafe { &mut *window::<Page>(frame) };
-        let is_read = index(slot).and_then(|slot| SWAP.lock().get(slot, page));
-        if is_read.is_some() { 0 } else { -1 }
-    }
-    fn swap_release(slot: c_int) {
-        if let Some(slot) = index(slot).and_then(|slot| SWAP.lock().slots.get_mut(slot).map(|slot| core::mem::replace(slot, Slot::Free))) {
-            drop(slot);
-        }
-    }
+/// Fills a frame that only the caller knows.
+pub fn take(slot: usize, frame: &Frame) -> Option<()> {
+    // SAFETY: as above.
+    let page = unsafe { &mut *window::<Page>(frame.address()) };
+    let mut swap = SWAP.lock();
+    swap.get(slot, page)?;
+    let freed = core::mem::replace(&mut swap.slots[slot], Slot::Free);
+    drop(swap);
+    drop(freed);
+    Some(())
+}
+
+pub fn release(slot: usize) {
+    let freed = SWAP.lock().slots.get_mut(slot).map(|slot| core::mem::replace(slot, Slot::Free));
+    drop(freed);
 }
 
 pub fn print(out: &mut impl Write) -> fmt::Result {

@@ -1,5 +1,6 @@
 use core::arch::asm;
 use core::ffi::c_int;
+use core::ops::Range;
 use core::sync::atomic::{AtomicBool, AtomicU64, Ordering::*};
 
 use capi::export;
@@ -16,6 +17,7 @@ pub const UNCACHED: u64 = 1 << 4;
 pub const ACCESSED: u64 = 1 << 5;
 pub const DIRTY: u64 = 1 << 6;
 pub const HUGE: u64 = 1 << 7;
+pub const SWAPPED: u64 = 1 << 9;
 pub const COPY_ON_WRITE: u64 = 1 << 10;
 pub const NO_EXECUTE: u64 = 1 << 63;
 pub const ADDRESS: u64 = 0x000F_FFFF_FFFF_F000;
@@ -52,7 +54,7 @@ pub fn forget_all() {
     unsafe { asm!("mov cr3, {}", in(reg) root(), options(nostack, preserves_flags)) };
 }
 
-fn forget(address: u64) {
+pub fn forget(address: u64) {
     // SAFETY: only drops what the CPU remembers of one page.
     unsafe { asm!("invlpg [{}]", in(reg) address, options(nostack, preserves_flags)) };
 }
@@ -143,7 +145,7 @@ pub fn map(root: u64, address: u64, frame: u64, flags: u64) -> Option<()> {
     Some(())
 }
 
-fn map_huge(address: u64, frame: u64, flags: u64) -> Option<()> {
+pub fn map_huge(address: u64, frame: u64, flags: u64) -> Option<()> {
     let _changes = CHANGES.lock();
     directory(root(), address, flags)?.store(frame & !HUGE_OFFSET | PRESENT | HUGE | flags, Release);
     forget(address);
@@ -159,17 +161,77 @@ pub fn unmap(address: u64) {
 }
 
 /// A shared page stays read-only until the fault that copies it, whatever the new flags say.
-pub fn protect(address: u64, flags: u64) -> Option<()> {
+pub fn protect_entry(address: u64, entry: &AtomicU64, flags: u64) -> Option<()> {
     let _changes = CHANGES.lock();
-    let entry = find_page(root(), address)?;
     let value = entry.load(Relaxed);
     if value & PRESENT == 0 {
         return None;
     }
     let flags = if value & COPY_ON_WRITE != 0 { flags & !WRITABLE } else { flags };
-    entry.store(value & (ADDRESS | COPY_ON_WRITE | DIRTY | ACCESSED) | PRESENT | flags, Release);
+    entry.store(value & (ADDRESS | COPY_ON_WRITE | DIRTY | ACCESSED | HUGE) | PRESENT | flags, Release);
     forget(address);
     Some(())
+}
+
+pub fn protect(address: u64, flags: u64) -> Option<()> {
+    protect_entry(address, find_page(root(), address)?, flags)
+}
+
+/// `value` is a whole entry, which need not be present.
+pub fn store(root: u64, address: u64, value: u64) -> Option<()> {
+    let _changes = CHANGES.lock();
+    let entry = directory(root, address, value)?;
+    table_below(entry, value)?[index(address, 12)].store(value, Release);
+    Some(())
+}
+
+/// Returns the table that the huge page takes the place of. Its pages are still in use until every CPU forgot them.
+pub fn replace_table(root: u64, address: u64, run: u64, flags: u64) -> Option<u64> {
+    let _changes = CHANGES.lock();
+    let entry = directory(root, address, flags)?;
+    let before = entry.load(Relaxed);
+    if before & (PRESENT | HUGE) != PRESENT {
+        return None;
+    }
+    entry.store(run | PRESENT | HUGE | flags, Release);
+    (address..address + HUGE_PAGE).step_by(PAGE as usize).for_each(forget);
+    Some(before & ADDRESS)
+}
+
+pub fn release_with_pages(pages: u64) {
+    let present = table(pages).iter().map(|entry| entry.load(Relaxed)).filter(|value| value & PRESENT != 0);
+    present.for_each(|value| frames::release(value & ADDRESS));
+    frames::release(pages);
+}
+
+/// Skips whole tables that are not there: engines map gigabytes and use little of them.
+pub fn pages(root: u64, range: Range<u64>) -> impl Iterator<Item = (u64, &'static AtomicU64)> {
+    let mut at = range.start;
+    core::iter::from_fn(move || {
+        'next: while at < range.end {
+            let address = at;
+            let mut level = table(root);
+            for shift in [39, 30, DIRECTORY] {
+                let entry = &level[index(address, shift)];
+                let value = entry.load(Acquire);
+                if value & PRESENT == 0 {
+                    at = ((address >> shift) + 1) << shift;
+                    continue 'next;
+                }
+                if value & HUGE != 0 {
+                    at = ((address >> shift) + 1) << shift;
+                    return Some((address & !HUGE_OFFSET, entry));
+                }
+                level = table(value & ADDRESS);
+            }
+            at = address + PAGE;
+            let entry = &level[index(address, 12)];
+            if entry.load(Relaxed) != 0 {
+                return Some((address, entry));
+            }
+        }
+        None
+    })
 }
 
 pub fn split_huge(address: u64) {
