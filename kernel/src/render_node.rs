@@ -6,6 +6,7 @@ use crate::display::virtio_gpu;
 use crate::lock::{Lock, TaskLock};
 use crate::memory::PAGE;
 use crate::memory::frames::Frame;
+use crate::nvidia;
 use core::sync::atomic::{AtomicU32, Ordering::Relaxed};
 
 pub use requests::control;
@@ -18,10 +19,10 @@ const PLACE_BYTES: u64 = 16 << 20;
 
 static USED: Lock<[bool; MOST_NODES]> = Lock::new([false; MOST_NODES]);
 
-#[derive(Clone, Copy, PartialEq, Eq)]
+#[derive(Clone, Copy)]
 enum Card {
     Virtio,
-    Nvidia,
+    Nvidia(&'static nvidia::Started),
 }
 
 /// Programs name a buffer by its place in this list. The list belongs to one opening of the node, so no other program
@@ -109,17 +110,9 @@ impl Objects {
     }
 }
 
-fn has_nvidia_card() -> bool {
-    // SAFETY: only looks whether the driver has started the card.
-    unsafe { crate::bindings::nvgpu_drm_ok() != 0 }
-}
-
 impl Node {
     pub fn open() -> Option<Self> {
-        let card = if virtio_gpu::has_3d() { Card::Virtio } else { Card::Nvidia };
-        if card == Card::Nvidia && !has_nvidia_card() {
-            return None;
-        }
+        let card = if virtio_gpu::has_3d() { Card::Virtio } else { Card::Nvidia(nvidia::started()?) };
         let mut used = USED.lock();
         let number = used.iter().position(|is_used| !is_used)?;
         used[number] = true;

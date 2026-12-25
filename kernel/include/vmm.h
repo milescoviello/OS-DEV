@@ -27,7 +27,6 @@ void     vmm_harden_kernel(void);
 
 void     kstack_selftest(void);
 void     vmm_hhdm_selftest(void);
-int      vmm_user_ok(uint64_t ptr, uint64_t len);
 
 typedef struct { uint64_t resident, referenced, dirty, writable; } vmm_wss_t;
 

@@ -5,7 +5,7 @@ pub mod end;
 pub mod exec;
 pub mod fork;
 pub mod limits;
-mod load;
+pub mod load;
 pub mod memory_use;
 pub mod names;
 pub mod report;

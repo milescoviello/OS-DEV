@@ -81,6 +81,10 @@ impl Device {
         Self(u32::from(bus) << 8 | u32::from(slot % SLOTS) << 3 | u32::from(function % FUNCTIONS))
     }
 
+    pub fn place(self) -> (u32, u32, u32) {
+        (self.0 >> 8, self.0 >> 3 & 0x1F, self.0 & 7)
+    }
+
     pub fn read(self, register: u8) -> u32 {
         CONFIG.lock().read(self, register)
     }
@@ -317,8 +321,6 @@ pub fn print(out: &mut impl Write) -> fmt::Result {
 }
 
 export! {
-    fn pci_read32(bus: u8, slot: u8, func: u8, off: u8) -> u32 { Device::new(bus, slot, func).read(off) }
-    fn pci_write32(bus: u8, slot: u8, func: u8, off: u8, v: u32) { Device::new(bus, slot, func).write(off, v) }
     fn pci_enumerate() { crate::console::print(format_args!("{}", fmt::from_fn(|out| print(out)))) }
     fn pci_selftest() { self_test() }
 }

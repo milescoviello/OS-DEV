@@ -33,7 +33,7 @@
 #include "dm.h"
 #include "ata.h"
 #include "pci.h"
-#include "nvgpu.h"
+#include "nvidia.h"
 #include "ahci.h"
 #include "virtio_blk.h"
 #include "virtio_rng.h"
@@ -228,6 +228,7 @@ static volatile int g_lxinet_test;
 static volatile int g_lxport;
 static volatile int g_lxsigctx;
 static volatile int g_lxjava;
+static volatile int g_nvexec;
 static volatile int g_lxnvdrm;
 static volatile int g_lxdrm;
 static volatile int g_lxgl;
@@ -606,7 +607,7 @@ void kmain(uint64_t mb_info, uint64_t magic) {
         if (cmdline_has(cl, "lxdns"))      { g_lxabi_test = 1; g_lxdns = 1; }
         if (cmdline_has(cl, "wlraw"))      g_wlraw = 1;
         if (cmdline_has(cl, "fftest"))     { g_lxabi_test = 1; g_wltest = 1; g_fftest = 1; }
-        if (cmdline_has(cl, "nvexec")) { extern int g_nv_exec; g_nv_exec = 1; }
+        if (cmdline_has(cl, "nvexec"))    g_nvexec = 1;
         {   const char *q = cl;
             while (*q) {
                 if (q[0]=='f'&&q[1]=='b'&&q[2]=='r'&&q[3]=='e'&&q[4]=='s'&&q[5]=='=') {
@@ -772,7 +773,7 @@ void kmain(uint64_t mb_info, uint64_t magic) {
     pci_enumerate();
     kprintf("\n");
 
-    nvgpu_init();
+    nvidia_start(g_nvexec);
 
     audio_init();
     kprintf("[ ok ] audio output: %s\n", audio_name());

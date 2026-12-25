@@ -8,8 +8,6 @@ typedef struct {
     int      valid;
 } pci_device_t;
 
-uint32_t pci_read32(uint8_t bus, uint8_t slot, uint8_t func, uint8_t off);
-void     pci_write32(uint8_t bus, uint8_t slot, uint8_t func, uint8_t off, uint32_t v);
 
 
 

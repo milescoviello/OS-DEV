@@ -1,20 +1,3 @@
-/* lxnvdrm -- ask OS-DEV's nouveau render node what Mesa's nvc0 asks (M2390).
- *
- * The GT 1030's render node is served by kernel/nvdrm.c. Mesa's nvc0 driver
- * answers a wrong answer by quietly failing to load, so this probe asks each
- * question itself and prints the answer, in the order the winsys asks them:
- *
- *   1. DRM_IOCTL_VERSION        name must be "nouveau", version >= 1.3.1
- *   2. NVIF NEW NV_DEVICE, then MTHD DEVICE_INFO: chipset, platform, VRAM
- *   3. GETPARAM CHIPSET_ID / PCI_VENDOR / PCI_DEVICE / FB_SIZE
- *   4. drmGetDevice2            libdrm's sysfs walk: must say PCI 10de:xxxx
- *   5. gbm_create_device        Mesa loads nouveau and runs nvc0_screen_create
- *
- * Step 5 is EXPECTED to fail today, at CHANNEL_ALLOC: this driver has no GR
- * hardware init, so there is no graphics channel to give. The kernel log names
- * that refusal; this probe reports whether Mesa got that far. Every check can
- * fail, and the chipset / VRAM / ids are compared against what the kernel
- * measured, passed in on the command line -- not against constants here. */
 #include <stdio.h>
 #include <stdint.h>
 #include <string.h>
@@ -53,15 +36,15 @@ int main(void) {
 
     struct { uint8_t hdr[24]; uint8_t nw[32]; uint64_t dev; } nwa;
     memset(&nwa, 0, sizeof nwa);
-    nwa.hdr[1] = 2; nwa.hdr[6] = 0xff;                                 /* NEW, OWNER_ANY */
-    int32_t cls = 0x0080; memcpy(nwa.nw + 28, &cls, 4);                /* oclass NV_DEVICE */
+    nwa.hdr[1] = 2; nwa.hdr[6] = 0xff;
+    int32_t cls = 0x0080; memcpy(nwa.nw + 28, &cls, 4);
     nwa.dev = ~0ull;
     int rc = ioctl(fd, IOW(0x47, sizeof nwa), &nwa);
     CHECK(rc == 0, "NVIF NEW NV_DEVICE -> %d", rc);
 
     struct { uint8_t hdr[24]; uint8_t m[8]; uint8_t info[104]; } mi;
     memset(&mi, 0, sizeof mi);
-    mi.hdr[1] = 4; mi.hdr[6] = 0xff; mi.m[1] = 0x00;                   /* MTHD DEVICE_INFO */
+    mi.hdr[1] = 4; mi.hdr[6] = 0xff; mi.m[1] = 0x00;
     rc = ioctl(fd, IOWR(0x47, sizeof mi), &mi);
     uint16_t chip; memcpy(&chip, mi.info + 2, 2);
     uint64_t ram; memcpy(&ram, mi.info + 8, 8);
@@ -87,8 +70,6 @@ int main(void) {
           dd && dd->bustype == DRM_BUS_PCI ? dd->businfo.pci->func : 0);
     if (dd) drmFreeDevice(&dd);
 
-    /* Mesa's own path. Expected to FAIL at CHANNEL_ALLOC until GR exists --
-     * reported, not counted, because the kernel log is what says where. */
     struct gbm_device *g = gbm_create_device(fd);
     printf("LXNVDRM: gbm_create_device -> %s (%s)\n", g ? "a device" : "NULL",
            g ? gbm_device_get_backend_name(g) : "expected until a GR channel exists: see [nvdrm] CHANNEL_ALLOC in the kernel log");
