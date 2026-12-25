@@ -1,5 +1,5 @@
 use core::ffi::{CStr, c_char, c_int, c_ulong};
-use core::fmt::{self, Write};
+use core::fmt::{self, Write as _};
 
 use capi::export;
 
@@ -7,6 +7,7 @@ use crate::bindings::{app_t, app_title, registers, task_self};
 use crate::cpu::is_from_ring_3;
 use crate::lock::Lock;
 use crate::symbols;
+use crate::text::{Text, print_to};
 
 const FUNCTIONS: usize = 64;
 const PROGRAMS: usize = 16;
@@ -95,27 +96,6 @@ impl Profile {
 
 static PROFILE: Lock<Profile> = Lock::new(Profile::EMPTY);
 
-struct Text<'a> {
-    room: &'a mut [u8],
-    len: usize,
-}
-
-impl Text<'_> {
-    fn has_room_for(&self, len: usize) -> bool {
-        self.room.len() - self.len > len
-    }
-}
-
-impl Write for Text<'_> {
-    fn write_str(&mut self, text: &str) -> fmt::Result {
-        let room = &mut self.room[self.len..];
-        let len = text.len().min(room.len());
-        room[..len].copy_from_slice(&text.as_bytes()[..len]);
-        self.len += len;
-        if len == text.len() { Ok(()) } else { Err(fmt::Error) }
-    }
-}
-
 fn running_program() -> Name {
     let mut name = [0; NAME];
     name[0] = b'?';
@@ -152,12 +132,7 @@ pub fn sample(registers: &registers) {
 export! {
     unsafe fn prof_control(command: *const c_char) { PROFILE.lock().control(CStr::from_ptr(command).to_bytes()) }
     unsafe fn prof_format(out: *mut c_char, size: c_int) -> c_int {
-        let Some(room) = usize::try_from(size).ok().and_then(|size| size.checked_sub(1)) else { return 0 };
-        let mut text = Text { room: capi::memory::zeroed(out.cast(), room), len: 0 };
-        let _ = PROFILE.lock().print(&mut text);
-        let len = text.len;
-        out.add(len).write(0);
-        len as c_int
+        print_to(out, size, |out| PROFILE.lock().print(out))
     }
 }
 
@@ -176,13 +151,12 @@ mod tests {
             profile.programs.add(name);
         }
         assert!(profile.kernel.most_first().eq([(9, 2), (7, 1)]));
-        let mut room = [0; 1000];
-        let mut text = Text { room: &mut room, len: 0 };
         profile.programs.counts[1].1 = 3;
         profile.kernel.counts = [(0, 0); FUNCTIONS];
-        profile.print(&mut text).expect("room");
-        let len = text.len;
-        let printed = str::from_utf8(&room[..len]).expect("text");
+        let mut room = [0; 1000];
+        // SAFETY: the room is as large as the size passed with it.
+        let len = unsafe { print_to(room.as_mut_ptr(), 1000, |out| profile.print(out)) };
+        let printed: String = room[..len as usize].iter().map(|&byte| char::from(byte.cast_unsigned())).collect();
         assert!(printed.starts_with("profiling: ON  samples 6 (kernel 3, ring-3 3)\n"), "{printed}");
         assert!(printed.ends_with("RING-3 PROCESS\n  3    50%   doom\n  1    16%   shell\n"), "{printed}");
     }

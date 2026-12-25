@@ -7,11 +7,11 @@ use crate::bindings::ksym;
 #[cfg(not(test))]
 use crate::bindings::{ksyms, ksyms_count};
 use crate::log;
+use crate::memory::stacks;
 
 const MOST_CALLS: usize = 24;
 
 const FIRST_GIBIBYTE: core::ops::Range<usize> = 0x1000..0x4000_0000;
-const TASK_STACKS: core::ops::Range<usize> = 0xFFFF_9040_0000_0000..0xFFFF_9080_0000_0000;
 
 unsafe extern "C" {
     static stack_bottom: u8;
@@ -67,7 +67,9 @@ impl fmt::Display for Place {
 /// A fault while the kernel reports a fault would stop the report, so only addresses that are always mapped count.
 fn is_on_a_stack(frame: usize) -> bool {
     let boot_stack = (&raw const stack_bottom).addr()..(&raw const stack_top).addr();
-    frame.is_multiple_of(8) && [FIRST_GIBIBYTE, TASK_STACKS, boot_stack].iter().any(|stack| stack.contains(&frame))
+    frame.is_multiple_of(8)
+        && (stacks::is_in_window(frame as u64)
+            || [FIRST_GIBIBYTE, boot_stack].iter().any(|stack| stack.contains(&frame)))
 }
 
 pub fn print_calls(instruction: c_ulong, frame: c_ulong) {

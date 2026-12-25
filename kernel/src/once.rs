@@ -19,6 +19,11 @@ impl<T> Once<T> {
         Self { state: AtomicU8::new(EMPTY), value: UnsafeCell::new(None) }
     }
 
+    pub fn done(&self) -> Option<&T> {
+        // SAFETY: the value is written before `READY` is set and stays as it is.
+        if self.state.load(Acquire) == READY { unsafe { &*self.value.get() }.as_ref() } else { None }
+    }
+
     /// `make` must not call this again: the second call would wait for the first forever.
     pub fn get(&self, make: impl FnOnce() -> T) -> &T {
         if self.state.compare_exchange(EMPTY, FILLING, Acquire, Acquire).is_ok() {

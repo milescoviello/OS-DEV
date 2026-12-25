@@ -5,6 +5,33 @@ pub struct app {
 }
 pub type app_t = app;
 #[repr(C)]
+#[derive(Debug, Copy, Clone)]
+pub struct blockdev_t {
+    pub name: *const core::ffi::c_char,
+    pub read: ::core::option::Option<
+        unsafe extern "C" fn(
+            ctx: *mut core::ffi::c_void,
+            lba: u64,
+            count: u32,
+            buf: *mut core::ffi::c_void,
+        ) -> core::ffi::c_int,
+    >,
+    pub write: ::core::option::Option<
+        unsafe extern "C" fn(
+            ctx: *mut core::ffi::c_void,
+            lba: u64,
+            count: u32,
+            buf: *const core::ffi::c_void,
+        ) -> core::ffi::c_int,
+    >,
+    pub sectors: u64,
+    pub ctx: *mut core::ffi::c_void,
+    pub rd_ios: u64,
+    pub rd_sectors: u64,
+    pub wr_ios: u64,
+    pub wr_sectors: u64,
+}
+#[repr(C)]
 #[derive(Debug)]
 pub struct registers {
     pub r15: u64,
@@ -49,6 +76,45 @@ pub struct pci_device_t {
     pub subclass: u8,
     pub prog_if: u8,
     pub valid: core::ffi::c_int,
+}
+#[repr(C, packed)]
+#[derive(Debug, Copy, Clone)]
+pub struct multiboot_info {
+    pub flags: u32,
+    pub mem_lower: u32,
+    pub mem_upper: u32,
+    pub boot_device: u32,
+    pub cmdline: u32,
+    pub mods_count: u32,
+    pub mods_addr: u32,
+    pub syms: [u32; 4usize],
+    pub mmap_length: u32,
+    pub mmap_addr: u32,
+    pub drives_length: u32,
+    pub drives_addr: u32,
+    pub config_table: u32,
+    pub boot_loader_name: u32,
+    pub apm_table: u32,
+    pub vbe_control_info: u32,
+    pub vbe_mode_info: u32,
+    pub vbe_mode: u16,
+    pub vbe_interface_seg: u16,
+    pub vbe_interface_off: u16,
+    pub vbe_interface_len: u16,
+    pub framebuffer_addr: u64,
+    pub framebuffer_pitch: u32,
+    pub framebuffer_width: u32,
+    pub framebuffer_height: u32,
+    pub framebuffer_bpp: u8,
+    pub framebuffer_type: u8,
+}
+#[repr(C, packed)]
+#[derive(Debug, Copy, Clone)]
+pub struct multiboot_mmap_entry {
+    pub size: u32,
+    pub addr: u64,
+    pub len: u64,
+    pub type_: u32,
 }
 #[repr(C)]
 #[derive(Debug, Copy, Clone)]
@@ -153,6 +219,14 @@ pub const vga_color_VGA_LIGHT_MAGENTA: vga_color = 13;
 pub const vga_color_VGA_YELLOW: vga_color = 14;
 pub const vga_color_VGA_WHITE: vga_color = 15;
 pub type vga_color = core::ffi::c_uint;
+#[repr(C)]
+#[derive(Debug, Copy, Clone)]
+pub struct vmm_wss_t {
+    pub resident: u64,
+    pub referenced: u64,
+    pub dirty: u64,
+    pub writable: u64,
+}
 unsafe extern "C" {
     pub fn acpi_init();
     pub fn acpi_madt_lapics(ids: *mut u8, max: core::ffi::c_int) -> core::ffi::c_int;
@@ -177,6 +251,11 @@ unsafe extern "C" {
     pub fn app_cpulimit_tick();
     pub fn app_fault_current(r: *mut registers);
     pub fn audio_pump();
+    pub fn blockdev_count() -> core::ffi::c_int;
+    pub fn blockdev_get(i: core::ffi::c_int) -> *mut blockdev_t;
+    pub fn blockdev_read(i: core::ffi::c_int, lba: u64, count: u32, buf: *mut core::ffi::c_void) -> core::ffi::c_int;
+    pub fn blockdev_write(i: core::ffi::c_int, lba: u64, count: u32, buf: *const core::ffi::c_void)
+    -> core::ffi::c_int;
     pub fn console_init();
     pub fn console_write(s: *const core::ffi::c_char);
     pub fn console_write_n(s: *const core::ffi::c_char, n: core::ffi::c_ulong);
@@ -212,13 +291,13 @@ unsafe extern "C" {
     pub fn hpet_counter() -> u64;
     pub fn hpet_ns() -> u64;
     pub fn idt_load();
-    pub fn gz_deflate(
+    pub fn inflate(
         src: *const u8,
-        len: core::ffi::c_int,
-        out: *mut u8,
-        outcap: core::ffi::c_int,
+        srclen: core::ffi::c_int,
+        dst: *mut u8,
+        dstcap: core::ffi::c_int,
     ) -> core::ffi::c_int;
-    pub fn raw_deflate(
+    pub fn gz_deflate(
         src: *const u8,
         len: core::ffi::c_int,
         out: *mut u8,
@@ -237,8 +316,11 @@ unsafe extern "C" {
     pub fn ioapic_init();
     pub fn ioapic_present() -> core::ffi::c_int;
     pub fn input_push(c: core::ffi::c_char);
+    pub fn kheap_init();
     pub fn kmalloc(size: usize) -> *mut core::ffi::c_void;
+    pub fn kzalloc(size: usize) -> *mut core::ffi::c_void;
     pub fn kfree(ptr: *mut core::ffi::c_void);
+    pub fn kheap_kasan_stats(overflows: *mut u64, checks: *mut u64);
     pub static ksyms: [ksym; 0usize];
     pub static ksyms_count: core::ffi::c_int;
     pub fn ksym_lookup(addr: core::ffi::c_ulong, off_out: *mut core::ffi::c_ulong) -> *const core::ffi::c_char;
@@ -295,6 +377,16 @@ unsafe extern "C" {
     pub fn cookie_reset();
     pub fn pic_mask(line: u8);
     pub fn pic_unmask(line: u8);
+    pub fn pmm_init(multiboot_info_phys: u64);
+    pub fn pmm_alloc_frame() -> u64;
+    pub fn pmm_free_frame(phys: u64);
+    pub fn pmm_alloc_contiguous(n: u64, align: u64) -> u64;
+    pub fn pmm_free_contiguous(phys: u64, n: u64);
+    pub fn pmm_addref(phys: u64);
+    pub fn pmm_refcount(phys: u64) -> core::ffi::c_int;
+    pub fn pmm_refcountable(phys: u64) -> core::ffi::c_int;
+    pub fn pmm_total_bytes() -> u64;
+    pub fn pmm_free_bytes() -> u64;
     pub fn prof_control(cmd: *const core::ffi::c_char);
     pub fn prof_format(buf: *mut core::ffi::c_char, max: core::ffi::c_int) -> core::ffi::c_int;
     pub fn rtc_now(t: *mut rtc_time);
@@ -302,8 +394,10 @@ unsafe extern "C" {
     pub fn rtc_unix() -> u32;
     pub fn rtc_selftest();
     pub fn serial_enable_rx_irq();
+    pub static mut smp_cpu_count: core::ffi::c_int;
     pub fn lapic_eoi();
     pub fn smp_parallel_for(n: core::ffi::c_int, fn_: smp_fn, ctx: *mut core::ffi::c_void);
+    pub fn smp_send_tlb_shootdown_ipi();
     pub fn smp_resched_ack(apic: core::ffi::c_int);
     pub fn smp_send_panic_nmi();
     pub fn smp_current_cpu() -> core::ffi::c_int;
@@ -312,6 +406,11 @@ unsafe extern "C" {
     pub fn beep(hz: u32, ms: u32);
     pub fn speaker_chime();
     pub fn strcmp(a: *const core::ffi::c_char, b: *const core::ffi::c_char) -> core::ffi::c_int;
+    pub fn swap_active() -> core::ffi::c_int;
+    pub fn swap_out(phys: u64) -> core::ffi::c_int;
+    pub fn swap_in(slot: core::ffi::c_int, phys: u64) -> core::ffi::c_int;
+    pub fn swap_release(slot: core::ffi::c_int);
+    pub fn swap_format(out: *mut core::ffi::c_char, max: core::ffi::c_int) -> core::ffi::c_int;
     pub fn syscall_dispatch(regs: *mut registers);
     pub fn task_create_stack(
         entry: ::core::option::Option<unsafe extern "C" fn()>,
@@ -344,12 +443,40 @@ unsafe extern "C" {
     pub fn timer_hz() -> u32;
     pub fn timer_tick_ms() -> u32;
     pub fn timer_wait(ticks: u64);
+    pub fn vdso_init();
     pub fn vdso_tick(ticks: u64);
+    pub fn vdso_map(cr3: u64);
+    pub fn vdso_set_realtime(unix_sec: u64);
     pub fn vga_set_color(fg: vga_color, bg: vga_color);
+    pub fn vmm_init();
     pub fn vmm_map(virt: u64, phys: u64, flags: u64) -> core::ffi::c_int;
-    pub fn kstack_is_guard(addr: u64) -> core::ffi::c_int;
+    pub fn vmm_create_address_space() -> u64;
+    pub fn vmm_destroy_address_space(cr3: u64);
+    pub fn vmm_map_to(pml4_phys: u64, virt: u64, phys: u64, flags: u64) -> core::ffi::c_int;
+    pub fn vmm_map_huge(virt: u64, phys: u64, flags: u64) -> core::ffi::c_int;
+    pub fn vmm_unmap(virt: u64);
+    pub fn vmm_translate(virt: u64) -> u64;
+    pub fn vmm_translate_in(cr3: u64, virt: u64) -> u64;
+    pub fn vmm_pte_in(cr3: u64, virt: u64) -> u64;
+    pub fn vmm_set_pte_in(cr3: u64, virt: u64, pte: u64) -> core::ffi::c_int;
+    pub fn vmm_unmap_huge(virt: u64);
+    pub fn vmm_pt_phys_in(cr3: u64, virt: u64) -> u64;
+    pub fn vmm_fork_cow(child_cr3: u64) -> core::ffi::c_int;
+    pub fn vmm_protect(virt: u64, flags: u64) -> core::ffi::c_int;
+    pub fn vmm_harden_kernel();
+    pub fn kstack_alloc(size: u64) -> *mut core::ffi::c_void;
+    pub fn kstack_free(stackbase: *mut core::ffi::c_void, size: u64);
+    pub fn kstack_selftest();
+    pub fn vmm_hhdm_selftest();
     pub fn vmm_user_ok(ptr: u64, len: u64) -> core::ffi::c_int;
+    pub fn vmm_user_str_ok(ptr: u64, max: u64) -> core::ffi::c_int;
+    pub fn vmm_wss(cr3: u64, out: *mut vmm_wss_t);
+    pub fn vmm_clear_accessed(cr3: u64) -> core::ffi::c_int;
+    pub fn vmm_invlpg_one(virt: u64);
     pub fn vmm_pte_raw(virt: u64) -> u64;
-    pub fn vmm_tlb_shootdown_ack();
+    pub fn vmm_set_raw(virt: u64, pte: u64);
+    pub fn vmm_tlb_shootdown() -> core::ffi::c_int;
     pub fn vmm_tlb_discharge();
+    pub fn vmm_tlb_shootdown_count() -> core::ffi::c_ulong;
+    pub fn vmm_tlb_selftest() -> core::ffi::c_int;
 }

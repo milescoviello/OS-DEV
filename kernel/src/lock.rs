@@ -4,8 +4,6 @@ use core::hint::spin_loop;
 use core::ops::{Deref, DerefMut};
 use core::sync::atomic::{AtomicBool, Ordering::*};
 
-const INTERRUPTS_ENABLED: u64 = 1 << 9;
-
 /// Interrupts stay off while the lock is held: a task that is preempted with it would leave its CPU spinning.
 pub struct Lock<T> {
     held: AtomicBool,
@@ -20,19 +18,31 @@ pub struct Guard<'a, T> {
     enable_interrupts: bool,
 }
 
+#[cfg(test)]
+fn turn_interrupts_off() -> bool {
+    false
+}
+
+#[cfg(not(test))]
+fn turn_interrupts_off() -> bool {
+    const INTERRUPTS_ENABLED: u64 = 1 << 9;
+    let flags: u64;
+    // SAFETY: reads the flags and turns interrupts off, which the guard undoes.
+    unsafe { asm!("pushfq", "pop {}", "cli", out(reg) flags) };
+    flags & INTERRUPTS_ENABLED != 0
+}
+
 impl<T> Lock<T> {
     pub const fn new(value: T) -> Self {
         Self { held: AtomicBool::new(false), value: UnsafeCell::new(value) }
     }
 
     pub fn lock(&self) -> Guard<'_, T> {
-        let flags: u64;
-        // SAFETY: reads the flags and turns interrupts off, which the guard undoes.
-        unsafe { asm!("pushfq", "pop {}", "cli", out(reg) flags) };
+        let enable_interrupts = turn_interrupts_off();
         while self.held.swap(true, Acquire) {
             spin_loop();
         }
-        Guard { lock: self, enable_interrupts: flags & INTERRUPTS_ENABLED != 0 }
+        Guard { lock: self, enable_interrupts }
     }
 }
 

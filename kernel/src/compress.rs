@@ -10,10 +10,11 @@ use crate::lock::Lock;
 /// Always ready, because the swapper compresses pages when no memory is left.
 static MATCHER: Lock<Matcher> = Lock::new(Matcher::new());
 
+pub fn pack(input: &[u8], out: &mut [u8]) -> Option<usize> {
+    deflate(&mut MATCHER.lock(), input, out)
+}
+
 export! {
-    unsafe fn raw_deflate(src: *const u8, len: c_int, out: *mut u8, outcap: c_int) -> c_int {
-        length(deflate(&mut MATCHER.lock(), slice(src, len.max(0) as usize), zeroed(out, outcap.max(0) as usize)))
-    }
     unsafe fn gz_deflate(src: *const u8, len: c_int, out: *mut u8, outcap: c_int) -> c_int {
         length(gzip::compress(&mut MATCHER.lock(), slice(src, len.max(0) as usize), zeroed(out, outcap.max(0) as usize)))
     }

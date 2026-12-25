@@ -161,15 +161,15 @@ unsafe extern "C" {
         dst: *mut u8,
         dstcap: core::ffi::c_int,
     ) -> core::ffi::c_int;
-    pub fn gz_inflate(gz: *const u8, len: core::ffi::c_int, dst: *mut u8, dstcap: core::ffi::c_int)
-    -> core::ffi::c_int;
-    pub fn gz_deflate(
+    pub fn raw_deflate(
         src: *const u8,
         len: core::ffi::c_int,
         out: *mut u8,
         outcap: core::ffi::c_int,
     ) -> core::ffi::c_int;
-    pub fn raw_deflate(
+    pub fn gz_inflate(gz: *const u8, len: core::ffi::c_int, dst: *mut u8, dstcap: core::ffi::c_int)
+    -> core::ffi::c_int;
+    pub fn gz_deflate(
         src: *const u8,
         len: core::ffi::c_int,
         out: *mut u8,

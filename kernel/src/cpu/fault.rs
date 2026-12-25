@@ -8,6 +8,7 @@ use capi::export;
 use super::interrupt::{self, is_from_ring_3};
 use super::{faulting_address, gdb, gfni, halt, time_stamp};
 use crate::bindings::{self, registers};
+use crate::memory::{stacks, tables};
 use crate::{acpi, console, log, symbols, user};
 
 const DEBUG: usize = 1;
@@ -17,8 +18,6 @@ const DOUBLE_FAULT: usize = 8;
 const PAGE_FAULT: usize = 14;
 
 const SINGLE_STEP: u64 = 1 << 8;
-const PRESENT: u64 = 1;
-const PAGE_MASK: u64 = !0xFFF;
 
 const STACK_CANARY: u64 = 0x28;
 const READ_STACK_CANARY: [u8; 6] = [0x64, 0x48, 0x8B, 0x04, 0x25, 0x28];
@@ -109,8 +108,7 @@ fn print_thread_pointer() {
 }
 
 fn print_code(registers: &registers, address: u64) {
-    // SAFETY: only looks at the running program's page tables.
-    let is_mapped = |at: u64| unsafe { bindings::vmm_pte_raw(at & PAGE_MASK) } & PRESENT != 0;
+    let is_mapped = |at: u64| tables::entry(at) & tables::PRESENT != 0;
     let mut code = [0; 16];
     let end = registers.rip.wrapping_add(code.len() as u64 - 1);
     if !is_mapped(registers.rip) || !is_mapped(end) || !user::read(registers.rip, &mut code) {
@@ -230,16 +228,14 @@ fn in_kernel(registers: &registers) -> ! {
     unsafe { bindings::smp_send_panic_nmi() };
     log!("\n*** KERNEL PANIC: CPU EXCEPTION ***");
     log!("  {name} (vector {vector})   error_code={error:#x}");
-    // SAFETY: only compares the address with the kernel's stacks.
-    let is_guard = |address| unsafe { bindings::kstack_is_guard(address) } != 0;
     if vector == PAGE_FAULT {
         let address = faulting_address();
         log!("  faulting address (CR2) = {address:#018x}");
-        if is_guard(address) {
+        if stacks::is_in_window(address) {
             log!("  >>> KERNEL STACK OVERFLOW: a task overran its kernel stack into a guard page <<<");
         }
     }
-    if vector == DOUBLE_FAULT && is_guard(registers.rsp) {
+    if vector == DOUBLE_FAULT && stacks::is_in_window(registers.rsp) {
         log!("  >>> KERNEL STACK OVERFLOW: a task overran its kernel stack (its #PF escalated to a #DF) <<<");
     }
     print_registers(registers);

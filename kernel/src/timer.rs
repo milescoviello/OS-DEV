@@ -8,6 +8,7 @@ use capi::export;
 
 use crate::bindings::{self, registers};
 use crate::cpu::{is_from_ring_3, time_stamp};
+use crate::memory::{flush, time_page};
 use crate::port::Port;
 use crate::{log, profile};
 
@@ -34,10 +35,10 @@ static LATEST: AtomicU64 = AtomicU64::new(0);
 unsafe extern "C" fn tick(registers: *mut registers) {
     let ticks = TICKS.fetch_add(1, Relaxed) + 1;
     LAST_TICK_STAMP.store(time_stamp(), Relaxed);
+    flush::pay();
+    time_page::tick(ticks);
     // SAFETY: the interrupt passes the registers of what it interrupted, and the rest are the kernel's timer hooks.
     unsafe {
-        bindings::vmm_tlb_discharge();
-        bindings::vdso_tick(ticks);
         profile::sample(&*registers);
         bindings::task_cpu_tick(TICK_MS, is_from_ring_3(&*registers).into());
         bindings::audio_pump();
@@ -49,6 +50,10 @@ unsafe extern "C" fn tick(registers: *mut registers) {
         bindings::loadavg_sample();
         bindings::sched_tick();
     }
+}
+
+pub fn ticks() -> u64 {
+    TICKS.load(Relaxed)
 }
 
 fn start() {
@@ -120,10 +125,10 @@ fn calibrate() {
 export! {
     fn timer_init() { start() }
     fn timer_calibrate_tsc() { calibrate() }
-    fn timer_ticks() -> u64 { TICKS.load(Relaxed) }
+    fn timer_ticks() -> u64 { ticks() }
     fn timer_hz() -> u32 { HZ as u32 }
     fn timer_tick_ms() -> u32 { TICK_MS as u32 }
-    fn timer_ms() -> u64 { TICKS.load(Relaxed) * TICK_MS }
+    fn timer_ms() -> u64 { ticks() * TICK_MS }
     fn timer_ns() -> u64 { ns() }
     fn timer_res_ns() -> u64 { resolution_ns() }
     fn timer_cycles_per_ms() -> u64 { CYCLES_PER_TICK.load(Relaxed) / TICK_MS }

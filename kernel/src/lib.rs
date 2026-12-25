@@ -1,5 +1,6 @@
 #![cfg_attr(not(test), no_std)]
 
+extern crate alloc;
 extern crate capi;
 
 mod acpi;
@@ -10,8 +11,6 @@ mod console;
 mod cookies;
 mod cpu;
 mod disk_cipher;
-#[cfg(not(test))]
-mod heap;
 mod lock;
 mod memory;
 mod once;
@@ -26,6 +25,7 @@ mod serial;
 mod speaker;
 mod string;
 mod symbols;
+mod text;
 mod text_screen;
 mod timer;
 mod user;

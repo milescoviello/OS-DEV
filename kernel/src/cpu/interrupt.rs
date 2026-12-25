@@ -6,6 +6,7 @@ use capi::export;
 
 use super::{MOST_CPUS, fault, io_apic, pic, this, vectors};
 use crate::bindings::{self, irq_handler_fn, registers};
+use crate::memory::flush;
 use crate::{acpi, timer};
 
 pub const SYSTEM_CALL: usize = 0x80;
@@ -133,7 +134,7 @@ pub unsafe extern "C" fn dispatch(registers: &mut registers) {
             SYSTEM_CALL => bindings::syscall_dispatch(registers),
             WAKE => bindings::lapic_eoi(),
             FLUSH_MAPPINGS => {
-                bindings::vmm_tlb_shootdown_ack();
+                flush::pay();
                 bindings::lapic_eoi();
             }
             RESCHEDULE => {

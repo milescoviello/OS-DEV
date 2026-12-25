@@ -109,6 +109,10 @@ fn now() -> rtc_time {
     decode(time, status)
 }
 
+pub fn seconds() -> u32 {
+    seconds_since_1970(&now())
+}
+
 struct Test {
     is_over: AtomicBool,
     is_done: AtomicBool,
@@ -179,7 +183,7 @@ impl Test {
 }
 
 export! {
-    fn rtc_unix() -> u32 { seconds_since_1970(&now()) }
+    fn rtc_unix() -> u32 { seconds() }
     fn rtc_selftest() { TEST.run() }
 }
 

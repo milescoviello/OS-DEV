@@ -1047,8 +1047,6 @@ journaltest:
 elftest:
 	@tests/run-elf-tests.sh
 
-kheaptest:
-	@tests/run-kheap-tests.sh
 
 urltest:
 	@$(CARGO_BUILD) test -p web --test url
@@ -1244,7 +1242,7 @@ firefoxconsistencytest:
 
 HOST_SUITES := stackusagetest xkbtest x509test tlsfuzztest nettest tcpreliabletest fstest ext2test \
 	xattrtest iso9660test kattest bignumfuzztest barrettfuzztest deflatetest ziptest \
-	tartest heaptest journaltest elftest kheaptest \
+	tartest heaptest journaltest elftest \
 	urltest shgreptest shsedtest \
 	shmathtest shsplittest shbracetest shexpandtest shquotetest shtesttest lsfmttest shsorttest shtxttest wsframetest \
 	wsclienttest usbbottest sha1test calctest sheettest plottest jsoncoretest difftest editortest \
