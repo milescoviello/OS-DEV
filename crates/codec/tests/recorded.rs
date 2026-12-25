@@ -131,3 +131,24 @@ fn a_file_that_expands_past_its_room_is_refused() {
 fn crc32_check_value() {
     assert_eq!(crc32(b"123456789"), 0xCBF4_3926);
 }
+
+#[test]
+fn sounds_are_brought_to_48_khz_as_the_c_did() {
+    let mut recording = Recording::open("music");
+    let (mut rng, mut fold) = (Rng::new(47), Fold::default());
+    for _ in 0..3000 {
+        let len = rng.below(513) as u32;
+        let rates = [8000, 11_025, 22_050, 44_100, 48_000, 96_000, 1 + rng.below(200_000) as u32];
+        let channels = 1 + rng.below(2) as u8;
+        let rate = rates[rng.below(7)];
+        let mut file = [&b"RIFF....WAVEfmt \x10\0\0\0\x01\0"[..], &[channels, 0], &rate.to_le_bytes()].concat();
+        file.extend(b"\0\0\0\0\x04\0\x10\0data");
+        file.extend(len.to_le_bytes());
+        file.extend((0..len).map(|_| rng.byte()));
+        let frames: Vec<_> = wav::parse(&file).unwrap().frames_at(48_000, &file).collect();
+        frames.as_flattened().iter().for_each(|&sample| fold.number(sample));
+        fold.number(frames.len() as i64);
+    }
+    recording.check_fold("sounds at 48 kHz", &mut fold);
+    recording.finish();
+}

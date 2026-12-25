@@ -16,5 +16,4 @@
 #include "timer.h"
 #include "tls.h"
 #include "vfs.h"
-#include "wav.h"
 #include "zip.h"

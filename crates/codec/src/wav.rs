@@ -28,3 +28,17 @@ pub fn parse(data: &[u8]) -> Option<Wav> {
     let known = (1..=2).contains(&channels) && (1..=i32::MAX as u32).contains(&rate);
     known.then_some(Wav { channels: u16::from(channels), rate, samples: samples? })
 }
+
+impl Wav {
+    pub fn frames_at(&self, rate: u32, data: &[u8]) -> impl Iterator<Item = [i16; 2]> {
+        let samples = &data[self.samples.clone()];
+        let sample = |at: usize| i16::from_le_bytes([samples[at * 2], samples[at * 2 + 1]]);
+        let channels = usize::from(self.channels);
+        let count = samples.len() / 2 / channels;
+        let (from, to) = (self.rate as usize, rate as usize);
+        (0..count * to / from).map(move |frame| {
+            let left = (frame * from / to).min(count - 1) * channels;
+            [sample(left), sample(left + channels - 1)]
+        })
+    }
+}

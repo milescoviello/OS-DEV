@@ -1,8 +1,8 @@
 use alloc::vec::Vec;
-use core::ffi::{c_char, c_int, c_long, c_void};
+use core::ffi::{c_char, c_int, c_void};
 
 use codec::deflate::Matcher;
-use codec::{gzip, tar, wav, zip};
+use codec::{gzip, tar, zip};
 
 use crate::export;
 use crate::memory::{length, slice, zeroed};
@@ -24,18 +24,6 @@ export! {
         length(zip::extract(archive, room, |name, data| {
             emit(ctx, name.as_ptr().cast(), name.len() as c_int, data.as_ptr(), data.len() as c_int)
         }))
-    }
-    unsafe fn wav_parse(
-        data: *const u8, len: c_int, channels: *mut c_int, rate: *mut c_int, bits: *mut c_int, pcm_off: *mut c_long,
-        pcm_len: *mut c_long,
-    ) -> c_int {
-        let Some(sound) = wav::parse(slice(data, len.max(0) as usize)) else { return -1 };
-        *channels = c_int::from(sound.channels);
-        *rate = sound.rate.cast_signed();
-        *bits = 16;
-        *pcm_off = sound.samples.start as c_long;
-        *pcm_len = sound.samples.len() as c_long;
-        0
     }
     unsafe fn tar_extract(tar: *const u8, len: c_int, emit: Emit, ctx: *mut c_void) -> c_int {
         let Some(emit) = emit else { return -1 };
