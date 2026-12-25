@@ -4,8 +4,9 @@ use crate::lock::Lock;
 /// Every task is on one ring, whatever its state. The lock guards the ring and each task's state and place in time.
 pub static QUEUE: Lock<Queue> = Lock::new(Queue::new());
 
-/// How far a task that never waits can stay behind the others. Without a limit it would keep its CPU until it catches up.
-const MOST_BEHIND: u64 = 50;
+/// How far a task can run ahead of the others. Without a limit, one that gave way a million times would wait until they
+/// have used as much time.
+const MOST_AHEAD: u64 = 150;
 
 pub struct Queue {
     least_runtime: u64,
@@ -88,7 +89,8 @@ impl Queue {
         if task.is_floor == 0 {
             let weight = u64::from(if task.weight == 0 { NORMAL_WEIGHT } else { task.weight });
             let charged = task.vruntime + (used * u64::from(NORMAL_WEIGHT) / weight).max(1);
-            task.vruntime = charged.max(self.least_runtime.saturating_sub(MOST_BEHIND));
+            let most = task.vruntime.max(self.least_runtime + MOST_AHEAD);
+            task.vruntime = charged.min(most).max(self.least_runtime);
         }
         if task.policy == ROUND_ROBIN && task.rt_ticks > 0 {
             task.rt_ticks -= 1;
@@ -100,13 +102,17 @@ impl Queue {
     pub unsafe fn choose(&mut self, running: *mut Task) -> Option<*mut Task> {
         // SAFETY: tasks on the ring are not freed while the queue is locked.
         unsafe {
+            // The least of all CPUs, so that a task that is alone on one of them does not drag the others along.
+            let takes_part = |task: &*mut Task| {
+                matches!((**task).state, READY | RUNNING) && (**task).is_floor == 0 && (**task).policy == NORMAL
+            };
+            let least = ring(running).filter(takes_part).map(|task| (*task).vruntime).min();
+            self.least_runtime = self.least_runtime.max(least.unwrap_or(0));
             let can_run = |task: &*mut Task| (**task).is_waiting(running) && (**task).may_run_here();
             let from_next = || ring((*running).next).filter(can_run);
             let real_time = from_next().filter(|&task| (*task).policy != NORMAL);
             let Some(top) = real_time.map(|task| (*task).rt_priority).max() else {
-                let least = ring(running).filter(can_run).min_by_key(|&task| (*task).vruntime)?;
-                self.least_runtime = self.least_runtime.max((*least).vruntime);
-                return Some(least);
+                return from_next().min_by_key(|&task| (*task).vruntime);
             };
             let is_top = |task: *mut Task| (*task).policy != NORMAL && (*task).rt_priority == top;
             let keeps_turn = can_run(&running) && is_top(running);

@@ -12,6 +12,7 @@ prints `SKIP`, and the run repeats every skip at the end: a skipped suite was no
 | Boot suites | The real kernel in QEMU: start-up markers, guard pages, no-execute, scheduling on four CPUs, crash recovery |
 | Device suites | One QEMU device each: the driver starts, data goes out and comes back |
 | Screen suites | The desktop, browser and page layout, checked from screenshots |
+| `featuretest` | A program that tries the kernel's features from ring 3. `run featuretest` in the shell shows each result |
 | Linux suites | Linux programs built on the host and run in the guest; each prints its own result |
 
 CI runs `./check.sh --no-guest` and a few boot suites. The rest run before a merge.

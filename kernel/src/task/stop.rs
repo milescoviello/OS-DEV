@@ -28,8 +28,50 @@ pub unsafe fn stop(task: *mut Task) {
     task.wake_pending = 0;
 }
 
+/// It goes on after `resume`. A task inside the kernel may hold something that others need, so it pauses on its way out.
+///
+/// # Safety
+/// `task` is null or allocated.
+pub unsafe fn pause(task: *mut Task) {
+    // SAFETY: passed on to the caller.
+    let Some(task) = (unsafe { task.as_mut() }) else { return };
+    let _queue = QUEUE.lock();
+    if task.state == DEAD || task.state == STOPPED {
+        return;
+    }
+    if task.locks > 0 || task.in_kernel > 0 && task.state != BLOCKED {
+        task.pause_pending = 1;
+    } else {
+        task.wake_at = 0;
+        task.state = STOPPED;
+    }
+}
+
+/// The timer asks, too, because a task can leave the kernel while another CPU sets the mark.
+pub fn pause_if_asked() {
+    if with_current(true, |task| task.pause_pending == 0) {
+        return;
+    }
+    let _interrupts = NoInterrupts::new();
+    let must_pause = {
+        let _queue = QUEUE.lock();
+        with_current(false, |task| {
+            let must_pause = task.in_kernel == 0 && task.locks == 0 && core::mem::take(&mut task.pause_pending) != 0;
+            if must_pause {
+                task.state = STOPPED;
+            }
+            must_pause
+        })
+    };
+    if must_pause {
+        // SAFETY: interrupts are off, and the lock is free again.
+        unsafe { switch::switch() };
+    }
+}
+
 pub fn resume(task: &mut Task) {
     let queue = QUEUE.lock();
+    task.pause_pending = 0;
     if task.state != STOPPED {
         return;
     }
@@ -53,6 +95,7 @@ pub fn leave_kernel() {
     if must_stop {
         switch::exit();
     }
+    pause_if_asked();
 }
 
 /// # Safety

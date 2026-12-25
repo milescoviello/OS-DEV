@@ -138,7 +138,7 @@ fn deliver_next(process: Process, task: &mut Task, now: &mut registers) -> bool 
 }
 
 fn die_if_killed(process: Process, now: &registers) {
-    if process.end_signal() != 0 && is_from_ring_3(now) {
+    if process.is_killed() && is_from_ring_3(now) {
         end_if_killed();
     }
 }

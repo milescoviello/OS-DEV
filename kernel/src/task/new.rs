@@ -15,7 +15,7 @@ const ANY_CPU: c_int = -1;
 
 pub type Entry = unsafe extern "C" fn(*mut c_void);
 
-static NEXT_ID: AtomicI32 = AtomicI32::new(0);
+pub static NEXT_ID: AtomicI32 = AtomicI32::new(0);
 static IS_READY: AtomicBool = AtomicBool::new(false);
 
 /// `change_stack` pops the entry and its argument into these registers when the task first runs.

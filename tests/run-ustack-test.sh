@@ -1,11 +1,4 @@
 #!/bin/sh
-# In-guest assertion that a RING-3 user-stack overflow is caught by the M1499
-# guard page: it must fault cleanly on the guard (a #PF with CR2 in the user-stack
-# window ~0x50000000) and terminate ONLY the offending app, leaving the kernel and
-# the rest of the boot running -- instead of silently corrupting the app's heap
-# below the stack. Boots with `-append ustackover` (M1500), which spawns
-# `crash stack` (user/crash.c): a ring-3 app that recurses off its user stack.
-# Exit 0 = pass; SKIPs cleanly if QEMU is absent.
 set -e
 cd "$(dirname "$0")/.."
 
@@ -23,12 +16,7 @@ if ! command -v "$QEMU" >/dev/null 2>&1; then
 fi
 
 echo "booting with -append ustackover (deliberate ring-3 user-stack overflow)..."
-# The app is killed mid-boot; the KERNEL must boot on, so poll for the desktop.
-# 30s was sized for a 512 KiB user stack. M1975 made it 16 MiB (Linux gives 8,
-# and Claude Code's PT_GNU_STACK asks for 12.2), so RECURSING TO THE GUARD PAGE
-# now takes ~32x as long -- and under `make check`'s parallel pool the old
-# budget expired before the fault, which reads as "the guard page stopped
-# working" when nothing of the sort happened.
+# Filling the 16 MiB stack takes long when many guests run at once.
 timeout -s KILL 180 "$QEMU" -snapshot -no-reboot -no-shutdown -m 256M -kernel "$KERNEL" \
     -drive file="$DISK",format=raw,if=ide \
     -append ustackover \

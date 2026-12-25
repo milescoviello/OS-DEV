@@ -1,6 +1,5 @@
 use std::alloc::{GlobalAlloc, Layout, System};
 use std::cell::Cell;
-use std::sync::Mutex;
 
 use net::Address;
 use net::tcp::Read;
@@ -14,8 +13,6 @@ thread_local! {
     static HELD: Cell<usize> = const { Cell::new(0) };
     static HELD_IN_LAST_WAIT: Cell<Option<usize>> = const { Cell::new(None) };
 }
-
-static ONE_AT_A_TIME: Mutex<()> = Mutex::new(());
 
 #[global_allocator]
 static COUNTING: Counting = Counting;
@@ -58,7 +55,7 @@ fn assert_nothing_was_held_while_waiting() {
 
 #[test]
 fn a_task_that_waits_for_a_socket_holds_no_memory() {
-    let _alone = ONE_AT_A_TIME.lock();
+    let _alone = crate::cpu::TEST_TURN.lock();
     let mut data = vec![1; 1 << 20];
     let (client, server) = both_ends(7);
     assert_eq!(client.read(&mut data, 50), Read::Nothing);
@@ -69,7 +66,7 @@ fn a_task_that_waits_for_a_socket_holds_no_memory() {
 
 #[test]
 fn what_one_end_writes_the_other_reads_until_the_end() {
-    let _alone = ONE_AT_A_TIME.lock();
+    let _alone = crate::cpu::TEST_TURN.lock();
     let (client, server) = both_ends(8);
     assert_eq!(client.write(b"question"), Some(()));
     let mut room = [0; 100];

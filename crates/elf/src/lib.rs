@@ -3,6 +3,8 @@
 
 use core::ops::Range;
 
+pub mod library;
+
 const HEADER: usize = 64;
 const PART_HEADER: usize = 56;
 const RELOCATION: usize = 24;

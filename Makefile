@@ -71,7 +71,7 @@ CARGO_OUT := $(BUILD)/cargo
 CARGO_BUILD = $(CARGO) --locked --offline --quiet
 KERNEL_RS := $(CARGO_OUT)/x86_64-unknown-none/release/libkernel.a
 PROGRAMS_OUT := $(CARGO_OUT)/x86_64-unknown-linux-gnu/release
-RUST_PROGRAMS := aclock adv asteroids badcalls battleship bclock bj breakout c4 calc calendar checkers chess clock columns crashinfo demoscene dotsbox editor fifteen flappy forth freecell frogger g2048 garc gauges gbase gcal gcalc gclip gcolor gconv gdiff gems gfire gfont gfxdemo ghash gjson gmetro gomoku gpaint gpass gregex gseq gsw gtimer gtodo halflife hangman hexedit httpd httpget imgdec imgview jsrun jukebox lander life lights mancala mandel mastermind matrix maze memory mines missile pacman paint piano pig plot pong raycast reversi scene3d sharedheap sheet simon snake sokoban solitaire spaceinv spider sudoku sysgraph taskman terrain tetris timer tron ttt typing vpoker webview wordle yahtzee
+RUST_PROGRAMS := aclock adv asteroids badcalls battleship bclock bj breakout c4 calc calendar checkers chess clock columns crash crashinfo demoscene dotsbox editor featuretest fifteen flappy forth freecell frogger g2048 garc gauges gbase gcal gcalc gclip gcolor gconv gdiff gems gfire gfont gfxdemo ghash gjson gmetro gomoku gpaint gpass gregex gseq gsw gtimer gtodo halflife hangman hexedit httpd httpget imgdec imgview jsrun jukebox lander life lights mancala mandel mastermind matrix maze memory mines missile pacman paint piano pig plot pong raycast reversi scene3d sharedheap sheet simon snake sokoban solitaire spaceinv spider sudoku sysgraph taskman terrain tetris timer tron ttt typing vpoker webview wordle yahtzee
 
 .PHONY: FORCE
 PROGRAM_RS := $(PROGRAMS_OUT)/libprogram_c.a
@@ -85,7 +85,7 @@ $(PROGRAM_RS): FORCE
 $(HOST_RS): FORCE
 	@$(CARGO_BUILD) rustc -p host-c --lib --crate-type staticlib --target-dir $(CARGO_OUT)
 
-PROGRAM_LINK := -Crelocation-model=static -Clinker=$(LD) -Clinker-flavor=ld -Cdefault-linker-libraries=no \
+PROGRAM_LINK := -Crelocation-model=static -Cforce-frame-pointers=yes -Clinker=$(LD) -Clinker-flavor=ld -Cdefault-linker-libraries=no \
 	-Clink-arg=-T$(abspath user/user.ld)
 $(PROGRAMS_OUT)/.built: user/user.ld FORCE
 	@CARGO_TARGET_X86_64_UNKNOWN_LINUX_GNU_RUSTFLAGS="$(PROGRAM_LINK)" \
@@ -98,17 +98,11 @@ $(BUILD)/mkfatfs: tools/mkfatfs.c
 	@mkdir -p $(BUILD)
 	$(CC) -O2 -Wall -o $@ $<
 
-$(BUILD)/dltest.so: user/dltest_lib.c Makefile
-	@mkdir -p $(BUILD)
-	$(CC) -shared -fPIC -nostdlib -ffreestanding -fno-stack-protector -mno-red-zone -fno-pie -O2 $< -o $@
+PART_RUSTC := rustc --edition 2024 --target x86_64-unknown-linux-gnu -Copt-level=2 -Cpanic=abort -Clink-arg=-nostdlib
 
-$(BUILD)/dlbase.so: user/dlbase_lib.c Makefile
+$(BUILD)/%.so: programs/parts/%.rs Makefile
 	@mkdir -p $(BUILD)
-	$(CC) -shared -fPIC -nostdlib -ffreestanding -fno-stack-protector -mno-red-zone -fno-pie -O2 $< -o $@
-
-$(BUILD)/dlext.so: user/dlext_lib.c Makefile
-	@mkdir -p $(BUILD)
-	$(CC) -shared -fPIC -nostdlib -ffreestanding -fno-stack-protector -mno-red-zone -fno-pie -O2 $< -o $@
+	$(PART_RUSTC) --crate-type cdylib -o $@ $<
 
 DISK_FILES := disk/README.TXT $(filter-out disk/README.TXT,$(sort $(wildcard disk/*))) crates/js/tests/scripts/suite.js $(BUILD)/calc.elf $(BUILD)/dltest.so \
 	$(BUILD)/dlbase.so $(BUILD)/dlext.so $(BUILD)/testmod.ko
@@ -659,7 +653,7 @@ $(BUILD)/%.o: %.asm
 
 USER_CFLAGS := -ffreestanding -nostdlib -fno-pic -fno-pie -mno-red-zone \
                -mgeneral-regs-only -std=gnu11 -O2 -fwrapv -Wall -Ikernel/include -MMD -MP
-USER_ELFS := $(BUILD)/shell.elf $(BUILD)/clock.elf $(BUILD)/calc.elf $(BUILD)/snake.elf $(BUILD)/editor.elf $(BUILD)/g2048.elf $(BUILD)/life.elf $(BUILD)/tetris.elf $(BUILD)/breakout.elf $(BUILD)/mines.elf $(BUILD)/sudoku.elf $(BUILD)/calendar.elf $(BUILD)/timer.elf $(BUILD)/mandel.elf $(BUILD)/piano.elf $(BUILD)/maze.elf $(BUILD)/adv.elf $(BUILD)/matrix.elf $(BUILD)/paint.elf $(BUILD)/hangman.elf $(BUILD)/jukebox.elf $(BUILD)/ttt.elf $(BUILD)/bj.elf $(BUILD)/typing.elf $(BUILD)/simon.elf $(BUILD)/c4.elf $(BUILD)/wordle.elf $(BUILD)/gfxdemo.elf $(BUILD)/scene3d.elf $(BUILD)/terrain.elf $(BUILD)/demoscene.elf $(BUILD)/doom.elf $(BUILD)/quake.elf $(BUILD)/nes.elf $(BUILD)/reversi.elf $(BUILD)/lights.elf $(BUILD)/fifteen.elf $(BUILD)/mastermind.elf $(BUILD)/pong.elf $(BUILD)/halflife.elf $(BUILD)/memory.elf $(BUILD)/sokoban.elf $(BUILD)/battleship.elf $(BUILD)/pig.elf $(BUILD)/raycast.elf $(BUILD)/tron.elf $(BUILD)/spaceinv.elf $(BUILD)/asteroids.elf $(BUILD)/flappy.elf $(BUILD)/gb.elf $(BUILD)/lander.elf $(BUILD)/yahtzee.elf $(BUILD)/checkers.elf $(BUILD)/gomoku.elf $(BUILD)/frogger.elf $(BUILD)/chess.elf $(BUILD)/vpoker.elf $(BUILD)/mancala.elf $(BUILD)/dotsbox.elf $(BUILD)/missile.elf $(BUILD)/pacman.elf $(BUILD)/solitaire.elf $(BUILD)/gems.elf $(BUILD)/columns.elf $(BUILD)/freecell.elf $(BUILD)/spider.elf $(BUILD)/sandbox.elf $(BUILD)/forth.elf $(BUILD)/cc.elf $(BUILD)/crash.elf $(BUILD)/futex.elf $(BUILD)/nettcp.elf $(BUILD)/crashinfo.elf $(BUILD)/forktest.elf $(BUILD)/execdemo.elf $(BUILD)/nstest.elf $(BUILD)/steptest.elf $(BUILD)/scnotify.elf $(BUILD)/fswaittest.elf $(BUILD)/sigfdtest.elf $(BUILD)/bpftest.elf $(BUILD)/fantest.elf $(BUILD)/iouringtest.elf $(BUILD)/msealtest.elf $(BUILD)/httpd.elf $(BUILD)/uffdtest.elf $(BUILD)/mmapfile.elf $(BUILD)/threads.elf $(BUILD)/robustfutex.elf $(BUILD)/overlay.elf $(BUILD)/pcwd.elf $(BUILD)/hexedit.elf $(BUILD)/aclock.elf $(BUILD)/sysgraph.elf $(BUILD)/taskman.elf $(BUILD)/gcal.elf $(BUILD)/gauges.elf $(BUILD)/gsw.elf $(BUILD)/bclock.elf $(BUILD)/gfont.elf $(BUILD)/gtimer.elf $(BUILD)/imgview.elf $(BUILD)/gcalc.elf $(BUILD)/gcolor.elf $(BUILD)/gfire.elf $(BUILD)/gmetro.elf $(BUILD)/gconv.elf $(BUILD)/gbase.elf $(BUILD)/gpass.elf $(BUILD)/gclip.elf $(BUILD)/gtodo.elf $(BUILD)/gseq.elf $(BUILD)/pietest.elf $(BUILD)/jsrun.elf $(BUILD)/imgdec.elf $(BUILD)/httpget.elf $(BUILD)/webview.elf $(BUILD)/sheet.elf $(BUILD)/plot.elf $(BUILD)/gpaint.elf $(BUILD)/gjson.elf $(BUILD)/gregex.elf $(BUILD)/gdiff.elf $(BUILD)/garc.elf $(BUILD)/ghash.elf $(BUILD)/badcalls.elf $(BUILD)/sharedheap.elf
+USER_ELFS := $(BUILD)/shell.elf $(BUILD)/clock.elf $(BUILD)/calc.elf $(BUILD)/snake.elf $(BUILD)/editor.elf $(BUILD)/g2048.elf $(BUILD)/life.elf $(BUILD)/tetris.elf $(BUILD)/breakout.elf $(BUILD)/mines.elf $(BUILD)/sudoku.elf $(BUILD)/calendar.elf $(BUILD)/timer.elf $(BUILD)/mandel.elf $(BUILD)/piano.elf $(BUILD)/maze.elf $(BUILD)/adv.elf $(BUILD)/matrix.elf $(BUILD)/paint.elf $(BUILD)/hangman.elf $(BUILD)/jukebox.elf $(BUILD)/ttt.elf $(BUILD)/bj.elf $(BUILD)/typing.elf $(BUILD)/simon.elf $(BUILD)/c4.elf $(BUILD)/wordle.elf $(BUILD)/gfxdemo.elf $(BUILD)/scene3d.elf $(BUILD)/terrain.elf $(BUILD)/demoscene.elf $(BUILD)/doom.elf $(BUILD)/quake.elf $(BUILD)/nes.elf $(BUILD)/reversi.elf $(BUILD)/lights.elf $(BUILD)/fifteen.elf $(BUILD)/mastermind.elf $(BUILD)/pong.elf $(BUILD)/halflife.elf $(BUILD)/memory.elf $(BUILD)/sokoban.elf $(BUILD)/battleship.elf $(BUILD)/pig.elf $(BUILD)/raycast.elf $(BUILD)/tron.elf $(BUILD)/spaceinv.elf $(BUILD)/asteroids.elf $(BUILD)/flappy.elf $(BUILD)/gb.elf $(BUILD)/lander.elf $(BUILD)/yahtzee.elf $(BUILD)/checkers.elf $(BUILD)/gomoku.elf $(BUILD)/frogger.elf $(BUILD)/chess.elf $(BUILD)/vpoker.elf $(BUILD)/mancala.elf $(BUILD)/dotsbox.elf $(BUILD)/missile.elf $(BUILD)/pacman.elf $(BUILD)/solitaire.elf $(BUILD)/gems.elf $(BUILD)/columns.elf $(BUILD)/freecell.elf $(BUILD)/spider.elf $(BUILD)/forth.elf $(BUILD)/cc.elf $(BUILD)/crash.elf $(BUILD)/crashinfo.elf $(BUILD)/httpd.elf $(BUILD)/hexedit.elf $(BUILD)/aclock.elf $(BUILD)/sysgraph.elf $(BUILD)/taskman.elf $(BUILD)/gcal.elf $(BUILD)/gauges.elf $(BUILD)/gsw.elf $(BUILD)/bclock.elf $(BUILD)/gfont.elf $(BUILD)/gtimer.elf $(BUILD)/imgview.elf $(BUILD)/gcalc.elf $(BUILD)/gcolor.elf $(BUILD)/gfire.elf $(BUILD)/gmetro.elf $(BUILD)/gconv.elf $(BUILD)/gbase.elf $(BUILD)/gpass.elf $(BUILD)/gclip.elf $(BUILD)/gtodo.elf $(BUILD)/gseq.elf $(BUILD)/pietest.elf $(BUILD)/jsrun.elf $(BUILD)/imgdec.elf $(BUILD)/httpget.elf $(BUILD)/webview.elf $(BUILD)/sheet.elf $(BUILD)/plot.elf $(BUILD)/gpaint.elf $(BUILD)/gjson.elf $(BUILD)/gregex.elf $(BUILD)/gdiff.elf $(BUILD)/garc.elf $(BUILD)/ghash.elf $(BUILD)/badcalls.elf $(BUILD)/featuretest.elf $(BUILD)/sharedheap.elf
 
 $(BUILD)/user_%.o: user/%.c Makefile
 	@mkdir -p $(BUILD)
@@ -669,18 +663,13 @@ $(BUILD)/user_cc.o: user/cc.c Makefile
 	@mkdir -p $(BUILD)
 	$(CC) $(USER_CFLAGS) -w -c user/cc.c -o $@
 
-$(BUILD)/user_crash.o: user/crash.c Makefile
-	@mkdir -p $(BUILD)
-	$(CC) $(USER_CFLAGS) -fno-omit-frame-pointer -c user/crash.c -o $@
-
 $(BUILD)/%.elf: $(BUILD)/user_%.o $(BUILD)/user_ulib.o $(PROGRAM_RS) user/user.ld
 	$(LD) --gc-sections --strip-debug -T user/user.ld -o $@ $(BUILD)/user_$*.o $(BUILD)/user_ulib.o $(PROGRAM_RS)
 	@echo "Built $@ (userspace program)"
 
-$(BUILD)/pietest.elf: user/pietest.c Makefile
+$(BUILD)/pietest.elf: programs/parts/pietest.rs Makefile
 	@mkdir -p $(BUILD)
-	$(CC) -ffreestanding -nostdlib -fPIE -pie -mno-red-zone -mcmodel=small -std=gnu11 -O2 -w -e _start -o $@ user/pietest.c
-	@echo "Built $@ (PIE test executable)"
+	$(PART_RUSTC) --crate-type bin -Crelocation-model=pie -Clink-arg=-static-pie -o $@ $<
 
 DOOM_CFLAGS := -ffreestanding -nostdlib -fno-pic -fno-pie -mno-red-zone \
                -std=gnu11 -O2 -w -fcommon -msse2 -mfpmath=sse \
@@ -1003,6 +992,9 @@ kstacktest: $(KERNEL) $(DISK)
 ustacktest: $(KERNEL) $(DISK)
 	@tests/run-ustack-test.sh
 
+featuretest: $(KERNEL) $(DISK)
+	@tests/run-feature-tests.sh
+
 wxtest: $(KERNEL) $(DISK)
 	@tests/run-wx-test.sh
 
@@ -1094,7 +1086,7 @@ HOST_SUITES := xkbtest x509test tlsfuzztest nettest ext2test \
 	shmathtest shsplittest shbracetest shexpandtest shquotetest shtesttest lsfmttest shsorttest shtxttest \
 	sha1test \
 	normpathtest completetest
-GUEST_SUITES := stackusagetest guestlogintest waylandtest lxinettest boottest kstacktest ustacktest wxtest smeptest smpthreadtest smpschedtest \
+GUEST_SUITES := stackusagetest guestlogintest waylandtest lxinettest boottest featuretest kstacktest ustacktest wxtest smeptest smpthreadtest smpschedtest \
 	journalguesttest fatjournaltest netcontest gdbstubtest rtl8139test virtionettest virtioblktest virtiorngtest \
 	virtioconsoletest nvmetest floppytest parttest blockdevtest raidtest nodisktest ahcitest atapitest atalba48test idedmatest \
 	virtiogputest rendernodetest svgatest firstkeystest usbstoragetest ehcitest xhcitest hdatest ipctest faultvaddrtest readerstest linuxabitest

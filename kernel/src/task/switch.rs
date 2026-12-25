@@ -113,6 +113,7 @@ pub unsafe fn switch() {
             (*next).rq_wait_ms += now - ready_since;
         }
         here.current.store(next, Release);
+        here.has_just_switched.store(true, Relaxed);
         queue.switches += 1;
         (*next).last_in = now;
         (*next).nswitch += 1;
@@ -199,8 +200,17 @@ pub fn give_way_to_all() -> bool {
     is_needed
 }
 
+/// A task that has just got this CPU keeps it until the next tick. A tick that is overdue, because the task before it had
+/// interrupts off, would take the CPU away again before the new one runs a single instruction.
 pub fn tick() {
+    if !this_cpu().has_just_switched.swap(false, Relaxed) {
+        reschedule();
+    }
+}
+
+pub fn reschedule() {
     if !this_cpu().current.load(Relaxed).is_null() {
+        stop::pause_if_asked();
         // SAFETY: called from interrupt handlers, where interrupts are off.
         unsafe { switch() };
     }

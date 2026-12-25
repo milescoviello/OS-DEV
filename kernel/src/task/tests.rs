@@ -10,6 +10,15 @@ const MOST_TASKS: usize = 40;
 
 unsafe extern "C" fn entry(_: *mut core::ffi::c_void) {}
 
+/// The queue and the numbers of the tasks belong to the whole kernel, so another test may have used them.
+fn start_with(cpus: u32) {
+    *queue::QUEUE.lock() = Queue::new();
+    new::NEXT_ID.store(0, Relaxed);
+    crate::cpu::set_test_count(cpus as i32);
+    use_cpu(0);
+    adopt_first_cpu(0);
+}
+
 fn use_cpu(cpu: u32) {
     TEST_CPU.store(cpu as i32, Relaxed);
 }
@@ -61,12 +70,10 @@ fn step(rng: &mut Rng, tasks: &mut Vec<*mut Task>, fold: &mut Fold) {
 }
 
 #[test]
-fn tasks_run_in_the_order_the_c_scheduler_ran_them() {
+fn tasks_run_in_the_recorded_order() {
     let _turn = crate::cpu::TEST_TURN.lock();
-    crate::cpu::set_test_count(TEST_CPUS as i32);
-    use_cpu(0);
     timer::pass(1);
-    adopt_first_cpu(0);
+    start_with(TEST_CPUS);
     for cpu in 1..TEST_CPUS {
         use_cpu(cpu);
         adopt_this_cpu(0);
@@ -174,7 +181,88 @@ fn every_ready_task_runs_soon_after_one_gave_way_often() {
 }
 
 #[test]
-fn a_task_that_holds_a_lock_goes_on_until_it_let_go() {
+fn a_nice_task_gets_less_time_whatever_other_cpus_do() {
+    const TASKS: usize = 3;
+    const NICE_10: u32 = 110;
+    let _turn = crate::cpu::TEST_TURN.lock();
+    // SAFETY: a task of zeros is valid.
+    let mut tasks: [Task; TASKS] = [const { unsafe { core::mem::zeroed() } }; TASKS];
+    let start: *mut Task = tasks.as_mut_ptr();
+    let [normal, nice, alone] = [0, 1, 2].map(|at| start.wrapping_add(at));
+    let mut turns = [0; TASKS];
+    // SAFETY: as in `TwoCpus::choose`.
+    unsafe {
+        for (task, next, only_cpu, weight, state) in [
+            (normal, nice, 0, NORMAL_WEIGHT, RUNNING),
+            (nice, alone, 0, NICE_10, READY),
+            (alone, normal, 1, NORMAL_WEIGHT, RUNNING),
+        ] {
+            (*task).next = next;
+            (*task).pin_core = only_cpu;
+            (*task).weight = weight;
+            (*task).state = state;
+        }
+        let mut cpus = TwoCpus { queue: Queue::new(), running: [normal, alone], ms: 1 };
+        for _ in 0..1000 {
+            cpus.ms += 10;
+            (0..20).for_each(|_| cpus.choose(1));
+            cpus.choose(0);
+            turns[cpus.running[0].offset_from(start) as usize] += 1;
+        }
+    }
+    let [normal, nice, _] = turns;
+    assert!(normal > 7 * nice && nice > 50, "{turns:?}");
+}
+
+#[test]
+fn a_task_keeps_the_cpu_it_has_just_got_until_the_next_tick() {
+    let _turn = crate::cpu::TEST_TURN.lock();
+    start_with(1);
+    // SAFETY: the entry never runs in tests, and the task is freed when nothing uses it any more.
+    unsafe {
+        let other = create(entry, null_mut(), Plan::KERNEL);
+        let own = current();
+        give_way();
+        while current() == own {
+            give_way();
+        }
+        assert_eq!(current(), other);
+        timer::pass(10);
+        switch::tick();
+        assert_eq!(current(), other, "an overdue tick took the CPU away at once");
+        timer::pass(10);
+        switch::tick();
+        assert_eq!(current(), own);
+    }
+}
+
+#[test]
+fn a_cpu_leaves_its_own_loop_for_a_task_that_ran_far_ahead() {
+    let _turn = crate::cpu::TEST_TURN.lock();
+    // SAFETY: a task of zeros is valid.
+    let mut tasks: [Task; 3] = [const { unsafe { core::mem::zeroed() } }; 3];
+    let start: *mut Task = tasks.as_mut_ptr();
+    let [own_loop, ahead, elsewhere] = [0, 1, 2].map(|at| start.wrapping_add(at));
+    // SAFETY: as in `TwoCpus::choose`.
+    unsafe {
+        for (task, next, only_cpu, state) in
+            [(own_loop, ahead, 0, RUNNING), (ahead, elsewhere, -1, READY), (elsewhere, own_loop, 1, RUNNING)]
+        {
+            (*task).next = next;
+            (*task).pin_core = only_cpu;
+            (*task).affinity = u32::MAX;
+            (*task).state = state;
+        }
+        let mut cpus = TwoCpus { queue: Queue::new(), running: [own_loop, elsewhere], ms: 1 };
+        (0..1000).for_each(|_| cpus.queue.charge(&mut *ahead, 0));
+        cpus.queue.put_last(own_loop);
+        cpus.choose(0);
+        assert_eq!(cpus.running[0], ahead);
+    }
+}
+
+#[test]
+fn a_task_goes_on_until_it_let_go_of_everything() {
     let _turn = crate::cpu::TEST_TURN.lock();
     // SAFETY: a task of zeros is valid.
     let [mut running, mut other]: [Task; 2] = [const { unsafe { core::mem::zeroed() } }; 2];
@@ -188,6 +276,21 @@ fn a_task_that_holds_a_lock_goes_on_until_it_let_go() {
         // SAFETY: both tasks live as long as the test, and only this thread uses them.
         unsafe { stop::stop(&raw mut other) };
         assert_eq!((other.state, other.stop_pending), wanted, "{locks} locks in state {state}");
+    }
+    for (locks, in_kernel, state, wanted) in [
+        (1, 1, READY, (READY, 1)),
+        (1, 1, BLOCKED, (BLOCKED, 1)),
+        (0, 1, READY, (READY, 1)),
+        (0, 1, BLOCKED, (STOPPED, 0)),
+        (0, 0, READY, (STOPPED, 0)),
+    ] {
+        (other.locks, other.in_kernel, other.state, other.pause_pending) = (locks, in_kernel, state, 0);
+        // SAFETY: as above.
+        unsafe { stop::pause(&raw mut other) };
+        assert_eq!((other.state, other.pause_pending), wanted, "{locks} locks, {in_kernel} calls, state {state}");
+        assert_eq!(other.stop_pending, 0);
+        stop::resume(&mut other);
+        assert_eq!(other.pause_pending, 0);
     }
     let lock = crate::lock::TaskLock::new(());
     let guard = lock.lock();

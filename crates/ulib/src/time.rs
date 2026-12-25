@@ -1,3 +1,7 @@
+use core::ptr::with_exposed_provenance;
+use core::sync::atomic::Ordering::{Acquire, Relaxed};
+use core::sync::atomic::{AtomicU32, AtomicU64, fence};
+
 use crate::bindings::{SYS_sleep, SYS_time, SYS_uptime_ms};
 use crate::calls::{ask, call};
 
@@ -7,6 +11,41 @@ pub fn uptime_ms() -> u64 {
 
 pub fn sleep_ms(ms: u32) {
     ask(SYS_sleep, [ms.into()]);
+}
+
+#[repr(C)]
+struct ClockPage {
+    version: AtomicU32,
+    _ticks_per_second: u32,
+    _ticks: AtomicU64,
+    since_boot_ns: AtomicU64,
+    seconds: AtomicU64,
+    nanoseconds: AtomicU32,
+}
+
+pub struct Clock {
+    pub since_boot_ns: u64,
+    pub seconds_since_1970: u64,
+    pub nanoseconds: u32,
+}
+
+/// The version is odd while the kernel writes, and another one afterwards.
+pub fn clock() -> Clock {
+    const PAGE: usize = 0x8000_0000;
+    // SAFETY: the kernel maps the page into every process, for reading.
+    let page = unsafe { &*with_exposed_provenance::<ClockPage>(PAGE) };
+    loop {
+        let version = page.version.load(Acquire);
+        let clock = Clock {
+            since_boot_ns: page.since_boot_ns.load(Relaxed),
+            seconds_since_1970: page.seconds.load(Relaxed),
+            nanoseconds: page.nanoseconds.load(Relaxed),
+        };
+        fence(Acquire);
+        if version.is_multiple_of(2) && page.version.load(Relaxed) == version {
+            return clock;
+        }
+    }
 }
 
 pub fn sleep_until_frame_ends(start_ms: u64, frame_ms: u64) {

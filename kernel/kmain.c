@@ -329,6 +329,7 @@ static volatile int g_lxbuild_test;
 static volatile int g_lxgcc_test;
 static volatile int g_lxfault_test;
 static volatile int g_diskbench;
+static volatile int g_feature_test;
 static volatile int g_lxabi_test;
 static volatile int g_netcon;
 static volatile int g_nodisk;
@@ -584,6 +585,7 @@ void kmain(uint64_t mb_info, uint64_t magic) {
         if (cmdline_has(cl, "faultvaddr")) g_fault_vaddr_test = 1;
         if (cmdline_has(cl, "diskbench")) g_diskbench = 1;
         if (cmdline_has(cl, "noflush")) { extern int g_ata_write_flush; g_ata_write_flush = 0; }
+        if (cmdline_has(cl, "featuretest")) g_feature_test = 1;
         if (cmdline_has(cl, "lxabitest"))  g_lxabi_test = 1;
         if (cmdline_has(cl, "lxfaulttest")) { g_lxabi_test = 1; g_lxfault_test = 1; }
         if (cmdline_has(cl, "noprobes"))   g_noprobes = 1;
@@ -1745,6 +1747,7 @@ void kmain(uint64_t mb_info, uint64_t magic) {
     task_fs_base_selftest();
     module_selftest();
     native_calls_selftest();
+    if (g_feature_test) feature_selftest();
 
     kmain_budget("the desktop is taking over");
 
