@@ -2,15 +2,13 @@ use core::mem::take;
 
 use capi::export;
 
+use super::controller::{CONTROLLER, Source};
 use super::key;
 use crate::bindings::registers;
 use crate::cpu::install_line;
 use crate::lock::Lock;
-use crate::port::Port;
 
 const LINE: u8 = 1;
-// SAFETY: the keyboard's port, which is read once for each of its interrupts.
-const DATA: Port<u8> = unsafe { Port::new(0x60) };
 
 const EXTENDED: u8 = 0xE0;
 const RELEASED: u8 = 0x80;
@@ -98,7 +96,8 @@ impl Keyboard {
 static KEYBOARD: Lock<Keyboard> = Lock::new(Keyboard { has_prefix: false, has_shift: false, has_control: false });
 
 unsafe extern "C" fn receive(_: *mut registers) {
-    let stroke = KEYBOARD.lock().receive(DATA.read());
+    let byte = CONTROLLER.lock().byte_from(Source::Keyboard);
+    let stroke = byte.and_then(|byte| KEYBOARD.lock().receive(byte));
     if let Some(stroke) = stroke {
         super::push_event(stroke.event);
         stroke.character.into_iter().for_each(super::push);

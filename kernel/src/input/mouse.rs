@@ -3,25 +3,14 @@ use core::mem::take;
 use capi::export;
 use draw::Surface;
 
+use super::controller::{CONTROLLER, Source};
 use crate::bindings::registers;
 use crate::cpu;
 use crate::display;
 use crate::lock::Lock;
-use crate::port::Port;
 
 const LINE: u8 = 12;
 const SECOND_PIC: u8 = 2;
-
-// SAFETY: the ports of the PS/2 controller, whose commands only this module sends.
-const DATA: Port<u8> = unsafe { Port::new(0x60) };
-// SAFETY: as above.
-const CONTROL: Port<u8> = unsafe { Port::new(0x64) };
-
-const HAS_DATA: u8 = 0x01;
-const IS_BUSY: u8 = 0x02;
-const IS_FROM_MOUSE: u8 = 0x20;
-const MOST_POLLS: u32 = 100_000;
-const MOST_STALE_BYTES: u32 = 16;
 
 const READ_SETTINGS: u8 = 0x20;
 const WRITE_SETTINGS: u8 = 0x60;
@@ -135,50 +124,32 @@ pub fn turn_wheel(by: i32) {
     MOUSE.lock().turned += by;
 }
 
-fn wait_until(is_ready: impl Fn(u8) -> bool) -> bool {
-    (0..MOST_POLLS).any(|_| is_ready(CONTROL.read()))
-}
-
-fn command(byte: u8) {
-    wait_until(|status| status & IS_BUSY == 0);
-    CONTROL.write(byte);
-}
-
-fn send(byte: u8) {
-    wait_until(|status| status & IS_BUSY == 0);
-    DATA.write(byte);
-}
-
-fn answer() -> Option<u8> {
-    wait_until(|status| status & HAS_DATA != 0).then(|| DATA.read())
-}
-
 fn tell_mouse(bytes: &[u8]) {
     for &byte in bytes {
-        command(TO_MOUSE);
-        send(byte);
-        answer();
+        let mut controller = CONTROLLER.lock();
+        controller.command(TO_MOUSE);
+        controller.send(byte);
+        controller.answer();
     }
 }
 
 /// A mouse only says that it has a wheel after this sequence of rates.
 fn has_wheel() -> bool {
     tell_mouse(&[SET_RATE, 200, SET_RATE, 100, SET_RATE, 80, IDENTIFY]);
-    answer() == Some(WITH_WHEEL)
+    CONTROLLER.lock().answer() == Some(WITH_WHEEL)
+}
+
+fn turn_on() {
+    let mut controller = CONTROLLER.lock();
+    controller.drop_waiting();
+    controller.command(ENABLE_MOUSE);
+    let settings = controller.ask(READ_SETTINGS).unwrap_or(0);
+    controller.command(WRITE_SETTINGS);
+    controller.send((settings | MOUSE_INTERRUPTS) & !MOUSE_CLOCK_OFF);
 }
 
 fn start() {
-    for _ in 0..MOST_STALE_BYTES {
-        if CONTROL.read() & HAS_DATA == 0 {
-            break;
-        }
-        DATA.read();
-    }
-    command(ENABLE_MOUSE);
-    command(READ_SETTINGS);
-    let settings = (answer().unwrap_or(0) | MOUSE_INTERRUPTS) & !MOUSE_CLOCK_OFF;
-    command(WRITE_SETTINGS);
-    send(settings);
+    turn_on();
     tell_mouse(&[USE_DEFAULTS]);
     let has_wheel = has_wheel();
     tell_mouse(&[SCALE_1_TO_1, SET_RESOLUTION, EIGHT_COUNTS_PER_MM, SET_RATE, 60, REPORT]);
@@ -190,8 +161,9 @@ fn start() {
 }
 
 unsafe extern "C" fn receive(_: *mut registers) {
-    if CONTROL.read() & IS_FROM_MOUSE != 0 {
-        MOUSE.lock().receive(DATA.read(), screen());
+    let byte = CONTROLLER.lock().byte_from(Source::Mouse);
+    if let Some(byte) = byte {
+        MOUSE.lock().receive(byte, screen());
     }
 }
 

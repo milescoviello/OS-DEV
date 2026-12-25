@@ -1,3 +1,4 @@
+mod controller;
 pub mod key;
 mod keyboard;
 pub mod mouse;
