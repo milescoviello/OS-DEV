@@ -57,7 +57,6 @@
 #include "xhci.h"
 #include "speaker.h"
 #include "audio.h"
-#include "hda.h"
 #include "module.h"
 #include "desktop.h"
 #include <stdint.h>
@@ -814,7 +813,7 @@ void kmain(uint64_t mb_info, uint64_t magic) {
 
     audio_init();
     kprintf("[ ok ] audio output: %s\n", audio_name());
-    hda_selftest();
+    audio_selftest();
 
     bpf_jit_selftest();
 

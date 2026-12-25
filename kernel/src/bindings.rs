@@ -92,7 +92,15 @@ unsafe extern "C" {
     );
     pub fn ata_fail_stage_name() -> *const core::ffi::c_char;
     pub fn atapi_selftest();
-    pub fn audio_pump();
+    pub fn audio_init() -> core::ffi::c_int;
+    pub fn audio_name() -> *const core::ffi::c_char;
+    pub fn audio_selftest();
+    pub fn audio_play(frames: *const i16, nframes: core::ffi::c_int);
+    pub fn audio_play_wav(data: *const u8, len: core::ffi::c_int) -> core::ffi::c_int;
+    pub fn audio_play_wav_bg(data: *const u8, len: core::ffi::c_int) -> core::ffi::c_int;
+    pub fn audio_stop_bg();
+    pub fn audio_stream_write(frames: *const i16, nframes: core::ffi::c_int) -> core::ffi::c_int;
+    pub fn audio_stream_avail() -> core::ffi::c_int;
     pub fn bcache_init();
     pub fn bcache_selftest();
     pub fn partition_enumerate();

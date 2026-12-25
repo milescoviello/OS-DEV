@@ -108,10 +108,6 @@ unsafe extern "C" {
     pub fn vfs_write(
         name: *const core::ffi::c_char, buf: *const core::ffi::c_void, len: core::ffi::c_ulong,
     ) -> core::ffi::c_long;
-    pub fn wav_parse(
-        data: *const u8, len: core::ffi::c_int, channels: *mut core::ffi::c_int, rate: *mut core::ffi::c_int,
-        bits: *mut core::ffi::c_int, pcm_off: *mut core::ffi::c_long, pcm_len: *mut core::ffi::c_long,
-    ) -> core::ffi::c_int;
     pub fn zip_extract(
         zip: *const u8, ziplen: core::ffi::c_int, emit: zip_emit_fn, ctx: *mut core::ffi::c_void, scratch: *mut u8,
         scratchcap: core::ffi::c_int,

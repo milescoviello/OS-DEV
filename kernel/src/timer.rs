@@ -11,7 +11,7 @@ use crate::bindings::{self, registers};
 use crate::cpu::{is_from_ring_3, time_stamp};
 use crate::memory::{flush, time_page};
 use crate::port::Port;
-use crate::{log, profile, task};
+use crate::{audio, log, profile, task};
 
 pub const HZ: u64 = 100;
 pub const TICK_MS: u64 = 1000 / HZ;
@@ -40,7 +40,7 @@ unsafe extern "C" fn tick(registers: *mut registers) {
     unsafe {
         profile::sample(&*registers);
         task::count_tick(TICK_MS, is_from_ring_3(&*registers));
-        bindings::audio_pump();
+        audio::tick();
         task::watch_stack();
         task::wake_sleepers();
         bindings::app_alarm_tick();
