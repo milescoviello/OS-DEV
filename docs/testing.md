@@ -8,7 +8,7 @@ prints `SKIP`, and the run repeats every skip at the end: a skipped suite was no
 
 | Group | What it proves |
 |---|---|
-| Host suites | One kernel or shell source file, built for the host with ASan and UBSan, against fixed cases and a seeded fuzz loop. Parsers, crypto, codecs, filesystems and shell helpers |
+| Host suites | One kernel source file, built for the host with ASan and UBSan, against fixed cases and a seeded fuzz loop. Parsers, crypto, codecs and filesystems |
 | Boot suites | The real kernel in QEMU: start-up markers, guard pages, no-execute, scheduling on four CPUs, crash recovery |
 | Device suites | One QEMU device each: the driver starts, data goes out and comes back |
 | Screen suites | The desktop, browser and page layout, checked from screenshots |

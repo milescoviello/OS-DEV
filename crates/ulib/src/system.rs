@@ -1,36 +1,50 @@
+use alloc::vec::Vec;
+use core::ptr;
+
 use crate::bindings::*;
 use crate::calls::call;
 
 pub use crate::bindings::{
     AT_FDCWD, CLD_EXITED, CLOCK_MONOTONIC, CLOCK_REALTIME, DT_DIR, DT_REG, ECONNREFUSED, EFD_NONBLOCK, EFD_SEMAPHORE,
     EPOLL_CTL_ADD, EPOLL_CTL_DEL, EPOLL_CTL_MOD, EPOLLET, ETIMEDOUT, F_DUPFD, F_GETFD, F_GETLK, F_OK, F_SEAL_GROW,
-    F_SEAL_SEAL, F_SEAL_SHRINK, F_SEAL_WRITE, F_SETFD, F_SETLK, F_SETLKW, F_UNLCK, F_WRLCK, FD_CLOEXEC, GETVAL,
-    IPC_CREAT, IPC_NOWAIT, IPC_PRIVATE, IPC_RMID, IPPROTO_TCP, LOCK_EX, LOCK_NB, LOCK_UN, MCL_CURRENT, MCL_FUTURE,
-    MFD_ALLOW_SEALING, MREMAP_MAYMOVE, O_APPEND, O_CLOEXEC, O_CREAT, O_RDONLY, O_TRUNC, O_WRONLY, P_PID, POLLIN,
-    POLLNVAL, POLLOUT, PR_GET_NAME, PR_SET_NAME, PR_SET_PDEATHSIG, PRIO_PROCESS, R_OK, RLIMIT_AS, RLIMIT_CORE,
-    RLIMIT_CPU, RLIMIT_DATA, RLIMIT_FSIZE, RLIMIT_MEMLOCK, RLIMIT_NOFILE, RLIMIT_NPROC, RUSAGE_SELF, SA_ONSTACK,
-    SA_SIGINFO, SCHED_FIFO, SCHED_OTHER, SCHED_RR, SECCOMP_RET_ALLOW, SECCOMP_RET_DENY, SECCOMP_RET_KILL, SEEK_CUR,
-    SEEK_DATA, SEEK_END, SEEK_HOLE, SEEK_SET, SETVAL, SI_QUEUE, SI_TIMER, SIG_BLOCK, SIG_UNBLOCK, SIGCHLD, SIGCONT,
-    SIGRTMIN, SIGSTOP, SIGTRAP, SIGTSTP, SIGUSR1, SIGWINCH, SIGXCPU, SIGXFSZ, SO_ERROR, SO_RCVTIMEO, SO_REUSEADDR,
-    SOL_SOCKET, TCIFLUSH, TCIOFLUSH, TCOFLUSH, TCP_NODELAY, TIMER_ABSTIME, UTIME_NOW, UTIME_OMIT, WEXITED, WNOHANG,
-    X_OK, epoll_event, fd_set, flock, mq_attr, pollfd, rlimit, rusage, sembuf, siginfo, statvfs, statx, timeval, tms,
+    F_SEAL_SEAL, F_SEAL_SHRINK, F_SEAL_WRITE, F_SETFD, F_SETLK, F_SETLKW, F_UNLCK, F_WRLCK, FALLOC_FL_KEEP_SIZE,
+    FALLOC_FL_PUNCH_HOLE, FD_CLOEXEC, FIEMAP_EXTENT_LAST, GETVAL, ICANON, IPC_CREAT, IPC_NOWAIT, IPC_PRIVATE, IPC_RMID,
+    IPPROTO_TCP, LOCK_EX, LOCK_NB, LOCK_UN, MCL_CURRENT, MCL_FUTURE, MFD_ALLOW_SEALING, MREMAP_MAYMOVE, O_APPEND,
+    O_CLOEXEC, O_CREAT, O_RDONLY, O_TRUNC, O_WRONLY, P_PID, POLLIN, POLLNVAL, POLLOUT, PR_GET_NAME, PR_SET_NAME,
+    PR_SET_PDEATHSIG, PRIO_PROCESS, R_OK, RLIMIT_AS, RLIMIT_CORE, RLIMIT_CPU, RLIMIT_DATA, RLIMIT_FSIZE,
+    RLIMIT_MEMLOCK, RLIMIT_NOFILE, RLIMIT_NPROC, RUSAGE_SELF, SA_ONSTACK, SA_SIGINFO, SCHED_FIFO, SCHED_OTHER,
+    SCHED_RR, SECCOMP_RET_ALLOW, SECCOMP_RET_DENY, SECCOMP_RET_KILL, SEEK_CUR, SEEK_DATA, SEEK_END, SEEK_HOLE,
+    SEEK_SET, SETVAL, SI_QUEUE, SI_TIMER, SIG_BLOCK, SIG_UNBLOCK, SIGCHLD, SIGCONT, SIGRTMIN, SIGSTOP, SIGTRAP,
+    SIGTSTP, SIGUSR1, SIGWINCH, SIGXCPU, SIGXFSZ, SO_ERROR, SO_RCVTIMEO, SO_REUSEADDR, SOL_SOCKET, TCIFLUSH, TCIOFLUSH,
+    TCOFLUSH, TCP_NODELAY, TIMER_ABSTIME, UTIME_NOW, UTIME_OMIT, WEXITED, WNOHANG, X_OK, epoll_event, fd_set,
+    fiemap_extent, flock, mq_attr, pollfd, rlimit, rusage, sembuf, siginfo, statvfs, statx, termios, timeval, tms,
     utsname,
 };
 
 pub const CALL_TO_WRITE_A_FILE: u32 = SYS_writefile;
 pub const CALL_FOR_PROCESS_ID: u32 = SYS_getpid;
-const LONGEST_NAME: usize = 255;
+const LONGEST_SHORT_NAME: usize = 255;
+const MOST_NAMES: usize = 3;
 
 pub struct Words {
     values: [u64; 6],
     used: usize,
-    names: [[u8; LONGEST_NAME + 1]; 2],
+    names: [[u8; LONGEST_SHORT_NAME + 1]; MOST_NAMES],
+    long_names: [Vec<u8>; MOST_NAMES],
     used_names: usize,
+    is_out_of_memory: bool,
 }
 
 impl Words {
     const fn new() -> Self {
-        Self { values: [0; 6], used: 0, names: [[0; LONGEST_NAME + 1]; 2], used_names: 0 }
+        Self {
+            values: [0; 6],
+            used: 0,
+            names: [[0; LONGEST_SHORT_NAME + 1]; MOST_NAMES],
+            long_names: [const { Vec::new() }; MOST_NAMES],
+            used_names: 0,
+            is_out_of_memory: false,
+        }
     }
 
     fn add(&mut self, value: u64) {
@@ -79,7 +93,9 @@ plain!(
     statx,
     timeval,
     tms,
-    utsname
+    utsname,
+    fiemap_extent,
+    termios
 );
 
 // SAFETY: as for the elements.
@@ -148,24 +164,37 @@ impl<T: Argument> Argument for Option<T> {
 pub struct Name<'a>(pub &'a [u8]);
 
 impl Argument for Name<'_> {
-    /// A name that is too long becomes an empty one, which no call accepts.
     fn add_to(self, words: &mut Words) {
-        let room = &mut words.names[words.used_names];
-        if let Some(room) = room.get_mut(..self.0.len()).filter(|_| self.0.len() <= LONGEST_NAME) {
-            room.copy_from_slice(self.0);
-        }
-        let start = room.as_ptr().addr() as u64;
+        let at = words.used_names;
         words.used_names += 1;
-        words.add(start);
+        let start = if let Some(room) = words.names[at][..LONGEST_SHORT_NAME].get_mut(..self.0.len()) {
+            room.copy_from_slice(self.0);
+            words.names[at].as_ptr()
+        } else {
+            let room = &mut words.long_names[at];
+            if room.try_reserve_exact(self.0.len() + 1).is_ok() {
+                room.extend_from_slice(self.0);
+                room.push(0);
+                room.as_ptr()
+            } else {
+                words.is_out_of_memory = true;
+                ptr::null()
+            }
+        };
+        words.add(start.addr() as u64);
     }
 }
 
 macro_rules! calls {
-    ($($name:ident $(<$len:ident>)? ($($argument:ident: $ty:ty),*) = $number:ident;)*) => {$(
+    ($($name:ident $(<$len:ident>)? ($($argument:ident: $ty:ty),*) = $number:ident $(after $first:literal)?;)*) => {$(
         pub fn $name $(<const $len: usize>)? ($($argument: $ty),*) -> Option<u64> {
             #[allow(unused_mut)]
             let mut words = Words::new();
+            $(words.add($first);)?
             $($argument.add_to(&mut words);)*
+            if words.is_out_of_memory {
+                return None;
+            }
             // SAFETY: every buffer goes with its own length, everything else has a fixed size, and the kernel uses
             // them only during the call.
             u64::try_from(unsafe { call($number, words.values) }).ok()
@@ -390,6 +419,55 @@ calls! {
     set_option(socket: i32, level: u32, option: u32, value: &i32, len: usize) = SYS_setsockopt;
     option(socket: i32, level: u32, option: u32, value: &mut i32, len: Option<&mut u32>) = SYS_getsockopt;
     limit(resource: u32, limit: &mut rlimit) = SYS_getrlimit;
+    sha1(name: Name, room: &mut [u8]) = SYS_sha1;
+    sha256(name: Name, room: &mut [u8]) = SYS_sha256;
+    sha512(name: Name, room: &mut [u8]) = SYS_sha512;
+    encrypt(file: Name, password: Name) = SYS_crypt;
+    store_content(content: &[u8], key: &mut [u8; 32]) = SYS_cas_store;
+    stored_content(key: &[u8; 32], room: &mut [u8]) = SYS_cas_fetch;
+    beep(hertz: u32, ms: u32) = SYS_beep;
+    network_text(room: &mut [u8]) = SYS_netinfo;
+    request_address() = SYS_dhcp;
+    fetch_by_tftp(file: Name, room: &mut [u8]) = SYS_tftp;
+    ping_host(host: Name) = SYS_pinghost;
+    address_text(host: Name, room: &mut [u8]) = SYS_resolve;
+    find_files(part_of_name: Name, room: &mut [u8]) = SYS_find;
+    file_tree(room: &mut [u8]) = SYS_tree after 0;
+    second_name(name: Name, new_name: Name) = SYS_link;
+    rename(from: Name, to: Name) = SYS_rename;
+    extents_of(path: Name, extents: &mut [fiemap_extent; 16], most: u32) = SYS_fiemap;
+    allocate(path: Name, mode: u32, start: u64, len: u64) = SYS_fallocate;
+    label_names(path: Name, room: &mut [u8]) = SYS_listxattr;
+    label(path: Name, name: Name, room: &mut [u8]) = SYS_getxattr;
+    remove_label(path: Name, name: Name) = SYS_removexattr;
+    fetch(host: Name, path: Name, room: &mut [u8]) = SYS_http;
+    fetch_securely(host: Name, path: Name, room: &mut [u8]) = SYS_https;
+    browse(address: Name) = SYS_browse;
+    open_web_socket(address: Name, status: &mut i32) = SYS_ws_open;
+    serve_web_socket(port: u32, last: &mut [u8], count: &mut i32) = SYS_ws_serve;
+    spawn_with(program: Name, argument: Name) = SYS_spawn;
+    program_names(room: &mut [u8]) = SYS_apps;
+    jail(program: Name, promises: Name, paths: Name) = SYS_jail;
+    run_linux(path: Name, arguments: Name) = SYS_linux_run;
+    ask_to_end(task: u32) = SYS_kill;
+    gzip(from: Name, to: Name) = SYS_gzip;
+    gunzip(from: Name, to: Name) = SYS_gunzip;
+    unpack_tar(name: Name) = SYS_untar;
+    unpack_zip(name: Name) = SYS_unzip;
+    stop_sound() = SYS_audiostop;
+    set_clock_from_network() = SYS_sntp;
+    history(room: &mut [u8]) = SYS_history after 0;
+    disk_space(room: &mut [u8]) = SYS_df after 0;
+    pci_devices(room: &mut [u8]) = SYS_lspci;
+    disks(room: &mut [u8]) = SYS_lsblk;
+    volumes(room: &mut [u8]) = SYS_mounts;
+    mount_image(name: Name) = SYS_losetup;
+    terminal_mode(mode: &mut termios) = SYS_tcgetattr;
+    set_terminal_mode(mode: &termios) = SYS_tcsetattr;
+    save_screen(name: Name) = SYS_screenshot;
+    show_wallpaper(name: Name) = SYS_setwall;
+    reboot() = SYS_reboot;
+    power_off() = SYS_poweroff;
 }
 
 pub fn change_list(list: i32, command: u32, descriptor: i32, event: Option<&epoll_event>) -> Result<(), i64> {

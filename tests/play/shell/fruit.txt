@@ -1,0 +1,9 @@
+banana 3 yellow
+apple 10 red
+Cherry 2 red
+apple 10 red
+date 7 brown
+
+fig 1.5 purple
+Banana -4 green
+elder,berry,12

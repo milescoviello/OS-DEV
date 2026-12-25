@@ -1,6 +1,7 @@
 #[allow(dead_code, non_camel_case_types, non_snake_case, non_upper_case_globals)]
 #[rustfmt::skip]
 mod bindings;
+mod files;
 mod machine;
 mod memory;
 mod session;

@@ -1,0 +1,32 @@
+files:  ls cat head tail sort[-nrufkt] nl tac uniq[-cdu] cut[-c/-f] cmp<f1 f2> paste[-d]<f1 f2> comm<f1 f2> diff<f1 f2> edit write rm cp mv mkdir[-p] touch ln<-s tgt link> cd pwd basename<p [suf]> dirname<p> tree find grep[-incvelo,-A/B/C,regex] sed<'s/RE/REPL/gi'> file<n> hexdump hexedit<file> strings<file> unhex<hex> gzip<f> gunzip<f.gz> unzip<f.zip> tar<f.tgz> wc[-lwcL] tr fold seq[a b c] printf<fmt args> sleep<n> tee<f> xargs<cmd>
+net:    get<url> headers<url> wget<url file> browse<url> wsget<ws://url [msg]> wsserve[ port] (WebSocket client/server)
+        ping[<host>] resolve<host> ifconfig dhcp (lease IP via DHCP) tftp get<remote [local]> httpd (serve HTTP on :80, then curl a host-forwarded port)
+        fw (packet filter: 'fw drop in icmp', 'fw allow out tcp 80', 'fw flush'; bare 'fw' lists rules+hits)
+        sntp / ntpdate (set the wall clock from pool.ntp.org over UDP)
+crypto: sha1<file> sha256<file> sha512<file> crc32<file> genpass[ N] uuidgen crypt base64 unbase64<b64>
+        cas store<file> (content-addressed store, SHA-256 key)  cas fetch<key>  cas (stats)
+        run: apps run<prog> js<file>  jail<prog promise..> (sandbox a spawned app)
+math:   factor<n> roll<NdM> seq<n> base<N> dec<0x..> roman<N> gcd<a b> primes<N> fib<N> fizzbuzz<N> stats<n..> size<bytes>
+misc:   echo cal[ M Y] weekday<YYYYMMDD> dur<sec> date beep tone[ hz ms] play<f.wav> stop morse<text> unmorse<code> rev<text> rot13<text> ascii cowsay<text> fortune
+        todo[ add T|done N|clear] clip[ file] wallpaper<file> mem ps top df uptime uname whoami hostname[ NAME] free id neofetch stat<path> fiemap<path> fallocate punch<path off len> dmesg measure lspci lsblk mount losetup<img> scores history clear reboot poweroff kill<pid> exit
+kernel: run featuretest(every kernel feature)  rawkey(TTY raw mode)  wss[ pid]
+syntax: cmd1 | cmd2 (pipe)   cmd > file (write)   cmd >> file (append)   cmd < file (read)   $(cmd) (substitute)
+        a && b (b if a ok)   a || b (b if a fails)   $? (last status)  true false
+        source file (or '. file'): run shell commands from a file (# = comment)
+        .SHRC in / is auto-run at shell start (put aliases/set/etc. there)
+        read VAR: read a line of input into VAR (for interactive scripts)
+        for V in WORDS; do CMDS; done   (loop: WORDS get glob/$var expansion)
+        while COND; do CMDS; done   (loops while COND succeeds; Ctrl-C to stop)
+        break / continue   (exit / skip to next iteration of the innermost loop)
+        for ((i=0;i<N;i++)); do CMDS; done   (C-style loop)   (( expr ))  (arithmetic: i++, x=a*b; sets $?)
+        if COND; then CMDS; [elif COND; then CMDS;]... [else CMDS;] fi   (status picks the branch)
+        case WORD in PAT) CMDS;; PAT2|PAT3) CMDS;; *) CMDS;; esac   (glob-match dispatch)
+        test/[ ]: A -eq/-ne/-lt/-gt/-le/-ge B, A =/!= B, -z/-n S, -e/-f F, ! EXPR
+        alias name=value   unalias name   (shortcuts, expanded on the first word)
+        name() { cmds; }   (define a function; call `name args` with $1..$9 $# $@ bound)
+        return [N]         (from a function: stop it now, set $? to N)
+        local NAME[=val]   (function-scoped variable; restored when the function returns)
+        *.txt ? (glob)   cmd1 ; cmd2 (run both)   !! (repeat last command)
+        NAME=val (or set NAME=val)  $NAME ${NAME} ${N:-def} ${N:+alt} ${#N} ${N#pfx} ${N%sfx}  $((expr))  unset NAME  env
+edit:   arrows move  Home/End  Del  up/down=history  ^W/^U/^K=kill  ^C=cancel
+        Tab completes a filename (longest common prefix); a 2nd Tab lists the matches

@@ -10,6 +10,7 @@ publish.workspace = true
 browser = { path = "../crates/browser" }
 codec = { path = "../crates/codec" }
 documents = { path = "../crates/documents" }
+shell = { path = "../crates/shell" }
 draw = { path = "../crates/draw" }
 formula = { path = "../crates/formula" }
 image = { path = "../crates/image" }
