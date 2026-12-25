@@ -1,4 +1,4 @@
-mod files;
+pub mod files;
 
 use core::ffi::c_int;
 use core::hint::spin_loop;

@@ -44,7 +44,6 @@ int      vmm_user_str_ok(uint64_t ptr, uint64_t max);
 
 typedef struct { uint64_t resident, referenced, dirty, writable; } vmm_wss_t;
 void     vmm_wss(uint64_t cr3, vmm_wss_t *out);
-int      vmm_clear_accessed(uint64_t cr3);
 
 #define PTE_SWAP (1ull << 9)
 #define PTE_COW  (1ull << 10)

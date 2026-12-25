@@ -1,19 +1,17 @@
 mod ext2;
 
-use alloc::vec::Vec;
-use core::ffi::{CStr, c_char, c_int, c_long, c_ulong, c_void};
+use core::ffi::c_int;
 use core::fmt::{self, Write};
 use core::sync::atomic::{AtomicUsize, Ordering::*};
 
 use capi::export;
-use capi::memory::{slice_mut, text};
-use disk::ext2::{Error, Volume};
+use disk::ext2::Volume;
 use disk::{Disk, SECTOR, fat, iso};
-pub use ext2::Files;
+use ext2::Files;
 
 use super::list::volume_starts;
 use super::{Device, cache, devices, find_all_once};
-use crate::bindings::fatvol_dirent;
+use crate::files::{Entry, Error, FileSystem, Kind, Path, Result, Run, Status};
 use crate::lock::TaskLock;
 use crate::log;
 use crate::once::Once;
@@ -38,17 +36,17 @@ enum Source {
     Memory(&'static Memory),
 }
 
-enum FileSystem {
+enum Format {
     Fat,
     Ext2(Volume<Source>),
     Iso9660,
 }
 
-struct Mount {
-    index: usize,
+pub struct Mount {
+    pub index: usize,
     source: Source,
     start: u64,
-    file_system: FileSystem,
+    format: Format,
 }
 
 static MOUNTS: [Once<Mount>; MOST_MOUNTS] = [const { Once::new() }; MOST_MOUNTS];
@@ -94,24 +92,26 @@ impl Disk for Source {
 }
 
 /// What is not recognised counts as an empty FAT volume, so the numbers of the disks after it stay the same.
-fn file_system_on(source: Source, start: u64) -> FileSystem {
+fn format_of(source: Source, start: u64) -> Format {
     match Volume::open(source, start) {
-        Ok(volume) => return FileSystem::Ext2(volume),
-        Err(Error::Unsupported) => log!("[mount] the ext2 volume at LBA {start} has features that the driver lacks"),
+        Ok(volume) => return Format::Ext2(volume),
+        Err(disk::ext2::Error::Unsupported) => {
+            log!("[mount] the ext2 volume at LBA {start} has features that the driver lacks")
+        }
         Err(_) => {}
     }
-    if iso::Volume::open(source, start).is_some() { FileSystem::Iso9660 } else { FileSystem::Fat }
+    if iso::Volume::open(source, start).is_some() { Format::Iso9660 } else { Format::Fat }
 }
 
 fn add(source: Source, start: u64) -> Option<&'static Mount> {
     let _turn = ADDING.lock();
     let index = COUNT.load(Relaxed);
-    let mount = MOUNTS.get(index)?.get(|| Mount { index, source, start, file_system: file_system_on(source, start) });
+    let mount = MOUNTS.get(index)?.get(|| Mount { index, source, start, format: format_of(source, start) });
     COUNT.store(index + 1, Release);
     Some(mount)
 }
 
-impl FileSystem {
+impl Format {
     fn name(&self) -> &'static str {
         match self {
             Self::Fat => "fat",
@@ -127,7 +127,7 @@ fn mount_devices() {
         let is_first_missing = volume_starts(device).all(|start| start != 0);
         for start in volume_starts(device).chain(is_first_missing.then_some(0)) {
             let Some(mount) = add(Source::Device(device), start) else { continue };
-            let (number, name, kind) = (mount.index + 1, device.name(), mount.file_system.name());
+            let (number, name, kind) = (mount.index + 1, device.name(), mount.format.name());
             log!("[mount] disk{number} = blockdev {} ({name}) at LBA {start}, fstype {kind}", device.index);
         }
     }
@@ -139,16 +139,16 @@ fn mounts() -> impl Iterator<Item = &'static Mount> {
     MOUNTS.iter().take(COUNT.load(Acquire)).filter_map(Once::done)
 }
 
-fn mount(index: c_int) -> Option<&'static Mount> {
-    mounts().nth(usize::try_from(index).ok()?)
+pub fn nth(index: usize) -> Option<&'static Mount> {
+    mounts().nth(index)
 }
 
-fn fill(place: &mut fatvol_dirent, name: &[u8], is_directory: bool, size: u32) {
-    let last = place.name.len() - 1;
-    place.name.fill(0);
-    place.name[..last].iter_mut().zip(name).for_each(|(to, byte)| *to = byte.cast_signed());
-    place.is_dir = is_directory.into();
-    place.size = if is_directory { 0 } else { size };
+/// `disk2/usr/bin` is `usr/bin` on the second volume.
+pub fn by_name(path: &[u8]) -> Option<(&'static Mount, &[u8])> {
+    let (digit, rest) = path.strip_prefix(b"disk")?.split_first()?;
+    let rest = if rest.is_empty() { rest } else { rest.strip_prefix(b"/")? };
+    let index = usize::from(digit.checked_sub(b'1').filter(|&index| index < 9)?);
+    Some((nth(index)?, rest))
 }
 
 impl Mount {
@@ -160,85 +160,174 @@ impl Mount {
         iso::Volume::open(self.source, self.start)
     }
 
-    fn list(&'static self, path: &[u8], out: &mut [fatvol_dirent]) -> c_int {
-        match self.file_system {
-            FileSystem::Ext2(_) => {
-                Files::of(self).and_then(|files| files.list(path, out)).map_or(-1, |count| count as c_int)
-            }
-            FileSystem::Iso9660 => self.list_iso(path, out),
-            FileSystem::Fat => self.list_fat(path, out),
-        }
-    }
-
-    fn list_iso(&self, path: &[u8], out: &mut [fatvol_dirent]) -> c_int {
-        let mut places = out.iter_mut();
-        let mut count = 0;
-        let listed = self.iso().and_then(|volume| {
-            volume.list(path, |name, found| {
-                let Some(place) = places.next() else { return false };
-                fill(place, name, found.is_directory, found.size);
-                count += 1;
-                true
-            })
-        });
-        if listed.is_some() { count } else { -1 }
-    }
-
-    fn list_fat(&self, path: &[u8], out: &mut [fatvol_dirent]) -> c_int {
-        let (Some(volume), mut places) = (self.fat(), out.iter_mut()) else { return 0 };
-        let mut count = 0;
-        volume.list(path, |entry| {
-            let Some(place) = places.next() else { return false };
-            fill(place, entry.name().bytes(), entry.is_directory(), entry.size());
-            count += 1;
-            true
-        });
-        count
-    }
-
-    fn read(&'static self, path: &[u8], offset: u64, out: &mut [u8]) -> Option<usize> {
-        match self.file_system {
-            FileSystem::Ext2(_) => Files::of(self)?.read(path, offset, out),
-            FileSystem::Iso9660 => self.iso()?.read(path, offset, out),
-            FileSystem::Fat => self.fat()?.read(path, offset, out),
-        }
+    fn ext2(&self) -> Result<Files<'_>> {
+        let Format::Ext2(volume) = &self.format else { return Err(Error::Failed) };
+        Ok(Files { mount: self, volume })
     }
 
     fn find(&self, path: &[u8]) -> Option<(u32, bool)> {
-        if self.is_fat() {
+        if matches!(self.format, Format::Fat) {
             self.fat()?.find(path).map(|found| (found.size, found.is_directory))
         } else {
             self.iso()?.find(path).map(|found| (found.size, found.is_directory))
         }
     }
 
-    fn is_fat(&self) -> bool {
-        matches!(self.file_system, FileSystem::Fat)
+    pub fn forget_cached(&self) {
+        if let Source::Device(device) = self.source {
+            cache::forget_owner(device.cache_owner());
+        }
     }
 }
 
-pub fn first_ext2_volume() -> Option<Files> {
-    mounts().find_map(Files::of)
+impl FileSystem for Mount {
+    fn keeps_files(&self) -> bool {
+        true
+    }
+
+    fn read(&self, path: &Path, offset: u64, out: &mut [u8]) -> Result<usize> {
+        let len = match self.format {
+            Format::Ext2(_) => return self.ext2()?.read(path, offset, out),
+            Format::Iso9660 => self.iso().and_then(|volume| volume.read(path.bytes(), offset, out)),
+            Format::Fat => self.fat().and_then(|volume| volume.read(path.bytes(), offset, out)),
+        };
+        len.ok_or(Error::Failed)
+    }
+
+    fn status(&self, path: &Path, follows: bool) -> Result<Status> {
+        if let Format::Ext2(_) = self.format {
+            return self.ext2()?.status(path, follows);
+        }
+        let (size, is_directory) = self.find(path.bytes()).ok_or(Error::Failed)?;
+        let (kind, permissions) = if is_directory { (Kind::Directory, 0o755) } else { (Kind::File, 0o644) };
+        Ok(Status { size: size.into(), ..Status::new(kind, permissions) })
+    }
+
+    fn list(&self, path: &Path, show: &mut dyn FnMut(&Entry) -> bool) -> Result<()> {
+        match self.format {
+            Format::Ext2(_) => self.ext2()?.list(path, show),
+            Format::Iso9660 => {
+                let list = |volume: iso::Volume<Source>| {
+                    volume.list(path.bytes(), |name, found| {
+                        let size = if found.is_directory { 0 } else { found.size };
+                        show(&Entry { is_directory: found.is_directory, ..Entry::new(name, size) })
+                    })
+                };
+                self.iso().and_then(list).ok_or(Error::Failed)
+            }
+            Format::Fat => {
+                if let Some(volume) = self.fat() {
+                    volume.list(path.bytes(), |entry| {
+                        let size = if entry.is_directory() { 0 } else { entry.size() };
+                        show(&Entry { is_directory: entry.is_directory(), ..Entry::new(entry.name().bytes(), size) })
+                    });
+                }
+                Ok(())
+            }
+        }
+    }
+
+    fn write(&self, path: &Path, data: &[u8]) -> Result<usize> {
+        self.ext2()?.write(path, data)
+    }
+
+    fn write_at(&self, path: &Path, offset: u64, data: &[u8]) -> Result<usize> {
+        self.ext2()?.write_at(path, offset, data)
+    }
+
+    fn remove(&self, path: &Path) -> Result<()> {
+        self.ext2()?.remove(path)
+    }
+
+    fn make_directory(&self, path: &Path) -> Result<()> {
+        self.ext2()?.make_directory(path)
+    }
+
+    fn make_link(&self, path: &Path, target: &[u8]) -> Result<()> {
+        self.ext2()?.make_link(path, target)
+    }
+
+    fn read_link(&self, path: &Path, out: &mut [u8]) -> Result<usize> {
+        self.ext2()?.read_link(path, out)
+    }
+
+    fn add_name(&self, path: &Path, new: &Path) -> Result<()> {
+        self.ext2()?.add_name(path, new)
+    }
+
+    fn rename(&self, path: &Path, new: &Path, flags: c_int) -> Result<()> {
+        self.ext2()?.rename(path, new, flags)
+    }
+
+    fn resize(&self, path: &Path, size: u64) -> Result<()> {
+        self.ext2()?.resize(path, size)
+    }
+
+    fn punch(&self, path: &Path, offset: u64, len: u64) -> Result<u32> {
+        self.ext2()?.punch(path, offset, len)
+    }
+
+    fn seek(&self, path: &Path, from: u64, to_hole: bool) -> Result<Option<u64>> {
+        self.ext2().map_err(|_| Error::Unsupported)?.seek(path, from, to_hole)
+    }
+
+    fn list_runs(&self, path: &Path, show: &mut dyn FnMut(Run) -> bool) -> Result<()> {
+        self.ext2()?.list_runs(path, show)
+    }
+
+    fn set_times(&self, path: &Path, read: Option<u32>, modified: Option<u32>) -> Result<()> {
+        self.ext2()?.change_inode(path, |inode| {
+            read.into_iter().for_each(|time| inode.set_time_read(time));
+            modified.into_iter().for_each(|time| inode.set_time_modified(time));
+        })
+    }
+
+    fn set_permissions(&self, path: &Path, permissions: u16) -> Result<()> {
+        self.ext2()?.change_inode(path, |inode| inode.set_permissions(permissions))
+    }
+
+    fn set_owner(&self, path: &Path, user: Option<u16>, group: Option<u16>) -> Result<()> {
+        self.ext2()?.change_inode(path, |inode| {
+            user.into_iter().for_each(|user| inode.set_user(user));
+            group.into_iter().for_each(|group| inode.set_group(group));
+        })
+    }
+
+    fn attribute(&self, path: &Path, name: &[u8], out: &mut [u8]) -> Result<usize> {
+        self.ext2()?.attribute(path, name, out)
+    }
+
+    fn list_attributes(&self, path: &Path, out: &mut [u8]) -> Result<usize> {
+        self.ext2()?.list_attributes(path, out)
+    }
+
+    fn set_attribute(&self, path: &Path, name: &[u8], value: Option<&[u8]>) -> Result<()> {
+        self.ext2()?.set_attribute(path, name, value)
+    }
+}
+
+pub fn first_ext2_volume() -> Option<&'static Mount> {
+    mounts().find(|mount| matches!(mount.format, Format::Ext2(_)))
 }
 
 pub fn log_other_volumes(mut show: impl FnMut(&[u8], Option<u64>)) -> usize {
     let mut count = 0;
-    for mount in mounts().filter(|mount| !mount.is_fat()) {
-        let is_ext2 = matches!(mount.file_system, FileSystem::Ext2(_));
+    for mount in mounts().filter(|mount| !matches!(mount.format, Format::Fat)) {
+        let is_ext2 = matches!(mount.format, Format::Ext2(_));
         let (kind, access) = if is_ext2 { ("ext2", "read-write") } else { ("ISO 9660", "read-only") };
-        let mut entries: Vec<fatvol_dirent> = Vec::new();
-        if entries.try_reserve_exact(MOST_LISTED).is_err() {
-            break;
-        }
-        entries.resize(MOST_LISTED, fatvol_dirent { name: [0; 256], size: 0, is_dir: 0 });
-        let len = mount.list(b"", &mut entries).max(0) as usize;
-        let noun = if len == 1 { "entry" } else { "entries" };
-        log!("    {kind} volume mounted ({access}) as /disk{}: {len} root {noun}", mount.index + 1);
-        for entry in &entries[..len] {
-            // SAFETY: the file systems end each name with a zero.
-            let name = unsafe { CStr::from_ptr(entry.name.as_ptr()) }.to_bytes();
-            show(name, (entry.is_dir == 0).then_some(entry.size.into()));
-        }
+        let mut entries = 0;
+        let each = |show: &mut dyn FnMut(&Entry)| {
+            let mut left = MOST_LISTED;
+            _ = mount.list(&Path::EMPTY, &mut |entry| {
+                show(entry);
+                left -= 1;
+                left > 0
+            });
+        };
+        each(&mut |_| entries += 1);
+        let noun = if entries == 1 { "entry" } else { "entries" };
+        log!("    {kind} volume mounted ({access}) as /disk{}: {entries} root {noun}", mount.index + 1);
+        each(&mut |entry| show(entry.name, (!entry.is_directory).then_some(entry.size.into())));
         count += 1;
     }
     count
@@ -255,14 +344,6 @@ pub fn print_all(out: &mut impl Write) -> fmt::Result {
     Ok(())
 }
 
-fn index_of(name: &[u8]) -> Option<usize> {
-    let index = match name.strip_prefix(b"disk")? {
-        &[digit @ b'1'..=b'9'] => usize::from(digit - b'1'),
-        _ => return None,
-    };
-    (index < mounts().count()).then_some(index)
-}
-
 fn mount_memory(start: *mut u8, len: u64) -> Option<usize> {
     static MEMORY: [Once<Memory>; MOST_MOUNTS] = [const { Once::new() }; MOST_MOUNTS];
     if start.is_null() || len < SMALLEST_IMAGE {
@@ -275,59 +356,5 @@ fn mount_memory(start: *mut u8, len: u64) -> Option<usize> {
 
 export! {
     fn blockdev_mount_count() -> c_int { mounts().count() as c_int }
-    fn blockdev_drop_mount_caches(index: c_int) {
-        if let Some(Mount { source: Source::Device(device), .. }) = mount(index) {
-            cache::forget_owner(device.cache_owner());
-        }
-    }
     fn blockdev_losetup(start: *mut u8, len: u64) -> c_int { mount_memory(start, len).map_or(-1, |index| index as c_int) }
-}
-
-export! {
-    unsafe fn blockdev_mount_index(name: *const c_char) -> c_int {
-        index_of(text(name)).map_or(-1, |index| index as c_int)
-    }
-    unsafe fn blockdev_mount_list(index: c_int, path: *const c_char, out: *mut fatvol_dirent, most: c_int) -> c_int {
-        let (Some(mount), Ok(most @ 1..)) = (mount(index), usize::try_from(most)) else { return 0 };
-        mount.list(text(path), core::slice::from_raw_parts_mut(out, most))
-    }
-    unsafe fn blockdev_mount_read(index: c_int, path: *const c_char, out: *mut c_void, room: c_ulong) -> c_long {
-        blockdev_mount_pread(index, path, out, room, 0)
-    }
-    unsafe fn blockdev_mount_pread(
-        index: c_int, path: *const c_char, out: *mut c_void, room: c_ulong, offset: c_ulong,
-    ) -> c_long {
-        let out = slice_mut(out.cast(), room as usize);
-        mount(index).and_then(|mount| mount.read(text(path), offset, out)).map_or(-1, |len| len as c_long)
-    }
-    unsafe fn blockdev_mount_isdir(index: c_int, path: *const c_char) -> c_int {
-        let (Some(mount), path) = (mount(index), text(path)) else { return 0 };
-        let is_directory = match Files::of(mount) {
-            Some(files) => files.find(path).map(|node| node.inode.is_directory()),
-            None => mount.find(path).map(|(_, is_directory)| is_directory),
-        };
-        is_directory.map_or(if mount.is_fat() { 0 } else { -1 }, c_int::from)
-    }
-    unsafe fn blockdev_mount_stat(
-        index: c_int, path: *const c_char, size: *mut u32, is_directory: *mut c_int, inode: *mut u32, modified: *mut u32,
-        links: *mut u32, mode: *mut u32,
-    ) -> c_int {
-        let (Some(mount), path) = (mount(index), text(path)) else { return -1 };
-        let is_there = if let Some(files) = Files::of(mount) {
-            let Some(node) = files.find(path) else { return -1 };
-            ext2::show(&node, size, inode, modified, links, mode);
-            node.inode.is_directory()
-        } else {
-            [inode, modified, links, mode].into_iter().filter_map(|unknown| unknown.as_mut()).for_each(|unknown| *unknown = 0);
-            let Some((bytes, is_there)) = mount.find(path) else { return -1 };
-            if let Some(size) = size.as_mut() {
-                *size = bytes;
-            }
-            is_there
-        };
-        if let Some(to) = is_directory.as_mut() {
-            *to = is_there.into();
-        }
-        0
-    }
 }

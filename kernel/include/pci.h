@@ -30,4 +30,3 @@ void     pci_enumerate(void);
 int      pci_collect(pci_device_t *out, int max);
 void     pci_selftest(void);
 
-int      pcifs_read(const char *sub, char *buf, int max);

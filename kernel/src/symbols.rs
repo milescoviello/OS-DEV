@@ -1,7 +1,5 @@
-use core::ffi::{CStr, c_char, c_ulong};
-use core::fmt;
-
-use capi::export;
+use core::ffi::{CStr, c_ulong};
+use core::fmt::{self, Write};
 
 use crate::bindings::ksym;
 #[cfg(not(test))]
@@ -49,6 +47,19 @@ impl fmt::Display for Name {
     }
 }
 
+pub struct FunctionName(pub c_ulong);
+
+impl fmt::Display for FunctionName {
+    fn fmt(&self, out: &mut fmt::Formatter) -> fmt::Result {
+        let found = nearest(table(), self.0);
+        out.write_str(found.and_then(|(symbol, _)| name(symbol).to_str().ok()).unwrap_or("?"))
+    }
+}
+
+pub fn print_all(out: &mut impl Write) -> fmt::Result {
+    table().iter().try_for_each(|symbol| writeln!(out, "{:x} {}", symbol.addr, name(symbol).to_bytes().escape_ascii()))
+}
+
 pub fn address_of(wanted: &[u8]) -> Option<u64> {
     table().iter().find(|symbol| name(symbol).to_bytes() == wanted).map(|symbol| symbol.addr)
 }
@@ -94,16 +105,6 @@ pub fn print_calls(instruction: c_ulong, frame: c_ulong) {
             break;
         }
         frame = caller as usize;
-    }
-}
-
-export! {
-    unsafe fn ksym_lookup(address: c_ulong, offset: *mut c_ulong) -> *const c_char {
-        let Some((symbol, distance)) = nearest(table(), address) else { return core::ptr::null() };
-        if let Some(offset) = offset.as_mut() {
-            *offset = distance;
-        }
-        symbol.name
     }
 }
 

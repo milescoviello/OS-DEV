@@ -1,13 +1,13 @@
 mod ahci;
 mod ata;
-mod boot_volume;
-mod cache;
+pub mod boot_volume;
+pub mod cache;
 mod cd;
 pub mod check;
 mod driver;
 mod floppy;
-mod list;
-mod mount;
+pub mod list;
+pub mod mount;
 mod nvme;
 mod paths;
 mod raid;
@@ -15,13 +15,11 @@ mod readers;
 mod refusal;
 
 use core::ffi::{CStr, c_char, c_int, c_void};
-use core::ptr::null_mut;
 use core::sync::atomic::{AtomicU64, AtomicUsize, Ordering::*};
 
 use capi::export;
 use disk::{Disk, SECTOR};
 
-use crate::bindings::blockdev_t;
 use crate::lock::TaskLock;
 use crate::log;
 use crate::once::Once;
@@ -214,6 +212,13 @@ impl Disk for &'static Device {
     }
 }
 
+pub fn uses() -> impl Iterator<Item = (&'static str, [u64; 4])> {
+    devices().map(|device| {
+        let Shown { reads, sectors_read, writes, sectors_written, .. } = &device.shown;
+        (device.name(), [reads, sectors_read, writes, sectors_written].map(|count| count.load(Relaxed)))
+    })
+}
+
 /// The disk that the system boots from is always on the ATA driver, so tests that write leave those alone.
 fn scratch_devices() -> impl Iterator<Item = &'static Device> {
     devices().filter(|device| device.driver.can_write() && !matches!(device.driver, Driver::Ata(_)))
@@ -279,10 +284,6 @@ fn status(result: Option<()>) -> c_int {
 
 export! {
     fn blockdev_init() -> c_int { find_all() as c_int }
-    fn blockdev_count() -> c_int { COUNT.load(Acquire) as c_int }
-    fn blockdev_get(index: c_int) -> *mut blockdev_t {
-        device(index).map_or(null_mut(), |device| (&raw const device.shown).cast_mut().cast())
-    }
     fn blockdev_selftest() { self_test() }
 }
 

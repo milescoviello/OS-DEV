@@ -5,7 +5,7 @@ use std::sync::Mutex;
 
 use testkit::{Fold, Recording, Rng};
 
-use super::board::*;
+use super::board::{COUNTERS, FLAGS, MAILBOXES};
 use super::file_lock::*;
 use super::named_pipe::*;
 use super::pipe::*;
@@ -15,6 +15,7 @@ use super::socket::*;
 use super::system_v::*;
 use super::terminal::*;
 use super::watch::*;
+use super::{board, file_lock, queue, socket, system_v};
 use crate::bindings::sembuf;
 use crate::task::{self, WouldWait};
 
@@ -102,7 +103,8 @@ impl Machine {
             let at = self.rng.below(self.data.len() as u32);
             self.data[at] = self.rng.byte();
         }
-        let path = NAMES[self.rng.below(4)].as_ptr();
+        let path = NAMES[self.rng.below(4)];
+        let (name, path) = (path.to_bytes(), path.as_ptr());
         let program = app_current_pid();
         let (data, out) = (self.data.as_mut_ptr(), self.out.as_mut_ptr());
         let (size, count) = (len as u64, len as c_int);
@@ -178,27 +180,30 @@ impl Machine {
                 }
                 30 => {
                     if nb != 0 {
-                        self.result(mbox_write(path, data.cast(), size));
+                        self.result(or_failed(board::write(&MAILBOXES, name, &self.data[..len])));
                     } else {
-                        self.read(mbox_read(path, out.cast(), size));
+                        let read = or_failed(board::read(&MAILBOXES, name, &mut self.out[..len]));
+                        self.read(read);
                     }
-                    self.result(mbox_ready(path));
+                    self.result(board::is_ready(&MAILBOXES, name));
                 }
                 31 => {
                     if nb != 0 {
-                        self.result(eventfd_write(path, c"12345678".as_ptr().cast(), which as u64));
+                        self.result(or_failed(board::write(&COUNTERS, name, &b"12345678"[..which as usize])));
                     } else {
-                        self.read(eventfd_read(path, out.cast(), size));
+                        let read = if len < 2 { None } else { board::read(&COUNTERS, name, &mut self.out[..len]) };
+                        self.read(or_failed(read));
                     }
-                    self.result(eventfd_ready(path));
+                    self.result(board::is_ready(&COUNTERS, name));
                 }
                 32 => {
                     if nb != 0 {
-                        self.result(notify_signal(path, c"87654321".as_ptr().cast(), which as u64));
+                        self.result(or_failed(board::write(&FLAGS, name, &b"87654321"[..which as usize])));
                     } else {
-                        self.read(notify_wait(path, out.cast(), size));
+                        let read = if len < 2 { None } else { board::read(&FLAGS, name, &mut self.out[..len]) };
+                        self.read(or_failed(read));
                     }
-                    self.result(notify_ready(path));
+                    self.result(board::is_ready(&FLAGS, name));
                 }
                 33 => match which {
                     0 => self.result(mqueue_unlink(path)),
@@ -304,7 +309,11 @@ impl Machine {
     }
 }
 
-type Print = unsafe extern "C-unwind" fn(*mut c_char, c_int) -> c_int;
+type Print = fn(&mut String) -> core::fmt::Result;
+
+fn or_failed(len: Option<usize>) -> i64 {
+    len.map_or(-1, |len| len as i64)
+}
 
 #[test]
 fn programs_exchange_data_as_they_did_through_the_c() {
@@ -314,6 +323,7 @@ fn programs_exchange_data_as_they_did_through_the_c() {
             eprintln!("{info}");
         }
     }));
+    CALLS.lock().expect("the calls").clear();
     let mut recording = Recording::open("ipc");
     let mut machine = Machine { rng: Rng::new(37), fold: Fold::default(), data: vec![0; 8000], out: vec![0; 8000] };
     for round in 0..40 {
@@ -328,22 +338,39 @@ fn programs_exchange_data_as_they_did_through_the_c() {
             super::forget(task::current());
         }
         let prints: [Print; 9] = [
-            unix_format,
-            mbox_format,
-            eventfd_format,
-            notify_format,
-            flock_format,
-            sysv_sem_format,
-            sysv_msg_format,
-            sysv_shm_format,
-            mqueue_format,
+            socket::print,
+            board::print_mailboxes,
+            board::print_counters,
+            board::print_flags,
+            file_lock::print,
+            system_v::print_sets,
+            system_v::print_queues,
+            system_v::print_segments,
+            queue::print,
         ];
-        for print in prints {
-            // SAFETY: the buffer has the size passed with it.
-            let len = unsafe { print(machine.out.as_mut_ptr().cast(), 8000) };
-            machine.fold.bytes(&machine.out[..len as usize]);
+        for print_all in prints {
+            let mut text = String::new();
+            print_all(&mut text).unwrap();
+            machine.fold.bytes(text.as_bytes());
         }
         recording.check_fold(&format!("round {round}"), &mut machine.fold);
     }
     recording.finish();
+    give_everything_back();
+}
+
+/// Random operations leave the tables nearly full, and other tests use them too.
+fn give_everything_back() {
+    const MOST: c_int = 64;
+    const MOST_REFERENCES: usize = 100;
+    const REMOVE: c_int = 0;
+    for number in 0..MOST {
+        for _ in 0..MOST_REFERENCES {
+            unix_close(number);
+            inotify_free(number);
+        }
+        unix_unlisten(number);
+        sysv_semctl(number, 0, REMOVE, 0);
+        sysv_msgctl(number, REMOVE);
+    }
 }

@@ -3,6 +3,8 @@ use core::ffi::{c_char, c_int, c_long};
 use acpi::{
     ApicRecord, Fixed, Kind, Machine, Method, Namespace, Reset, Root, apic_records, hpet_address, table_addresses,
 };
+use core::fmt::{self, Write};
+
 use capi::export;
 
 use crate::cpu::halt;
@@ -129,6 +131,30 @@ fn namespace() -> Option<&'static Namespace<'static>> {
     firmware()?.namespace.as_ref()
 }
 
+pub fn print_objects(out: &mut impl Write) -> fmt::Result {
+    let objects = namespace().map_or(&[][..], |namespace| &namespace.objects);
+    let count = |wanted| objects.iter().filter(|object| object.kind == wanted).count();
+    let (devices, methods) = (count(Kind::Device), count(Kind::Method));
+    writeln!(out, "DSDT AML namespace: {} objects ({devices} devices, {methods} methods)", objects.len())?;
+    for object in objects {
+        let kind = match object.kind {
+            Kind::Scope => "Scope",
+            Kind::Device => "Device",
+            Kind::Method => "Method",
+            Kind::Name => "Name",
+            Kind::Region => "OpRegion",
+            Kind::Field => "Field",
+            Kind::Processor => "Processor",
+            Kind::PowerResource => "PowerRes",
+            Kind::ThermalZone => "ThermalZone",
+            Kind::Mutex => "Mutex",
+            Kind::Event => "Event",
+        };
+        writeln!(out, "{kind}\t{}", object.name.escape_ascii())?;
+    }
+    Ok(())
+}
+
 fn power_off() -> ! {
     let write = |port, value| {
         // SAFETY: the firmware, or one of the emulators, turns the machine off through this port.
@@ -202,12 +228,5 @@ export! {
     unsafe fn aml_has(name: *const c_char) -> c_int {
         let name = *name.cast::<[u8; 4]>();
         namespace().is_some_and(|namespace| namespace.objects.iter().any(|object| object.name == name)).into()
-    }
-    unsafe fn aml_obj(index: c_int, name: *mut c_char) -> c_int {
-        let object = usize::try_from(index).ok().and_then(|index| namespace()?.objects.get(index));
-        let Some(object) = object else { return -1 };
-        let [a, b, c, d] = object.name;
-        name.cast::<[u8; 5]>().write([a, b, c, d, 0]);
-        object.kind as c_int
     }
 }

@@ -2,7 +2,7 @@ mod fault;
 pub mod fpu;
 mod gdb;
 mod gfni;
-mod interrupt;
+pub mod interrupt;
 mod io_apic;
 pub mod local_apic;
 pub mod msi;

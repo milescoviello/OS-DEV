@@ -10,7 +10,6 @@ void console_gfx_reclaim(void);
 void kprintf(const char *fmt, ...) __attribute__((format(printf, 1, 2)));
 
 int  klog_copy(char *out, int max);
-void klog_write(const char *buf, int n);
 void console_capture_begin(char *buf, int max);
 int  console_capture_end(void);
 void console_selftest(void);

@@ -1,7 +1,7 @@
 mod compile;
 mod selftest;
 
-use core::ffi::{c_char, c_int, c_long, c_uint, c_ulong, c_void};
+use core::ffi::{c_int, c_long, c_uint, c_ulong, c_void};
 use core::fmt::{self, Write};
 use core::sync::atomic::{AtomicU64, Ordering::Relaxed};
 
@@ -10,7 +10,6 @@ use capi::export;
 use crate::bindings::{bpf_ctx, bpf_insn};
 use crate::executable::Area;
 use crate::lock::Lock;
-use crate::text::print_to;
 
 const LOAD_NUMBER: u8 = 1;
 const LOAD_FIELD: u8 = 2;
@@ -186,7 +185,13 @@ fn load_trace(code: &[bpf_insn]) -> bool {
     is_loaded
 }
 
-fn print(out: &mut impl Write) -> fmt::Result {
+pub fn load(code: &[u8]) -> bool {
+    // SAFETY: the pointer and the length are those of the slice.
+    let code = unsafe { steps(code.as_ptr().cast(), code.len() as c_ulong) };
+    code.is_some_and(|code| FILTER.lock().load(code))
+}
+
+pub fn print(out: &mut impl Write) -> fmt::Result {
     let (filter, trace) = (FILTER.lock(), TRACE.lock());
     match filter.len {
         0 => writeln!(out, "program: (none -- write bytecode to /bpf)")?,
@@ -220,9 +225,6 @@ export! {
         let is_valid = usize::try_from(len).is_ok_and(|len| len <= LONGEST && is_valid(slice_of(code, len)));
         if is_valid { 0 } else { -1 }
     }
-    unsafe fn bpf_load(code: *const c_void, size: c_ulong) -> c_long {
-        status(steps(code, size).is_some_and(|code| FILTER.lock().load(code)))
-    }
     unsafe fn bpf_run(context: *const bpf_ctx) -> c_long { FILTER.lock().run(&*context) }
     unsafe fn bpf_run_prog(code: *const bpf_insn, len: c_int, context: *const bpf_ctx) -> c_long {
         interpret(slice_of(code, usize::try_from(len).unwrap_or(0)), &*context)
@@ -231,7 +233,6 @@ export! {
         status(steps(code, size).is_some_and(load_trace))
     }
     unsafe fn bpf_trace_run(context: *const bpf_ctx) -> c_long { TRACE.lock().run(&*context) }
-    unsafe fn bpf_format(out: *mut c_char, room: c_int) -> c_int { print_to(out, room, |out| print(out)) }
 }
 
 #[cfg(test)]

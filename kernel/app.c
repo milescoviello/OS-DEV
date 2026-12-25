@@ -15,7 +15,6 @@
 #include "gdt.h"
 #include "vmm.h"
 #include "unixsock.h"
-#include "mbox.h"
 #include "mqueue.h"
 #include "sem.h"
 #include "sysvipc.h"
@@ -31,7 +30,6 @@
 #include "vfs.h"
 #include "blockdev.h"
 #include "kheap.h"
-#include "tmpfs.h"
 #include "swap.h"
 #include "shm.h"
 #include "syscall.h"
@@ -1624,7 +1622,6 @@ int app_reap(app_t *a) {
             }
             irq_restore(uf);
         }
-        vfs_cwd_forget(a);
         flock_release_pid(a->pid);
         pty_release_pid(a->pid);
         app_fd_release(a);
@@ -6263,7 +6260,7 @@ void app_core_dump(struct registers *r) {
         }
     }
 
-    tmpfs_write("core", buf, total);
+    vfs_write("/tmp/core", buf, total);
     kfree(buf);
     kfree(reg);
     kprintf("[core] wrote /tmp/core (%lu bytes) for pid %d at rip=%p\n",

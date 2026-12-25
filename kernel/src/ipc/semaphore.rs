@@ -8,8 +8,8 @@ use crate::task::Task;
 use crate::wait::{Waiters, wait};
 
 const SEMAPHORES: usize = 16;
-const CREATE: c_int = 0x08;
-const ONLY_NEW: c_int = 0x80;
+pub(super) const CREATE: c_int = 0x08;
+pub(super) const ONLY_NEW: c_int = 0x80;
 
 struct Semaphore {
     /// Gone after an unlink, while programs that opened it before still use it.

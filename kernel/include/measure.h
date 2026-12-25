@@ -9,4 +9,3 @@ void measure_init(void);
 
 void measure_extend(int pcr, const void *data, uint64_t len, const char *name);
 
-int  measure_format(char *out, int max);

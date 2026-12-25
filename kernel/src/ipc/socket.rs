@@ -12,7 +12,6 @@ use crate::bindings::{app_current_pid, app_note_unix_peer_ready, app_scm_drop_co
 use crate::lock::Lock;
 use crate::log;
 use crate::task::Task;
-use crate::text::print_to;
 use crate::wait::{Waiters, wait, wait_once};
 
 const LISTENERS: usize = 32;
@@ -290,7 +289,7 @@ fn wait_for_any(numbers: &[c_int]) -> Option<usize> {
     })
 }
 
-fn print(out: &mut impl Write) -> fmt::Result {
+pub fn print(out: &mut impl Write) -> fmt::Result {
     let all = ALL.lock();
     writeln!(out, "LISTENERS")?;
     for listener in all.listeners.iter().flatten() {
@@ -390,5 +389,4 @@ export! {
         second.write(End { connection, side: 1 }.number());
         0
     }
-    unsafe fn unix_format(out: *mut c_char, room: c_int) -> c_int { print_to(out, room, |out| print(out)) }
 }

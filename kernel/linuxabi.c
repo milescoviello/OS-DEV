@@ -7,7 +7,6 @@
 #include "wayland.h"
 #include "vmm.h"
 #include "app.h"
-#include "procfs.h"
 #include "drm.h"
 #include "flock.h"
 #include "rtc.h"
@@ -753,6 +752,10 @@ static void lx_trace_on_error(const char *b, unsigned long n) {
     }
 }
 
+static int str_starts_lx(const char *s, const char *start) {
+    while (*start) if (*s++ != *start++) return 0;
+    return 1;
+}
 static int str_eq_lx(const char *a, const char *b) {
     int i = 0; while (a[i] && a[i] == b[i]) i++;
     return a[i] == b[i];
@@ -2750,13 +2753,12 @@ static void lx_dispatch_body(struct registers *r) {
         const char *vis = 0;
         char lbuf[VFS_PATH_MAX];
 
-        if (procfs_is_drm_symlink(upath)) {
-            const char *tgt = procfs_drm_symlink_target(upath);
-            uint64_t n = 0; while (tgt[n]) n++;
-            if (n > usz) n = usz;
-            if (!vmm_user_ok(ub, n)) { r->rax = (uint64_t)-(long)LX_EFAULT; break; }
-            for (uint64_t i = 0; i < n; i++) ((char *)(uintptr_t)ub)[i] = tgt[i];
-            r->rax = n;
+        if (str_starts_lx(upath, "/sys/")) {
+            long n = vfs_readlink(upath, lbuf, usz < sizeof lbuf ? usz : sizeof lbuf);
+            if (n < 0) { r->rax = (uint64_t)-(long)LX_EINVAL; break; }
+            if (!vmm_user_ok(ub, (uint64_t)n)) { r->rax = (uint64_t)-(long)LX_EFAULT; break; }
+            for (long i = 0; i < n; i++) ((char *)(uintptr_t)ub)[i] = lbuf[i];
+            r->rax = (uint64_t)n;
             break;
         }
 

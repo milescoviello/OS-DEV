@@ -124,10 +124,15 @@ macro_rules! log {
 }
 
 /// The copy is one byte shorter than `room`, for the zero that C callers expect.
-fn recent(room: usize) -> impl Iterator<Item = u8> {
+pub fn recent(room: usize) -> impl Iterator<Item = u8> {
     let end = LOGGED.load(Relaxed) as usize;
     let len = end.min(LOG_SIZE).min(room.saturating_sub(1));
     (end - len..end).map(|index| LOG[index % LOG_SIZE].load(Relaxed))
+}
+
+pub fn add_to_log(line: &[u8]) {
+    let end = (line.last() != Some(&b'\n')).then_some(b'\n');
+    line.iter().copied().chain(end).for_each(log);
 }
 
 pub fn start_panic() {
@@ -197,12 +202,5 @@ export! {
         }
         out.add(len).write(0);
         len as c_int
-    }
-    unsafe fn klog_write(text: *const c_char, len: c_int) {
-        let text = capi::memory::slice(text.cast(), usize::try_from(len).unwrap_or(0));
-        text.iter().copied().for_each(log);
-        if text.last() != Some(&b'\n') {
-            log(b'\n');
-        }
     }
 }

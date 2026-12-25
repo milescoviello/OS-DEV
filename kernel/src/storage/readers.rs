@@ -3,8 +3,8 @@ use core::sync::atomic::{AtomicU64, Ordering::Relaxed};
 
 use capi::export;
 
-use super::mount::{Files, first_ext2_volume};
-use crate::bindings::fatvol_dirent;
+use super::mount::{Mount, first_ext2_volume};
+use crate::files::{Entry, FileSystem, Path};
 use crate::log;
 use crate::task::threads::run_in_parallel;
 
@@ -13,7 +13,6 @@ const READS_PER_THREAD: u32 = 4000;
 /// More than the path cache holds, so that the threads push out what the others look for.
 const MOST_PLACES: usize = 800;
 const FEWEST_PLACES: usize = 300;
-const LISTED_AT_ONCE: usize = 1024;
 const LEN: usize = 512;
 const BETWEEN_PLACES: usize = 8 << 20;
 const DIRECTORIES: [&[u8]; 6] = [
@@ -26,7 +25,7 @@ const DIRECTORIES: [&[u8]; 6] = [
 ];
 
 struct Place {
-    path: Vec<u8>,
+    path: Path,
     offset: u64,
     hash: u64,
 }
@@ -35,31 +34,32 @@ fn hash(bytes: &[u8]) -> u64 {
     bytes.iter().fold(bytes.len() as u64, |hash, &byte| (hash ^ u64::from(byte)).wrapping_mul(0x0100_0000_01B3))
 }
 
-fn read(files: Files, path: &[u8], offset: u64) -> Option<u64> {
+fn read(files: &Mount, path: &Path, offset: u64) -> Option<u64> {
     let mut out = [0; LEN];
-    files.read(path, offset, &mut out).filter(|&len| len != 0).map(|len| hash(&out[..len]))
+    files.read(path, offset, &mut out).ok().filter(|&len| len != 0).map(|len| hash(&out[..len]))
 }
 
 /// Two places with the same content could be mixed up without anyone noticing.
-fn add_places(files: Files, directory: &[u8], entry: &fatvol_dirent, places: &mut Vec<Place>) {
-    let name = entry.name.iter().map(|byte| byte.cast_unsigned()).take_while(|&byte| byte != 0);
-    let path: Vec<u8> = directory.iter().copied().chain(*b"/").chain(name).collect();
+fn add_places(files: &Mount, directory: &[u8], entry: &Entry, places: &mut Vec<Place>) {
+    let Ok(path) = Path::inside(directory, entry.name) else { return };
     for offset in (0..entry.size as usize).step_by(BETWEEN_PLACES) {
         let Some(hash) = read(files, &path, offset as u64) else { return };
         if places.len() < MOST_PLACES && places.iter().all(|place| place.hash != hash) {
-            places.push(Place { path: path.clone(), offset: offset as u64, hash });
+            places.push(Place { path, offset: offset as u64, hash });
         }
     }
 }
 
-fn find_places(files: Files) -> Vec<Place> {
+fn find_places(files: &Mount) -> Vec<Place> {
     let mut places = Vec::new();
-    let mut entries = alloc::vec![fatvol_dirent { name: [0; 256], size: 0, is_dir: 0 }; LISTED_AT_ONCE];
     for directory in DIRECTORIES {
-        let count = files.list(directory, &mut entries).unwrap_or(0);
-        for entry in entries[..count].iter().filter(|entry| entry.is_dir == 0) {
-            add_places(files, directory, entry, &mut places);
-        }
+        let Ok(path) = Path::new(&[directory]) else { continue };
+        _ = files.list(&path, &mut |entry| {
+            if !entry.is_directory {
+                add_places(files, directory, entry, &mut places);
+            }
+            true
+        });
     }
     places
 }

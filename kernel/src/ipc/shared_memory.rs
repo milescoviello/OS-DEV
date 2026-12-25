@@ -1,14 +1,14 @@
 use core::ffi::{c_char, c_int};
-use core::fmt::Write;
+use core::fmt::{self, Write};
 
 use alloc::vec::Vec;
 use capi::export;
 
 use super::{NAME, Name, bytes};
 use crate::lock::Lock;
+use crate::log;
 use crate::memory::PAGE;
 use crate::memory::frames::Frame;
-use crate::text::print_to;
 
 const BLOCKS: usize = 8;
 const MOST_PAGES: u64 = 64;
@@ -63,8 +63,31 @@ pub fn unlink(name: &[u8]) -> Option<()> {
     Some(())
 }
 
+fn test() {
+    const NAME: &[u8] = b"/check";
+    let (first, second) = (open(NAME, 2 * PAGE), open(NAME, 2 * PAGE));
+    let is_shared = first.is_some_and(|(_, pages)| pages == 2) && first == second;
+    let has_limit = open(b"/too-large", MOST_BYTES + 1).is_none();
+    let result = if is_shared && has_limit && unlink(NAME).is_some() { "ok" } else { "FAIL" };
+    log!("[ {result} ] shared memory: a name leads to the same frames, up to the largest size");
+}
+
 export! {
     fn shm_max_bytes() -> u64 { MOST_BYTES }
+    fn shm_selftest() { test() }
+}
+
+pub fn print(out: &mut impl Write) -> fmt::Result {
+    let all = ALL.lock();
+    writeln!(out, "  NAME                  KiB")?;
+    for block in all.iter().flatten() {
+        let padding = 20usize.saturating_sub(block.name.as_bytes().len());
+        writeln!(out, "  {}{:padding$}{}", block.name, "", block.frames.len() as u64 * PAGE / 1024)?;
+    }
+    if all.iter().all(Option::is_none) {
+        writeln!(out, "  (none -- shm_open a name to create one)")?;
+    }
+    Ok(())
 }
 
 export! {
@@ -75,18 +98,4 @@ export! {
         0
     }
     unsafe fn shm_unlink(name: *const c_char) -> c_int { if unlink(bytes(name)).is_some() { 0 } else { -1 } }
-    unsafe fn shm_format(out: *mut c_char, room: c_int) -> c_int {
-        print_to(out, room, |out| {
-            let all = ALL.lock();
-            writeln!(out, "  NAME                  KiB")?;
-            for block in all.iter().flatten() {
-                let padding = 20usize.saturating_sub(block.name.as_bytes().len());
-                writeln!(out, "  {}{:padding$}{}", block.name, "", block.frames.len() as u64 * PAGE / 1024)?;
-            }
-            if all.iter().all(Option::is_none) {
-                writeln!(out, "  (none -- shm_open a name to create one)")?;
-            }
-            Ok(())
-        })
-    }
 }

@@ -254,13 +254,13 @@ export! {
     }
 }
 
+pub fn overflows_and_checks() -> (u64, u64) {
+    let heap = HEAP.lock();
+    (heap.overflows, heap.checks)
+}
+
 export! {
     unsafe fn kfree(block: *mut c_void) { free(block) }
-    unsafe fn kheap_kasan_stats(overflows: *mut u64, checks: *mut u64) {
-        let heap = HEAP.lock();
-        overflows.write(heap.overflows);
-        checks.write(heap.checks);
-    }
 }
 
 #[cfg(test)]

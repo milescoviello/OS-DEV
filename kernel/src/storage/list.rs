@@ -19,7 +19,7 @@ const FAT32_NAME: &[u8] = b"FAT32";
 const LEAST_LBA48_SECTOR: u64 = 1 << 28;
 
 /// Where a volume can start: at each partition, or at the first sector of a disk without a partition table.
-pub fn volume_starts(device: &'static Device) -> impl Iterator<Item = u64> {
+pub(super) fn volume_starts(device: &'static Device) -> impl Iterator<Item = u64> {
     let mut starts = [None; MOST_STARTS];
     let first = device.sector(0).unwrap_or([0; SECTOR]);
     let is_one_volume = has_boot_signature(&first)
@@ -107,7 +107,7 @@ fn log_all() {
     log!("[ ok ] blockdev browse: {volumes} volume(s) listed across {count} device(s).");
 }
 
-fn print_all(out: &mut impl Write) -> fmt::Result {
+pub fn print_all(out: &mut impl Write) -> fmt::Result {
     writeln!(out, "block devices: {} present", find_all_once())?;
     for device in devices() {
         match device.sectors() {

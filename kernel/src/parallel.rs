@@ -25,6 +25,10 @@ static smp_selftest_cores: AtomicI32 = AtomicI32::new(0);
 #[unsafe(no_mangle)]
 static smp_selftest_ok: AtomicI32 = AtomicI32::new(0);
 
+pub fn test_result() -> (i32, bool) {
+    (smp_selftest_cores.load(Relaxed), smp_selftest_ok.load(Relaxed) != 0)
+}
+
 pub fn has_work() -> bool {
     let pool = POOL.lock();
     pool.next < pool.parts
