@@ -11,6 +11,10 @@ impl<'a> Text<'a> {
         Self { room, len: 0 }
     }
 
+    pub fn len(&self) -> usize {
+        self.len
+    }
+
     pub fn has_room_for(&self, len: usize) -> bool {
         self.room.len() - self.len > len
     }

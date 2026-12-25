@@ -9457,11 +9457,6 @@ long app_fork(struct registers *r) { return app_fork_at(r, 0); }
 void app_task_forget_everywhere(void *t) {
     if (!t) return;
     app_futex_forget(t);
-    mbox_forget_task(t);
-    mqueue_forget_task(t);
-    psem_forget_task(t);
-    sysvsem_forget_task(t);
-    unix_forget_task(t);
     {
         uint64_t uf = irq_save();
         if (g_uffd.monitor == (task_t *)t) { g_uffd.monitor = 0; g_uffd.monitor_waiting = 0; }

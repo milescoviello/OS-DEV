@@ -1,0 +1,349 @@
+use core::ffi::{c_char, c_int, c_long, c_uint};
+use core::sync::atomic::{AtomicI32, AtomicU64, Ordering::Relaxed};
+use std::panic::{AssertUnwindSafe, catch_unwind, resume_unwind};
+use std::sync::Mutex;
+
+use testkit::{Fold, Recording, Rng};
+
+use super::board::*;
+use super::file_lock::*;
+use super::named_pipe::*;
+use super::pipe::*;
+use super::queue::*;
+use super::semaphore::*;
+use super::socket::*;
+use super::system_v::*;
+use super::terminal::*;
+use super::watch::*;
+use crate::bindings::sembuf;
+use crate::task::{self, WouldWait};
+
+static PROGRAM: AtomicI32 = AtomicI32::new(0);
+static CALLS: Mutex<Vec<c_int>> = Mutex::new(Vec::new());
+
+#[unsafe(no_mangle)]
+static g_claude_exec_ms: AtomicU64 = AtomicU64::new(0);
+
+fn note(numbers: &[c_int]) {
+    CALLS.lock().expect("the calls").extend(numbers);
+}
+
+#[unsafe(no_mangle)]
+extern "C" fn app_current_pid() -> c_int {
+    10 + PROGRAM.load(Relaxed)
+}
+
+#[unsafe(no_mangle)]
+extern "C" fn app_sys_getpid() -> c_int {
+    app_current_pid()
+}
+
+#[unsafe(no_mangle)]
+extern "C" fn app_killpg(group: c_int, signal: c_int) -> c_int {
+    note(&[group, signal]);
+    0
+}
+
+#[unsafe(no_mangle)]
+extern "C" fn app_note_unix_peer_ready(end: c_int) {
+    note(&[end]);
+}
+
+#[unsafe(no_mangle)]
+extern "C" fn app_scm_drop_conn(connection: c_int) {
+    note(&[connection]);
+}
+
+#[unsafe(no_mangle)]
+extern "C" fn tui_watch(_: *const c_char, _: c_uint) {}
+
+struct Machine {
+    rng: Rng,
+    fold: Fold,
+    data: Vec<u8>,
+    out: Vec<u8>,
+}
+
+impl Machine {
+    fn number(&mut self, limit: u32) -> c_int {
+        self.rng.below(limit) as c_int - 1
+    }
+
+    fn result(&mut self, value: impl Into<i64>) {
+        for call in core::mem::take(&mut *CALLS.lock().expect("the calls")) {
+            self.fold.number(call);
+        }
+        self.fold.number(value);
+    }
+
+    fn numbers<T: Copy + Into<i64>>(&mut self, values: &[T], size: usize) {
+        let bytes: Vec<u8> = values.iter().flat_map(|&value| value.into().to_le_bytes()[..size].to_vec()).collect();
+        self.fold.bytes(&bytes);
+    }
+
+    fn read(&mut self, len: impl Into<i64>) {
+        let len = len.into();
+        self.result(len);
+        if len > 0 {
+            self.fold.bytes(&self.out[..len as usize]);
+        }
+    }
+
+    /// # Safety
+    /// Each buffer passed on is as large as the size passed with it.
+    unsafe fn step(&mut self) {
+        const NAMES: [&core::ffi::CStr; 4] = [c"", c"/run/a", c"/run/b", c"/long/er/name"];
+        PROGRAM.store(1 + self.rng.below(3) as i32, Relaxed);
+        let kind = self.rng.below(40);
+        let (a, b) = (self.number(6), self.number(4));
+        let len = if self.rng.below(4) != 0 { self.rng.below(300) } else { self.rng.below(8000) };
+        let (which, nb) = (self.rng.below(4) as c_int, self.rng.below(2) as c_int);
+        for _ in 0..16 {
+            let at = self.rng.below(self.data.len() as u32);
+            self.data[at] = self.rng.byte();
+        }
+        let path = NAMES[self.rng.below(4)].as_ptr();
+        let program = app_current_pid();
+        let (data, out) = (self.data.as_mut_ptr(), self.out.as_mut_ptr());
+        let (size, count) = (len as u64, len as c_int);
+        // SAFETY: passed on to the caller. The names are C strings.
+        unsafe {
+            match kind {
+                0 => self.result(pipe_new()),
+                1 => pipe_open_end(a, nb),
+                2 => pipe_close_end(a, nb),
+                3 | 4 => self.result(pipe_write_ex(a, data.cast(), size, nb)),
+                5 | 6 => self.read(pipe_read(a, out.cast(), size)),
+                7 => self.result(if nb != 0 { pipe_splice(a, b, size) } else { pipe_tee(a, b, size) }),
+                8 => {
+                    let mut s = [0; 4];
+                    let [read, write, queued, writer] = s.each_mut();
+                    pipe_state(a, read, write, queued, writer);
+                    self.numbers(&s, 4);
+                    self.result(pipe_readable(a));
+                    self.result(pipe_writable(a));
+                }
+                9 => self.result(if nb != 0 { fifo_make(path) } else { fifo_pipe(path) }),
+                10 => self.result(unix_listen(path)),
+                11 => self.result(unix_connect(path)),
+                12 => self.result(if nb != 0 { unix_accept(b) } else { unix_accept_nb(b) }),
+                13 => {
+                    let mut s = [0; 2];
+                    let [first, second] = s.each_mut();
+                    let result = unix_socketpair(first, second);
+                    self.result(result);
+                    self.numbers(&s, 4);
+                }
+                14 | 15 => self.result(unix_send_ex(a, data.cast(), size, nb)),
+                16 | 17 => self.read(unix_recv(a, out.cast(), size)),
+                18 => self.result(if which == 0 { unix_ref(a) } else { unix_close(a) }),
+                19 => self.result(unix_shutdown(a, which)),
+                20 => {
+                    self.result(unix_readable(a));
+                    self.result(unix_writable(a));
+                    self.result(unix_nread(a));
+                    self.result(unix_txroom(a));
+                    self.result(unix_txqueued(a));
+                    self.result(unix_peer_pid(a));
+                    self.result(unix_pending(b));
+                }
+                21 if which == 0 => self.result(unix_unlisten(b)),
+                22 => self.result(unix_wait_any([a, b, which].as_ptr(), 3)),
+                23 => self.result(pty_open()),
+                24 | 25 => {
+                    for _ in 0..40 {
+                        let at = self.rng.below(300);
+                        self.data[at] = b"\x03\x04\x08\x15\x7F\nab"[self.rng.below(8)];
+                    }
+                    self.result(pty_write(a, data.cast(), size));
+                }
+                26 => self.read(pty_read(a, out.cast(), size)),
+                27 => {
+                    let command = self.number(7);
+                    let value = self.rng.below(12) as c_int;
+                    self.result(pty_ctl(a, command, value));
+                }
+                28 => match (which, nb) {
+                    (0, _) => pty_disown(a),
+                    (1, _) => self.result(pty_ref(a)),
+                    (_, 0) => pty_release_pid(program),
+                    _ => self.result(pty_close(a)),
+                },
+                29 => {
+                    self.result(pty_ready(a));
+                    self.result(pty_writable(a));
+                    self.result(pty_nread(a));
+                    self.result(pty_pts_valid(b));
+                    self.result(pty_lost_bytes() as i64);
+                }
+                30 => {
+                    if nb != 0 {
+                        self.result(mbox_write(path, data.cast(), size));
+                    } else {
+                        self.read(mbox_read(path, out.cast(), size));
+                    }
+                    self.result(mbox_ready(path));
+                }
+                31 => {
+                    if nb != 0 {
+                        self.result(eventfd_write(path, c"12345678".as_ptr().cast(), which as u64));
+                    } else {
+                        self.read(eventfd_read(path, out.cast(), size));
+                    }
+                    self.result(eventfd_ready(path));
+                }
+                32 => {
+                    if nb != 0 {
+                        self.result(notify_signal(path, c"87654321".as_ptr().cast(), which as u64));
+                    } else {
+                        self.read(notify_wait(path, out.cast(), size));
+                    }
+                    self.result(notify_ready(path));
+                }
+                33 => match which {
+                    0 => self.result(mqueue_unlink(path)),
+                    1 => {
+                        let mut old = 0;
+                        self.result(mqueue_setattr(a, nb.into(), &raw mut old));
+                        self.result(old);
+                    }
+                    _ => {
+                        let most = self.number(20);
+                        let longest = self.number(200);
+                        self.result(mqueue_open(path, most, longest));
+                    }
+                },
+                34 => {
+                    let mut priority = 0;
+                    let mut s: [c_long; 4] = [0; 4];
+                    if nb != 0 {
+                        self.result(mqueue_send(a, data.cast(), size, which as u32));
+                    } else {
+                        self.read(mqueue_receive(a, out.cast(), size, &raw mut priority));
+                    }
+                    self.result(priority);
+                    let [flags, most, longest, held] = s.each_mut();
+                    let result = mqueue_getattr(a, flags, most, longest, held);
+                    self.result(result);
+                    self.numbers(&s, 8);
+                }
+                35 => {
+                    let mut value = 0;
+                    let result = match (which, nb) {
+                        (0, 0) => sem_named_unlink(path),
+                        (0, _) => sem_named_open(path, 8 | (count & 128), (a + 1) as u32),
+                        (1, 0) => sem_named_close(a),
+                        (1, _) => sem_named_post(a),
+                        (2, _) => sem_named_trywait(a),
+                        _ => sem_named_getvalue(a, &raw mut value),
+                    };
+                    self.result(result);
+                    self.result(value);
+                }
+                36 => {
+                    let first = self.number(4) as i16;
+                    let second = self.number(3) as i16;
+                    let mut changes = [
+                        sembuf { sem_num: which as i16, sem_op: first, sem_flg: 0x800 },
+                        sembuf { sem_num: b as i16, sem_op: second, sem_flg: 0x800 },
+                    ];
+                    let result = match which {
+                        0 => sysv_semget(a + 1, b + 3, if nb != 0 { 0x200 } else { 0 }),
+                        1 | 2 => sysv_semop(a, changes.as_mut_ptr(), 1 + nb as u32),
+                        _ => {
+                            let command = if nb != 0 { 12 } else { self.rng.below(5) as c_int * 4 };
+                            sysv_semctl(a, b, command, count)
+                        }
+                    };
+                    self.result(result);
+                }
+                37 => {
+                    let mut kind = 0;
+                    match which {
+                        0 if nb != 0 => self.result(sysv_msgget(a + 1, 0x200)),
+                        0 => self.result(if len < 20 { sysv_msgctl(a, 0) } else { 0 }),
+                        1 => self.result(sysv_msgsnd(a, (1 + b).into(), data.cast(), count, 0x800)),
+                        _ => self.read(sysv_msgrcv(a, (b - 1).into(), out.cast(), count, &raw mut kind, 0x800)),
+                    }
+                    self.result(kind);
+                    let create = if which != 0 { 0x200 } else { 0 };
+                    self.result(if nb != 0 { sysv_shmget(a + 1, size, create) } else { sysv_shmctl(a, which) });
+                }
+                38 => {
+                    match (which, nb) {
+                        (0, 0) => self.result(inotify_add(a, path, len as u32)),
+                        (0, _) => self.result(inotify_new()),
+                        (1, _) => self.result(inotify_rm(a, b)),
+                        (2, _) => inotify_feed(b"wdmrlx"[(a + 1) as usize].cast_signed(), c"/run/a/file".as_ptr()),
+                        (_, 0) if len % 3 != 0 => inotify_ref(a),
+                        (_, 0) => inotify_free(a),
+                        _ => self.read(inotify_read(a, out.cast(), size)),
+                    }
+                    self.result(inotify_ready(a));
+                    self.result(inotify_nread(a));
+                }
+                39 => {
+                    let (mut s, mut at): ([c_int; 2], [c_long; 2]) = ([0; 2], [0; 2]);
+                    let (start, length) = (c_long::from(a * 10), c_long::from(b * 10));
+                    match which {
+                        0 => self.result(flock_op(path, program, 1 << (len % 4) | (count & 4))),
+                        1 | 2 => self.result(rlock_set(path, program, count % 3, start, length, nb)),
+                        _ if len % 4 == 0 => flock_release_pid(program),
+                        _ => {
+                            let ([owner, kind], [from, to]) = (s.each_mut(), at.each_mut());
+                            let result = rlock_get(path, program, count % 2, start, length, owner, kind, from, to);
+                            self.result(result);
+                        }
+                    }
+                    self.numbers(&s, 4);
+                    self.numbers(&at, 8);
+                }
+                _ => {}
+            }
+        }
+    }
+}
+
+type Print = unsafe extern "C-unwind" fn(*mut c_char, c_int) -> c_int;
+
+#[test]
+fn programs_exchange_data_as_they_did_through_the_c() {
+    let _turn = crate::cpu::TEST_TURN.lock();
+    std::panic::set_hook(Box::new(|info| {
+        if !info.payload().is::<WouldWait>() {
+            eprintln!("{info}");
+        }
+    }));
+    let mut recording = Recording::open("ipc");
+    let mut machine = Machine { rng: Rng::new(37), fold: Fold::default(), data: vec![0; 8000], out: vec![0; 8000] };
+    for round in 0..40 {
+        for _ in 0..1000 {
+            // SAFETY: both buffers hold 8,000 bytes, and no size is larger.
+            if let Err(stopped) = catch_unwind(AssertUnwindSafe(|| unsafe { machine.step() })) {
+                if !stopped.is::<WouldWait>() {
+                    resume_unwind(stopped);
+                }
+                machine.result(-999);
+            }
+            super::forget(task::current());
+        }
+        let prints: [Print; 9] = [
+            unix_format,
+            mbox_format,
+            eventfd_format,
+            notify_format,
+            flock_format,
+            sysv_sem_format,
+            sysv_msg_format,
+            sysv_shm_format,
+            mqueue_format,
+        ];
+        for print in prints {
+            // SAFETY: the buffer has the size passed with it.
+            let len = unsafe { print(machine.out.as_mut_ptr().cast(), 8000) };
+            machine.fold.bytes(&machine.out[..len as usize]);
+        }
+        recording.check_fold(&format!("round {round}"), &mut machine.fold);
+    }
+    recording.finish();
+}

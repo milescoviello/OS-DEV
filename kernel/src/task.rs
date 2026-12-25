@@ -19,9 +19,10 @@ use capi::export;
 pub use account::{count_tick, sample_load, watch_stack};
 pub use float_state::use_whole as use_whole_float_state;
 pub use new::adopt_this_cpu;
-pub use sleep::{sleep_ms, wake_sleepers};
-use switch::give_way;
-pub use switch::{give_way_to_all, tick};
+#[cfg(test)]
+pub use sleep::WouldWait;
+pub use sleep::{do_not_wait, sleep_ms, wait as block, wake, wake_sleepers};
+pub use switch::{give_way, give_way_to_all, tick};
 
 use crate::bindings::{
     registers, task_state_t, task_state_t_TASK_BLOCKED, task_state_t_TASK_DEAD, task_state_t_TASK_READY,

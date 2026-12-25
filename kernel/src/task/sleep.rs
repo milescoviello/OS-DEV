@@ -52,6 +52,27 @@ fn sleep(ms: u64, from: u64) {
     block(timer::ns() + ms * NS_PER_MS, from, true);
 }
 
+/// Returns when something wakes this task. A wake-up that came since the last wait counts, so none is lost between
+/// joining a list and calling this.
+#[inline(always)]
+#[cfg(not(test))]
+pub fn wait() {
+    // SAFETY: the callers hold no lock.
+    unsafe { task_block() };
+}
+
+#[cfg(test)]
+pub fn wait() {
+    std::panic::panic_any(WouldWait);
+}
+
+#[cfg(test)]
+pub struct WouldWait;
+
+pub fn do_not_wait() {
+    with_current((), |task| task.wake_pending = 1);
+}
+
 pub fn sleep_ms(ms: u64) {
     sleep(ms, 0);
 }
