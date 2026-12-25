@@ -104,8 +104,8 @@ impl Archive {
 }
 
 fn run() {
-    let mut room = [0; 63];
-    let mut archive = Archive::open(match &*program::argument(&mut room) {
+    let argument = program::argument();
+    let mut archive = Archive::open(match &argument[..] {
         [] | b"demo" => b"TEST.ZIP",
         name => name,
     });

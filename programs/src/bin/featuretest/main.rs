@@ -54,6 +54,8 @@ const GROUPS: [&[Test]; 17] = [
 
 const LEAVE: &[u8] = b"leave with 7";
 const SAVE_ADDRESS: &[u8] = b"save address";
+const SAVE_ARGUMENT: &[u8] = b"save argument ";
+const ARGUMENT_FILE: &str = "/tmp/argument";
 const ADDRESS_FILE: &str = "/tmp/address";
 
 fn check(is_true: bool, what: &str) -> Outcome {
@@ -101,10 +103,13 @@ fn run_test((name, test): &Test) -> bool {
 fn run() -> i32 {
     const EXIT_BY_EXEC: i32 = 7;
     const TIME_TO_READ_MS: u32 = 20_000;
-    let mut room = [0; 63];
-    let wanted = program::argument(&mut room);
+    let argument = program::argument();
+    let wanted = &argument;
     if wanted == LEAVE {
         return EXIT_BY_EXEC;
+    }
+    if wanted.starts_with(SAVE_ARGUMENT) {
+        return (!files::write(ARGUMENT_FILE, wanted)).into();
     }
     if wanted == SAVE_ADDRESS {
         let address = system::first_mapping(0).unwrap_or(0);

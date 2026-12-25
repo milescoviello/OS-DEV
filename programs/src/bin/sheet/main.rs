@@ -14,7 +14,6 @@ use ulib::{clear, files, poll_key, program, sleep_ms};
 mod commands;
 mod screen;
 
-const LONGEST_NAME: usize = 63;
 const LONGEST_COMMAND: usize = 71;
 const FORMAT_LINE: &[u8] = b"%fmt ";
 
@@ -270,8 +269,8 @@ impl App {
 }
 
 fn run() {
-    let mut room = [0; LONGEST_NAME];
-    let mut app = match &*program::argument(&mut room) {
+    let argument = program::argument();
+    let mut app = match &argument[..] {
         [] | b"demo" => App::new(demo(), "demo sheet -- edit freely, :w NAME to save"),
         name => App::open(name),
     };

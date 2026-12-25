@@ -193,8 +193,8 @@ impl Editor {
 }
 
 fn run() -> i32 {
-    let mut room = [0; 63];
-    let name: &[u8] = match &*program::argument(&mut room) {
+    let argument = program::argument();
+    let name: &[u8] = match &argument[..] {
         [] => b"README.TXT",
         name => name,
     };

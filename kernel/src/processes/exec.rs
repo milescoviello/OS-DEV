@@ -2,6 +2,7 @@ use alloc::vec::Vec;
 use core::sync::atomic::Ordering::*;
 
 use super::load::{self, File, Loaded};
+use super::names::ROOM_FOR_ARGUMENT;
 use super::{MOST, Process, embedded, names, screen, threads};
 use crate::cpu::Registers;
 use crate::lock::{Lock, with_interrupts};
@@ -56,7 +57,7 @@ fn replace(process: Process, loaded: Loaded, caller: &mut Registers) -> Option<(
 }
 
 pub fn native(process: Process, name: &[u8], argument: &[u8], caller: &mut Registers) -> Option<()> {
-    let program = embedded::find(name)?;
+    let program = embedded::find(name).filter(|_| argument.len() < ROOM_FOR_ARGUMENT)?;
     replace(process, load::native(program.image())?, caller)?;
     names(process).change(program.title(), name, argument);
     Some(())

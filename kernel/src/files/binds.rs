@@ -17,11 +17,10 @@ struct Bind {
 #[derive(Clone, Copy)]
 struct Namespace {
     binds: [Option<Bind>; MOST_BINDS],
-    is_used: bool,
 }
 
 static NAMESPACES: Lock<[Namespace; MOST_NAMESPACES]> =
-    Lock::new([Namespace { binds: [None; MOST_BINDS], is_used: false }; MOST_NAMESPACES]);
+    Lock::new([Namespace { binds: [None; MOST_BINDS] }; MOST_NAMESPACES]);
 
 fn own_index() -> usize {
     let index = Process::current().map_or(0, Process::namespace);
@@ -61,8 +60,9 @@ pub fn unshare() -> Result<()> {
     let process = Process::current().ok_or(Error::Failed)?;
     let own = own_index();
     let mut namespaces = NAMESPACES.lock();
-    let new = (1..MOST_NAMESPACES).find(|&index| !namespaces[index].is_used).ok_or(Error::Failed)?;
-    namespaces[new] = Namespace { is_used: true, ..namespaces[own] };
+    let is_used = |index: usize| Process::alive().any(|process| process.namespace() == index as i32);
+    let new = (1..MOST_NAMESPACES).find(|&index| !is_used(index)).ok_or(Error::Failed)?;
+    namespaces[new] = namespaces[own];
     process.enter_namespace(new as i32);
     Ok(())
 }

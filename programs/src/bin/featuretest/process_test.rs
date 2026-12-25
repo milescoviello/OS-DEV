@@ -9,7 +9,7 @@ use ulib::system::*;
 use ulib::{files, program, sleep_ms};
 
 use super::descriptor_test::{new_pipe, number};
-use super::{LEAVE, Outcome, Test, check, expect};
+use super::{ARGUMENT_FILE, LEAVE, Outcome, SAVE_ARGUMENT, Test, check, expect};
 
 pub const TESTS: &[Test] = &[
     ("fork: memory is copied when it changes", fork_copies),
@@ -18,6 +18,7 @@ pub const TESTS: &[Test] = &[
     ("shared libraries: functions, pointers and imports", libraries_are_loaded),
     ("directory: each process has its own", directory_stays),
     ("namespace: a private bind", bind_is_private),
+    ("exec: a long argument arrives whole or not at all", argument_arrives),
     ("identity: system, user and parent", process_knows_who_it_is),
     ("host name: it can be changed", host_name_changes),
     ("priority: it can be changed", priority_changes),
@@ -116,14 +117,32 @@ fn directory_stays() -> Outcome {
     check(list.windows(6).any(|part| part == b"uptime"), "the child moved the parent")
 }
 
+fn argument_arrives() -> Outcome {
+    const FAILED: i32 = 9;
+    let start_with = |argument: &[u8]| {
+        in_child(|| {
+            become_program(b"featuretest", argument);
+            FAILED
+        })
+    };
+    let argument = [SAVE_ARGUMENT, &"\"it's\" 100% für dich\\ ".as_bytes().repeat(120)].concat();
+    check(start_with(&argument)? == 0, "the program does not start")?;
+    let arrived = expect(files::read_start(ARGUMENT_FILE, 2 * argument.len()), "the argument")?;
+    check(arrived == argument, "another argument arrived")?;
+    check(start_with(&[SAVE_ARGUMENT, &[b'x'; 4096]].concat())? == FAILED, "one that does not fit is cut")
+}
+
 fn bind_is_private() -> Outcome {
     const FILE: &str = "/scratch/ns.txt";
-    let code = in_child(|| {
-        let is_ready = unshare().is_some() && bind(Name(b"/tmp"), Name(b"/scratch")).is_some();
-        let is_written = is_ready && files::write(FILE, b"private");
-        (!is_written || files::read_start(FILE, 32).as_deref() != Some(b"private")).into()
-    })?;
-    check(code == 0, "the bind did not work in the child")?;
+    const MORE_THAN_NAMESPACES: usize = 10;
+    for _ in 0..MORE_THAN_NAMESPACES {
+        let code = in_child(|| {
+            let is_ready = unshare().is_some() && bind(Name(b"/tmp"), Name(b"/scratch")).is_some();
+            let is_written = is_ready && files::write(FILE, b"private");
+            (!is_written || files::read_start(FILE, 32).as_deref() != Some(b"private")).into()
+        })?;
+        check(code == 0, "the bind did not work in the child")?;
+    }
     check(files::read_start(FILE, 32).is_none(), "the parent sees the child's bind")
 }
 

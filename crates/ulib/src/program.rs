@@ -1,3 +1,5 @@
+use alloc::vec;
+use alloc::vec::Vec;
 use core::fmt::Debug;
 
 use crate::calls::{ask, call};
@@ -9,10 +11,13 @@ pub fn exit(code: i32) -> ! {
     }
 }
 
-pub fn argument(room: &mut [u8]) -> &mut [u8] {
-    // SAFETY: the kernel writes at most `room.len()` bytes there.
-    let len = unsafe { call(SYS_getarg, [room.as_mut_ptr().addr() as u64, room.len() as u64, 0, 0, 0, 0]) };
-    &mut room[..usize::try_from(len).unwrap_or(0)]
+pub fn argument() -> Vec<u8> {
+    const ROOM: usize = 4096;
+    let mut argument = vec![0; ROOM];
+    // SAFETY: the kernel writes at most that many bytes there.
+    let len = unsafe { call(SYS_getarg, [argument.as_mut_ptr().addr() as u64, ROOM as u64, 0, 0, 0, 0]) };
+    argument.truncate(usize::try_from(len).unwrap_or(0));
+    argument
 }
 
 pub trait Outcome {

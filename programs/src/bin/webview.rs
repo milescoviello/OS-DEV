@@ -169,8 +169,8 @@ fn pass_on(browser: &mut Browser<Machine>, work: &Lock<Work>) {
 fn run() -> Result<(), canvas::Error> {
     const LOADER_STACK: usize = 256 << 10;
     let mut canvas = Canvas::new(SIZE[0], SIZE[1])?;
-    let mut room = [0; 1023];
-    let mut browser = Browser::new(Machine, program::argument(&mut room));
+    let argument = program::argument();
+    let mut browser = Browser::new(Machine, &argument);
     let work = Arc::new(Lock::new(Work::Nothing));
     let loader = Arc::clone(&work);
     thread::spawn(LOADER_STACK, move || load_pages(&loader));

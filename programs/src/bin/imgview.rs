@@ -20,11 +20,9 @@ const ENDINGS: [&[u8]; 8] = [b".png", b".gif", b".jpg", b".jpeg", b".bmp", b".sv
 
 fn find_pictures() -> Vec<Vec<u8>> {
     const MOST_BYTES: usize = 16_384;
-    const LONGEST_NAME: usize = 23;
     const MOST_PICTURES: usize = 64;
     let list = files::list(MOST_BYTES);
     let names = list.split(|&byte| byte == b'\n').filter_map(|line| line.split(|&byte| byte == b' ').next());
-    let names = names.map(|name| &name[..name.len().min(LONGEST_NAME)]);
     let is_picture = |name: &&[u8]| ENDINGS.iter().any(|end| name.to_ascii_lowercase().ends_with(end));
     names.filter(is_picture).take(MOST_PICTURES).map(Vec::from).collect()
 }
@@ -189,8 +187,8 @@ fn run() -> Result<(), canvas::Error> {
     let mut canvas = Canvas::new(SIZE[0] as u16, SIZE[1] as u16)?;
     let mut viewer =
         Viewer { names: find_pictures(), current: 0, loaded: None, picture: None, zoom: 1, corner: [0; 2] };
-    let mut room = [0; 23];
-    let wanted = program::argument(&mut room);
+    let argument = program::argument();
+    let wanted = &argument;
     viewer.current = viewer.names.iter().position(|name| name.eq_ignore_ascii_case(wanted)).unwrap_or(0);
     let mut clicks = Clicks::default();
     let mut is_changed = true;

@@ -14,7 +14,6 @@ use ulib::{clipboard, files, print, program, sleep_ms};
 
 mod screen;
 
-const LONGEST_NAME: usize = 39;
 const LONGEST_PASTE: usize = 2048;
 
 const HOME: u8 = 0x01;
@@ -92,7 +91,6 @@ fn load(name: &[u8]) -> Document {
 
 impl Editor {
     fn new(name: &[u8]) -> Self {
-        let name = &name[..name.len().min(LONGEST_NAME)];
         Self { document: load(name), name: name.into(), language: Language::of_file(name), searched: Vec::new() }
     }
 
@@ -251,23 +249,24 @@ impl Editor {
     }
 }
 
-fn ask_for_name(room: &mut [u8; LONGEST_NAME]) -> &[u8] {
-    let len = program::argument(room).len();
-    if len > 0 {
+fn ask_for_name() -> Vec<u8> {
+    const LONGEST_TYPED: usize = 255;
+    let name = program::argument();
+    if !name.is_empty() {
         print!("\n  editing ");
-        write(&room[..len]);
+        write(&name);
         print!("\n");
-        return &room[..len];
+        return name;
     }
     print!("\n  file to edit: ");
-    match read_line(room) {
-        [] => b"NOTE.TXT",
-        name => name,
+    match read_line(&mut [0; LONGEST_TYPED]) {
+        [] => b"NOTE.TXT".to_vec(),
+        name => name.to_vec(),
     }
 }
 
 fn run() {
-    let mut editor = Editor::new(ask_for_name(&mut [0; LONGEST_NAME]));
+    let mut editor = Editor::new(&ask_for_name());
     show_caret(false);
     let mut mode = Mode::Typing;
     editor.show(b"");

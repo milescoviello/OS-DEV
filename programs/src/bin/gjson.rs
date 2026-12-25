@@ -112,8 +112,8 @@ impl Viewer {
 
 fn run() {
     const MOST_BYTES: usize = 16_383;
-    let mut room = [0; 63];
-    let (name, source): (&[u8], _) = match &*program::argument(&mut room) {
+    let argument = program::argument();
+    let (name, source): (&[u8], _) = match &argument[..] {
         [] | b"demo" => (b"", Some(DEMO.into())),
         name => (name, files::read_start(name, MOST_BYTES)),
     };

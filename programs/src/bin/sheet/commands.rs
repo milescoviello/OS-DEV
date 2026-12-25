@@ -2,7 +2,7 @@ use alloc::format;
 use alloc::vec::Vec;
 use core::ops::ControlFlow;
 
-use super::{App, Area, COLUMNS, Format, LONGEST_NAME, Mode, Place, ROWS, shifted};
+use super::{App, Area, COLUMNS, Format, Mode, Place, ROWS, shifted};
 
 fn after_spaces(text: &[u8]) -> &[u8] {
     &text[text.iter().take_while(|&&byte| byte == b' ').count()..]
@@ -41,7 +41,7 @@ impl App {
 
     fn save_as(&mut self, name: &[u8]) -> bool {
         let name = after_spaces(name);
-        self.name = name[..name.len().min(LONGEST_NAME)].into();
+        self.name = name.into();
         self.save()
     }
 
