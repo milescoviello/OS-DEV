@@ -69,7 +69,7 @@ pub fn forget_all() {
     CACHE.lock().forget_where(|_| true);
 }
 
-fn print(out: &mut impl Write) -> core::fmt::Result {
+pub fn print(out: &mut impl Write) -> core::fmt::Result {
     let cache = CACHE.lock();
     let (sectors, used, twice, counts) = (cache.len(), cache.used(), cache.read_twice(), cache.counts());
     drop(cache);
@@ -105,5 +105,4 @@ export! {
 
 export! {
     unsafe fn bcache_stats(out: *mut c_char, size: c_int) -> c_int { print_to(out, size, |out| print(out)) }
-    unsafe fn blockdev_cache_format(out: *mut c_char, size: c_int) -> c_int { print_to(out, size, |out| print(out)) }
 }

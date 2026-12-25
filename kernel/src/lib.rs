@@ -18,6 +18,7 @@ mod cookies;
 mod cpu;
 mod disk_cipher;
 mod executable;
+mod files;
 mod input;
 mod ipc;
 mod lock;

@@ -2,9 +2,9 @@ pub mod flush;
 pub mod frames;
 pub mod heap;
 mod image;
-mod space;
+pub mod space;
 pub mod stacks;
-mod swap;
+pub mod swap;
 pub mod tables;
 pub mod time_page;
 

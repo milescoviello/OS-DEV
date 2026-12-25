@@ -8,13 +8,11 @@ use capi::memory::slice;
 use super::{NAME, Name, bytes};
 use crate::lock::Lock;
 use crate::task::Task;
-use crate::text::{Text, print_to};
 use crate::wait::{Waiters, wait, wait_once};
 
 const QUEUES: usize = 16;
 const MOST_MESSAGES: usize = 16;
 const LONGEST_MESSAGE: usize = 128;
-const LINE: usize = 80;
 
 struct Message {
     priority: u32,
@@ -128,13 +126,9 @@ fn with(index: c_int, work: impl FnOnce(&mut Queue)) -> c_int {
     if queue.is_some() { 0 } else { -1 }
 }
 
-fn print(out: &mut Text) -> fmt::Result {
-    for queue in ALL.lock().iter().flatten() {
-        if out.has_room_for(LINE) {
-            writeln!(out, "{}  {}/{}", queue.name, queue.messages.len(), queue.most)?;
-        }
-    }
-    Ok(())
+pub fn print(out: &mut impl Write) -> fmt::Result {
+    let all = ALL.lock();
+    all.iter().flatten().try_for_each(|queue| writeln!(out, "{}  {}/{}", queue.name, queue.messages.len(), queue.most))
 }
 
 export! {
@@ -172,5 +166,4 @@ export! {
             }
         })
     }
-    unsafe fn mqueue_format(out: *mut c_char, room: c_int) -> c_int { print_to(out, room, print) }
 }

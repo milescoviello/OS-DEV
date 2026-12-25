@@ -25,4 +25,3 @@ int  unix_pending(int lid);
 int  unix_accept_nb(int lid);
 int  unix_unlisten(int lid);
 int  unix_shutdown(int ep, int how);
-int  unix_format(char *b, int max);

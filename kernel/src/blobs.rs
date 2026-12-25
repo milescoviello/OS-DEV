@@ -1,14 +1,13 @@
 use alloc::boxed::Box;
 use alloc::vec::Vec;
-use core::ffi::{c_char, c_int, c_long, c_void};
-use core::fmt::Write;
+use core::ffi::{c_int, c_long, c_void};
+use core::fmt::{self, Write};
 
 use capi::export;
 use capi::memory::{array, slice};
 use crypto::sha2::sha256;
 
 use crate::lock::Lock;
-use crate::text::print_to;
 
 const MOST_BYTES: usize = 512 * 1024;
 const MOST_BLOBS: usize = 512;
@@ -51,6 +50,13 @@ impl Blobs {
     }
 }
 
+pub fn print(out: &mut impl Write) -> fmt::Result {
+    let blobs = BLOBS.lock();
+    writeln!(out, "content-addressed store (blobs keyed by SHA-256)")?;
+    writeln!(out, "Objects:\t{} / {MOST_BLOBS}\nBytes:\t{} / {MOST_BYTES}", blobs.all.len(), blobs.bytes)?;
+    writeln!(out, "Dedup:\t{} store(s) deduplicated", blobs.repeats)
+}
+
 export! {
     unsafe fn cas_store(data: *const c_void, len: u32, out_hash: *mut u8) -> c_int {
         let data = slice(data.cast(), len as usize);
@@ -63,13 +69,5 @@ export! {
         let Some(data) = blobs.find(array(hash)).filter(|data| data.len() <= room as usize) else { return -1 };
         out.cast::<u8>().copy_from_nonoverlapping(data.as_ptr(), data.len());
         data.len() as c_long
-    }
-    unsafe fn cas_format(out: *mut c_char, room: c_int) -> c_int {
-        print_to(out, room, |out| {
-            let blobs = BLOBS.lock();
-            writeln!(out, "content-addressed store (blobs keyed by SHA-256)")?;
-            writeln!(out, "Objects:\t{} / {MOST_BLOBS}\nBytes:\t{} / {MOST_BYTES}", blobs.all.len(), blobs.bytes)?;
-            writeln!(out, "Dedup:\t{} store(s) deduplicated", blobs.repeats)
-        })
     }
 }

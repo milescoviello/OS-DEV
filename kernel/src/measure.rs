@@ -7,7 +7,7 @@ use capi::memory::slice;
 use crypto::sha2::{Sha256, sha256};
 
 use crate::lock::Lock;
-use crate::text::{Hex, print_to};
+use crate::text::Hex;
 
 const REGISTERS: usize = 4;
 const NAMES: [&str; REGISTERS] = ["PCR0 kernel ", "PCR1 apps   ", "PCR2        ", "PCR3        "];
@@ -60,6 +60,10 @@ export! {
     fn measure_init() { *MEASURED.lock() = Measured { registers: [[0; 32]; REGISTERS], events: Vec::new() } }
 }
 
+pub fn print(out: &mut impl Write) -> fmt::Result {
+    MEASURED.lock().print(out)
+}
+
 export! {
     unsafe fn measure_extend(register: c_int, data: *const c_void, len: u64, name: *const c_char) {
         let register = usize::try_from(register).unwrap_or(REGISTERS);
@@ -68,8 +72,5 @@ export! {
             let name = if name.is_null() { &[] } else { CStr::from_ptr(name).to_bytes() };
             MEASURED.lock().extend(register, hash, name);
         }
-    }
-    unsafe fn measure_format(out: *mut c_char, room: c_int) -> c_int {
-        print_to(out, room, |out| MEASURED.lock().print(out))
     }
 }

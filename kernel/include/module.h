@@ -8,4 +8,3 @@ void module_selftest(void);
 
 int  module_unload(const char *name);
 
-int  module_list(char *buf, int max);

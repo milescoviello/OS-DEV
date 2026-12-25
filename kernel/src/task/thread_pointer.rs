@@ -1,7 +1,9 @@
+use core::arch::asm;
 use core::sync::atomic::AtomicI32;
 
 use super::*;
 use crate::cpu::{read_register, write_register};
+use crate::log;
 
 const FS_BASE: u32 = 0xC000_0100;
 const NOBODY: c_int = -1;
@@ -39,13 +41,29 @@ fn live() -> u64 {
     unsafe { read_register(FS_BASE) }
 }
 
+/// Loading a selector clears the register behind the back of the kernel. A copy of what was loaded last would not notice.
+fn test() {
+    const ADDRESS: u64 = 0x7000_1122_3000;
+    const KERNEL_DATA: u16 = 0x10;
+    let _interrupts = NoInterrupts::new();
+    let before = live();
+    load(ADDRESS);
+    // SAFETY: the kernel does not use this segment, and the register is loaded again below.
+    unsafe { asm!("mov fs, {0:x}", in(reg) KERNEL_DATA, options(nostack, preserves_flags)) };
+    let cleared = live();
+    load(ADDRESS);
+    let result = if cleared == 0 && live() == ADDRESS { "ok" } else { "FAIL" };
+    load(before);
+    log!("[ {result} ] tasks: a thread pointer is loaded again after a selector cleared it");
+}
+
 export! {
     fn task_set_fs_base(address: u64) {
         with_current((), |task| task.fs_base = address);
         load(address);
     }
     fn task_fs_base() -> u64 { with_current(0, |task| task.fs_base) }
-    fn task_fs_base_live_value() -> u64 { live() }
+    fn task_fs_base_selftest() { test() }
 }
 
 export! {

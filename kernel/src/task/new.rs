@@ -193,8 +193,8 @@ unsafe fn create_for_c(entry: CEntry, root: u64, program: *mut c_void, size: c_i
     }
 }
 
-export! {
-    fn task_total_spawned() -> u64 { NEXT_ID.load(Relaxed) as u64 }
+pub fn count_made() -> u64 {
+    NEXT_ID.load(Relaxed) as u64
 }
 
 export! {

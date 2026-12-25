@@ -5,7 +5,6 @@ use capi::export;
 
 use crate::ipc::inotify_feed;
 use crate::lock::Lock;
-use crate::text::{Text, print_to};
 
 const CALLS: usize = 128;
 const CALL_NAME: usize = 24;
@@ -66,7 +65,7 @@ impl<const SIZE: usize> fmt::Display for Cut<SIZE> {
 }
 
 /// Zero or less asks for the calls of every program.
-fn print_calls(program: c_int, out: &mut Text) -> fmt::Result {
+pub fn print_calls(program: c_int, out: &mut impl Write) -> fmt::Result {
     let calls = CALLS_MADE.lock();
     let mut wanted = calls.oldest_first().filter(|call| program <= 0 || call.program == program).peekable();
     if wanted.peek().is_none() {
@@ -83,7 +82,7 @@ fn print_calls(program: c_int, out: &mut Text) -> fmt::Result {
     Ok(())
 }
 
-fn print_changes(out: &mut Text) -> fmt::Result {
+pub fn print_changes(out: &mut impl Write) -> fmt::Result {
     let changes = FILES_CHANGED.lock();
     if changes.count == 0 {
         writeln!(out, "(no filesystem events yet)")?;
@@ -102,20 +101,15 @@ fn print_changes(out: &mut Text) -> fmt::Result {
     Ok(())
 }
 
+pub fn file_changed(operation: u8, path: &CStr) {
+    FILES_CHANGED.lock().add(Change { operation, path: cut(path.to_bytes()) });
+    // SAFETY: the path is a C string.
+    unsafe { inotify_feed(operation.cast_signed(), path.as_ptr()) };
+}
+
 export! {
     unsafe fn strace_record(program: c_int, name: *const c_char, a: u64, b: u64, c: u64, result: u64) {
         let name = cut(CStr::from_ptr(name).to_bytes());
         CALLS_MADE.lock().add(Call { program, name, arguments: [a, b, c], result });
     }
-    unsafe fn strace_format(program: c_int, out: *mut c_char, room: c_int) -> c_int {
-        print_to(out, room, |out| print_calls(program, out))
-    }
-    unsafe fn fsevents_record(operation: c_char, path: *const c_char) {
-        if !path.is_null() {
-            let change = Change { operation: operation.cast_unsigned(), path: cut(CStr::from_ptr(path).to_bytes()) };
-            FILES_CHANGED.lock().add(change);
-            inotify_feed(operation, path);
-        }
-    }
-    unsafe fn fsevents_format(out: *mut c_char, room: c_int) -> c_int { print_to(out, room, print_changes) }
 }

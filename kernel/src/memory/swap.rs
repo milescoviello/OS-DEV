@@ -1,6 +1,6 @@
 use alloc::boxed::Box;
 use alloc::vec::Vec;
-use core::ffi::{c_char, c_int};
+use core::ffi::c_int;
 use core::fmt::{self, Write};
 
 use capi::export;
@@ -181,10 +181,8 @@ export! {
     }
 }
 
-export! {
-    unsafe fn swap_format(out: *mut c_char, room: c_int) -> c_int {
-        crate::text::print_to(out, room, |out| SWAP.lock().print(out))
-    }
+pub fn print(out: &mut impl Write) -> fmt::Result {
+    SWAP.lock().print(out)
 }
 
 #[cfg(test)]

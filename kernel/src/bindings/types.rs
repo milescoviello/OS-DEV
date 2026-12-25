@@ -8,27 +8,10 @@ pub struct app {
 pub type app_t = app;
 #[repr(C)]
 #[derive(Debug, Copy, Clone)]
-pub struct fatvol_dirent {
-    pub name: [core::ffi::c_char; 256usize],
-    pub size: u32,
-    pub is_dir: core::ffi::c_int,
-}
-#[repr(C)]
-#[derive(Debug, Copy, Clone)]
 pub struct ext2_extent_t {
     pub logical: u64,
     pub physical: u64,
     pub length: u64,
-}
-#[repr(C)]
-#[derive(Debug, Copy, Clone)]
-pub struct blockdev_t {
-    pub name: *const core::ffi::c_char,
-    pub sectors: u64,
-    pub rd_ios: u64,
-    pub rd_sectors: u64,
-    pub wr_ios: u64,
-    pub wr_sectors: u64,
 }
 #[repr(C)]
 #[derive(Debug, Copy, Clone)]
@@ -181,6 +164,20 @@ pub struct flock {
 }
 #[repr(C)]
 #[derive(Debug, Copy, Clone)]
+pub struct statx {
+    pub stx_mode: core::ffi::c_uint,
+    pub stx_nlink: core::ffi::c_uint,
+    pub stx_size: core::ffi::c_ulong,
+    pub stx_blocks: core::ffi::c_ulong,
+    pub stx_mtime: core::ffi::c_ulong,
+    pub stx_ctime: core::ffi::c_ulong,
+    pub stx_atime: core::ffi::c_ulong,
+    pub stx_ino: core::ffi::c_uint,
+    pub stx_blksize: core::ffi::c_uint,
+    pub stx_rdev: core::ffi::c_ulong,
+}
+#[repr(C)]
+#[derive(Debug, Copy, Clone)]
 pub struct sembuf {
     pub sem_num: core::ffi::c_short,
     pub sem_op: core::ffi::c_short,
@@ -286,73 +283,6 @@ pub struct vfs_dirent {
     pub size: u32,
     pub date: u16,
     pub time: u16,
-}
-#[repr(C)]
-#[derive(Debug, Copy, Clone)]
-pub struct vfs_ops {
-    pub list:
-        ::core::option::Option<unsafe extern "C" fn(out: *mut vfs_dirent, max: core::ffi::c_int) -> core::ffi::c_int>,
-    pub read: ::core::option::Option<
-        unsafe extern "C" fn(
-            name: *const core::ffi::c_char,
-            buf: *mut core::ffi::c_void,
-            max: core::ffi::c_ulong,
-        ) -> core::ffi::c_long,
-    >,
-    pub write: ::core::option::Option<
-        unsafe extern "C" fn(
-            name: *const core::ffi::c_char,
-            buf: *const core::ffi::c_void,
-            len: core::ffi::c_ulong,
-        ) -> core::ffi::c_long,
-    >,
-    pub remove: ::core::option::Option<unsafe extern "C" fn(name: *const core::ffi::c_char) -> core::ffi::c_long>,
-    pub mkdir: ::core::option::Option<unsafe extern "C" fn(path: *const core::ffi::c_char) -> core::ffi::c_long>,
-    pub chdir: ::core::option::Option<unsafe extern "C" fn(path: *const core::ffi::c_char) -> core::ffi::c_int>,
-    pub tree: ::core::option::Option<
-        unsafe extern "C" fn(out: *mut core::ffi::c_char, max: core::ffi::c_int) -> core::ffi::c_long,
-    >,
-    pub df: ::core::option::Option<unsafe extern "C" fn(freeb: *mut u64, totalb: *mut u64)>,
-    pub find: ::core::option::Option<
-        unsafe extern "C" fn(
-            want: *const core::ffi::c_char,
-            out: *mut core::ffi::c_char,
-            max: core::ffi::c_int,
-        ) -> core::ffi::c_long,
-    >,
-    pub rename: ::core::option::Option<
-        unsafe extern "C" fn(path: *const core::ffi::c_char, newname: *const core::ffi::c_char) -> core::ffi::c_long,
-    >,
-    pub pread: ::core::option::Option<
-        unsafe extern "C" fn(
-            name: *const core::ffi::c_char,
-            buf: *mut core::ffi::c_void,
-            max: core::ffi::c_ulong,
-            off: u64,
-        ) -> core::ffi::c_long,
-    >,
-    pub stat_path: ::core::option::Option<
-        unsafe extern "C" fn(
-            path: *const core::ffi::c_char,
-            size: *mut u32,
-            isdir: *mut core::ffi::c_int,
-        ) -> core::ffi::c_long,
-    >,
-    pub list_path: ::core::option::Option<
-        unsafe extern "C" fn(
-            path: *const core::ffi::c_char,
-            out: *mut vfs_dirent,
-            max: core::ffi::c_int,
-        ) -> core::ffi::c_int,
-    >,
-    pub pwrite: ::core::option::Option<
-        unsafe extern "C" fn(
-            name: *const core::ffi::c_char,
-            buf: *const core::ffi::c_void,
-            len: core::ffi::c_ulong,
-            off: u64,
-        ) -> core::ffi::c_long,
-    >,
 }
 pub const vga_color_VGA_BLACK: vga_color = 0;
 pub const vga_color_VGA_BLUE: vga_color = 1;

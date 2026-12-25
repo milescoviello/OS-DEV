@@ -408,7 +408,6 @@ void syscall_dispatch(struct registers *r) {
 static void syscall_dispatch_body(struct registers *r) {
     vmm_tlb_discharge();
     app_t *self = app_current();
-    vfs_sync_cwd();
 
     int traced = app_is_traced(self);
     uint64_t tr_nr = r->rax, tr_a = r->rdi, tr_b = r->rsi, tr_c = r->rdx;

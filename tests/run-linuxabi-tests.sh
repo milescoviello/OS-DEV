@@ -324,7 +324,7 @@ LXWAIT: reaped 40/40 children
     else
         echo "  FAIL: /proc/self/fd/<n>:"; grep -a "LXCWD: readlink" "$SLOG3" | head -3; f3=1
     fi
-    if grep -aqE "LXCWD: stat ok mode=755 dir=1 size=[0-9]+ nlink=[2-9][0-9]* ino=[1-9]" "$SLOG3"; then
+    if grep -aqE "LXCWD: stat ok mode=755 dir=1 size=[0-9]+ nlink=([2-9]|[1-9][0-9]+) ino=[1-9]" "$SLOG3"; then
         echo "  ok: the root directory reports a real inode and a link count of at least 2 ($(grep -ao 'nlink=[0-9]* ino=[0-9]*' "$SLOG3" | head -1))"
     else
         echo "  FAIL: the root's stat fields:"; grep -a "LXCWD: stat ok" "$SLOG3" | head -2; f3=1

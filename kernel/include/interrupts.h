@@ -14,7 +14,6 @@ void     interrupts_init(void);
 void     interrupts_enable(void);
 void     interrupts_disable(void);
 
-uint64_t irq_count(int line);
 void     irq_install_handler(uint8_t line, irq_handler_fn handler);
 void     irq_route_ioapic(uint8_t line);
 uint64_t msi_irq_count(uint8_t vector);

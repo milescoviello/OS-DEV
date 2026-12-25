@@ -1,4 +1,4 @@
-use core::ffi::{c_char, c_int, c_long, c_uint, c_void};
+use core::ffi::{c_int, c_long, c_uint, c_void};
 use core::fmt::{self, Write};
 
 use alloc::vec::Vec;
@@ -9,7 +9,6 @@ use super::{Name, shared_memory};
 use crate::bindings::{app_shm_open, sembuf};
 use crate::lock::Lock;
 use crate::task::Task;
-use crate::text::print_to;
 use crate::wait::{Waiters, wait};
 
 const PRIVATE: c_int = 0;
@@ -277,6 +276,29 @@ fn print_each<T, const SIZE: usize>(
     Ok(())
 }
 
+pub fn print_sets(out: &mut impl Write) -> fmt::Result {
+    print_each(&ALL_SETS, out, |set, out| {
+        set.values[..set.count]
+            .iter()
+            .enumerate()
+            .try_for_each(|(at, value)| write!(out, "{}{value}", if at == 0 { "" } else { "," }))
+    })
+}
+
+pub fn print_queues(out: &mut impl Write) -> fmt::Result {
+    print_each(&ALL_QUEUES, out, |queue, out| write!(out, "{}", queue.messages.len()))
+}
+
+pub fn print_segments(out: &mut impl Write) -> fmt::Result {
+    print_each(&ALL_SEGMENTS, out, |segment, out| write!(out, "{}", segment.size))
+}
+
+pub fn print(out: &mut impl Write) -> fmt::Result {
+    print_sets(out)?;
+    print_queues(out)?;
+    print_segments(out)
+}
+
 export! {
     unsafe fn sysv_semop(id: c_int, changes: *mut sembuf, count: c_uint) -> c_int {
         if count as usize > SEMAPHORES_EACH {
@@ -298,20 +320,5 @@ export! {
             *kind = message.kind;
         }
         len as c_int
-    }
-    unsafe fn sysv_sem_format(out: *mut c_char, room: c_int) -> c_int {
-        print_to(out, room, |out| {
-            print_each(&ALL_SETS, out, |set, out| {
-                set.values[..set.count].iter().enumerate().try_for_each(|(at, value)| {
-                    write!(out, "{}{value}", if at == 0 { "" } else { "," })
-                })
-            })
-        })
-    }
-    unsafe fn sysv_msg_format(out: *mut c_char, room: c_int) -> c_int {
-        print_to(out, room, |out| print_each(&ALL_QUEUES, out, |queue, out| write!(out, "{}", queue.messages.len())))
-    }
-    unsafe fn sysv_shm_format(out: *mut c_char, room: c_int) -> c_int {
-        print_to(out, room, |out| print_each(&ALL_SEGMENTS, out, |segment, out| write!(out, "{}", segment.size)))
     }
 }

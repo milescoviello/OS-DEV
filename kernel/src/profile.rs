@@ -1,19 +1,15 @@
-use core::ffi::{CStr, c_char, c_int, c_ulong};
-use core::fmt::{self, Write as _};
-
-use capi::export;
+use core::ffi::{CStr, c_ulong};
+use core::fmt::{self, Write};
 
 use crate::bindings::{app_t, app_title, registers, task_self};
 use crate::cpu::is_from_ring_3;
 use crate::lock::Lock;
 use crate::symbols;
-use crate::text::{Text, print_to};
 
 const FUNCTIONS: usize = 64;
 const PROGRAMS: usize = 16;
 const NAME: usize = 23;
 const SHOWN: usize = 24;
-const LAST_LINE: usize = 40;
 
 type Name = [u8; NAME];
 
@@ -62,7 +58,7 @@ impl Profile {
         }
     }
 
-    fn print(&self, out: &mut Text) -> fmt::Result {
+    fn print(&self, out: &mut impl Write) -> fmt::Result {
         let (kernel, programs) = (self.kernel.total, self.programs.total);
         let all = kernel + programs;
         let percent = |count: u32| u64::from(count) * 100 / u64::from(all.max(1));
@@ -73,19 +69,15 @@ impl Profile {
             writeln!(out, "  (no kernel samples)")?;
         }
         for (function, count) in self.kernel.most_first().take(SHOWN) {
-            if out.has_room_for(LAST_LINE) {
-                writeln!(out, "  {count}    {}%   {}", percent(count), symbols::Name(function))?;
-            }
+            writeln!(out, "  {count}    {}%   {}", percent(count), symbols::Name(function))?;
         }
         writeln!(out, "\n  SAMPLES   CPU%  RING-3 PROCESS")?;
         if programs == 0 {
             writeln!(out, "  (no ring-3 samples)")?;
         }
         for (name, count) in self.programs.most_first() {
-            if out.has_room_for(LAST_LINE) {
-                let name = name.split(|&byte| byte == 0).next().unwrap_or_default();
-                writeln!(out, "  {count}    {}%   {}", percent(count), name.escape_ascii())?;
-            }
+            let name = name.split(|&byte| byte == 0).next().unwrap_or_default();
+            writeln!(out, "  {count}    {}%   {}", percent(count), name.escape_ascii())?;
         }
         if all == 0 {
             writeln!(out, "  (`echo on > /proc/profile`, run something, then `echo off`)")?;
@@ -129,11 +121,12 @@ pub fn sample(registers: &registers) {
     }
 }
 
-export! {
-    unsafe fn prof_control(command: *const c_char) { PROFILE.lock().control(CStr::from_ptr(command).to_bytes()) }
-    unsafe fn prof_format(out: *mut c_char, size: c_int) -> c_int {
-        print_to(out, size, |out| PROFILE.lock().print(out))
-    }
+pub fn control(command: &[u8]) {
+    PROFILE.lock().control(command);
+}
+
+pub fn print(out: &mut impl Write) -> fmt::Result {
+    PROFILE.lock().print(out)
 }
 
 #[cfg(test)]
@@ -153,10 +146,8 @@ mod tests {
         assert!(profile.kernel.most_first().eq([(9, 2), (7, 1)]));
         profile.programs.counts[1].1 = 3;
         profile.kernel.counts = [(0, 0); FUNCTIONS];
-        let mut room = [0; 1000];
-        // SAFETY: the room is as large as the size passed with it.
-        let len = unsafe { print_to(room.as_mut_ptr(), 1000, |out| profile.print(out)) };
-        let printed: String = room[..len as usize].iter().map(|&byte| char::from(byte.cast_unsigned())).collect();
+        let mut printed = String::new();
+        profile.print(&mut printed).unwrap();
         assert!(printed.starts_with("profiling: ON  samples 6 (kernel 3, ring-3 3)\n"), "{printed}");
         assert!(printed.ends_with("RING-3 PROCESS\n  3    50%   doom\n  1    16%   shell\n"), "{printed}");
     }

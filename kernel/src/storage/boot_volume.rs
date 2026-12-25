@@ -1,20 +1,20 @@
-use core::ffi::{c_char, c_int, c_long, c_ulong, c_void};
+use core::ffi::{CStr, c_char, c_int, c_long};
 use core::fmt::{self, Write};
-use core::sync::atomic::{AtomicU32, Ordering::Relaxed};
 
 use capi::export;
-use capi::memory::{slice, text};
-use disk::fat::{Entry, Found, Stamp, Volume, Writer};
+use capi::memory::text;
+use disk::fat::{Found, Stamp, Volume, Writer};
 use disk::journal::{self, Journal};
 use disk::{Disk, SECTOR};
 
 use super::ata::Drive;
-use crate::bindings::{vfs_dirent, vfs_ops, vfs_register};
+use crate::files::{self, Entry, Error, FileSystem, Kind, Path, Result, Status};
 use crate::lock::TaskLock;
 use crate::log;
 use crate::once::Once;
 use crate::text::print_to;
 use crate::timer::clock_chip;
+use crate::trace;
 
 const DRIVE: Drive = Drive::ALL[0];
 const DEEPEST_IN_TREE: usize = 5;
@@ -25,11 +25,13 @@ const LONGEST_PATH: usize = 200;
 /// reads the volume in the middle of a change.
 static READER: Once<Option<Volume<Drive>>> = Once::new();
 static WRITER: TaskLock<Option<Writer<Drive>>> = TaskLock::new(None);
-static CURRENT: AtomicU32 = AtomicU32::new(0);
+
+pub struct Boot;
+
+pub static BOOT: Boot = Boot;
 
 fn mount() -> Option<()> {
     let volume = READER.get(|| Volume::open(DRIVE, 0)).as_ref()?;
-    CURRENT.store(volume.root(), Relaxed);
     let (journal, _) = Journal::open(DRIVE, volume.end())?;
     *WRITER.lock() = Some(Writer::new(Volume::open(journal, 0)?));
     Some(())
@@ -39,12 +41,14 @@ fn volume() -> Option<&'static Volume<Drive>> {
     READER.done()?.as_ref()
 }
 
-fn find(path: &[u8]) -> Option<Found> {
-    volume()?.find_from(CURRENT.load(Relaxed), path)
+/// Paths start in the directory of the running program.
+fn start() -> Option<u32> {
+    let root = volume()?.root();
+    Some(files::boot_cluster()).filter(|&cluster| cluster != 0).or(Some(root))
 }
 
-fn directory(path: &[u8]) -> Option<u32> {
-    find(path).filter(|found| found.is_directory).map(|found| found.first_cluster)
+fn find(path: &[u8]) -> Option<Found> {
+    volume()?.find_from(start()?, path)
 }
 
 fn read(path: &[u8], offset: u64, out: &mut [u8]) -> Option<usize> {
@@ -53,7 +57,8 @@ fn read(path: &[u8], offset: u64, out: &mut [u8]) -> Option<usize> {
 }
 
 fn change<T>(change: impl FnOnce(&mut Writer<Drive>, u32) -> Option<T>) -> Option<T> {
-    change(WRITER.lock().as_mut()?, CURRENT.load(Relaxed))
+    let start = start()?;
+    change(WRITER.lock().as_mut()?, start)
 }
 
 fn write(path: &[u8], data: &[u8]) -> Option<()> {
@@ -63,29 +68,6 @@ fn write(path: &[u8], data: &[u8]) -> Option<()> {
 
 fn remove(path: &[u8]) -> Option<()> {
     change(|writer, current| writer.remove(current, path))
-}
-
-fn show(entry: &Entry, out: &mut vfs_dirent) {
-    let name = entry.name();
-    out.name.fill(0);
-    let slash = entry.is_directory().then_some(&b'/');
-    let shown = name.bytes().iter().chain(slash);
-    out.name.iter_mut().zip(shown).for_each(|(to, byte)| *to = byte.cast_signed());
-    out.size = entry.size();
-    (out.date, out.time) = entry.date_and_time();
-}
-
-fn list(directory: u32, out: &mut [vfs_dirent]) -> usize {
-    let Some(volume) = volume() else { return 0 };
-    let mut places = out.iter_mut();
-    let mut count = 0;
-    volume.list_directory(directory, |entry| {
-        let Some(place) = places.next() else { return false };
-        show(entry, place);
-        count += 1;
-        true
-    });
-    count
 }
 
 fn print_tree(out: &mut impl Write, directory: u32, depth: usize) -> fmt::Result {
@@ -134,123 +116,56 @@ impl Search<'_> {
     }
 }
 
-fn status(result: Option<()>) -> c_long {
-    if result.is_some() { 0 } else { -1 }
+impl Boot {
+    pub fn directory(&self, path: &Path) -> Option<u32> {
+        find(path.bytes()).filter(|found| found.is_directory).map(|found| found.first_cluster)
+    }
 }
 
-mod operations {
-    use super::*;
+fn done(result: Option<()>) -> Result<()> {
+    result.ok_or(Error::Failed)
+}
 
-    // SAFETY, for all of these: the C calls them with C strings and with buffers of the size that it passes.
-
-    pub unsafe extern "C" fn list(out: *mut vfs_dirent, most: c_int) -> c_int {
-        // SAFETY: see above.
-        let out = unsafe { core::slice::from_raw_parts_mut(out, most.max(0) as usize) };
-        super::list(CURRENT.load(Relaxed), out) as c_int
+impl FileSystem for Boot {
+    fn keeps_files(&self) -> bool {
+        true
     }
 
-    pub unsafe extern "C" fn list_path(path: *const c_char, out: *mut vfs_dirent, most: c_int) -> c_int {
-        // SAFETY: see above.
-        let (path, out) = unsafe { (text(path), core::slice::from_raw_parts_mut(out, most.max(0) as usize)) };
-        directory(path).map_or(-1, |directory| super::list(directory, out) as c_int)
+    fn read(&self, path: &Path, offset: u64, out: &mut [u8]) -> Result<usize> {
+        read(path.bytes(), offset, out).ok_or(Error::Failed)
     }
 
-    pub unsafe extern "C" fn read(path: *const c_char, out: *mut c_void, room: c_ulong) -> c_long {
-        // SAFETY: see above.
-        unsafe { read_at(path, out, room, 0) }
+    fn status(&self, path: &Path, _: bool) -> Result<Status> {
+        let found = find(path.bytes()).ok_or(Error::Failed)?;
+        let (kind, permissions) = if found.is_directory { (Kind::Directory, 0o755) } else { (Kind::File, 0o644) };
+        Ok(Status { size: found.size.into(), ..Status::new(kind, permissions) })
     }
 
-    pub unsafe extern "C" fn read_at(path: *const c_char, out: *mut c_void, room: c_ulong, offset: u64) -> c_long {
-        // SAFETY: see above.
-        let (path, out) = unsafe { (text(path), core::slice::from_raw_parts_mut(out.cast(), room as usize)) };
-        super::read(path, offset, out).map_or(-1, |len| len as c_long)
+    /// Programs of this system tell a directory by the slash after its name.
+    fn list(&self, path: &Path, show: &mut dyn FnMut(&Entry) -> bool) -> Result<()> {
+        let directory = self.directory(path).ok_or(Error::Failed)?;
+        volume().ok_or(Error::Failed)?.list_directory(directory, |entry| {
+            let name = entry.name();
+            let slash: &[u8] = if entry.is_directory() { b"/" } else { b"" };
+            let Ok(name) = Path::new(&[name.bytes(), slash]) else { return true };
+            show(&Entry { date_and_time: entry.date_and_time(), ..Entry::new(name.bytes(), entry.size()) })
+        });
+        Ok(())
     }
 
-    pub unsafe extern "C" fn write(path: *const c_char, data: *const c_void, len: c_ulong) -> c_long {
-        // SAFETY: see above.
-        let (path, data) = unsafe { (text(path), slice(data.cast(), len as usize)) };
-        super::write(path, data).map_or(-1, |()| len as c_long)
+    fn write(&self, path: &Path, data: &[u8]) -> Result<usize> {
+        done(write(path.bytes(), data)).map(|()| data.len())
     }
 
-    pub unsafe extern "C" fn remove(path: *const c_char) -> c_long {
-        // SAFETY: see above.
-        status(super::remove(unsafe { text(path) }))
+    fn remove(&self, path: &Path) -> Result<()> {
+        done(remove(path.bytes()))
     }
 
-    pub unsafe extern "C" fn make_directory(path: *const c_char) -> c_long {
-        // SAFETY: see above.
-        let path = unsafe { text(path) };
+    fn make_directory(&self, path: &Path) -> Result<()> {
         let stamp = Stamp::new(clock_chip::date_and_time());
-        status(change(|writer, current| writer.make_directory(current, path, stamp)))
-    }
-
-    pub unsafe extern "C" fn rename(path: *const c_char, name: *const c_char) -> c_long {
-        // SAFETY: see above.
-        let (path, name) = unsafe { (text(path), text(name)) };
-        status(change(|writer, current| writer.rename(current, path, name)))
-    }
-
-    pub unsafe extern "C" fn change_directory(path: *const c_char) -> c_int {
-        // SAFETY: see above.
-        let directory = directory(unsafe { text(path) });
-        directory.map_or(-1, |directory| {
-            CURRENT.store(directory, Relaxed);
-            0
-        })
-    }
-
-    pub unsafe extern "C" fn stat(path: *const c_char, size: *mut u32, is_directory: *mut c_int) -> c_long {
-        // SAFETY: see above.
-        let (path, size, is_directory) = unsafe { (text(path), size.as_mut(), is_directory.as_mut()) };
-        let Some(found) = super::find(path) else { return -1 };
-        if let Some(size) = size {
-            *size = found.size;
-        }
-        if let Some(is_directory) = is_directory {
-            *is_directory = found.is_directory.into();
-        }
-        0
-    }
-
-    pub unsafe extern "C" fn tree(out: *mut c_char, size: c_int) -> c_long {
-        // SAFETY: see above.
-        unsafe { print_to(out, size, |out| print_tree(out, CURRENT.load(Relaxed), 0)) }.into()
-    }
-
-    pub unsafe extern "C" fn search(wanted: *const c_char, out: *mut c_char, size: c_int) -> c_long {
-        // SAFETY: see above.
-        unsafe {
-            let mut search = Search { wanted: text(wanted), path: [0; LONGEST_PATH] };
-            print_to(out, size, |out| search.print(out, CURRENT.load(Relaxed), 0, 0)).into()
-        }
-    }
-
-    pub unsafe extern "C" fn space(free: *mut u64, total: *mut u64) {
-        let bytes = WRITER.lock().as_ref().map_or((0, 0), Writer::free_and_total_bytes);
-        // SAFETY: see above.
-        unsafe {
-            free.write(bytes.0);
-            total.write(bytes.1);
-        }
+        done(change(|writer, current| writer.make_directory(current, path.bytes(), stamp)))
     }
 }
-
-static OPERATIONS: vfs_ops = vfs_ops {
-    list: Some(operations::list),
-    read: Some(operations::read),
-    write: Some(operations::write),
-    remove: Some(operations::remove),
-    mkdir: Some(operations::make_directory),
-    chdir: Some(operations::change_directory),
-    tree: Some(operations::tree),
-    df: Some(operations::space),
-    find: Some(operations::search),
-    rename: Some(operations::rename),
-    pread: Some(operations::read_at),
-    stat_path: Some(operations::stat),
-    list_path: Some(operations::list_path),
-    pwrite: None,
-};
 
 fn has_content(path: &[u8], content: &[u8]) -> bool {
     let mut out = [0; 64];
@@ -315,23 +230,34 @@ fn result(works: Option<bool>) -> &'static str {
 }
 
 export! {
-    fn fat32_mount() -> c_int {
-        if mount().is_none() {
-            return -1;
-        }
-        // SAFETY: the table and what it points to are constants.
-        unsafe { vfs_register((&raw const OPERATIONS).cast_mut()) };
-        0
-    }
-    fn fat32_get_cwd() -> u32 { CURRENT.load(Relaxed) }
-    fn fat32_set_cwd(directory: u32) {
-        let root = volume().map_or(0, Volume::root);
-        CURRENT.store(if directory == 0 { root } else { directory }, Relaxed);
-    }
+    fn fat32_mount() -> c_int { if mount().is_some() { 0 } else { -1 } }
     fn fat32_journal_selftest() {
         log!("[fatjournal] a crash while a file is made or removed leaves the old or new state: {}", result(test_files()));
     }
     fn journal_selftest() {
         log!("[journalguest] commit, crash after the commit record and replay on the disk: {}", result(test_sectors()));
+    }
+}
+
+export! {
+    unsafe fn vfs_tree(out: *mut c_char, size: c_int) -> c_long {
+        start().map_or(-1, |start| print_to(out, size, |out| print_tree(out, start, 0)).into())
+    }
+    unsafe fn vfs_find(wanted: *const c_char, out: *mut c_char, size: c_int) -> c_long {
+        let mut search = Search { wanted: text(wanted), path: [0; LONGEST_PATH] };
+        start().map_or(-1, |start| print_to(out, size, |out| search.print(out, start, 0, 0)).into())
+    }
+    unsafe fn vfs_df(free: *mut u64, total: *mut u64) {
+        let bytes = WRITER.lock().as_ref().map_or((0, 0), Writer::free_and_total_bytes);
+        free.write(bytes.0);
+        total.write(bytes.1);
+    }
+    unsafe fn vfs_rename(path: *const c_char, name: *const c_char) -> c_long {
+        let renamed = change(|writer, current| writer.rename(current, text(path), text(name)));
+        if renamed.is_none() {
+            return -1;
+        }
+        trace::file_changed(b'r', CStr::from_ptr(path));
+        0
     }
 }

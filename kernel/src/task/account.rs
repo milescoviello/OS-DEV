@@ -1,3 +1,4 @@
+use alloc::vec::Vec;
 use core::sync::atomic::AtomicBool;
 
 use super::queue::{QUEUE, ring};
@@ -142,32 +143,64 @@ fn test() {
     }
 }
 
-export! {
-    fn sched_selftest() { test() }
-    fn idle_hlt() { halt_until_interrupt() }
-    fn task_count() -> c_int { count(|task| task.state != DEAD) as c_int }
-    fn task_runnable_count() -> c_int { runnable() as c_int }
-    fn task_blocked_count() -> c_int { count(|task| task.is_floor == 0 && task.state == BLOCKED) as c_int }
-    fn task_ctxt_count() -> u64 { QUEUE.lock().switches }
-    fn task_idle_ms() -> u64 { CPUS.iter().map(idle_ms).sum() }
-    fn task_idle_hlt_ms() -> u64 { HALTED_MS.load(Relaxed) }
+pub fn alive() -> usize {
+    count(|task| task.state != DEAD)
+}
+
+pub fn blocked() -> usize {
+    count(|task| task.is_floor == 0 && task.state == BLOCKED)
+}
+
+pub fn switches() -> u64 {
+    QUEUE.lock().switches
+}
+
+pub fn loads() -> [u64; 3] {
+    LOAD.each_ref().map(|load| load.load(Relaxed))
+}
+
+pub fn times_of(cpu: usize) -> (u64, u64, u64) {
+    let halted = if cpu == 0 { HALTED_MS.load(Relaxed) } else { 0 };
+    let cpu = &CPUS[cpu];
+    (cpu.user_ms.load(Relaxed), cpu.system_ms.load(Relaxed), idle_ms(cpu) + halted)
+}
+
+pub fn all_idle_ms() -> u64 {
+    CPUS.iter().map(idle_ms).sum::<u64>() + HALTED_MS.load(Relaxed)
+}
+
+fn with_all<T>(look: impl FnOnce(&mut dyn Iterator<Item = task_info_t>) -> T) -> Option<T> {
+    let running = current();
+    if running.is_null() {
+        return None;
+    }
+    let now = timer::ms();
+    let _queue = QUEUE.lock();
+    // SAFETY: tasks leave the ring only with the lock.
+    Some(unsafe { look(&mut ring(running).map(|task| describe(&*task, now))) })
+}
+
+pub fn of_program(id: c_int) -> Option<task_info_t> {
+    let is_wanted = |task: &task_info_t| task.id == id && !task.proc_.is_null();
+    with_all(|tasks| tasks.fold(None, |found, task| found.or(Some(task).filter(is_wanted))))?
+}
+
+pub fn snapshot() -> Option<Vec<task_info_t>> {
+    const SPARE: usize = 16;
+    let mut all = Vec::new();
+    all.try_reserve_exact(count(|_| true) + SPARE).ok()?;
+    let room = all.capacity();
+    with_all(|tasks| all.extend(tasks.take(room)))?;
+    Some(all)
 }
 
 export! {
-    unsafe fn task_loadavg(out: *mut u64) {
-        LOAD.iter().enumerate().for_each(|(at, load)| out.add(at).write(load.load(Relaxed)));
-    }
-    unsafe fn task_percore_times(cpu: c_int, user: *mut u64, system: *mut u64, idle: *mut u64) {
-        let cpu = usize::try_from(cpu).ok().filter(|&cpu| cpu < MOST_CPUS);
-        let (of_user, of_system, of_idle) = cpu.map_or((0, 0, 0), |cpu| {
-            let halted = if cpu == 0 { HALTED_MS.load(Relaxed) } else { 0 };
-            let cpu = &CPUS[cpu];
-            (cpu.user_ms.load(Relaxed), cpu.system_ms.load(Relaxed), idle_ms(cpu) + halted)
-        });
-        user.write(of_user);
-        system.write(of_system);
-        idle.write(of_idle);
-    }
+    fn sched_selftest() { test() }
+    fn idle_hlt() { halt_until_interrupt() }
+    fn task_count() -> c_int { alive() as c_int }
+}
+
+export! {
     unsafe fn task_stack_low_water(name: *mut *const c_char, size: *mut u64) -> u64 {
         static NAME_FOR_C: Lock<[u8; NAME]> = Lock::new([0; NAME]);
         let deepest = DEEPEST.lock();
@@ -181,17 +214,8 @@ export! {
         if deepest.left == u64::MAX { 0 } else { deepest.left }
     }
     unsafe fn task_snapshot(out: *mut task_info_t, room: c_int) -> c_int {
-        let running = current();
-        if running.is_null() {
-            return 0;
-        }
-        let now = timer::ms();
-        let _queue = QUEUE.lock();
-        let mut count = 0;
-        for task in ring(running).take(usize::try_from(room).unwrap_or(0)) {
-            out.add(count).write(describe(&*task, now));
-            count += 1;
-        }
-        count as c_int
+        let room = usize::try_from(room).unwrap_or(0);
+        let copied = with_all(|tasks| tasks.take(room).enumerate().map(|(at, task)| out.add(at).write(task)).count());
+        copied.unwrap_or(0) as c_int
     }
 }

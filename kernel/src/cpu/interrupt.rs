@@ -1,5 +1,4 @@
 use core::arch::asm;
-use core::ffi::c_int;
 use core::sync::atomic::{AtomicPtr, AtomicU8, AtomicU32, AtomicU64, Ordering::*};
 
 use capi::export;
@@ -199,6 +198,10 @@ pub fn move_pci_line_to_io_apic(line: u8) {
     move_to_io_apic(line, Bus::Pci);
 }
 
+pub fn count_of_line(line: usize) -> u64 {
+    LINE_SOURCES[line].count.load(Relaxed)
+}
+
 export! {
     fn interrupts_init() {
         vectors::fill();
@@ -206,9 +209,6 @@ export! {
     }
     fn interrupts_enable() { super::enable_interrupts() }
     fn interrupts_disable() { disable() }
-    fn irq_count(line: c_int) -> u64 {
-        usize::try_from(line).ok().and_then(|line| LINE_SOURCES.get(line)).map_or(0, |source| source.count.load(Relaxed))
-    }
     fn irq_install_handler(line: u8, handler: irq_handler_fn) { install_line(line, handler) }
     fn irq_route_ioapic(line: u8) { move_isa_line_to_io_apic(line) }
 }

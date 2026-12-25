@@ -2,7 +2,7 @@ mod object;
 
 use alloc::vec::Vec;
 use core::ffi::{CStr, c_char, c_int, c_long, c_ulong, c_void};
-use core::fmt::Write;
+use core::fmt::{self, Write};
 
 use capi::export;
 use capi::memory::slice;
@@ -10,7 +10,6 @@ use capi::memory::slice;
 use crate::bindings::vfs_read;
 use crate::executable::Area;
 use crate::lock::Lock;
-use crate::text::print_to;
 use crate::{log, symbols};
 
 const ROOM: usize = 65536;
@@ -110,19 +109,17 @@ export! {
     fn module_load_builtin() -> c_long { load_from_disk(TEST_MODULE, b"testmod") }
 }
 
+pub fn print(out: &mut impl Write) -> fmt::Result {
+    let modules = LOADED.lock();
+    let mut all = modules.all.iter().flatten();
+    all.try_for_each(|module| writeln!(out, "{} {}", name_of(module).escape_ascii(), module.size))
+}
+
 export! {
     unsafe fn module_load_named(image: *const c_void, len: c_ulong, name: *const c_char) -> c_long {
         load(slice(image.cast(), len as usize), CStr::from_ptr(name).to_bytes())
     }
     unsafe fn module_unload(name: *const c_char) -> c_int {
         if unload(CStr::from_ptr(name).to_bytes()).is_some() { 0 } else { -1 }
-    }
-    unsafe fn module_list(out: *mut c_char, room: c_int) -> c_int {
-        print_to(out, room, |out| {
-            let modules = LOADED.lock();
-            modules.all.iter().flatten().try_for_each(|module| {
-                writeln!(out, "{} {}", name_of(module).escape_ascii(), module.size)
-            })
-        })
     }
 }

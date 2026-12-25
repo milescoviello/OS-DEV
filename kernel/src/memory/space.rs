@@ -6,7 +6,7 @@ use capi::export;
 use super::frames::{self, Frame};
 use super::tables::{
     ACCESSED, ADDRESS, COPY_ON_WRITE, DIRTY, ENTRIES, HUGE, HUGE_PAGE, NO_EXECUTE, PRESENT, Table, USER, WRITABLE,
-    forget_all, map, map_window, root, table,
+    forget_all, map, map_window, root, table, translate,
 };
 use super::{PAGE, window};
 use crate::bindings::vmm_wss_t;
@@ -134,6 +134,35 @@ fn fork(child: u64) -> Option<()> {
     is_shared
 }
 
+/// Only programs of this system live there. What is not mapped has no byte.
+pub fn user_byte(space: u64, address: u64) -> Option<u8> {
+    const PROGRAMS: core::ops::Range<u64> = 0x4000_0000..0x8000_1000;
+    let physical = PROGRAMS.contains(&address).then(|| translate(space & ADDRESS, address))??;
+    // SAFETY: the window maps all of physical memory. The program can change the byte at any time.
+    Some(unsafe { window::<u8>(physical).read_volatile() })
+}
+
+pub fn clear_accessed(space: u64) {
+    for (_, entry) in user_pages(space & ADDRESS) {
+        entry.fetch_and(!ACCESSED, Relaxed);
+    }
+    if space & ADDRESS == root() {
+        forget_all();
+    }
+}
+
+pub fn working_set(space: u64) -> vmm_wss_t {
+    let mut pages = vmm_wss_t { resident: 0, referenced: 0, dirty: 0, writable: 0 };
+    for (_, entry) in user_pages(space & ADDRESS) {
+        let value = entry.load(Relaxed);
+        pages.resident += 1;
+        pages.referenced += u64::from(value & ACCESSED != 0);
+        pages.dirty += u64::from(value & DIRTY != 0);
+        pages.writable += u64::from(value & WRITABLE != 0);
+    }
+    pages
+}
+
 export! {
     fn vmm_init() {
         KERNEL_ROOT.store(root(), Relaxed);
@@ -142,29 +171,8 @@ export! {
     fn vmm_create_address_space() -> u64 { create().unwrap_or(0) }
     fn vmm_destroy_address_space(space: u64) { destroy(space & ADDRESS) }
     fn vmm_fork_cow(child: u64) -> c_int { if fork(child & ADDRESS).is_some() { 0 } else { -1 } }
-    fn vmm_clear_accessed(space: u64) -> c_int {
-        let mut count = 0;
-        for (_, entry) in user_pages(space & ADDRESS) {
-            entry.fetch_and(!ACCESSED, Relaxed);
-            count += 1;
-        }
-        if space & ADDRESS == root() {
-            forget_all();
-        }
-        count
-    }
 }
 
 export! {
-    unsafe fn vmm_wss(space: u64, out: *mut vmm_wss_t) {
-        let mut pages = vmm_wss_t { resident: 0, referenced: 0, dirty: 0, writable: 0 };
-        for (_, entry) in user_pages(space & ADDRESS) {
-            let value = entry.load(Relaxed);
-            pages.resident += 1;
-            pages.referenced += u64::from(value & ACCESSED != 0);
-            pages.dirty += u64::from(value & DIRTY != 0);
-            pages.writable += u64::from(value & WRITABLE != 0);
-        }
-        out.write(pages);
-    }
+    unsafe fn vmm_wss(space: u64, out: *mut vmm_wss_t) { out.write(working_set(space)) }
 }

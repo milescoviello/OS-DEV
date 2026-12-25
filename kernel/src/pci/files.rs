@@ -1,12 +1,8 @@
-use core::ffi::{c_char, c_int};
 use core::fmt::{self, Write};
-
-use capi::export;
-use capi::memory::text;
 
 use super::{BARS, CLASS, Device, IDS, INTERRUPT_LINE, NO_DEVICE, found};
 use crate::bindings::pci_device_t;
-use crate::text::print_to;
+use crate::files::Window;
 
 const MOST_LISTED: usize = 64;
 
@@ -88,20 +84,14 @@ impl Field {
     }
 }
 
-export! {
-    unsafe fn pcifs_read(name: *const c_char, out: *mut c_char, size: c_int) -> c_int {
-        let name = if name.is_null() { &[] } else { text(name) };
-        if name.is_empty() {
-            return print_to(out, size, |out| print_list(found(), out));
-        }
-        let wanted = device_and_field(name).and_then(|(device, field)| Some((device, Field::of(field)?)));
-        match wanted {
-            Some((device, field)) if device.read(IDS) as u16 != NO_DEVICE => {
-                print_to(out, size, |out| field.print(|register| device.read(register), out))
-            }
-            _ => -1,
-        }
+pub fn read(name: &[u8], offset: u64, out: &mut [u8]) -> Option<usize> {
+    if name.is_empty() {
+        return Some(Window::fill(offset, out, |out| print_list(found(), out)));
     }
+    let (device, field) = device_and_field(name)?;
+    let field = Field::of(field)?;
+    let is_there = device.read(IDS) as u16 != NO_DEVICE;
+    is_there.then(|| Window::fill(offset, out, |out| field.print(|register| device.read(register), out)))
 }
 
 #[cfg(test)]

@@ -9,7 +9,6 @@ use super::{Name, bytes};
 use crate::lock::Lock;
 use crate::log;
 use crate::task::Task;
-use crate::text::print_to;
 use crate::wait::{Waiters, wait};
 
 const FILES: usize = 32;
@@ -169,7 +168,7 @@ fn lock_range(path: &[u8], owner: c_int, kind: c_int, range: Range, waits: bool)
     is_locked
 }
 
-fn print(out: &mut impl Write) -> fmt::Result {
+pub fn print(out: &mut impl Write) -> fmt::Result {
     let all = ALL.lock();
     writeln!(out, "  OWNER  TYPE  PATH")?;
     for lock in all.files.iter() {
@@ -219,5 +218,4 @@ export! {
         out_len.write(lock.range.len);
         1
     }
-    unsafe fn flock_format(out: *mut c_char, room: c_int) -> c_int { print_to(out, room, |out| print(out)) }
 }

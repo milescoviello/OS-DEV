@@ -1,13 +1,15 @@
-mod board;
-mod file_lock;
+pub mod board;
+pub mod file_lock;
 mod named_pipe;
 mod pipe;
-mod queue;
+pub mod queue;
 mod ring;
+#[cfg(test)]
+mod rules;
 mod semaphore;
-mod shared_memory;
-mod socket;
-mod system_v;
+pub mod shared_memory;
+pub mod socket;
+pub mod system_v;
 mod terminal;
 #[cfg(test)]
 mod tests;

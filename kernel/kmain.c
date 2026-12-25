@@ -26,6 +26,7 @@
 #include "app.h"
 #include "fat32.h"
 #include "vfs.h"
+#include "shm.h"
 #include "partition.h"
 #include "blockdev.h"
 #include "rtc.h"
@@ -59,7 +60,6 @@
 #include "speaker.h"
 #include "audio.h"
 #include "hda.h"
-#include "ipcselftest.h"
 #include "module.h"
 #include "desktop.h"
 #include <stdint.h>
@@ -1819,7 +1819,9 @@ void kmain(uint64_t mb_info, uint64_t magic) {
     { extern void vmm_hhdm_selftest(void); vmm_hhdm_selftest(); }
     { extern void app_fault_vaddr_selftest(void); app_fault_vaddr_selftest(); }
     if (g_readers) blockdev_readers_check();
-    ipc_selftest();
+    files_selftest();
+    shm_selftest();
+    task_fs_base_selftest();
     module_selftest();
     if (g_termtest) app_term_selftest();
 

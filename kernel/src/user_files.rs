@@ -1,8 +1,8 @@
-use core::ffi::{CStr, c_char, c_int, c_long, c_ulong, c_void};
+use core::ffi::{c_char, c_int, c_long, c_ulong, c_void};
 use core::ptr::null_mut;
 
 use capi::export;
-use capi::memory::slice;
+use capi::memory::{slice, slice_mut};
 
 use crate::lock::Lock;
 use crate::task::{self, Task};
@@ -26,13 +26,10 @@ impl<const MOST: usize> Bytes<MOST> {
         cut
     }
 
-    /// # Safety
-    /// `out` has room for `room` bytes.
-    unsafe fn copy_to(&self, out: *mut u8, room: usize) -> c_long {
-        let len = self.len.min(room);
-        // SAFETY: passed on to the caller.
-        unsafe { out.copy_from_nonoverlapping(self.bytes.as_ptr(), len) };
-        len as c_long
+    fn copy_to(&self, out: &mut [u8]) -> usize {
+        let len = self.len.min(out.len());
+        out[..len].copy_from_slice(&self.bytes[..len]);
+        len
     }
 }
 
@@ -80,18 +77,15 @@ fn ask(name: &[u8]) -> bool {
     can_ask
 }
 
-/// # Safety
-/// `out` has room for `room` bytes.
-unsafe fn read(name: &[u8], out: *mut u8, room: usize) -> c_long {
+pub fn read(name: &[u8], out: &mut [u8]) -> Option<usize> {
     if !ask(name) {
-        return -1;
+        return None;
     }
     wait(&SERVICE, |service| {
         service.reader.leave();
         let result = match &service.request {
-            // SAFETY: passed on to the caller.
-            Request::Answered(content) => unsafe { content.copy_to(out, room) },
-            _ if service.server.is_null() => -1,
+            Request::Answered(content) => Some(content.copy_to(out)),
+            _ if service.server.is_null() => None,
             _ => {
                 service.reader.join();
                 return None;
@@ -102,17 +96,14 @@ unsafe fn read(name: &[u8], out: *mut u8, room: usize) -> c_long {
     })
 }
 
-/// # Safety
-/// `out` has room for `room` bytes.
-unsafe fn next_name(out: *mut u8, room: usize) -> c_long {
+fn next_name(out: &mut [u8]) -> Option<usize> {
     wait(&SERVICE, |service| {
         if service.server != task::current() {
-            return Some(-1);
+            return Some(None);
         }
         service.waiting_server.leave();
         match &service.request {
-            // SAFETY: passed on to the caller.
-            Request::Asked(name) => Some(unsafe { name.copy_to(out, room) }),
+            Request::Asked(name) => Some(Some(name.copy_to(out))),
             _ => {
                 service.waiting_server.join();
                 None
@@ -141,11 +132,9 @@ export! {
 }
 
 export! {
-    unsafe fn fanfs_read(name: *const c_char, out: *mut c_void, room: c_ulong) -> c_long {
-        read(CStr::from_ptr(name).to_bytes(), out.cast(), room as usize)
-    }
     unsafe fn fanfs_wait(name: *mut c_char, room: c_int) -> c_long {
-        next_name(name.cast(), usize::try_from(room).unwrap_or(0))
+        let out = slice_mut(name.cast(), usize::try_from(room).unwrap_or(0));
+        next_name(out).map_or(-1, |len| len as c_long)
     }
     unsafe fn fanfs_provide(content: *const c_void, len: c_ulong) -> c_long {
         answer(slice(content.cast(), len as usize))
