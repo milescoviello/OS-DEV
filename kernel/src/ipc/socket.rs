@@ -20,7 +20,6 @@ const LISTENERS: usize = 32;
 const CONNECTIONS: usize = 128;
 pub const ROOM: usize = 65535;
 const MOST_FILES: usize = 1024;
-const MOST_WATCHED: usize = 16;
 const STOP_WRITING: c_int = 1;
 const STOP_BOTH: c_int = 2;
 
@@ -314,7 +313,7 @@ pub fn pair() -> Option<[c_int; 2]> {
     Some([0, 1].map(|side| End { connection, side }.number()))
 }
 
-fn wait_for_any(numbers: &[c_int]) -> Option<usize> {
+pub fn wait_for_any(numbers: &[c_int]) -> Option<usize> {
     let ends = || numbers.iter().map(|&number| End::from_number(number));
     wait_once(&ALL, |all, may_wait| {
         let ready = ends().position(|end| end.is_some_and(|end| all.can_read(end)));
@@ -377,24 +376,28 @@ fn len(outcome: Outcome) -> c_long {
     outcome.map_or(-1, |len| len as c_long)
 }
 
+pub fn unix_unlisten(listener: c_int) -> c_int {
+    status(stop_listening(index(listener)))
+}
+
+pub fn unix_accept(listener: c_int) -> c_int {
+    accept(index(listener)).map_or(-1, End::number)
+}
+
+pub fn unix_shutdown(end: c_int, how: c_int) -> c_int {
+    stop(end, how)
+}
+
 export! {
-    fn unix_unlisten(listener: c_int) -> c_int { status(stop_listening(index(listener))) }
-    fn unix_accept(listener: c_int) -> c_int { accept(index(listener)).map_or(-1, End::number) }
     fn unix_accept_nb(listener: c_int) -> c_int { accept_pending(index(listener)).unwrap_or(-1) }
     fn unix_pending(listener: c_int) -> c_int { has_pending(index(listener)).into() }
     fn unix_close(end: c_int) -> c_int { status(close(end)) }
-    fn unix_shutdown(end: c_int, how: c_int) -> c_int { stop(end, how) }
     fn unix_readable(end: c_int) -> c_int { can_read(end).into() }
     fn unix_peer_pid(end: c_int) -> c_int { program_of_peer(end).unwrap_or(-1) }
 }
 
 export! {
     unsafe fn unix_listen(path: *const c_char) -> c_int { listen(bytes(path)).map_or(-1, |index| index as c_int) }
-    unsafe fn unix_connect(path: *const c_char) -> c_int { connect(bytes(path)).unwrap_or(-1) }
-    unsafe fn unix_send(end: c_int, bytes: *const c_void, len_: c_ulong) -> c_long {
-        let bytes = slice(bytes.cast(), len_ as usize);
-        len(descriptors::wait_until_done(|| send(end, bytes, Wait::Join)))
-    }
     unsafe fn unix_send_ex(end: c_int, bytes: *const c_void, len_: c_ulong, does_not_wait: c_int) -> c_long {
         const TRY_AGAIN: c_long = -11;
         let bytes = slice(bytes.cast(), len_ as usize);
@@ -409,19 +412,5 @@ export! {
     unsafe fn unix_recv(end: c_int, out: *mut c_void, most: c_ulong) -> c_long {
         let out = slice_mut(out.cast(), most as usize);
         len(descriptors::wait_until_done(|| receive(end, out, Wait::Join)))
-    }
-    unsafe fn unix_wait_any(ends: *const c_int, count: c_int) -> c_int {
-        match usize::try_from(count) {
-            Ok(count @ 1..=MOST_WATCHED) => {
-                wait_for_any(core::slice::from_raw_parts(ends, count)).map_or(-1, |index| index as c_int)
-            }
-            _ => -1,
-        }
-    }
-    unsafe fn unix_socketpair(first: *mut c_int, second: *mut c_int) -> c_int {
-        let Some([own, peer]) = pair() else { return -1 };
-        first.write(own);
-        second.write(peer);
-        0
     }
 }

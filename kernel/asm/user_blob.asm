@@ -141,6 +141,7 @@ program "threads", "kernel threads demo", "build/threads.elf"
 program "robustfutex", "robust futex demo", "build/robustfutex.elf"
 program "overlay", "overlayfs demo", "build/overlay.elf"
 program "pcwd", "per-process cwd demo", "build/pcwd.elf"
+program "badcalls", "Bad pointers", "build/badcalls.elf"
 
 section .rodata.programs
 embedded_programs_end:

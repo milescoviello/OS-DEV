@@ -1,8 +1,8 @@
-use core::ffi::{c_char, c_int, c_long, c_ulong, c_void};
+use core::ffi::{c_char, c_int, c_long, c_ulong};
 use core::sync::atomic::Ordering::Relaxed;
 
 use capi::export;
-use capi::memory::{slice, text};
+use capi::memory::text;
 
 use super::map::{ANYWHERE, At};
 use super::*;
@@ -35,7 +35,7 @@ fn access(protection: c_int) -> u8 {
 }
 
 /// The answer goes out in parts, because the program's memory may not be touched while its space is locked.
-fn report_residency(process: Process, start: u64, len: u64, out: u64) -> Option<()> {
+pub fn report_residency(process: Process, start: u64, len: u64, out: u64) -> Option<()> {
     const AT_ONCE: u64 = 256;
     let pages = whole_pages(len)? / PAGE;
     for first in (0..pages).step_by(AT_ONCE as usize) {
@@ -71,6 +71,10 @@ fn advise_other(process: Process, other: c_int, start: u64, len: u64, advice: c_
     (other.is_close_to(process) && advice == COLD).then(|| change::mark_unused(other, start, len))?
 }
 
+pub fn map_file(process: Process, path: &[u8], len: u64, is_shared: bool) -> Option<u64> {
+    map::map_file(process, ANYWHERE, path, len, 0, is_shared)
+}
+
 fn mapper_of(file: File, offset: u64) -> Option<(Process, u64, u64)> {
     let current = Process::current();
     Process::alive().filter(|&process| Some(process) != current).find_map(|process| {
@@ -83,9 +87,58 @@ fn mapper_of(file: File, offset: u64) -> Option<(Process, u64, u64)> {
     })
 }
 
+pub fn aslr_base(id: c_int) -> u64 {
+    address(Process::find_or_current(id).map(image::first_address))
+}
+
+pub fn mmap_huge(len: u64) -> u64 {
+    address(own(|process| map::map_huge_zeros(process, len)))
+}
+
+pub fn ringbuf(len: u64) -> u64 {
+    address(own(|process| map::map_ring(process, len)))
+}
+
+pub fn mseal(start: u64, len: u64) -> c_int {
+    counted(own(|process| change::seal(process, start, len).map(|count| count as u64)))
+}
+
+pub fn mlock(start: u64, len: u64) -> c_int {
+    status(own(|process| change::lock(process, start, len, true)))
+}
+
+pub fn munlock(start: u64, len: u64) -> c_int {
+    status(own(|process| change::lock(process, start, len, false)))
+}
+
+pub fn mlockall(flags: c_int) -> c_int {
+    const PRESENT: c_int = 1;
+    const FUTURE: c_int = 2;
+    status(own(|process| change::lock_all(process, flags & PRESENT != 0, flags & FUTURE != 0)))
+}
+
+pub fn munlockall() -> c_int {
+    status(Process::current().map(change::unlock_all))
+}
+
+pub fn process_madvise(other: c_int, start: u64, len: u64, advice: c_int) -> c_int {
+    counted(own(|process| advise_other(process, other, start, len, advice)))
+}
+
+pub fn swap_out(start: u64, len: u64) -> c_int {
+    counted(own(|process| change::swap_out(process, start, len)))
+}
+
+pub fn uffd_register(start: u64, len: u64) -> c_int {
+    status(own(|process| supply::watch(process, start, len)))
+}
+
+pub fn uffd_read() -> c_long {
+    supply::next_wanted().map_or(-1, |address| address as c_long)
+}
+
 export! {
     fn mappings_test_library_address() { report::test_library_address() }
-    fn app_aslr_base(id: c_int) -> u64 { address(Process::find_or_current(id).map(image::first_address)) }
     fn app_heap_base() -> u64 { heap::HEAP.start }
     fn app_sbrk(more: c_long) -> u64 { own(|process| heap::grow(process, more)).unwrap_or(NO_ADDRESS) }
     fn app_set_break(end: u64) {
@@ -98,8 +151,6 @@ export! {
     fn app_mmap_hint(start: u64, len: u64) -> u64 {
         address(own(|process| map::map_zeros(process, At::IfFree(start), len)))
     }
-    fn app_mmap_huge(len: u64) -> u64 { address(own(|process| map::map_huge_zeros(process, len))) }
-    fn app_ringbuf(len: u64) -> u64 { address(own(|process| map::map_ring(process, len))) }
     fn app_mmap_memfd_ex(number: c_int, len: u64, offset: u64, protection: c_int, is_private: c_int) -> u64 {
         address(own(|process| {
             let file = memory_file_of(process, number)?;
@@ -122,53 +173,24 @@ export! {
     fn app_mprotect(start: u64, len: u64, protection: c_int) -> c_int {
         status(own(|process| change::protect(process, start, len, access(protection))))
     }
-    fn app_mseal(start: u64, len: u64) -> c_int {
-        counted(own(|process| change::seal(process, start, len).map(|count| count as u64)))
-    }
     fn app_msync(start: u64, len: u64) -> c_int {
         status(own(|process| {
             space(process).write_back(process, &(start..start.saturating_add(len)));
             Some(())
         }))
     }
-    fn app_mlock(start: u64, len: u64) -> c_int { status(own(|process| change::lock(process, start, len, true))) }
-    fn app_munlock(start: u64, len: u64) -> c_int { status(own(|process| change::lock(process, start, len, false))) }
-    fn app_mlockall(flags: c_int) -> c_int {
-        const PRESENT: c_int = 1;
-        const FUTURE: c_int = 2;
-        status(own(|process| change::lock_all(process, flags & PRESENT != 0, flags & FUTURE != 0)))
-    }
-    fn app_munlockall() -> c_int { status(Process::current().map(change::unlock_all)) }
-    fn app_mincore(start: u64, len: u64, out: *mut u8) -> c_int {
-        status(own(|process| report_residency(process, start, len, out.addr() as u64)))
-    }
     fn app_madvise(start: u64, len: u64, advice: c_int) -> c_int {
         counted(own(|process| advise(process, start, len, advice)))
     }
-    fn app_process_madvise(other: c_int, start: u64, len: u64, advice: c_int) -> c_int {
-        counted(own(|process| advise_other(process, other, start, len, advice)))
-    }
-    fn app_swap_out(start: u64, len: u64) -> c_int { counted(own(|process| change::swap_out(process, start, len))) }
-    fn app_uffd_register(start: u64, len: u64) -> c_int { status(own(|process| supply::watch(process, start, len))) }
-    fn app_uffd_read() -> c_long { supply::next_wanted().map_or(-1, |address| address as c_long) }
     fn app_vma_count(program: *mut app_t) -> c_int {
         Process::of(program.cast()).map_or(0, super::count) as c_int
     }
 }
 
 export! {
-    unsafe fn app_mmap_file(path: *const c_char, len: u64, is_shared: c_int) -> u64 {
-        address(own(|process| map::map_file(process, ANYWHERE, text(path), len, 0, is_shared != 0)))
-    }
     unsafe fn app_mmap_file_at(path: *const c_char, start: u64, len: u64, offset: u64, is_shared: c_int) -> u64 {
         let at = if start == 0 { ANYWHERE } else { At::Exactly(start) };
         address(own(|process| map::map_file(process, at, text(path), len, offset, is_shared != 0)))
-    }
-    unsafe fn app_shm_open(name: *const c_char, size: u64) -> u64 {
-        address(own(|process| map::map_named(process, text(name), size)))
-    }
-    unsafe fn app_uffd_copy(to: u64, data: *const c_void, len: u64) -> c_int {
-        status(supply::supply(to, slice(data.cast(), len as usize)))
     }
     unsafe fn app_vma_info(
         program: *mut app_t, index: c_int, start: *mut u64, len: *mut u64, protection: *mut c_int,

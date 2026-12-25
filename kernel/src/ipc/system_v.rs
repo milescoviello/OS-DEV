@@ -1,9 +1,7 @@
-use core::ffi::{c_int, c_long, c_uint, c_void};
+use core::ffi::{c_int, c_long};
 use core::fmt::{self, Write};
 
 use alloc::vec::Vec;
-use capi::export;
-use capi::memory::slice;
 
 use super::{Name, shared_memory};
 use crate::bindings::sembuf;
@@ -40,9 +38,9 @@ struct Set {
     waiting: Waiters,
 }
 
-struct Message {
-    kind: c_long,
-    bytes: Vec<u8>,
+pub struct Message {
+    pub kind: c_long,
+    pub bytes: Vec<u8>,
 }
 
 struct Queue {
@@ -92,7 +90,7 @@ pub fn forget(task: *mut Task) {
 }
 
 /// All of the changes happen together, or none does.
-fn change_set(id: c_int, changes: &[sembuf]) -> c_int {
+pub fn change_set(id: c_int, changes: &[sembuf]) -> c_int {
     if changes.is_empty() || changes.len() > SEMAPHORES_EACH {
         return -1;
     }
@@ -144,7 +142,7 @@ fn control_set(id: c_int, semaphore: c_int, command: c_int, value: c_int) -> Opt
     }
 }
 
-fn send(id: c_int, kind: c_long, bytes: &[u8], flags: c_int) -> c_int {
+pub fn send(id: c_int, kind: c_long, bytes: &[u8], flags: c_int) -> c_int {
     if kind <= 0 || bytes.len() > LONGEST_MESSAGE {
         return -1;
     }
@@ -178,7 +176,7 @@ fn choose(messages: &[Message], wanted: c_long) -> Option<usize> {
     kinds.filter(|(_, kind)| *kind <= wanted.wrapping_neg()).min_by_key(|(_, kind)| *kind).map(|(at, _)| at)
 }
 
-fn receive(id: c_int, wanted: c_long, flags: c_int) -> Option<Message> {
+pub fn receive(id: c_int, wanted: c_long, flags: c_int) -> Option<Message> {
     wait(&ALL_QUEUES, |queues| {
         let Some(queue) = content(queues, id) else { return Some(None) };
         queue.receivers.leave();
@@ -222,42 +220,48 @@ fn remove_segment(id: c_int) -> Option<()> {
     Some(())
 }
 
-export! {
-    fn sysv_semget(key: c_int, count: c_int, flags: c_int) -> c_int {
-        match usize::try_from(count) {
-            Ok(count @ 1..=SEMAPHORES_EACH) => {
-                let set = Set { values: [0; SEMAPHORES_EACH], count, waiting: Waiters::new() };
-                find_or_make(&ALL_SETS, key, flags, set)
-            }
-            _ => -1,
+pub fn sysv_semget(key: c_int, count: c_int, flags: c_int) -> c_int {
+    match usize::try_from(count) {
+        Ok(count @ 1..=SEMAPHORES_EACH) => {
+            let set = Set { values: [0; SEMAPHORES_EACH], count, waiting: Waiters::new() };
+            find_or_make(&ALL_SETS, key, flags, set)
         }
+        _ => -1,
     }
-    fn sysv_semctl(id: c_int, semaphore: c_int, command: c_int, value: c_int) -> c_int {
-        control_set(id, semaphore, command, value).unwrap_or(-1)
+}
+
+pub fn sysv_semctl(id: c_int, semaphore: c_int, command: c_int, value: c_int) -> c_int {
+    control_set(id, semaphore, command, value).unwrap_or(-1)
+}
+
+pub fn sysv_msgget(key: c_int, flags: c_int) -> c_int {
+    let queue = Queue { messages: Vec::new(), senders: Waiters::new(), receivers: Waiters::new() };
+    find_or_make(&ALL_QUEUES, key, flags, queue)
+}
+
+pub fn sysv_msgctl(id: c_int, command: c_int) -> c_int {
+    let mut queues = ALL_QUEUES.lock();
+    let Some(slot) = slot(&mut queues, id).filter(|_| command == REMOVE) else { return -1 };
+    if let Some(mut queue) = slot.take() {
+        queue.content.senders.wake();
+        queue.content.receivers.wake();
     }
-    fn sysv_msgget(key: c_int, flags: c_int) -> c_int {
-        let queue = Queue { messages: Vec::new(), senders: Waiters::new(), receivers: Waiters::new() };
-        find_or_make(&ALL_QUEUES, key, flags, queue)
+    0
+}
+
+pub fn sysv_shmget(key: c_int, size: u64, flags: c_int) -> c_int {
+    if size == 0 || size > shared_memory::MOST_BYTES {
+        return -1;
     }
-    fn sysv_msgctl(id: c_int, command: c_int) -> c_int {
-        let mut queues = ALL_QUEUES.lock();
-        let Some(slot) = slot(&mut queues, id).filter(|_| command == REMOVE) else { return -1 };
-        if let Some(mut queue) = slot.take() {
-            queue.content.senders.wake();
-            queue.content.receivers.wake();
-        }
-        0
-    }
-    fn sysv_shmget(key: c_int, size: u64, flags: c_int) -> c_int {
-        if size == 0 || size > shared_memory::MOST_BYTES {
-            return -1;
-        }
-        find_or_make(&ALL_SEGMENTS, key, flags, Segment { size })
-    }
-    fn sysv_shmat(id: c_int) -> u64 { attach(id) }
-    fn sysv_shmctl(id: c_int, command: c_int) -> c_int {
-        if command == REMOVE && remove_segment(id).is_some() { 0 } else { -1 }
-    }
+    find_or_make(&ALL_SEGMENTS, key, flags, Segment { size })
+}
+
+pub fn sysv_shmat(id: c_int) -> u64 {
+    attach(id)
+}
+
+pub fn sysv_shmctl(id: c_int, command: c_int) -> c_int {
+    if command == REMOVE && remove_segment(id).is_some() { 0 } else { -1 }
 }
 
 fn print_each<T, const SIZE: usize>(
@@ -296,28 +300,4 @@ pub fn print(out: &mut impl Write) -> fmt::Result {
     print_sets(out)?;
     print_queues(out)?;
     print_segments(out)
-}
-
-export! {
-    unsafe fn sysv_semop(id: c_int, changes: *mut sembuf, count: c_uint) -> c_int {
-        if count as usize > SEMAPHORES_EACH {
-            return -1;
-        }
-        change_set(id, core::slice::from_raw_parts(changes, count as usize))
-    }
-    unsafe fn sysv_msgsnd(id: c_int, kind: c_long, data: *const c_void, len: c_int, flags: c_int) -> c_int {
-        let Ok(len) = usize::try_from(len) else { return -1 };
-        send(id, kind, slice(data.cast(), len), flags)
-    }
-    unsafe fn sysv_msgrcv(
-        id: c_int, wanted: c_long, out: *mut c_void, room: c_int, kind: *mut c_long, flags: c_int,
-    ) -> c_int {
-        let Some(message) = receive(id, wanted, flags) else { return -1 };
-        let len = message.bytes.len().min(usize::try_from(room).unwrap_or(0));
-        out.cast::<u8>().copy_from_nonoverlapping(message.bytes.as_ptr(), len);
-        if let Some(kind) = kind.as_mut() {
-            *kind = message.kind;
-        }
-        len as c_int
-    }
 }

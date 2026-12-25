@@ -61,14 +61,14 @@ fn replace(process: Process, loaded: Loaded, caller: &mut registers) -> Option<(
     Some(())
 }
 
-fn exec_native(process: Process, name: &[u8], argument: &[u8], caller: &mut registers) -> Option<()> {
+pub fn native(process: Process, name: &[u8], argument: &[u8], caller: &mut registers) -> Option<()> {
     let program = embedded::find(name)?;
     replace(process, load::native(program.image())?, caller)?;
     names(process).change(program.title(), name, argument);
     Some(())
 }
 
-fn exec_linux(
+fn linux(
     process: Process,
     path: &[u8],
     arguments: &[&[u8]],
@@ -105,18 +105,12 @@ fn status(done: Option<()>) -> c_long {
 }
 
 export! {
-    unsafe fn app_exec(caller: *mut registers, name: *const c_char, argument: *const c_char) -> c_long {
-        let Some(process) = Process::current() else { return -1 };
-        let argument = if argument.is_null() { c"".as_ptr() } else { argument };
-        let (Some(name), Some(argument)) = (load::copy(text(name)), load::copy(text(argument))) else { return -1 };
-        status(exec_native(process, &name, &argument, &mut *caller))
-    }
     unsafe fn app_execve_linux(
         caller: *mut registers, path: *const c_char, arguments: *const *const c_char, variables: *const *const c_char,
     ) -> c_long {
         let Some(process) = Process::current() else { return -1 };
         let [arguments, variables] = [arguments, variables].map(|list| texts(list, MOST_TEXTS));
         let (Some(arguments), Some(variables)) = (arguments, variables) else { return -1 };
-        status(exec_linux(process, text(path), &arguments, &variables, &mut *caller))
+        status(linux(process, text(path), &arguments, &variables, &mut *caller))
     }
 }

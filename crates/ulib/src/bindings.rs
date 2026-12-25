@@ -1,3 +1,6 @@
+mod types;
+pub use types::*;
+
 unsafe extern "C" {
     pub fn sys_exit(code: core::ffi::c_int);
     pub fn sys_pollkey() -> core::ffi::c_int;

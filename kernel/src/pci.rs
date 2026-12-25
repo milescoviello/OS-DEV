@@ -211,7 +211,7 @@ impl Found {
     }
 }
 
-fn found() -> &'static [pci_device_t] {
+pub fn found() -> &'static [pci_device_t] {
     static FOUND: Once<Found> = Once::new();
     let found = FOUND.get(Found::scan);
     &found.devices[..found.count]
@@ -316,37 +316,17 @@ pub fn print(out: &mut impl Write) -> fmt::Result {
 
 export! {
     fn pci_read32(bus: u8, slot: u8, func: u8, off: u8) -> u32 { Device::new(bus, slot, func).read(off) }
-    fn pci_read16(bus: u8, slot: u8, func: u8, off: u8) -> u16 { Device::new(bus, slot, func).read_part(off & !1) as u16 }
-    fn pci_read8(bus: u8, slot: u8, func: u8, off: u8) -> u8 { Device::new(bus, slot, func).read_part(off) as u8 }
     fn pci_write32(bus: u8, slot: u8, func: u8, off: u8, v: u32) { Device::new(bus, slot, func).write(off, v) }
-    fn pci_write16(bus: u8, slot: u8, func: u8, off: u8, v: u16) {
-        Device::new(bus, slot, func).write_part(off & !1, u32::from(v), 0xFFFF)
-    }
-    fn pci_write8(bus: u8, slot: u8, func: u8, off: u8, v: u8) {
-        Device::new(bus, slot, func).write_part(off, u32::from(v), 0xFF)
-    }
     fn pci_find(vendor: u16, device: u16) -> pci_device_t {
         first(|found| found.vendor_id == vendor && found.device_id == device)
-    }
-    fn pci_find_class(class_id: u8, subclass: u8, prog_if: u8) -> pci_device_t {
-        first(|found| [found.class_id, found.subclass, found.prog_if] == [class_id, subclass, prog_if])
     }
     fn pci_enumerate() { crate::console::print(format_args!("{}", fmt::from_fn(|out| print(out)))) }
     fn pci_selftest() { self_test() }
 }
 
 export! {
-    unsafe fn pci_find_cap(d: *const pci_device_t, cap_id: u8) -> u8 { of(&*d).capability(cap_id).unwrap_or(0) }
     unsafe fn pci_bar(d: *const pci_device_t, bar: c_int) -> u32 { of(&*d).bar(bar as u8) }
     unsafe fn pci_enable_bus_master(d: *const pci_device_t) { of(&*d).enable(MEMORY_AND_BUS_MASTER) }
-    unsafe fn pci_collect(out: *mut pci_device_t, max: c_int) -> c_int {
-        if !out.is_null() {
-            for (i, device) in found().iter().take(max.max(0) as usize).enumerate() {
-                out.add(i).write(*device);
-            }
-        }
-        found().len() as c_int
-    }
 }
 
 #[cfg(test)]

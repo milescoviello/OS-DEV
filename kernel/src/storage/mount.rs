@@ -1,10 +1,10 @@
 pub mod ext2;
 
+use alloc::vec::Vec;
 use core::ffi::c_int;
 use core::fmt::{self, Write};
 use core::sync::atomic::{AtomicUsize, Ordering::*};
 
-use capi::export;
 use disk::ext2::Volume;
 use disk::{Disk, SECTOR, fat, iso};
 use ext2::Files;
@@ -333,7 +333,7 @@ pub fn log_other_volumes(mut show: impl FnMut(&[u8], Option<u64>)) -> usize {
     count
 }
 
-pub fn print_all(out: &mut impl Write) -> fmt::Result {
+pub fn print_all(out: &mut dyn Write) -> fmt::Result {
     if mounts().next().is_none() {
         return writeln!(out, "no FAT32 disk volumes found");
     }
@@ -354,7 +354,14 @@ fn mount_memory(start: *mut u8, len: u64) -> Option<usize> {
     add(Source::Memory(place.get(|| Memory { start, sectors: len / SECTOR as u64 })), 0).map(|mount| mount.index)
 }
 
-export! {
-    fn blockdev_mount_count() -> c_int { mounts().count() as c_int }
-    fn blockdev_losetup(start: *mut u8, len: u64) -> c_int { mount_memory(start, len).map_or(-1, |index| index as c_int) }
+/// The image stays in memory, because a mounted volume is never taken away again.
+pub fn mount_image(image: Vec<u8>) -> Option<usize> {
+    let image = Vec::leak(image);
+    let (start, len) = (image.as_mut_ptr(), image.len());
+    let mounted = mount_memory(start, len as u64);
+    if mounted.is_none() {
+        // SAFETY: this is the image from above, and no volume has it.
+        drop(unsafe { Vec::from_raw_parts(start, len, len) });
+    }
+    mounted
 }

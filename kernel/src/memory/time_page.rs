@@ -65,11 +65,13 @@ pub fn map_into(space: u64) -> Option<()> {
     Some(())
 }
 
+pub fn vdso_set_realtime(seconds: u64) {
+    set_time(seconds)
+}
+
 export! {
     fn vdso_init() {
         FRAME.get(new_page);
         tick(timer::ticks());
     }
-    fn vdso_set_realtime(seconds: u64) { set_time(seconds) }
-    fn vdso_tick(ticks: u64) { tick(ticks) }
 }

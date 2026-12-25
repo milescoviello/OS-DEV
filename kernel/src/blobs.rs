@@ -1,10 +1,7 @@
 use alloc::boxed::Box;
 use alloc::vec::Vec;
-use core::ffi::{c_int, c_long, c_void};
 use core::fmt::{self, Write};
 
-use capi::export;
-use capi::memory::{array, slice};
 use crypto::sha2::sha256;
 
 use crate::lock::Lock;
@@ -12,7 +9,7 @@ use crate::lock::Lock;
 const MOST_BYTES: usize = 512 * 1024;
 const MOST_BLOBS: usize = 512;
 
-type Hash = [u8; 32];
+pub type Hash = [u8; 32];
 
 /// Blobs are named by their hash, so storing the same bytes twice takes no more room.
 struct Blobs {
@@ -57,17 +54,14 @@ pub fn print(out: &mut impl Write) -> fmt::Result {
     writeln!(out, "Dedup:\t{} store(s) deduplicated", blobs.repeats)
 }
 
-export! {
-    unsafe fn cas_store(data: *const c_void, len: u32, out_hash: *mut u8) -> c_int {
-        let data = slice(data.cast(), len as usize);
-        let hash = sha256(data);
-        out_hash.cast::<Hash>().write(hash);
-        if BLOBS.lock().store(hash, data).is_some() { 0 } else { -1 }
-    }
-    unsafe fn cas_fetch(hash: *const u8, out: *mut c_void, room: u32) -> c_long {
-        let blobs = BLOBS.lock();
-        let Some(data) = blobs.find(array(hash)).filter(|data| data.len() <= room as usize) else { return -1 };
-        out.cast::<u8>().copy_from_nonoverlapping(data.as_ptr(), data.len());
-        data.len() as c_long
-    }
+pub fn store(data: &[u8]) -> (Hash, bool) {
+    let hash = sha256(data);
+    (hash, BLOBS.lock().store(hash, data).is_some())
+}
+
+pub fn fetch(hash: &Hash, out: &mut [u8]) -> Option<usize> {
+    let blobs = BLOBS.lock();
+    let data = blobs.find(hash)?;
+    out.get_mut(..data.len())?.copy_from_slice(data);
+    Some(data.len())
 }

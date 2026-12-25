@@ -213,9 +213,4 @@ export! {
         size.write(if deepest.size == 0 { 16 * 1024 } else { deepest.size });
         if deepest.left == u64::MAX { 0 } else { deepest.left }
     }
-    unsafe fn task_snapshot(out: *mut task_info_t, room: c_int) -> c_int {
-        let room = usize::try_from(room).unwrap_or(0);
-        let copied = with_all(|tasks| tasks.take(room).enumerate().map(|(at, task)| out.add(at).write(task)).count());
-        copied.unwrap_or(0) as c_int
-    }
 }

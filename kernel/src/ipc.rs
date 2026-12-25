@@ -6,7 +6,7 @@ pub mod queue;
 mod ring;
 #[cfg(test)]
 mod rules;
-mod semaphore;
+pub mod semaphore;
 pub mod shared_memory;
 pub mod socket;
 pub mod system_v;

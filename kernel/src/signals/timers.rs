@@ -1,8 +1,6 @@
 use core::ffi::{c_int, c_long};
 use core::sync::atomic::{AtomicU32, Ordering::Relaxed};
 
-use capi::export;
-
 use super::send::{send, send_with_value};
 use super::{Sent, Signal, with};
 use crate::processes::Process;
@@ -62,6 +60,14 @@ fn set_alarm(delay: u64, interval: u64) {
     }
 }
 
+/// How long until the alarm, and how often it comes back.
+pub fn remaining() -> [u64; 2] {
+    let timers = Process::current().map(|process| with(process, |signals| signals.timers));
+    timers.map_or([0; 2], |timers| {
+        [timers.alarm_at.map_or(0, |at| at.saturating_sub(timer::ticks())), timers.alarm_interval]
+    })
+}
+
 pub fn tick() {
     let have = HAVE_TIMERS.load(Relaxed);
     if have == 0 {
@@ -106,45 +112,41 @@ pub fn tick_limit() {
     }
 }
 
-export! {
-    fn app_timer_create(number: c_int, value: u64) -> c_long {
-        let (Some(process), Some(signal)) = (Process::current(), Signal::new(number)) else { return -1 };
-        let id = with(process, |signals| {
-            let id = signals.timers.all.iter().position(Option::is_none)?;
-            signals.timers.all[id] = Some(Timer { signal, value, next_ms: None, interval_ms: 0 });
-            Some(id)
-        });
-        HAVE_TIMERS.fetch_or(1 << process.slot(), Relaxed);
-        id.map_or(-1, |id| id as c_long)
-    }
-    fn app_timer_settime(id: c_int, is_absolute: c_int, value_ms: u64, interval_ms: u64) -> c_long {
-        let start = if is_absolute == 0 { timer::ms() } else { 0 };
-        let is_set = on_timer(id, |timer| {
-            if let Some(timer) = timer {
-                timer.next_ms = (value_ms > 0).then(|| start.saturating_add(value_ms));
-                timer.interval_ms = if value_ms > 0 { interval_ms } else { 0 };
-            }
-        });
-        if is_set.is_some() { 0 } else { -1 }
-    }
-    fn app_timer_gettime(id: c_int) -> c_long {
-        let next = on_timer(id, |timer| timer.and_then(|timer| timer.next_ms));
-        next.map_or(-1, |next| next.unwrap_or(0).saturating_sub(timer::ms()) as c_long)
-    }
-    fn app_timer_delete(id: c_int) -> c_long { if on_timer(id, |timer| *timer = None).is_some() { 0 } else { -1 } }
-    fn app_set_alarm(ticks: u64) { set_alarm(ticks, ticks) }
-    fn app_setitimer(delay: u64, interval: u64) { set_alarm(delay, interval) }
+pub fn timer_create(number: c_int, value: u64) -> c_long {
+    let (Some(process), Some(signal)) = (Process::current(), Signal::new(number)) else { return -1 };
+    let id = with(process, |signals| {
+        let id = signals.timers.all.iter().position(Option::is_none)?;
+        signals.timers.all[id] = Some(Timer { signal, value, next_ms: None, interval_ms: 0 });
+        Some(id)
+    });
+    HAVE_TIMERS.fetch_or(1 << process.slot(), Relaxed);
+    id.map_or(-1, |id| id as c_long)
 }
 
-export! {
-    unsafe fn app_getitimer(remaining: *mut u64, interval: *mut u64) {
-        let timers = Process::current().map(|process| with(process, |signals| signals.timers));
-        let (at, every) = timers.map_or((None, 0), |timers| (timers.alarm_at, timers.alarm_interval));
-        if let Some(remaining) = remaining.as_mut() {
-            *remaining = at.map_or(0, |at| at.saturating_sub(timer::ticks()));
+pub fn timer_settime(id: c_int, is_absolute: c_int, value_ms: u64, interval_ms: u64) -> c_long {
+    let start = if is_absolute == 0 { timer::ms() } else { 0 };
+    let is_set = on_timer(id, |timer| {
+        if let Some(timer) = timer {
+            timer.next_ms = (value_ms > 0).then(|| start.saturating_add(value_ms));
+            timer.interval_ms = if value_ms > 0 { interval_ms } else { 0 };
         }
-        if let Some(interval) = interval.as_mut() {
-            *interval = every;
-        }
-    }
+    });
+    if is_set.is_some() { 0 } else { -1 }
+}
+
+pub fn timer_gettime(id: c_int) -> c_long {
+    let next = on_timer(id, |timer| timer.and_then(|timer| timer.next_ms));
+    next.map_or(-1, |next| next.unwrap_or(0).saturating_sub(timer::ms()) as c_long)
+}
+
+pub fn timer_delete(id: c_int) -> c_long {
+    if on_timer(id, |timer| *timer = None).is_some() { 0 } else { -1 }
+}
+
+pub fn app_set_alarm(ticks: u64) {
+    set_alarm(ticks, ticks)
+}
+
+pub fn setitimer(delay: u64, interval: u64) {
+    set_alarm(delay, interval)
 }

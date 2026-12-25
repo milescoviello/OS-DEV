@@ -75,12 +75,15 @@ fn test() {
     log!("[ {result} ] tasks: a thread pointer is loaded again after a selector cleared it");
 }
 
+pub fn task_fs_base() -> u64 {
+    with_current(0, |task| task.fs_base)
+}
+
 export! {
     fn task_set_fs_base(address: u64) {
         with_current((), |task| task.fs_base = address);
         load(address);
     }
-    fn task_fs_base() -> u64 { with_current(0, |task| task.fs_base) }
     fn task_fs_base_selftest() { test() }
 }
 
@@ -96,10 +99,5 @@ export! {
         task.write(last.task.load(Relaxed));
         load.write(last.load.load(Relaxed));
         loads.write(LOADS.load(Relaxed));
-    }
-    unsafe fn task_fs_base_stamp(load: *mut u64, cpu: *mut c_int) {
-        let (stamp, core) = with_current((0, NOBODY), |task| (task.fs_stamp, task.fs_core));
-        load.write(stamp);
-        cpu.write(core);
     }
 }

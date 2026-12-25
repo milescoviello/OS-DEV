@@ -2,13 +2,12 @@ mod bus_master;
 mod drive;
 mod tests;
 
-use core::ffi::{CStr, c_char, c_int, c_uint, c_void};
-use core::sync::atomic::{AtomicI32, AtomicU8, AtomicU64, Ordering::Relaxed};
+use core::sync::atomic::{AtomicI32, AtomicU64, Ordering::Relaxed};
 
 use capi::export;
 use disk::{Disk, SECTOR};
 
-use super::{MOST_AT_ONCE, cache, sectors_at, status};
+use super::{MOST_AT_ONCE, cache};
 use crate::cpu::time_stamp;
 use crate::lock::TaskLock;
 use crate::once::Once;
@@ -53,9 +52,6 @@ struct Statistics {
     hits: AtomicU64,
     cycles: AtomicU64,
     hit_cycles: AtomicU64,
-    retries: AtomicU64,
-    failures: AtomicU64,
-    last_failure: [AtomicU8; 3],
 }
 
 static STATISTICS: Statistics = Statistics {
@@ -65,17 +61,7 @@ static STATISTICS: Statistics = Statistics {
     hits: AtomicU64::new(0),
     cycles: AtomicU64::new(0),
     hit_cycles: AtomicU64::new(0),
-    retries: AtomicU64::new(0),
-    failures: AtomicU64::new(0),
-    last_failure: [const { AtomicU8::new(0) }; 3],
 };
-
-impl Statistics {
-    fn keep_failure(&self, drive: Drive, failure: Failure) {
-        let values = [failure as u8, drive.status(), drive.error()];
-        self.last_failure.iter().zip(values).for_each(|(place, value)| place.store(value, Relaxed));
-    }
-}
 
 pub struct Info {
     pub sectors: u64,
@@ -180,8 +166,7 @@ fn flush(drive: Drive, command: u8) {
 fn by_dma(drive: Drive, first: u64, len: usize, direction: Direction) -> Option<&'static BusMaster> {
     let is_short = first + (len / SECTOR) as u64 <= LAST_SHORT_SECTOR;
     let bus_master = bus_master().filter(|_| is_short && len <= MOST_AT_ONCE * SECTOR)?;
-    let result = bus_master.transfer(drive, first, len, direction);
-    result.inspect_err(|&failure| STATISTICS.keep_failure(drive, failure)).ok()?;
+    bus_master.transfer(drive, first, len, direction).ok()?;
     Some(bus_master)
 }
 
@@ -202,15 +187,7 @@ fn read_from_drive(drive: Drive, first: u64, out: &mut [u8]) -> Option<()> {
         STATISTICS.commands_by_dma.fetch_add(1, Relaxed);
         return Some(());
     }
-    for attempt in 0..=RETRIES {
-        STATISTICS.retries.fetch_add(u64::from(attempt != 0), Relaxed);
-        match read_by_port(drive, first, out) {
-            Ok(()) => return Some(()),
-            Err(failure) => STATISTICS.keep_failure(drive, failure),
-        }
-    }
-    STATISTICS.failures.fetch_add(1, Relaxed);
-    None
+    (0..=RETRIES).find_map(|_| read_by_port(drive, first, out).ok())
 }
 
 pub fn read(drive: Drive, first: u64, out: &mut [u8]) -> Option<()> {
@@ -265,27 +242,8 @@ impl Disk for Drive {
 
 const BOOT_DRIVE: Drive = Drive::ALL[0];
 
-/// A count of 0 means 256, as in the drive's own register.
-fn sector_count(count: u8) -> u32 {
-    if count == 0 { MOST_SECTORS as u32 } else { count.into() }
-}
-
-fn last_failure(index: usize) -> u8 {
-    STATISTICS.last_failure[index].load(Relaxed)
-}
-
 export! {
-    fn ata_cache_flush() { cache::forget_all() }
     fn ata_dma_commands() -> u64 { STATISTICS.commands_by_dma.load(Relaxed) }
-    fn ata_fail_stage_name() -> *const c_char {
-        let name: &CStr = match last_failure(0) {
-            1 => c"timed out waiting for BSY to clear",
-            2 => c"timed out waiting for DRQ, or the drive set ERR",
-            3 => c"the DMA transfer errored or timed out",
-            _ => c"no recorded failure",
-        };
-        name.as_ptr()
-    }
     fn ata_dma_selftest() { tests::compare_dma() }
     fn ata_lba48_selftest() { tests::write_past_128_gib() }
     fn ata_cache_selftest() { tests::use_cache() }
@@ -293,20 +251,6 @@ export! {
 }
 
 export! {
-    unsafe fn ata_read(first: u32, count: u8, out: *mut c_void) -> c_int {
-        status(sectors_at(out, sector_count(count)).and_then(|out| read(BOOT_DRIVE, first.into(), out)))
-    }
-    unsafe fn ata_write(first: u32, count: u8, data: *const c_void) -> c_int {
-        let data = sectors_at(data.cast_mut(), sector_count(count));
-        status(data.and_then(|data| write(BOOT_DRIVE, first.into(), data)))
-    }
-    unsafe fn ata_error_counts(retries: *mut u64, failures: *mut u64) {
-        retries.write(STATISTICS.retries.load(Relaxed));
-        failures.write(STATISTICS.failures.load(Relaxed));
-    }
-    unsafe fn ata_last_failure(stage: *mut c_uint, status: *mut c_uint, error: *mut c_uint) {
-        [stage, status, error].into_iter().enumerate().for_each(|(index, out)| out.write(last_failure(index).into()));
-    }
     unsafe fn ata_io_stats(
         commands: *mut u64, sectors: *mut u64, hits: *mut u64, cycles: *mut u64, hit_cycles: *mut u64,
     ) {

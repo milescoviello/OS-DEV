@@ -28,6 +28,7 @@ extern "C" fn drm_is_node_path(_: *const c_char) -> c_int {
 }
 
 not_here! {
-    drm_open_node drm_close_node console_write_n lx_syscall_name lx_trace_dump_last lx_trace_dump_pid
-    nvgpu_drm_ok nvgpu_pci_bdf nvgpu_pci_cfg syscall_histogram_format virtio_gpu_has_3d
+    desktop_load_image desktop_set_wallpaper drm_open_node drm_close_node console_write_n fb_save_bmp fb_save_bmp_buf
+    fb_save_png lx_syscall_name lx_trace_dump_last lx_trace_dump_pid
+    nvgpu_drm_ok nvgpu_pci_bdf nvgpu_pci_cfg virtio_gpu_has_3d
 }

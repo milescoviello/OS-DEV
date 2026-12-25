@@ -5,8 +5,8 @@ use core::ptr::null_mut;
 use capi::export;
 
 use super::*;
-use crate::bindings::{app, task_state_t_TASK_DEAD};
-use crate::processes::Process;
+use crate::bindings::task_state_t_TASK_DEAD;
+use crate::processes::{Process, trace};
 use crate::text::Text;
 use crate::{log, task};
 
@@ -136,6 +136,14 @@ fn status(outcome: Option<Outcome>) -> c_int {
     }
 }
 
+pub fn raise_own(process: Process, number: c_int) {
+    if !trace::shows_signal(process, number)
+        && let Some(signal) = Signal::new(number)
+    {
+        send(process, signal);
+    }
+}
+
 pub fn first_for_descriptor(process: Process) -> Option<Signal> {
     let waiting = pending(process).load(Acquire);
     with(process, |signals| {
@@ -166,10 +174,20 @@ pub fn read_for_descriptor(process: Process, out: &mut [u8]) -> Option<usize> {
     Some(len)
 }
 
+pub fn sigqueue(id: c_int, number: c_int, value: u64) -> c_int {
+    const SENT_WITH_VALUE: i32 = -1;
+    let (Some(process), Some(signal)) = (Process::find_or_current(id), Signal::new(number)) else { return -1 };
+    let sent = Sent { signal, code: SENT_WITH_VALUE, value };
+    if send_with_value(process, sent).is_some() { 0 } else { -1 }
+}
+
+pub fn signalfd(wanted: u32) -> c_long {
+    let Some(process) = Process::current() else { return -1 };
+    with(process, |signals| signals.for_descriptor |= Set::from(wanted));
+    0
+}
+
 export! {
-    fn app_request_signal(program: *mut app, number: c_int) {
-        if let (Some(process), Some(signal)) = (Process::of(program), Signal::new(number)) { send(process, signal); }
-    }
     fn app_raise_signal_to(id: c_int, number: c_int) -> c_int {
         let Some(signal) = Signal::new(number) else { return -1 };
         status(match id {
@@ -183,16 +201,5 @@ export! {
         let process = Process::find_or_current(process.max(0));
         let (Some(process), Some(signal)) = (process, Signal::new(number)) else { return -1 };
         status(raise_for_task(process, thread, signal))
-    }
-    fn app_sigqueue(id: c_int, number: c_int, value: u64) -> c_int {
-        const SENT_WITH_VALUE: i32 = -1;
-        let (Some(process), Some(signal)) = (Process::find_or_current(id), Signal::new(number)) else { return -1 };
-        let sent = Sent { signal, code: SENT_WITH_VALUE, value };
-        if send_with_value(process, sent).is_some() { 0 } else { -1 }
-    }
-    fn app_signalfd(wanted: u32) -> c_long {
-        let Some(process) = Process::current() else { return -1 };
-        with(process, |signals| signals.for_descriptor |= Set::from(wanted));
-        0
     }
 }

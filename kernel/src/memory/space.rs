@@ -169,9 +169,4 @@ export! {
         map_window();
     }
     fn vmm_create_address_space() -> u64 { create().unwrap_or(0) }
-    fn vmm_destroy_address_space(space: u64) { destroy(space & ADDRESS) }
-}
-
-export! {
-    unsafe fn vmm_wss(space: u64, out: *mut vmm_wss_t) { out.write(working_set(space)) }
 }

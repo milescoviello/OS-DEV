@@ -3,18 +3,19 @@ mod console;
 pub mod datagrams;
 pub mod files;
 pub mod filter;
-mod http;
-mod lease;
-mod names;
+pub mod http;
+pub mod lease;
+pub mod names;
 mod neighbours;
-mod programs;
+pub mod programs;
+pub mod secure;
 pub mod server;
 pub mod sockets;
 pub mod stream;
 #[cfg(test)]
 mod tests;
-mod transfer;
-mod websocket;
+pub mod transfer;
+pub mod websocket;
 
 use alloc::collections::VecDeque;
 use alloc::vec::Vec;
@@ -358,13 +359,17 @@ pub fn print(out: &mut impl Write) -> fmt::Result {
     names::print(out, timer::ms())
 }
 
-struct ShownMac(Mac);
+pub struct ShownMac(pub Mac);
 
 impl fmt::Display for ShownMac {
     fn fmt(&self, out: &mut fmt::Formatter) -> fmt::Result {
         let [a, b, c, d, e, f] = self.0;
         write!(out, "{a:02x}:{b:02x}:{c:02x}:{d:02x}:{e:02x}:{f:02x}")
     }
+}
+
+pub fn addresses() -> (Address, Address, Address) {
+    settings(|settings| (settings.own, settings.gateway, settings.name_server))
 }
 
 pub fn own_address() -> net::Address {
@@ -375,7 +380,7 @@ fn settings<T>(read: impl FnOnce(&Settings) -> T) -> T {
     with_interrupts(|| read(&NETWORK.lock().wire.settings))
 }
 
-fn mac() -> Mac {
+pub fn mac() -> Mac {
     cards::address()
 }
 

@@ -98,6 +98,11 @@ impl Screen {
     }
 }
 
+pub fn show(process: Process, pixels: u64) -> Option<()> {
+    super::end_if_killed();
+    screen(process).show(pixels)
+}
+
 pub fn has_picture(process: Process) -> bool {
     screen(process).picture.lock().columns > 0
 }
@@ -134,14 +139,31 @@ fn status(done: Option<()>) -> c_int {
     if done.is_some() { 0 } else { -1 }
 }
 
+pub fn gfx_init(columns: c_int, rows: c_int) -> c_int {
+    status(own().and_then(|screen| screen.start_picture(columns, rows)))
+}
+
+pub fn set_rawkb(is_on: c_int) {
+    if let Some(screen) = own() {
+        screen.wants_raw_keys.store(is_on != 0, Relaxed);
+    }
+}
+
+pub fn sys_getkbevent() -> c_int {
+    own().and_then(|screen| screen.raw_keys.lock().pop_front()).map_or(-1, c_int::from)
+}
+
+pub fn get_mouse() -> c_long {
+    let Mouse { x, y, buttons, .. } = own().map_or(Mouse::default(), |screen| *screen.mouse.lock());
+    c_long::from(buttons & 7) << 32 | c_long::from(y & 0xFFFF) << 16 | c_long::from(x & 0xFFFF)
+}
+
+pub fn get_mouse_rel() -> c_long {
+    let (right, down) = own().map_or((0, 0), |screen| core::mem::take(&mut screen.mouse.lock().moved));
+    c_long::from(down) << 32 | c_long::from(right.cast_unsigned())
+}
+
 export! {
-    fn app_gfx_init(columns: c_int, rows: c_int) -> c_int {
-        status(own().and_then(|screen| screen.start_picture(columns, rows)))
-    }
-    fn app_gfx_blit(pixels: *const u32) -> c_int {
-        super::end_if_killed();
-        status(own().and_then(|screen| screen.show(pixels.addr() as u64)))
-    }
     fn app_dirty_clear(program: *mut app) -> c_int {
         let Some(process) = Process::of(program) else { return 0 };
         let has_changed = screen(process).has_changed.swap(false, Relaxed);
@@ -149,9 +171,6 @@ export! {
     }
     fn app_key(program: *mut app, key: core::ffi::c_char) {
         if let Some(process) = Process::of(program) { press(process, key.cast_unsigned()); }
-    }
-    fn app_set_rawkb(is_on: c_int) {
-        if let Some(screen) = own() { screen.wants_raw_keys.store(is_on != 0, Relaxed); }
     }
     fn app_get_rawkb(program: *mut app) -> c_int {
         of(program).is_some_and(|screen| screen.wants_raw_keys.load(Relaxed)).into()
@@ -163,27 +182,16 @@ export! {
             keys.push_back(event);
         }
     }
-    fn app_sys_getkbevent() -> c_int {
-        own().and_then(|screen| screen.raw_keys.lock().pop_front()).map_or(-1, c_int::from)
-    }
     fn app_set_mouse(program: *mut app, x: c_int, y: c_int, buttons: c_int) {
         let Some(screen) = of(program) else { return };
         let mut mouse = screen.mouse.lock();
         *mouse = Mouse { x, y, buttons, ..*mouse };
-    }
-    fn app_get_mouse() -> c_long {
-        let Mouse { x, y, buttons, .. } = own().map_or(Mouse::default(), |screen| *screen.mouse.lock());
-        c_long::from(buttons & 7) << 32 | c_long::from(y & 0xFFFF) << 16 | c_long::from(x & 0xFFFF)
     }
     fn app_add_mouse_rel(program: *mut app, right: c_int, down: c_int) {
         if let Some(screen) = of(program) {
             let moved = &mut screen.mouse.lock().moved;
             *moved = (moved.0.wrapping_add(right), moved.1.wrapping_add(down));
         }
-    }
-    fn app_get_mouse_rel() -> c_long {
-        let (right, down) = own().map_or((0, 0), |screen| core::mem::take(&mut screen.mouse.lock().moved));
-        c_long::from(down) << 32 | c_long::from(right.cast_unsigned())
     }
 }
 

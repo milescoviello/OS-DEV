@@ -145,7 +145,7 @@ fn die_if_killed(process: Process, now: &registers) {
     }
 }
 
-fn is_any_deliverable() -> bool {
+pub fn is_any_deliverable() -> bool {
     let (Some(process), Some(task)) = (Process::current(), own_task()) else { return false };
     let waiting = (pending(process).load(Acquire) | pending_of(task).load(Acquire)) & !task.sig_blocked;
     Signal::all().any(|signal| signal.is_in(waiting) && action_of(process, signal).is_handled())
@@ -177,7 +177,7 @@ fn suspend(now: &mut registers, mask: u64) -> Option<()> {
     Some(())
 }
 
-fn leave_handler(now: &mut registers) -> Option<()> {
+pub fn leave_handler(now: &mut registers) -> Option<()> {
     let (process, task) = (Process::current()?, own_task()?);
     if process.is_linux() {
         linux::leave(task, now);
@@ -222,8 +222,21 @@ fn signal_of_fault(now: &registers, page_address: u64) -> Option<Signal> {
     Signal::new(signal)
 }
 
-export! {
-    fn app_signal_deliverable() -> c_int { is_any_deliverable().into() }
+pub fn deliver_pending(now: &mut registers) -> bool {
+    let (Some(process), Some(task)) = (Process::current(), own_task()) else { return false };
+    die_if_killed(process, now);
+    deliver_next(process, task, now)
+}
+
+/// Always answers -1, because only a signal ends the wait.
+pub fn wait_with_mask(now: &mut registers, mask: u64) -> i64 {
+    end_if_killed();
+    suspend(now, mask & !NEVER_BLOCKED);
+    -1
+}
+
+pub fn wait_for_one(now: &mut registers) -> i64 {
+    wait_with_mask(now, own_task().map_or(0, |task| task.sig_blocked))
 }
 
 pub fn deliver_for_fault(now: &mut registers, page_address: u64) -> bool {
@@ -234,17 +247,13 @@ pub fn deliver_for_fault(now: &mut registers, page_address: u64) -> bool {
 
 export! {
     unsafe fn app_deliver_pending(now: *mut registers) -> c_int {
-        let (Some(process), Some(task)) = (Process::current(), own_task()) else { return 0 };
-        die_if_killed(process, &*now);
-        deliver_next(process, task, &mut *now).into()
+        deliver_pending(&mut *now).into()
     }
     unsafe fn app_sigreturn(now: *mut registers) { leave_handler(&mut *now); }
     unsafe fn app_sigsuspend(now: *mut registers, mask: u64) -> c_long {
-        suspend(&mut *now, mask & !NEVER_BLOCKED);
-        -1
+        wait_with_mask(&mut *now, mask)
     }
     unsafe fn app_pause(now: *mut registers) -> c_long {
-        suspend(&mut *now, own_task().map_or(0, |task| task.sig_blocked));
-        -1
+        wait_for_one(&mut *now)
     }
 }

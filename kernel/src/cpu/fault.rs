@@ -101,7 +101,7 @@ fn print_thread_pointer() {
     let (saved, switches) = unsafe {
         bindings::task_fs_base_live(&raw mut live, &raw mut cached, &raw mut cpu);
         bindings::task_fs_base_last(&raw mut writer, &raw mut write, &raw mut writes);
-        (bindings::task_fs_base(), task::current().as_ref().map_or(0, |task| task.nswitch))
+        (task::thread_pointer::task_fs_base(), task::current().as_ref().map_or(0, |task| task.nswitch))
     };
     log!("[fault]   the thread pointer is saved={saved:#x} live={live:#x} cached={cached:#x} core={cpu}");
     log!(

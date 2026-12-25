@@ -285,34 +285,6 @@ export! {
     fn vmm_map_to(root: u64, address: u64, frame: u64, flags: u64) -> c_int {
         result(map(root & ADDRESS, address, frame, flags))
     }
-    fn vmm_map_huge(address: u64, frame: u64, flags: u64) -> c_int { result(map_huge(root(), address, frame, flags)) }
     fn vmm_unmap(address: u64) { unmap(address) }
-    fn vmm_unmap_huge(address: u64) {
-        let _changes = CHANGES.lock();
-        if let Some(Place::Huge(entry)) = find(root(), address) {
-            entry.store(0, Release);
-            forget(address);
-        }
-    }
-    fn vmm_protect(address: u64, flags: u64) -> c_int { result(protect(address, flags)) }
     fn vmm_translate(address: u64) -> u64 { translate(root(), address).unwrap_or(0) }
-    fn vmm_translate_in(root: u64, address: u64) -> u64 { translate(root & ADDRESS, address).unwrap_or(0) }
-    fn vmm_invlpg_one(address: u64) { forget(address) }
-    fn vmm_pte_raw(address: u64) -> u64 { entry(address) }
-    fn vmm_set_raw(address: u64, value: u64) {
-        if let Some(entry) = find_page(root(), address) {
-            entry.store(value, Release);
-            forget(address);
-        }
-    }
-    fn vmm_pte_in(root: u64, address: u64) -> u64 {
-        find(root & ADDRESS, address).map_or(0, |(Place::Page(entry) | Place::Huge(entry))| entry.load(Relaxed))
-    }
-    fn vmm_set_pte_in(root: u64, address: u64, value: u64) -> c_int {
-        result(find_page(root & ADDRESS, address).map(|entry| entry.store(value, Release)))
-    }
-    fn vmm_pt_phys_in(root: u64, address: u64) -> u64 {
-        let pages = find_page(root & ADDRESS, address & !HUGE_OFFSET);
-        pages.map_or(0, |first| (&raw const *first).addr() as u64 - PHYSICAL_MEMORY)
-    }
 }

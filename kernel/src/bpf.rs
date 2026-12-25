@@ -1,7 +1,8 @@
 mod compile;
 mod selftest;
 
-use core::ffi::{c_int, c_long, c_uint, c_ulong, c_void};
+use alloc::vec::Vec;
+use core::ffi::{c_uint, c_ulong, c_void};
 use core::fmt::{self, Write};
 use core::sync::atomic::{AtomicU64, Ordering::Relaxed};
 
@@ -51,7 +52,7 @@ struct Program {
     drops: u64,
 }
 
-fn is_valid(code: &[bpf_insn]) -> bool {
+pub fn is_valid(code: &[bpf_insn]) -> bool {
     let is_valid_at = |(at, step): (usize, &bpf_insn)| {
         let has_register = usize::from(step.a) < REGISTERS;
         has_register
@@ -191,6 +192,35 @@ pub fn load(code: &[u8]) -> bool {
     code.is_some_and(|code| FILTER.lock().load(code))
 }
 
+pub fn run(code: &[bpf_insn], context: &bpf_ctx) -> i64 {
+    interpret(code, context)
+}
+
+pub fn copy(code: &[u8]) -> Option<Vec<bpf_insn>> {
+    let (parts, rest) = code.as_chunks::<{ size_of::<bpf_insn>() }>();
+    let mut copy = Vec::new();
+    (rest.is_empty() && copy.try_reserve_exact(parts.len()).is_ok()).then_some(())?;
+    // SAFETY: an instruction is plain numbers of this size.
+    copy.extend(parts.iter().map(|part| unsafe { part.as_ptr().cast::<bpf_insn>().read_unaligned() }));
+    Some(copy)
+}
+
+/// Without any code the counting stops.
+pub fn load_trace_of(code: &[u8]) -> bool {
+    copy(code).is_some_and(|code: Vec<_>| load_trace(&code))
+}
+
+pub fn trace_call(call: u64, [a, b, c]: [u64; 3]) {
+    let mut trace = TRACE.lock();
+    if trace.len > 0 {
+        trace.run(&bpf_ctx { dir: call as u32, proto: a as u32, sport: b as u32, dport: c as u32, len: 0 });
+    }
+}
+
+pub fn counts() -> impl Iterator<Item = (usize, u64)> {
+    COUNTS.iter().map(|count| count.load(Relaxed)).enumerate()
+}
+
 pub fn has_filter() -> bool {
     FILTER.lock().len > 0
 }
@@ -217,28 +247,12 @@ pub fn print(out: &mut impl Write) -> fmt::Result {
     writeln!(out)
 }
 
-fn status(is_done: bool) -> c_long {
-    if is_done { 0 } else { -1 }
+pub fn bpf_map_get(at: c_uint) -> u64 {
+    COUNTS[at as usize % COUNTERS].load(Relaxed)
 }
 
 export! {
     fn bpf_jit_selftest() { selftest::run() }
-    fn bpf_trace_loaded() -> c_int { (TRACE.lock().len > 0).into() }
-    fn bpf_map_get(at: c_uint) -> u64 { COUNTS[at as usize % COUNTERS].load(Relaxed) }
-}
-
-export! {
-    unsafe fn bpf_verify(code: *const bpf_insn, len: c_int) -> c_int {
-        let is_valid = usize::try_from(len).is_ok_and(|len| len <= LONGEST && is_valid(slice_of(code, len)));
-        if is_valid { 0 } else { -1 }
-    }
-    unsafe fn bpf_run_prog(code: *const bpf_insn, len: c_int, context: *const bpf_ctx) -> c_long {
-        interpret(slice_of(code, usize::try_from(len).unwrap_or(0)), &*context)
-    }
-    unsafe fn bpf_trace_load(code: *const c_void, size: c_ulong) -> c_long {
-        status(steps(code, size).is_some_and(load_trace))
-    }
-    unsafe fn bpf_trace_run(context: *const bpf_ctx) -> c_long { TRACE.lock().run(&*context) }
 }
 
 #[cfg(test)]

@@ -1,7 +1,6 @@
 #pragma once
 
 void console_init(void);
-void console_write(const char *s);
 void console_write_n(const char *s, unsigned long n);
 void console_enable_gfx(void);
 void console_gfx_release(void);

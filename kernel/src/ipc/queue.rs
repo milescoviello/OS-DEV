@@ -1,11 +1,9 @@
-use core::ffi::{c_char, c_int, c_long, c_uint, c_ulong, c_void};
+use core::ffi::{c_int, c_long};
 use core::fmt::{self, Write};
 
 use alloc::vec::Vec;
-use capi::export;
-use capi::memory::slice;
 
-use super::{NAME, Name, bytes};
+use super::{NAME, Name};
 use crate::lock::Lock;
 use crate::task::Task;
 use crate::wait::{Waiters, wait, wait_once};
@@ -43,7 +41,7 @@ fn limit(asked: c_int, most: usize) -> usize {
     usize::try_from(asked).ok().filter(|asked| (1..=most).contains(asked)).unwrap_or(most)
 }
 
-fn open(name: &[u8], most: c_int, longest: c_int) -> Option<usize> {
+pub fn open(name: &[u8], most: c_int, longest: c_int) -> Option<usize> {
     let name = Name::cut(name)?;
     let mut all = ALL.lock();
     if let Some(known) = all.iter().position(|slot| slot.as_ref().is_some_and(|slot| slot.name == name)) {
@@ -62,7 +60,7 @@ fn open(name: &[u8], most: c_int, longest: c_int) -> Option<usize> {
     Some(slot)
 }
 
-fn unlink(name: &[u8]) -> Option<()> {
+pub fn unlink(name: &[u8]) -> Option<()> {
     let name = Name::cut(name)?;
     let mut all = ALL.lock();
     let mut queue = all.iter_mut().find(|slot| slot.as_ref().is_some_and(|slot| slot.name == name))?.take()?;
@@ -71,7 +69,7 @@ fn unlink(name: &[u8]) -> Option<()> {
     Some(())
 }
 
-fn send(index: c_int, bytes: &[u8], priority: u32) -> c_long {
+pub fn send(index: c_int, bytes: &[u8], priority: u32) -> c_long {
     let index = usize::try_from(index).unwrap_or(QUEUES);
     wait(&ALL, |all| {
         let Some(queue) = all.get_mut(index).and_then(Option::as_mut) else { return Some(-1) };
@@ -95,9 +93,7 @@ fn send(index: c_int, bytes: &[u8], priority: u32) -> c_long {
     })
 }
 
-/// # Safety
-/// `out` has room for `room` bytes.
-unsafe fn receive(index: c_int, out: *mut u8, room: usize) -> Option<(usize, u32)> {
+pub fn receive(index: c_int, out: &mut [u8]) -> Option<(usize, u32)> {
     let index = usize::try_from(index).unwrap_or(QUEUES);
     wait_once(&ALL, |all, may_wait| {
         let Some(queue) = all.get_mut(index).and_then(Option::as_mut) else { return Some(None) };
@@ -111,59 +107,29 @@ unsafe fn receive(index: c_int, out: *mut u8, room: usize) -> Option<(usize, u32
             return None;
         };
         let Message { priority, bytes } = queue.messages.remove(first);
-        let len = bytes.len().min(room);
-        // SAFETY: passed on to the caller.
-        unsafe { out.copy_from_nonoverlapping(bytes.as_ptr(), len) };
+        let len = bytes.len().min(out.len());
+        out[..len].copy_from_slice(&bytes[..len]);
         queue.senders.wake();
         Some(Some((len, priority)))
     })?
 }
 
-fn with(index: c_int, work: impl FnOnce(&mut Queue)) -> c_int {
-    let index = usize::try_from(index).unwrap_or(QUEUES);
-    let mut all = ALL.lock();
-    let queue = all.get_mut(index).and_then(Option::as_mut).map(work);
-    if queue.is_some() { 0 } else { -1 }
+fn with<T>(index: c_int, work: impl FnOnce(&mut Queue) -> T) -> Option<T> {
+    ALL.lock().get_mut(usize::try_from(index).ok()?)?.as_mut().map(work)
+}
+
+/// Whether it does not wait, its most messages, the longest one and how many are in it.
+pub fn settings(index: c_int) -> Option<[c_long; 4]> {
+    with(index, |queue| {
+        [queue.does_not_wait.into(), queue.most as c_long, queue.longest as c_long, queue.messages.len() as c_long]
+    })
+}
+
+pub fn set_waiting(index: c_int, waits: bool) -> Option<()> {
+    with(index, |queue| queue.does_not_wait = !waits)
 }
 
 pub fn print(out: &mut impl Write) -> fmt::Result {
     let all = ALL.lock();
     all.iter().flatten().try_for_each(|queue| writeln!(out, "{}  {}/{}", queue.name, queue.messages.len(), queue.most))
-}
-
-export! {
-    unsafe fn mqueue_open(name: *const c_char, most: c_int, longest: c_int) -> c_int {
-        open(bytes(name), most, longest).map_or(-1, |index| index as c_int)
-    }
-    unsafe fn mqueue_unlink(name: *const c_char) -> c_int { if unlink(bytes(name)).is_some() { 0 } else { -1 } }
-    unsafe fn mqueue_send(index: c_int, data: *const c_void, len: c_ulong, priority: c_uint) -> c_long {
-        send(index, slice(data.cast(), len as usize), priority)
-    }
-    unsafe fn mqueue_receive(index: c_int, out: *mut c_void, room: c_ulong, priority: *mut c_uint) -> c_long {
-        let Some((len, of_message)) = receive(index, out.cast(), room as usize) else { return -1 };
-        if let Some(priority) = priority.as_mut() {
-            *priority = of_message;
-        }
-        len as c_long
-    }
-    unsafe fn mqueue_getattr(
-        index: c_int, flags: *mut c_long, most: *mut c_long, longest: *mut c_long, count: *mut c_long,
-    ) -> c_int {
-        with(index, |queue| {
-            let values = [queue.does_not_wait.into(), queue.most as c_long, queue.longest as c_long, queue.messages.len() as c_long];
-            for (out, value) in [flags, most, longest, count].into_iter().zip(values) {
-                if let Some(out) = out.as_mut() {
-                    *out = value;
-                }
-            }
-        })
-    }
-    unsafe fn mqueue_setattr(index: c_int, flags: c_long, before: *mut c_long) -> c_int {
-        with(index, |queue| {
-            let old = core::mem::replace(&mut queue.does_not_wait, flags != 0);
-            if let Some(before) = before.as_mut() {
-                *before = old.into();
-            }
-        })
-    }
 }

@@ -1,7 +1,7 @@
 mod clipboard;
 pub mod console;
-mod reading;
-mod settings;
+pub mod reading;
+pub mod settings;
 mod show;
 
 use core::ffi::{c_char, c_int};
@@ -22,6 +22,7 @@ use settings::Settings;
 const LINES_PER_PAGE_KEY: usize = 4;
 
 pub use clipboard::{MOST as MOST_IN_CLIPBOARD, read as read_clipboard, write as write_clipboard};
+pub use reading::read;
 pub use settings::wants_signals;
 pub use show::watch_for_full_screen;
 
@@ -175,18 +176,27 @@ pub fn press(process: Process, key: u8) {
     }
 }
 
+pub fn sys_clear() {
+    if let Some(window) = own_window() {
+        window.change(Terminal::clear);
+    }
+}
+
+pub fn setcolor(color: c_int) {
+    if let Some(window) = own_window() {
+        window.change(|terminal| terminal.set_color(color as u8));
+    }
+}
+
+pub fn set_caret(is_shown: c_int) {
+    if let Some(window) = own_window() {
+        window.change(|terminal| terminal.hide_caret(is_shown == 0));
+    }
+}
+
 export! {
     fn app_cols() -> c_int { USUAL_SIZE.0 as c_int }
     fn app_rows() -> c_int { USUAL_SIZE.1 as c_int }
-    fn app_sys_clear() {
-        if let Some(window) = own_window() { window.change(Terminal::clear); }
-    }
-    fn app_setcolor(color: c_int) {
-        if let Some(window) = own_window() { window.change(|terminal| terminal.set_color(color as u8)); }
-    }
-    fn app_set_caret(is_shown: c_int) {
-        if let Some(window) = own_window() { window.change(|terminal| terminal.hide_caret(is_shown == 0)); }
-    }
     fn app_grid_cols(program: *mut app) -> c_int {
         window(program).map_or(USUAL_SIZE.0, |window| window.look(|terminal| terminal.size().0)) as c_int
     }
@@ -227,6 +237,10 @@ export! {
     }
 }
 
+pub fn write(process: Process, text: &[u8]) {
+    window_of(process).write(process, text);
+}
+
 pub fn write_to(process: Process, text: &[u8]) {
     let window = window_of(process);
     show::report_output(process, &window.is_announced, text);
@@ -234,11 +248,6 @@ pub fn write_to(process: Process, text: &[u8]) {
 }
 
 export! {
-    unsafe fn app_sys_write(text: *const c_char, len: u32) {
-        if let Some(process) = Process::current() {
-            window_of(process).write(process, bytes(text, len as c_int));
-        }
-    }
     unsafe fn app_write_to(program: *mut app, text: *const c_char, len: u32) {
         if let Some(process) = Process::of(program) {
             write_to(process, bytes(text, len as c_int));

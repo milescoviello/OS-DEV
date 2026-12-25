@@ -9,7 +9,7 @@ const NO_PROGRESS_MS: u64 = 20_000;
 const LARGEST_COPY: usize = 16 * 1024;
 
 #[derive(Clone, Copy, PartialEq, Eq)]
-pub struct Stream(u32);
+pub struct Stream(pub(super) u32);
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Failure {
@@ -50,14 +50,6 @@ pub fn has_request(port: u16) -> bool {
 }
 
 impl Stream {
-    pub fn of(id: u32) -> Self {
-        Self(id)
-    }
-
-    pub fn id(self) -> u32 {
-        self.0
-    }
-
     pub fn connect(to: Address, port: u16) -> Result<Self, Failure> {
         let route = route_to(to).ok_or(Failure::Unreachable)?;
         let stream = with(|network, now| network.ask_for_connection(route, port, now)).map(Self);

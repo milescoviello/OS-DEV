@@ -66,6 +66,10 @@ fn wait_for(process: Process, most_ms: u64) -> c_int {
     TIMED_OUT
 }
 
+pub fn run_embedded(name: &[u8], most_ms: u64) -> Option<c_int> {
+    start::embedded(name, b"", None).map(|process| wait_for(process, most_ms))
+}
+
 export! {
     unsafe fn app_run_linux_sync(
         path: *const c_char, arguments: *const *const c_char, count: c_int, most_ms: c_int,

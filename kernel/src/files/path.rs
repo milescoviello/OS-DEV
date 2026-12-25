@@ -12,6 +12,7 @@ pub struct Path {
 }
 
 impl Path {
+    pub const MOST: usize = SIZE;
     pub const EMPTY: Self = Self { bytes: [0; SIZE], len: 0 };
 
     pub fn new(parts: &[&[u8]]) -> Result<Self> {

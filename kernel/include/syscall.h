@@ -722,5 +722,4 @@ struct utsname {                  /* uname(2): system identity (M1236) */
 
 #ifdef __KERNEL__
 struct registers;
-void syscall_dispatch(struct registers *regs);
 #endif

@@ -1,4 +1,3 @@
-use core::ffi::{c_char, c_int};
 use core::fmt::{self, Write};
 
 pub struct Text<'a> {
@@ -24,19 +23,6 @@ impl Write for Text<'_> {
         self.len += len;
         if len == text.len() { Ok(()) } else { Err(fmt::Error) }
     }
-}
-
-/// # Safety
-/// `out` has room for `size` bytes.
-pub unsafe fn print_to(out: *mut c_char, size: c_int, print: impl FnOnce(&mut Text) -> fmt::Result) -> c_int {
-    let Some(room) = usize::try_from(size).ok().and_then(|size| size.checked_sub(1)) else { return 0 };
-    // SAFETY: passed on to the caller.
-    let mut text = Text::new(unsafe { capi::memory::zeroed(out.cast(), room) });
-    let _ = print(&mut text);
-    let len = text.len;
-    // SAFETY: `len` is at most one less than `size`.
-    unsafe { out.add(len).write(0) };
-    len as c_int
 }
 
 pub struct Hex<'a>(pub &'a [u8]);

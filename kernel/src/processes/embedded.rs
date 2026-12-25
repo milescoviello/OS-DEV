@@ -1,7 +1,4 @@
-use core::ffi::{c_char, c_int};
-use core::fmt::Write;
-
-use capi::export;
+use core::fmt::{self, Write};
 
 #[repr(C)]
 struct Bytes {
@@ -56,12 +53,8 @@ pub fn find(name: &[u8]) -> Option<&'static Embedded> {
     all().iter().find(|program| program.name.get() == name)
 }
 
-export! {
-    unsafe fn app_list_names(out: *mut c_char, size: c_int) -> c_int {
-        crate::text::print_to(out, size, |out| {
-            all().iter().enumerate().try_for_each(|(index, program)| {
-                write!(out, "{}{}", if index > 0 { " " } else { "" }, program.name.get().escape_ascii())
-            })
-        })
-    }
+pub fn print_names(out: &mut dyn Write) -> fmt::Result {
+    all().iter().enumerate().try_for_each(|(index, program)| {
+        write!(out, "{}{}", if index > 0 { " " } else { "" }, program.name.get().escape_ascii())
+    })
 }

@@ -1,7 +1,5 @@
-use core::ffi::{CStr, c_char, c_int};
+use core::ffi::{CStr, c_int};
 use core::fmt::{self, Write};
-
-use capi::export;
 
 use crate::ipc::watch;
 use crate::lock::Lock;
@@ -101,14 +99,11 @@ pub fn print_changes(out: &mut impl Write) -> fmt::Result {
     Ok(())
 }
 
+pub fn add(program: c_int, name: &[u8], arguments: [u64; 3], result: u64) {
+    CALLS_MADE.lock().add(Call { program, name: cut(name), arguments, result });
+}
+
 pub fn file_changed(operation: u8, path: &CStr) {
     FILES_CHANGED.lock().add(Change { operation, path: cut(path.to_bytes()) });
     watch::note(operation, path.to_bytes());
-}
-
-export! {
-    unsafe fn strace_record(program: c_int, name: *const c_char, a: u64, b: u64, c: u64, result: u64) {
-        let name = cut(CStr::from_ptr(name).to_bytes());
-        CALLS_MADE.lock().add(Call { program, name, arguments: [a, b, c], result });
-    }
 }

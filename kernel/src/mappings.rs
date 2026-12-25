@@ -5,7 +5,7 @@ pub mod heap;
 pub mod image;
 mod listing;
 mod map;
-mod programs;
+pub mod programs;
 mod ranges;
 mod report;
 mod supply;
@@ -29,7 +29,7 @@ pub use fault::{handle as handle_fault, read_other, write_other};
 pub use listing::{STACK, print_maps, print_pages, print_usage};
 pub use map::map_named;
 pub use report::{describe, place_of};
-pub use supply::forget;
+pub use supply::{forget, supply};
 
 const AREA: Range<u64> = 0x1_0000_0000..0x2000_0000_0000;
 

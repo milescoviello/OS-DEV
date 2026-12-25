@@ -7,7 +7,6 @@ use crate::timer::poll;
 
 const CHANNELS: [u16; 2] = [0x1F0, 0x170];
 const DATA: u16 = 0;
-const ERROR: u16 = 1;
 pub const FEATURES: u16 = 1;
 pub const COUNT: u16 = 2;
 pub const SECTOR_LOW: u16 = 3;
@@ -64,10 +63,6 @@ impl Drive {
 
     pub fn status(self) -> u8 {
         self.register(STATUS).read()
-    }
-
-    pub fn error(self) -> u8 {
-        self.register(ERROR).read()
     }
 
     pub fn command(self, command: u8) {

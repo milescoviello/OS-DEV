@@ -1,0 +1,191 @@
+use core::ffi::c_int;
+
+use net::Address;
+use tls::Peer;
+
+use super::{Arguments, calls};
+use crate::descriptors::socket_programs as sockets;
+use crate::descriptors::{code, transfer};
+use crate::net::{self as network, datagrams, http, names, programs, secure, server, websocket};
+
+type Place = [u8; 6];
+
+const PORT_LEAST: usize = 4;
+const REQUEST_WAIT_MS: u64 = 3000;
+
+fn place(a: &Arguments, at: usize) -> Option<(Address, u16)> {
+    let [n1, n2, n3, n4, low, high] = a.read::<Place>(at)?;
+    Some((Address([n1, n2, n3, n4]), u16::from_le_bytes([low, high])))
+}
+
+fn packed((Address([a, b, c, d]), port): (Address, u16)) -> Place {
+    let [low, high] = port.to_le_bytes();
+    [a, b, c, d, low, high]
+}
+
+/// The room that a program offers for an answer starts out empty, whatever becomes of the answer.
+fn room_for_text<'a>(a: &'a Arguments, at: usize, len: usize) -> Option<&'a mut [u8]> {
+    let room = a.output(at, len)?;
+    room.fill(0);
+    Some(room)
+}
+
+fn send_datagram(a: &Arguments) -> Option<()> {
+    let to = a.read::<[u8; PORT_LEAST]>(0)?;
+    let ports = a.word(1) as u32;
+    let data = a.input(2, a.small_len(3)?)?;
+    (data.len() <= programs::LONGEST_DATAGRAM).then_some(())?;
+    datagrams::send(Address(to), (ports >> 16) as u16, ports as u16, data)
+}
+
+fn receive_datagram(a: &Arguments) -> Option<usize> {
+    const WAIT_MS: u64 = 2000;
+    let out = a.output(1, a.small_len(2)?)?;
+    if a.has(3) {
+        a.can_write::<Place>(3)?;
+    }
+    let datagram = datagrams::receive(a.word(0) as u16, WAIT_MS)?;
+    let len = datagram.data.len().min(out.len());
+    out[..len].copy_from_slice(&datagram.data[..len]);
+    a.write_if_wanted(3, packed((datagram.from, datagram.from_port)))?;
+    Some(len)
+}
+
+fn receive_from(a: &Arguments) -> Option<i64> {
+    let out = a.output(1, a.small_len(2)?)?;
+    if a.has(3) {
+        a.can_write::<Place>(3)?;
+    }
+    match sockets::receive_from(a.int(0), out)? {
+        Ok((len, from)) => {
+            a.write_if_wanted(3, packed(from))?;
+            Some(len as i64)
+        }
+        Err(refusal) => Some(code(Err(refusal))),
+    }
+}
+
+fn send_to(a: &Arguments) -> Option<i64> {
+    let port = sockets::port_to_send_from(a.int(0))?;
+    Some(code(transfer::send_to(port, place(a, 1)?, a.input(2, a.small_len(3)?)?)))
+}
+
+fn option_value(a: &Arguments) -> Option<()> {
+    a.can_write::<c_int>(3)?;
+    a.write(3, sockets::option_value(a.int(0), a.int(1), a.int(2))?)?;
+    a.write_if_wanted(4, size_of::<c_int>() as c_int)
+}
+
+fn print_settings(a: &Arguments) -> Option<usize> {
+    const LEAST: usize = 128;
+    let room = a.small_len(1).filter(|&room| room >= LEAST)?;
+    let (own, gateway, name_server) = network::addresses();
+    a.print(0, room, |out| {
+        writeln!(out, "IP    {own}\nMAC   {}\nGW    {gateway}\nDNS   {name_server}", network::ShownMac(network::mac()))
+    })
+}
+
+fn find_host(a: &Arguments) -> Option<()> {
+    let room = a.small_len(2)?;
+    a.output(1, room)?;
+    let address = names::find(&a.text(0)?)?;
+    a.print(1, room, |out| writeln!(out, "{address}"))?;
+    Some(())
+}
+
+fn read_page(a: &Arguments) -> Option<()> {
+    let out = room_for_text(a, 2, a.small_len(3)?)?;
+    http::get(&a.text(0)?, &a.text(1)?, out)?;
+    Some(())
+}
+
+fn read_secure_page(a: &Arguments) -> Option<usize> {
+    let out = a.output(2, a.small_len(3)?)?;
+    out.fill(0);
+    secure::get(&a.text(0)?, &a.text(1)?, out, &mut Peer::default())
+}
+
+fn open_websocket(a: &Arguments) -> Option<c_int> {
+    a.can_write::<c_int>(1)?;
+    let mut status = 0;
+    let is_open = websocket::open(&a.text(0)?, &mut status).is_some();
+    a.write(1, c_int::from(status))?;
+    is_open.then_some(1)
+}
+
+fn talk_to_websocket(a: &Arguments) -> Option<usize> {
+    let sent = a.input(1, a.small_len(2)?)?;
+    let out = room_for_text(a, 3, a.small_len(4).filter(|&len| len > 0)?)?;
+    a.can_write::<c_int>(5)?;
+    let mut count = 0;
+    let written = websocket::exchange(sent, out, &mut count);
+    a.write(5, count)?;
+    written
+}
+
+fn serve_websocket(a: &Arguments) -> Option<c_int> {
+    let last = room_for_text(a, 1, a.small_len(2)?)?;
+    a.can_write::<c_int>(3)?;
+    let served = websocket::serve(a.word(0) as u16, last);
+    a.write(3, served.unwrap_or(0))?;
+    served
+}
+
+fn serve_once(a: &Arguments) -> Option<usize> {
+    let response = a.input(1, a.small_len(2)?)?;
+    let request = room_for_text(a, 3, a.small_len(4)?)?;
+    let (stream, len) = server::accept_request(a.word(0) as u16, request, REQUEST_WAIT_MS)?;
+    // A client that has gone away does not need the answer.
+    _ = stream.write(response);
+    stream.close();
+    Some(len)
+}
+
+fn accept_request(a: &Arguments) -> Option<usize> {
+    let request = room_for_text(a, 1, a.small_len(2)?)?;
+    let (stream, len) = server::accept_request(a.word(0) as u16, request, REQUEST_WAIT_MS)?;
+    server::serve(Some(stream));
+    Some(len)
+}
+
+fn answer_request(a: &Arguments) -> Option<()> {
+    let response = a.input(0, a.small_len(1)?)?;
+    let sent = server::served().map(|stream| stream.write(response));
+    server::serve(None);
+    sent.map(|_| ())
+}
+
+fn new_socket(family: c_int, kind: c_int) -> Option<c_int> {
+    Some(sockets::app_socket(family, kind)).filter(|&number| number >= 0)
+}
+
+calls! {
+    SYS_ping INET waits |_a| => programs::ping_gateway()?;
+    SYS_pinghost INET waits |a| => names::find(&a.text(0)?).and_then(programs::ping_three_times)?;
+    SYS_dhcp INET waits |_a| => crate::net::lease::get()?;
+    SYS_sntp INET waits |_a| => crate::net::transfer::set_clock()?;
+    SYS_tftp INET waits |a| => { let out = room_for_text(a, 1, a.word(2) as u32 as usize)?; programs::fetch_from_gateway(&a.text(0)?, out)? };
+    SYS_resolve INET waits |a| => find_host(a)?;
+    SYS_netinfo INET |a| => print_settings(a)?;
+    SYS_http INET waits |a| => read_page(a)?;
+    SYS_https INET waits |a| => read_secure_page(a)?;
+    SYS_ws_open INET waits |a| => open_websocket(a)?;
+    SYS_ws_exchange INET waits |a| => talk_to_websocket(a)?;
+    SYS_ws_serve INET waits |a| => serve_websocket(a)?;
+    SYS_udp_send NOTHING waits |a| => send_datagram(a)?;
+    SYS_udp_recv NOTHING waits |a| => receive_datagram(a)?;
+    SYS_raw_send NOTHING waits |a| => programs::send_raw(a.input(0, a.small_len(1)?)?)?;
+    SYS_raw_recv NOTHING waits |a| => programs::receive_raw(a.output(0, a.small_len(1)?)?, 2000)?;
+    SYS_tcp_serve INET waits |a| => serve_once(a)?;
+    SYS_tcp_accept INET waits |a| => accept_request(a)?;
+    SYS_tcp_respond INET waits |a| => answer_request(a)?;
+    SYS_socket NOTHING |a| => new_socket(a.int(0), a.int(1))?;
+    SYS_sock_bind NOTHING |a| => sockets::sock_bind(a.int(0), a.int(1));
+    SYS_sendto NOTHING waits |a| => send_to(a)?;
+    SYS_recvfrom NOTHING waits |a| => receive_from(a)?;
+    SYS_connect NOTHING waits |a| => sockets::connect(a.int(0), place(a, 1)?)?;
+    SYS_setsockopt NOTHING |a| => sockets::setsockopt(a.int(0), a.int(1), a.int(2), a.read::<c_int>(3)?);
+    SYS_getsockopt NOTHING |a| => option_value(a)?;
+    SYS_getsockname NOTHING |a| => { a.can_write::<Place>(1)?; a.write(1, packed(sockets::own_place(a.int(0))?))? };
+    SYS_getpeername NOTHING |a| => { a.can_write::<Place>(1)?; a.write(1, packed(sockets::peer(a.int(0))?))? };
+}

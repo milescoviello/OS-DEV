@@ -4,7 +4,8 @@ use core::sync::atomic::Ordering::*;
 use capi::export;
 
 use super::{Process, Stage, core_dump, exec, screen, threads, wait};
-use crate::bindings::{app, flock_release_pid, pty_release_pid, registers};
+use crate::bindings::{app, registers};
+use crate::ipc::{file_lock, terminal};
 use crate::signals::{self, Signal};
 use crate::{descriptors, futex, mappings, task, window};
 
@@ -19,6 +20,12 @@ fn end(process: Process, code: c_int, signal: c_int) -> ! {
         wait::child_changed(process);
     }
     task::exit()
+}
+
+impl Process {
+    pub fn exit(self, code: c_int) -> ! {
+        end(self, code, self.end_signal())
+    }
 }
 
 pub fn end_if_killed() {
@@ -42,11 +49,8 @@ pub fn end_by_fault(registers: &registers) -> ! {
 }
 
 pub fn release(process: Process) {
-    // SAFETY: these take plain numbers.
-    unsafe {
-        flock_release_pid(process.id());
-        pty_release_pid(process.id());
-    }
+    file_lock::flock_release_pid(process.id());
+    terminal::pty_release_pid(process.id());
     descriptors::end(process);
     threads::free_others(process);
     mappings::image::end(process);
@@ -74,11 +78,10 @@ pub fn clean(process: Process) -> bool {
 
 export! {
     fn app_sys_exit(code: c_int) {
-        if let Some(process) = Process::current() { end(process, code, process.end_signal()) }
+        if let Some(process) = Process::current() { process.exit(code) }
     }
     fn app_note_kill_sig(signal: c_int) {
         if let Some(process) = Process::current() { process.0.end_signal.store(signal, Relaxed); }
     }
-    fn app_kill_check() { end_if_killed() }
     fn app_reap(program: *mut app) -> c_int { Process::of(program).is_none_or(clean).into() }
 }

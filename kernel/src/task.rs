@@ -9,10 +9,10 @@ mod stop;
 mod switch;
 #[cfg(test)]
 mod tests;
-mod thread_pointer;
+pub mod thread_pointer;
 pub mod threads;
 
-use core::ffi::{CStr, c_char, c_int, c_long};
+use core::ffi::{CStr, c_char, c_int};
 use core::ptr::null_mut;
 use core::sync::atomic::{AtomicI32, AtomicPtr, AtomicU64, Ordering::*};
 
@@ -187,24 +187,71 @@ fn set_affinity(mask: u32) -> c_int {
     0
 }
 
+pub struct Usage {
+    pub user_ms: u64,
+    pub system_ms: u64,
+    pub waits: u64,
+    pub interruptions: u64,
+}
+
+pub fn usage() -> Usage {
+    let none = Usage { user_ms: 0, system_ms: 0, waits: 0, interruptions: 0 };
+    with_current(none, |task| Usage {
+        user_ms: task.utime_ms,
+        system_ms: task.stime_ms,
+        waits: task.nvcsw,
+        interruptions: task.nivcsw,
+    })
+}
+
+pub fn turn_ms() -> i64 {
+    i64::from(ROUND_TICKS) * timer::TICK_MS as i64
+}
+
 pub fn id() -> c_int {
     with_current(0, |task| task.id)
+}
+
+pub fn task_get_nice() -> c_int {
+    with_current(0, |task| task.nice)
+}
+
+pub fn task_set_sched(policy: c_int, priority: c_int) -> c_int {
+    set_policy(policy, priority)
+}
+
+pub fn task_get_sched() -> c_int {
+    with_current(-1, |task| task.policy)
+}
+
+pub fn task_get_sched_priority() -> c_int {
+    with_current(-1, |task| task.rt_priority)
+}
+
+pub fn task_sched_get_priority_max(policy: c_int) -> c_int {
+    priorities(policy).map_or(-1, |range| *range.end())
+}
+
+pub fn task_sched_get_priority_min(policy: c_int) -> c_int {
+    priorities(policy).map_or(-1, |range| *range.start())
+}
+
+pub fn task_set_affinity(mask: u32) -> c_int {
+    set_affinity(mask)
+}
+
+pub fn task_get_affinity() -> u32 {
+    with_current(0, |task| task.affinity & online())
+}
+
+pub fn task_set_robust(list: u64) {
+    with_current((), |task| task.robust = list)
 }
 
 export! {
     fn task_self() -> *mut Task { current() }
     fn task_current_id() -> c_int { id() }
     fn task_set_nice(nice: c_int) -> c_int { set_nice(nice) }
-    fn task_get_nice() -> c_int { with_current(0, |task| task.nice) }
-    fn task_set_sched(policy: c_int, priority: c_int) -> c_int { set_policy(policy, priority) }
-    fn task_get_sched() -> c_int { with_current(-1, |task| task.policy) }
-    fn task_get_sched_priority() -> c_int { with_current(-1, |task| task.rt_priority) }
-    fn task_sched_get_priority_max(policy: c_int) -> c_int { priorities(policy).map_or(-1, |range| *range.end()) }
-    fn task_sched_get_priority_min(policy: c_int) -> c_int { priorities(policy).map_or(-1, |range| *range.start()) }
-    fn task_set_affinity(mask: u32) -> c_int { set_affinity(mask) }
-    fn task_get_affinity() -> u32 { with_current(0, |task| task.affinity & online()) }
-    fn task_set_robust(list: u64) { with_current((), |task| task.robust = list) }
-    fn task_robust() -> u64 { with_current(0, |task| task.robust) }
 }
 
 export! {
@@ -218,10 +265,5 @@ export! {
             let room = task.name.len() - 1;
             task.name.iter_mut().zip(&name[..name.len().min(room)]).for_each(|(slot, &byte)| *slot = byte.cast_signed());
         });
-    }
-    unsafe fn task_sched_rr_get_interval(seconds: *mut c_long, ns: *mut c_long) {
-        let ms = ROUND_TICKS as c_long * timer::TICK_MS as c_long;
-        seconds.write(ms / 1000);
-        ns.write(ms % 1000 * 1_000_000);
     }
 }

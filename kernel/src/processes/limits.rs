@@ -1,8 +1,6 @@
 use core::ffi::{c_int, c_long};
 use core::fmt::{self, Write};
 
-use capi::export;
-
 use super::{MOST, Process};
 use crate::lock::Lock;
 
@@ -72,20 +70,20 @@ pub fn print(process: Process, out: &mut impl Write) -> fmt::Result {
     })
 }
 
-export! {
-    fn app_setrlimit(number: c_int, value: u64) -> c_int {
-        let done = Process::current().zip(known(number)).map(|(process, limit)| set(process, limit, value));
-        if done.is_some() { 0 } else { -1 }
+pub fn setrlimit(number: c_int, value: u64) -> c_int {
+    let done = Process::current().zip(known(number)).map(|(process, limit)| set(process, limit, value));
+    if done.is_some() { 0 } else { -1 }
+}
+
+pub fn getrlimit(number: c_int) -> u64 {
+    Process::current().zip(known(number)).map_or(UNLIMITED, |(process, limit)| get(process, limit))
+}
+
+pub fn prlimit(id: c_int, number: c_int, value: u64, changes: c_int) -> c_long {
+    let Some((process, limit)) = Process::find_or_current(id).zip(known(number)) else { return -1 };
+    let before = get(process, limit);
+    if changes != 0 {
+        set(process, limit, value);
     }
-    fn app_getrlimit(number: c_int) -> u64 {
-        Process::current().zip(known(number)).map_or(UNLIMITED, |(process, limit)| get(process, limit))
-    }
-    fn app_prlimit(id: c_int, number: c_int, value: u64, changes: c_int) -> c_long {
-        let Some((process, limit)) = Process::find_or_current(id).zip(known(number)) else { return -1 };
-        let before = get(process, limit);
-        if changes != 0 {
-            set(process, limit, value);
-        }
-        before.cast_signed()
-    }
+    before.cast_signed()
 }

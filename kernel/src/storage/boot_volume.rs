@@ -12,7 +12,6 @@ use crate::files::{self, Entry, Error, FileSystem, Kind, Path, Result, Status};
 use crate::lock::TaskLock;
 use crate::log;
 use crate::once::Once;
-use crate::text::print_to;
 use crate::timer::clock_chip;
 use crate::trace;
 
@@ -70,7 +69,7 @@ fn remove(path: &[u8]) -> Option<()> {
     change(|writer, current| writer.remove(current, path))
 }
 
-fn print_tree(out: &mut impl Write, directory: u32, depth: usize) -> fmt::Result {
+fn print_tree(out: &mut dyn Write, directory: u32, depth: usize) -> fmt::Result {
     let Some(volume) = volume() else { return Ok(()) };
     let mut result = Ok(());
     volume.list_directory(directory, |entry| {
@@ -94,7 +93,7 @@ impl Search<'_> {
         self.wanted.is_empty() || name.windows(self.wanted.len()).any(|part| part.eq_ignore_ascii_case(self.wanted))
     }
 
-    fn print(&mut self, out: &mut impl Write, directory: u32, before: usize, depth: usize) -> fmt::Result {
+    fn print(&mut self, out: &mut dyn Write, directory: u32, before: usize, depth: usize) -> fmt::Result {
         let Some(volume) = volume() else { return Ok(()) };
         let mut result = Ok(());
         volume.list_directory(directory, |entry| {
@@ -239,14 +238,20 @@ export! {
     }
 }
 
+pub fn print_whole_tree(out: &mut dyn Write) -> fmt::Result {
+    start().map_or(Err(fmt::Error), |start| print_tree(out, start, 0))
+}
+
+pub fn print_found(out: &mut dyn Write, wanted: &[u8]) -> fmt::Result {
+    let mut search = Search { wanted, path: [0; LONGEST_PATH] };
+    start().map_or(Err(fmt::Error), |start| search.print(out, start, 0, 0))
+}
+
+pub fn free_and_total_bytes() -> (u64, u64) {
+    WRITER.lock().as_ref().map_or((0, 0), Writer::free_and_total_bytes)
+}
+
 export! {
-    unsafe fn vfs_tree(out: *mut c_char, size: c_int) -> c_long {
-        start().map_or(-1, |start| print_to(out, size, |out| print_tree(out, start, 0)).into())
-    }
-    unsafe fn vfs_find(wanted: *const c_char, out: *mut c_char, size: c_int) -> c_long {
-        let mut search = Search { wanted: text(wanted), path: [0; LONGEST_PATH] };
-        start().map_or(-1, |start| print_to(out, size, |out| search.print(out, start, 0, 0)).into())
-    }
     unsafe fn vfs_df(free: *mut u64, total: *mut u64) {
         let bytes = WRITER.lock().as_ref().map_or((0, 0), Writer::free_and_total_bytes);
         free.write(bytes.0);

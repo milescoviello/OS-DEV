@@ -162,10 +162,6 @@ pub fn write(text: &[u8]) {
 }
 
 export! {
-    unsafe fn console_write(text: *const c_char) {
-        let _turn = Turn::take();
-        CStr::from_ptr(text).to_bytes().iter().copied().for_each(put);
-    }
     unsafe fn console_write_n(text: *const c_char, len: u64) {
         write(capi::memory::slice(text.cast(), len as usize))
     }

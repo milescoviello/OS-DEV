@@ -51,8 +51,8 @@ Fixed-address Linux programs load where they ask to, below 1 GiB.
 One run queue serves every CPU. The scheduler picks the task that has had the least weighted CPU time; real-time
 tasks go first. Each task has its own kernel stack, 16 KiB unless it asks for more.
 
-Programs written for this system use `int 0x80` (`kernel/syscall.c`). Linux programs use the `syscall` instruction
-(`kernel/linuxabi.c`), so the two number spaces never mix. Both end up in the same process, file and memory code.
+Programs written for this system use `int 0x80` (`kernel/src/native_calls.rs`). Linux programs use the `syscall`
+instruction (`kernel/linuxabi.c`), so the two number spaces never mix. Both end up in the same process, file and memory code.
 
 ## Desktop
 
@@ -71,7 +71,7 @@ Linux program connects to the built-in Wayland compositor over a Unix socket and
 | USB descriptors and disks | `crates/usb` | Kernel |
 | Programs | `crates/elf` | Kernel |
 | ACPI tables from firmware | `crates/acpi` | Kernel |
-| System call arguments | `syscall.c`, `linuxabi.c` | Kernel |
+| System call arguments | `native_calls.rs`, `linuxabi.c` | Kernel |
 
 Protections in place: kernel code is read-only and data is not executable; kernel and program stacks have guard
 pages; the CPU refuses to run program pages in ring 0 (SMEP); native programs can give up rights with `pledge` and

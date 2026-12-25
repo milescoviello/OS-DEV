@@ -12,9 +12,8 @@ mod nvme;
 mod paths;
 mod raid;
 mod readers;
-mod refusal;
 
-use core::ffi::{CStr, c_char, c_int, c_void};
+use core::ffi::{CStr, c_char};
 use core::sync::atomic::{AtomicU64, AtomicUsize, Ordering::*};
 
 use capi::export;
@@ -24,7 +23,6 @@ use crate::lock::TaskLock;
 use crate::log;
 use crate::once::Once;
 use driver::Driver;
-use refusal::{Refusal, refuse};
 
 const MOST_DEVICES: usize = 8;
 /// As much as one DMA buffer of a driver holds.
@@ -61,10 +59,6 @@ static REGISTERING: TaskLock<()> = TaskLock::new(());
 
 fn devices() -> impl Iterator<Item = &'static Device> {
     DEVICES.iter().take(COUNT.load(Acquire)).filter_map(Once::done)
-}
-
-fn device(index: c_int) -> Option<&'static Device> {
-    devices().nth(usize::try_from(index).ok()?)
 }
 
 fn register(name: &'static CStr, driver: Driver, sectors: u64) {
@@ -126,25 +120,14 @@ impl Device {
         matches!(self.driver, Driver::Ata(_))
     }
 
-    fn check(&self, first: u64, count: u64) -> Result<(), Refusal> {
+    fn has(&self, first: u64, count: u64) -> bool {
         let sectors = self.sectors();
-        match first.checked_add(count) {
-            _ if sectors == 0 => Ok(()),
-            _ if first >= sectors => Err(Refusal::StartsPastTheEnd),
-            None => Err(Refusal::Overflows),
-            Some(end) if end > sectors => Err(Refusal::EndsPastTheEnd),
-            Some(_) => Ok(()),
-        }
+        sectors == 0 || first < sectors && first.checked_add(count).is_some_and(|end| end <= sectors)
     }
 
     fn read_batch(&self, first: u64, out: &mut [u8]) -> Option<()> {
-        let count = (out.len() / SECTOR) as u64;
-        let refused = |why| refuse(why, self.index as c_int, first, count, self.sectors());
-        self.check(first, count).map_err(refused).ok()?;
-        self.driver.read(first, out).or_else(|| {
-            refused(Refusal::DriverFailed);
-            None
-        })
+        self.has(first, (out.len() / SECTOR) as u64).then_some(())?;
+        self.driver.read(first, out)
     }
 
     fn read_in_batches(&self, first: u64, out: &mut [u8], mut done: impl FnMut(u64, &[u8])) -> Option<()> {
@@ -173,7 +156,7 @@ impl Device {
     fn read_directly(&self, first: u64, out: &mut [u8]) -> Option<()> {
         let count = (out.len() / SECTOR) as u64;
         cache::forget(self.cache_owner(), first, count as u32);
-        self.check(first, count).ok()?;
+        self.has(first, count).then_some(())?;
         match self.driver {
             Driver::Ata(drive) => ata::read_directly(drive, first, out),
             _ => self.read_batch(first, out),
@@ -182,7 +165,7 @@ impl Device {
 
     fn write(&self, first: u64, data: &[u8]) -> Option<()> {
         let count = (data.len() / SECTOR) as u64;
-        self.check(first, count).ok()?;
+        self.has(first, count).then_some(())?;
         if self.has_own_cache() {
             self.driver.write(first, data)?;
         } else {
@@ -268,34 +251,6 @@ fn self_test() {
     log!("  blockdev cache: write+read-back+coherence+durability on {name} lba {last}: {result}");
 }
 
-/// # Safety
-/// `out` has room for `count` sectors.
-unsafe fn sectors_at<'a>(out: *mut c_void, count: u32) -> Option<&'a mut [u8]> {
-    if out.is_null() || count == 0 {
-        return None;
-    }
-    // SAFETY: passed on to the caller.
-    Some(unsafe { core::slice::from_raw_parts_mut(out.cast(), count as usize * SECTOR) })
-}
-
-fn status(result: Option<()>) -> c_int {
-    if result.is_some() { 0 } else { -1 }
-}
-
 export! {
-    fn blockdev_init() -> c_int { find_all() as c_int }
     fn blockdev_selftest() { self_test() }
-}
-
-export! {
-    unsafe fn blockdev_read(index: c_int, first: u64, count: u32, out: *mut c_void) -> c_int {
-        let (Some(device), Some(out)) = (device(index), sectors_at(out, count)) else {
-            refuse(Refusal::BadRequest, index, first, count.into(), COUNT.load(Relaxed) as u64);
-            return -1;
-        };
-        status(device.read(first, out))
-    }
-    unsafe fn blockdev_write(index: c_int, first: u64, count: u32, data: *const c_void) -> c_int {
-        status(device(index).and_then(|device| device.write(first, sectors_at(data.cast_mut(), count)?)))
-    }
 }

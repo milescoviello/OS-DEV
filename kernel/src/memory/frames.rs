@@ -242,9 +242,7 @@ export! {
     fn pmm_alloc_contiguous(len: u64, align: u64) -> u64 {
         if len == 0 { 0 } else { FRAMES.lock().take_run(len, align.max(1)).map_or(0, |frame| frame * PAGE) }
     }
-    fn pmm_free_contiguous(address: u64, len: u64) { release_run(address, len) }
     fn pmm_addref(address: u64) { share(address) }
-    fn pmm_refcount(address: u64) -> c_int { sharers(address).map_or(0, |sharers| sharers.load(Relaxed)).into() }
     fn pmm_refcountable(address: u64) -> c_int { is_counted(address).into() }
     fn pmm_total_bytes() -> u64 { bytes_of_ram() }
     fn pmm_free_bytes() -> u64 { bytes_free() }

@@ -19,12 +19,8 @@ void net_demo(void);
 void net_rx_service(void);
 void netcon_task(void);
 
-int  net_ping_gateway(void);
-int  net_ping_host(const char *host);
 int  dns_resolve(const char *host, uint8_t out_ip[4]);
 int  parse_ipv4(const char *s, uint8_t out[4]);
-int  net_sntp(void);
-long net_tftp_get(const char *filename, void *out, uint32_t max);
 
 int http_get(const char *host, const char *path, char *out, int max);
 int http_get_sse(const char *host, const char *path, char *out, int max);
@@ -32,23 +28,12 @@ int http_post(const char *host, const char *path, const char *ctype, const char 
 
 int ws_open(const char *url, int *status);
 int ws_exchange(int id, const char *sendbuf, int sendtot, char *out, int outmax, int *nrecv);
-int ws_serve(uint16_t port, char *lastmsg, int lastmax, int *nframes);
 
 int  tcp_connect(tcp_conn *c, const uint8_t ip[4], uint16_t port);
 int  tcp_write(tcp_conn *c, const uint8_t *data, int len);
 int  tcp_read(tcp_conn *c, uint8_t *out, int max, uint64_t ticks);
 void tcp_close(tcp_conn *c);
 
-int  net_tcp_serve(uint16_t port, const uint8_t *resp, int resp_len,
-                   uint8_t *reqbuf, int reqmax, uint64_t timeout_ticks);
-int  net_tcp_accept(uint16_t port, uint8_t *reqbuf, int reqmax, uint64_t timeout_ticks);
-int  net_tcp_respond(const uint8_t *resp, int resp_len);
-
-int  net_udp_send(const uint8_t dstip[4], uint16_t dport, uint16_t sport, const void *payload, int plen);
-int  net_udp_recv(uint16_t sport, void *buf, int max, uint8_t srcip[4], uint16_t *srcport, int timeout_ms);
-int  net_raw_send(const void *frame, int len);
-int  net_raw_recv(void *buf, int max, int timeout_ms);
 
 
-int  cookie_header_for(const char *host, const char *path, int secure, char *out, int max);
-int  cookie_harvest_from(const char *host, const char *path, const char *resp, int len);
+

@@ -1,8 +1,6 @@
 use core::ffi::{c_int, c_long};
 use core::sync::atomic::{AtomicI32, Ordering::Relaxed};
 
-use capi::export;
-
 use super::{MOST, Process};
 use crate::log;
 use crate::memory::space;
@@ -43,20 +41,18 @@ pub fn end_the_largest() -> Option<c_int> {
     Some(largest.id())
 }
 
-export! {
-    fn app_oom(command: c_int, value: c_int) -> c_long {
-        const SET_CHANGE: c_int = 0;
-        const END_THE_LARGEST: c_int = 1;
-        const SCORE: c_int = 2;
-        let Some(process) = Process::current() else { return -1 };
-        match command {
-            SET_CHANGE => {
-                set_change(process, value);
-                0
-            }
-            END_THE_LARGEST => end_the_largest().map_or(-1, c_long::from),
-            SCORE => Process::find(value).and_then(score).unwrap_or(-1),
-            _ => -1,
+pub fn oom(command: c_int, value: c_int) -> c_long {
+    const SET_CHANGE: c_int = 0;
+    const END_THE_LARGEST: c_int = 1;
+    const SCORE: c_int = 2;
+    let Some(process) = Process::current() else { return -1 };
+    match command {
+        SET_CHANGE => {
+            set_change(process, value);
+            0
         }
+        END_THE_LARGEST => end_the_largest().map_or(-1, c_long::from),
+        SCORE => Process::find(value).and_then(score).unwrap_or(-1),
+        _ => -1,
     }
 }

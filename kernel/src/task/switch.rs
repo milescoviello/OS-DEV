@@ -214,7 +214,6 @@ pub fn change_tables(root: u64) {
 
 export! {
     fn sched_init() { new::adopt_first_cpu(tables::root()) }
-    fn schedule() { give_way() }
     fn task_yield() { give_way() }
     fn task_exit() { exit() }
 }

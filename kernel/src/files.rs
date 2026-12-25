@@ -1,10 +1,10 @@
-mod binds;
+pub mod binds;
 mod check;
 pub mod directory;
 mod memory;
-mod overlay;
+pub mod overlay;
 mod path;
-mod records;
+pub mod records;
 mod services;
 mod snapshots;
 mod system;
@@ -280,6 +280,80 @@ pub fn list(name: &[u8], show: &mut dyn FnMut(&Entry) -> bool) -> Result<()> {
     on(name, |system, path| system.list(path, show))
 }
 
+pub fn make_directory(name: &[u8]) -> Result<()> {
+    change(name, b'm', |system, path| system.make_directory(path))
+}
+
+pub fn make_link(name: &[u8], target: &[u8]) -> Result<()> {
+    change(name, b'l', |system, path| system.make_link(path, target))
+}
+
+pub fn read_link(name: &[u8], out: &mut [u8]) -> Result<usize> {
+    on(name, |system, path| system.read_link(path, out))
+}
+
+pub fn add_name(name: &[u8], new: &[u8]) -> Result<()> {
+    change_both(name, new, b'l', |system, path, new| system.add_name(path, new))
+}
+
+pub fn rename(name: &[u8], new: &[u8], flags: c_int) -> Result<()> {
+    change_both(name, new, b'r', |system, path, new| system.rename(path, new, flags))
+}
+
+pub fn set_permissions(name: &[u8], permissions: u16) -> Result<()> {
+    change(name, b'w', |system, path| system.set_permissions(path, permissions))
+}
+
+/// A negative number leaves that owner as it is.
+pub fn set_owner(name: &[u8], user: c_long, group: c_long) -> Result<()> {
+    let (user, group) = (unless_negative(user), unless_negative(group));
+    change(name, b'w', |system, path| system.set_owner(path, user, group))
+}
+
+pub fn punch(name: &[u8], offset: u64, len: u64) -> Result<i64> {
+    change(name, b'w', |system, path| system.punch(path, offset, len)).map(i64::from)
+}
+
+pub fn attribute(name: &[u8], attribute: &[u8], out: &mut [u8]) -> Result<usize> {
+    on(name, |system, path| system.attribute(path, attribute, out))
+}
+
+pub fn list_attributes(name: &[u8], out: &mut [u8]) -> Result<usize> {
+    on(name, |system, path| system.list_attributes(path, out))
+}
+
+pub fn set_attribute(name: &[u8], attribute: &[u8], value: &[u8]) -> Result<usize> {
+    change(name, b'w', |system, path| system.set_attribute(path, attribute, Some(value))).map(|()| value.len())
+}
+
+pub fn remove_attribute(name: &[u8], attribute: &[u8]) -> Result<()> {
+    change(name, b'w', |system, path| system.set_attribute(path, attribute, None))
+}
+
+/// Files that nothing waits for are always ready, even when they are not there.
+pub fn is_ready(name: &[u8]) -> bool {
+    on(name, |system, path| Ok(system.is_ready(path))).unwrap_or(true)
+}
+
+pub fn shown_status(name: &[u8], follows: bool) -> Option<statx> {
+    let (status, path) = status(name, follows).ok()?;
+    Some(status.shown(&path))
+}
+
+pub fn list_runs(name: &[u8], out: &mut [ext2_extent_t]) -> Option<usize> {
+    let mut places = out.iter_mut();
+    let mut count = 0;
+    let listed = on(name, |system, path| {
+        system.list_runs(path, &mut |run| {
+            let Some(place) = places.next() else { return false };
+            *place = ext2_extent_t { logical: run.offset_in_file, physical: run.offset_on_disk, length: run.bytes };
+            count += 1;
+            true
+        })
+    });
+    listed.ok().map(|()| count)
+}
+
 fn list_for_c(name: &[u8], out: &mut [vfs_dirent], marks_directories: bool) -> Result<usize> {
     let mut places = out.iter_mut();
     let mut count = 0;
@@ -307,9 +381,9 @@ fn unless_negative<T: TryFrom<u64>>(value: c_long) -> Option<T> {
 /// # Safety
 /// `out` can be written to.
 unsafe fn show_status(name: &[u8], follows: bool, out: *mut statx) -> c_int {
-    let Ok((status, path)) = status(name, follows) else { return -1 };
+    let Some(shown) = shown_status(name, follows) else { return -1 };
     // SAFETY: passed on to the caller.
-    unsafe { out.write(status.shown(&path)) };
+    unsafe { out.write(shown) };
     0
 }
 
@@ -334,75 +408,24 @@ export! {
     unsafe fn vfs_remove(name: *const c_char) -> c_long { done(remove(text(name))) }
     unsafe fn vfs_mkdir(name: *const c_char) -> c_long {
         const EXISTS: c_long = -2;
-        match change(text(name), b'm', |system, path| system.make_directory(path)) {
+        match make_directory(text(name)) {
             Err(Error::Exists) => EXISTS,
             result => done(result),
         }
     }
-    unsafe fn vfs_symlink(name: *const c_char, target: *const c_char) -> c_long {
-        done(change(text(name), b'l', |system, path| system.make_link(path, text(target))))
-    }
-    unsafe fn vfs_readlink(name: *const c_char, out: *mut c_void, room: c_ulong) -> c_long {
-        let out = slice_mut(out.cast(), room as usize);
-        len(on(text(name), |system, path| system.read_link(path, out)))
-    }
-    unsafe fn vfs_link(name: *const c_char, new: *const c_char) -> c_long {
-        done(change_both(text(name), text(new), b'l', |system, path, new| system.add_name(path, new)))
-    }
-    unsafe fn vfs_rename2(name: *const c_char, new: *const c_char, flags: c_int) -> c_long {
-        done(change_both(text(name), text(new), b'r', |system, path, new| system.rename(path, new, flags)))
-    }
+    unsafe fn vfs_symlink(name: *const c_char, target: *const c_char) -> c_long { done(make_link(text(name), text(target))) }
+    unsafe fn vfs_readlink(name: *const c_char, out: *mut c_void, room: c_ulong) -> c_long { len(read_link(text(name), slice_mut(out.cast(), room as usize))) }
+    unsafe fn vfs_link(name: *const c_char, new: *const c_char) -> c_long { done(add_name(text(name), text(new))) }
+    unsafe fn vfs_rename2(name: *const c_char, new: *const c_char, flags: c_int) -> c_long { done(rename(text(name), text(new), flags)) }
     unsafe fn vfs_rename_path(name: *const c_char, new: *const c_char) -> c_long { vfs_rename2(name, new, 0) }
-    unsafe fn vfs_truncate(name: *const c_char, size: u64) -> c_long {
-        done(resize(text(name), size))
-    }
     unsafe fn vfs_utimes(name: *const c_char, read: c_long, modified: c_long) -> c_long {
         done(set_times(text(name), unless_negative(read), unless_negative(modified)))
-    }
-    unsafe fn vfs_chmod(name: *const c_char, mode: u32) -> c_long {
-        done(change(text(name), b'w', |system, path| system.set_permissions(path, mode as u16)))
-    }
-    unsafe fn vfs_chown(name: *const c_char, user: c_long, group: c_long) -> c_long {
-        let (user, group) = (unless_negative(user), unless_negative(group));
-        done(change(text(name), b'w', |system, path| system.set_owner(path, user, group)))
     }
 }
 
 export! {
     unsafe fn vfs_stat(name: *const c_char, out: *mut statx) -> c_int { show_status(text(name), true, out) }
     unsafe fn vfs_lstat(name: *const c_char, out: *mut statx) -> c_int { show_status(text(name), false, out) }
-    unsafe fn vfs_fiemap(name: *const c_char, out: *mut ext2_extent_t, most: c_int) -> c_int {
-        let mut places = core::slice::from_raw_parts_mut(out, most.max(0) as usize).iter_mut();
-        let mut count = 0;
-        let listed = on(text(name), |system, path| {
-            system.list_runs(path, &mut |run| {
-                let Some(place) = places.next() else { return false };
-                *place = ext2_extent_t { logical: run.offset_in_file, physical: run.offset_on_disk, length: run.bytes };
-                count += 1;
-                true
-            })
-        });
-        listed.map_or(-1, |()| count)
-    }
-    unsafe fn vfs_punch_hole(name: *const c_char, offset: u64, size: u64) -> c_long {
-        change(text(name), b'w', |system, path| system.punch(path, offset, size)).map_or(-1, c_long::from)
-    }
-    unsafe fn vfs_setxattr(name: *const c_char, attribute: *const c_char, value: *const c_void, size: c_ulong) -> c_long {
-        let value = slice(value.cast(), size as usize);
-        let set = |system: &dyn FileSystem, path: &Path| system.set_attribute(path, text(attribute), Some(value));
-        change(text(name), b'w', set).map_or(-1, |()| size as c_long)
-    }
-    unsafe fn vfs_removexattr(name: *const c_char, attribute: *const c_char) -> c_long {
-        done(change(text(name), b'w', |system, path| system.set_attribute(path, text(attribute), None)))
-    }
-    unsafe fn vfs_getxattr(name: *const c_char, attribute: *const c_char, out: *mut c_void, room: c_ulong) -> c_long {
-        let out = slice_mut(out.cast(), room as usize);
-        len(on(text(name), |system, path| system.attribute(path, text(attribute), out)))
-    }
-    unsafe fn vfs_listxattr(name: *const c_char, out: *mut c_char, room: c_ulong) -> c_long {
-        let out = slice_mut(out.cast(), room as usize);
-        len(on(text(name), |system, path| system.list_attributes(path, out)))
-    }
     unsafe fn vfs_list(out: *mut vfs_dirent, most: c_int) -> c_int {
         let out = core::slice::from_raw_parts_mut(out, most.max(0) as usize);
         len(list_for_c(b"", out, true)) as c_int
@@ -414,28 +437,14 @@ export! {
         let name = if name.is_null() || *name == 0 { b"/" } else { text(name) };
         len(list_for_c(name, core::slice::from_raw_parts_mut(out, most as usize), false)) as c_int
     }
-    unsafe fn vfs_ready(name: *const c_char) -> c_int {
-        on(text(name), |system, path| Ok(system.is_ready(path))).unwrap_or(true).into()
-    }
 }
 
 export! {
     unsafe fn vfs_chdir(name: *const c_char) -> c_int {
         done(binds::resolve(text(name)).and_then(|name| directory::change(&name))) as c_int
     }
-    unsafe fn vfs_bind(from: *const c_char, to: *const c_char) -> c_int {
-        if from.is_null() || to.is_null() {
-            return -1;
-        }
-        done(binds::add(text(from), text(to))) as c_int
-    }
-    unsafe fn vfs_overlay_mount(lower: *const c_char, upper: *const c_char) {
-        overlay::mount(text(lower), text(upper))
-    }
-    unsafe fn vfs_drop_caches_for(name: *const c_char) { forget_cached(text(name)) }
 }
 
 export! {
-    fn vfs_unshare() -> c_int { done(binds::unshare()) as c_int }
     fn files_selftest() { check::run() }
 }

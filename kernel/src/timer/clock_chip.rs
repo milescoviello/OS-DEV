@@ -215,7 +215,6 @@ export! {
 
 export! {
     unsafe fn rtc_now(out: *mut rtc_time) { out.write(now()) }
-    unsafe fn rtc_set(time: *const rtc_time) { CHIP.lock().write_time(&*time) }
 }
 
 #[cfg(test)]

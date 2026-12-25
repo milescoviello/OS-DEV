@@ -64,12 +64,22 @@ fn hpet() -> Option<&'static Hpet> {
     HPET.get(Hpet::find).as_ref()
 }
 
+pub fn hpet_present() -> c_int {
+    hpet().is_some().into()
+}
+
+pub fn hpet_hz() -> u64 {
+    hpet().map_or(0, Hpet::hz)
+}
+
+pub fn hpet_counter() -> u64 {
+    hpet().map_or(0, |hpet| hpet.read(COUNTER))
+}
+
+pub fn hpet_ns() -> u64 {
+    hpet().map_or(0, |hpet| hpet.read(COUNTER).wrapping_mul(hpet.period_fs) / FS_PER_NS)
+}
+
 export! {
     fn hpet_init() { hpet(); }
-    fn hpet_present() -> c_int { hpet().is_some().into() }
-    fn hpet_hz() -> u64 { hpet().map_or(0, Hpet::hz) }
-    fn hpet_counter() -> u64 { hpet().map_or(0, |hpet| hpet.read(COUNTER)) }
-    fn hpet_ns() -> u64 {
-        hpet().map_or(0, |hpet| hpet.read(COUNTER).wrapping_mul(hpet.period_fs) / FS_PER_NS)
-    }
 }
