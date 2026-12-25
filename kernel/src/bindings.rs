@@ -12,6 +12,11 @@ unsafe extern "C" {
     pub fn aes128_ctr(data: *mut u8, len: usize, key: *const u8, nonce: *const u8);
     pub fn ahci_init() -> core::ffi::c_int;
     pub fn ahci_selftest();
+    pub fn app_owns_address(a: *mut app_t, address: u64) -> core::ffi::c_int;
+    pub fn signals_handler(a: *mut app_t, signo: core::ffi::c_int) -> u64;
+    pub fn signals_reset(a: *mut app_t);
+    pub fn signals_reset_task();
+    pub fn signals_fork(child: *mut app_t, parent: *mut app_t);
     pub fn app_slot_of(a: *mut app_t) -> core::ffi::c_int;
     pub fn app_is_killed(a: *mut app_t) -> core::ffi::c_int;
     pub static mut g_lx_keytrace: core::ffi::c_int;
@@ -82,10 +87,42 @@ unsafe extern "C" {
     pub fn app_format_auxv(a: *mut app_t, b: *mut core::ffi::c_char, max: core::ffi::c_int) -> core::ffi::c_int;
     pub fn app_singlestep_trap(r: *mut registers);
     pub fn app_sstep_get(a: *mut app_t, out: *mut u64, max: core::ffi::c_int) -> core::ffi::c_int;
+    pub fn app_signalfd(mask: u32) -> core::ffi::c_long;
     pub fn app_sigfd_read(a: *mut app_t, buf: *mut core::ffi::c_char, max: core::ffi::c_int) -> core::ffi::c_long;
     pub fn app_sigfd_ready(a: *mut app_t) -> core::ffi::c_int;
+    pub fn app_signal_set(signo: core::ffi::c_int, handler: u64, restorer: u64);
+    pub fn app_sigaction(signo: core::ffi::c_int, handler: u64, restorer: u64, flags: u32);
+    pub fn app_sigaction_full(signo: core::ffi::c_int, handler: u64, restorer: u64, flags: u32, samask: u64);
+    pub fn app_sig_handler_of(signo: core::ffi::c_int) -> u64;
+    pub fn app_sig_flags_of(signo: core::ffi::c_int) -> u32;
+    pub fn app_sig_restorer_of() -> u64;
+    pub fn app_sig_mask_of(signo: core::ffi::c_int) -> u64;
     pub fn app_signal_deliver(r: *mut registers, signo: core::ffi::c_int) -> core::ffi::c_int;
+    pub fn app_sigreturn(r: *mut registers);
+    pub fn app_request_signal(a: *mut app_t, signo: core::ffi::c_int);
+    pub fn app_raise_signal_to(pid: core::ffi::c_int, signo: core::ffi::c_int) -> core::ffi::c_int;
+    pub fn app_raise_signal_to_thread(
+        pid: core::ffi::c_int, tid: core::ffi::c_int, signo: core::ffi::c_int,
+    ) -> core::ffi::c_int;
+    pub fn app_sigprocmask(how: core::ffi::c_int, set: u64) -> u64;
+    pub fn app_sigpending() -> u64;
+    pub fn app_signal_deliverable() -> core::ffi::c_int;
+    pub fn app_sigsuspend(r: *mut registers, mask: u64) -> core::ffi::c_long;
+    pub fn app_pause(r: *mut registers) -> core::ffi::c_long;
+    pub fn app_sigqueue(pid: core::ffi::c_int, signo: core::ffi::c_int, value: u64) -> core::ffi::c_int;
+    pub fn app_timer_create(signo: core::ffi::c_int, value: u64) -> core::ffi::c_long;
+    pub fn app_timer_settime(
+        id: core::ffi::c_int, abs: core::ffi::c_int, value_ms: u64, interval_ms: u64,
+    ) -> core::ffi::c_long;
+    pub fn app_timer_gettime(id: core::ffi::c_int) -> core::ffi::c_long;
+    pub fn app_timer_delete(id: core::ffi::c_int) -> core::ffi::c_long;
     pub fn app_timer_tick();
+    pub fn app_setpgid(pid: core::ffi::c_int, pgid: core::ffi::c_int) -> core::ffi::c_int;
+    pub fn app_getpgid(pid: core::ffi::c_int) -> core::ffi::c_int;
+    pub fn app_getsid(pid: core::ffi::c_int) -> core::ffi::c_int;
+    pub fn app_setsid() -> core::ffi::c_int;
+    pub fn app_tcsetpgrp(pgid: core::ffi::c_int) -> core::ffi::c_int;
+    pub fn app_tcgetpgrp() -> core::ffi::c_int;
     pub fn app_killpg(pgid: core::ffi::c_int, signo: core::ffi::c_int) -> core::ffi::c_int;
     pub fn app_fd_read(fd: core::ffi::c_int, buf: *mut core::ffi::c_void, max: core::ffi::c_ulong)
     -> core::ffi::c_long;
@@ -101,17 +138,22 @@ unsafe extern "C" {
     pub fn app_describe_addr(addr: u64);
     pub fn app_console_nread() -> core::ffi::c_long;
     pub fn app_oom_kill() -> core::ffi::c_int;
+    pub fn app_sigaltstack(ss_sp: u64, ss_size: u64) -> core::ffi::c_long;
     pub fn app_oom_score_of(a: *mut app_t) -> core::ffi::c_long;
     pub fn app_oom_adj_get(a: *mut app_t) -> core::ffi::c_int;
     pub fn app_oom_adj_set(a: *mut app_t, v: core::ffi::c_int);
     pub fn app_deliver_pending(r: *mut registers) -> core::ffi::c_int;
+    pub fn app_set_alarm(ticks: u64);
     pub fn app_alarm_tick();
+    pub fn app_setitimer(delay_ticks: u64, interval_ticks: u64);
+    pub fn app_getitimer(remain_ticks: *mut u64, interval_ticks: *mut u64);
     pub fn app_cpulimit_tick();
     pub fn app_set_traced(a: *mut app_t, on: core::ffi::c_int);
     pub fn app_set_caret(on: core::ffi::c_int);
     pub fn app_caret_hidden(a: *mut app_t) -> core::ffi::c_int;
     pub fn app_sys_clear();
     pub fn app_setcolor(idx: core::ffi::c_int);
+    pub fn app_sys_exit(code: core::ffi::c_int);
     pub fn app_fault_current(r: *mut registers);
     pub fn app_current() -> *mut app_t;
     pub fn app_cwd_save(a: *mut app_t, synth: core::ffi::c_int, sub: *const core::ffi::c_char, fat: u32);
@@ -128,6 +170,156 @@ unsafe extern "C" {
         a: *mut app_t, path: *const core::ffi::c_char, need_write: core::ffi::c_int,
     ) -> core::ffi::c_int;
     pub fn app_sys_history(buf: *mut core::ffi::c_char, max: core::ffi::c_int) -> core::ffi::c_int;
+    pub fn bpf_run_prog(prog: *const bpf_insn, n: core::ffi::c_int, ctx: *const bpf_ctx) -> core::ffi::c_long;
+    pub fn bpf_verify(in_: *const bpf_insn, n: core::ffi::c_int) -> core::ffi::c_int;
+    pub fn bpf_jit_selftest();
+    pub fn bpf_trace_load(prog: *const core::ffi::c_void, bytes: core::ffi::c_ulong) -> core::ffi::c_long;
+    pub fn bpf_trace_loaded() -> core::ffi::c_int;
+    pub fn bpf_trace_run(ctx: *const bpf_ctx) -> core::ffi::c_long;
+    pub fn bpf_map_get(idx: core::ffi::c_uint) -> u64;
+    pub fn syscall_histogram_format(out: *mut core::ffi::c_char, max: core::ffi::c_int) -> core::ffi::c_int;
+    pub fn interrupts_init();
+    pub fn interrupts_enable();
+    pub fn interrupts_disable();
+    pub fn irq_install_handler(line: u8, handler: irq_handler_fn);
+    pub fn irq_route_ioapic(line: u8);
+    pub fn watchdog_enable(seconds: core::ffi::c_uint);
+    pub fn sched_init();
+    pub fn task_finish_switch();
+    pub fn task_create(
+        entry: ::core::option::Option<unsafe extern "C" fn()>, cr3: u64, proc_: *mut core::ffi::c_void,
+    ) -> *mut task_t;
+    pub fn task_create_stack(
+        entry: ::core::option::Option<unsafe extern "C" fn()>, cr3: u64, proc_: *mut core::ffi::c_void,
+        stack_size: core::ffi::c_int,
+    ) -> *mut task_t;
+    pub fn task_create_stack_suspended(
+        entry: ::core::option::Option<unsafe extern "C" fn()>, cr3: u64, proc_: *mut core::ffi::c_void,
+        stack_size: core::ffi::c_int,
+    ) -> *mut task_t;
+    pub fn schedule();
+    pub fn task_yield();
+    pub fn task_exit();
+    pub fn task_free(t: *mut task_t);
+    pub fn task_current_id() -> core::ffi::c_int;
+    pub fn task_self() -> *mut task_t;
+    pub fn task_is_on_cpu(t: *mut task_t) -> core::ffi::c_int;
+    pub fn task_cr3_borrow(cr3: u64) -> u64;
+    pub fn task_cr3_return(prev: u64);
+    pub fn task_set_fs_base(b: u64);
+    pub fn task_copy_tls(dst: *mut task_t, src: *mut task_t);
+    pub fn task_fs_base() -> u64;
+    pub fn task_set_robust(r: u64);
+    pub fn task_robust() -> u64;
+    pub fn task_block();
+    pub fn task_block_timeout(deadline_ms: u64);
+    pub fn task_wake(t: *mut task_t);
+    pub fn task_sleep_ms(ms: u64);
+    pub fn task_stack_low_water(who: *mut *const core::ffi::c_char, total: *mut u64) -> u64;
+    pub fn task_set_name(n: *const core::ffi::c_char);
+    pub fn task_name_of(t: *mut task_t) -> *const core::ffi::c_char;
+    pub fn task_fs_base_selftest();
+    pub fn task_fs_base_live(live: *mut u64, cached: *mut u64, core: *mut core::ffi::c_int);
+    pub fn task_fs_base_last(tid: *mut core::ffi::c_int, seq: *mut u64, now: *mut u64);
+    pub fn task_fs_base_stamp(seq: *mut u64, core: *mut core::ffi::c_int);
+    pub fn task_nswitch_of(t: *mut task_t) -> u64;
+    pub fn task_kernel_enter();
+    pub fn task_kernel_leave();
+    pub fn task_copy_fpu(dst: *mut task_t, src: *mut task_t);
+    pub fn task_uframe(t: *mut task_t) -> *mut registers;
+    pub fn task_stop(t: *mut task_t);
+    pub fn task_report_why_idle(t: *mut task_t);
+    pub fn task_off_stack(t: *mut task_t) -> core::ffi::c_int;
+    pub fn task_cont(t: *mut task_t);
+    pub fn task_count() -> core::ffi::c_int;
+    pub fn sched_selftest();
+    pub fn fpu_xsave_arm();
+    pub fn task_snapshot(out: *mut task_info_t, max: core::ffi::c_int) -> core::ffi::c_int;
+    pub fn idle_hlt();
+    pub fn task_set_nice(nice: core::ffi::c_int) -> core::ffi::c_int;
+    pub fn task_get_nice() -> core::ffi::c_int;
+    pub fn task_set_sched(policy: core::ffi::c_int, rt_priority: core::ffi::c_int) -> core::ffi::c_int;
+    pub fn task_sched_get_priority_max(policy: core::ffi::c_int) -> core::ffi::c_int;
+    pub fn task_sched_get_priority_min(policy: core::ffi::c_int) -> core::ffi::c_int;
+    pub fn task_get_sched() -> core::ffi::c_int;
+    pub fn task_get_sched_priority() -> core::ffi::c_int;
+    pub fn task_sched_rr_get_interval(sec: *mut core::ffi::c_long, nsec: *mut core::ffi::c_long);
+    pub fn task_set_affinity(mask: u32) -> core::ffi::c_int;
+    pub fn task_get_affinity() -> u32;
+    pub fn lock_selftest();
+    pub fn partition_enumerate();
+    pub fn vfs_pread(
+        name: *const core::ffi::c_char, buf: *mut core::ffi::c_void, max: core::ffi::c_ulong, off: u64,
+    ) -> core::ffi::c_long;
+    pub fn vfs_pwrite(
+        name: *const core::ffi::c_char, buf: *const core::ffi::c_void, len: core::ffi::c_ulong, off: u64,
+    ) -> core::ffi::c_long;
+    pub fn vfs_overlay_mount(lower: *const core::ffi::c_char, upper: *const core::ffi::c_char);
+    pub fn vfs_cwd_inherit(child: *mut app);
+    pub fn vfs_cwd_set_for(a: *mut app, abs: *const core::ffi::c_char) -> core::ffi::c_int;
+    pub fn vfs_list(out: *mut vfs_dirent, max: core::ffi::c_int) -> core::ffi::c_int;
+    pub fn vfs_list_path(
+        path: *const core::ffi::c_char, out: *mut vfs_dirent, max: core::ffi::c_int,
+    ) -> core::ffi::c_int;
+    pub fn vfs_read(
+        name: *const core::ffi::c_char, buf: *mut core::ffi::c_void, max: core::ffi::c_ulong,
+    ) -> core::ffi::c_long;
+    pub fn vfs_write(
+        name: *const core::ffi::c_char, buf: *const core::ffi::c_void, len: core::ffi::c_ulong,
+    ) -> core::ffi::c_long;
+    pub fn vfs_remove(name: *const core::ffi::c_char) -> core::ffi::c_long;
+    pub fn vfs_mkdir(path: *const core::ffi::c_char) -> core::ffi::c_long;
+    pub fn vfs_symlink(linkpath: *const core::ffi::c_char, target: *const core::ffi::c_char) -> core::ffi::c_long;
+    pub fn vfs_readlink(
+        path: *const core::ffi::c_char, buf: *mut core::ffi::c_void, max: core::ffi::c_ulong,
+    ) -> core::ffi::c_long;
+    pub fn vfs_link(oldpath: *const core::ffi::c_char, newpath: *const core::ffi::c_char) -> core::ffi::c_long;
+    pub fn vfs_rename_path(oldpath: *const core::ffi::c_char, newpath: *const core::ffi::c_char) -> core::ffi::c_long;
+    pub fn vfs_rename2(
+        oldpath: *const core::ffi::c_char, newpath: *const core::ffi::c_char, flags: core::ffi::c_int,
+    ) -> core::ffi::c_long;
+    pub fn vfs_truncate(path: *const core::ffi::c_char, newlen: u64) -> core::ffi::c_long;
+    pub fn vfs_seek_data_hole(
+        path: *const core::ffi::c_char, off: core::ffi::c_long, find_hole: core::ffi::c_int,
+    ) -> core::ffi::c_long;
+    pub fn vfs_utimes(
+        path: *const core::ffi::c_char, atime: core::ffi::c_long, mtime: core::ffi::c_long,
+    ) -> core::ffi::c_long;
+    pub fn vfs_chmod(path: *const core::ffi::c_char, mode: u32) -> core::ffi::c_long;
+    pub fn vfs_chown(
+        path: *const core::ffi::c_char, uid: core::ffi::c_long, gid: core::ffi::c_long,
+    ) -> core::ffi::c_long;
+    pub fn vfs_stat(path: *const core::ffi::c_char, st: *mut statx) -> core::ffi::c_int;
+    pub fn vfs_lstat(path: *const core::ffi::c_char, st: *mut statx) -> core::ffi::c_int;
+    pub fn vfs_fiemap(
+        path: *const core::ffi::c_char, out: *mut ext2_extent_t, max: core::ffi::c_int,
+    ) -> core::ffi::c_int;
+    pub fn vfs_punch_hole(path: *const core::ffi::c_char, offset: u64, len: u64) -> core::ffi::c_long;
+    pub fn vfs_setxattr(
+        path: *const core::ffi::c_char, name: *const core::ffi::c_char, val: *const core::ffi::c_void,
+        vlen: core::ffi::c_ulong,
+    ) -> core::ffi::c_long;
+    pub fn vfs_getxattr(
+        path: *const core::ffi::c_char, name: *const core::ffi::c_char, out: *mut core::ffi::c_void,
+        max: core::ffi::c_ulong,
+    ) -> core::ffi::c_long;
+    pub fn vfs_listxattr(
+        path: *const core::ffi::c_char, out: *mut core::ffi::c_char, max: core::ffi::c_ulong,
+    ) -> core::ffi::c_long;
+    pub fn vfs_removexattr(path: *const core::ffi::c_char, name: *const core::ffi::c_char) -> core::ffi::c_long;
+    pub fn vfs_bind(from: *const core::ffi::c_char, to: *const core::ffi::c_char) -> core::ffi::c_int;
+    pub fn vfs_unshare() -> core::ffi::c_int;
+    pub fn vfs_ready(name: *const core::ffi::c_char) -> core::ffi::c_int;
+    pub fn vfs_chdir(path: *const core::ffi::c_char) -> core::ffi::c_int;
+    pub fn vfs_tree(out: *mut core::ffi::c_char, max: core::ffi::c_int) -> core::ffi::c_long;
+    pub fn vfs_df(freeb: *mut u64, totalb: *mut u64);
+    pub fn vfs_find(
+        want: *const core::ffi::c_char, out: *mut core::ffi::c_char, max: core::ffi::c_int,
+    ) -> core::ffi::c_long;
+    pub fn vfs_rename(path: *const core::ffi::c_char, newname: *const core::ffi::c_char) -> core::ffi::c_long;
+    pub fn vfs_drop_caches_for(abs: *const core::ffi::c_char);
+    pub fn files_selftest();
+    pub static mut apps: [app; 32usize];
     pub fn ata_read(lba: u32, count: u8, buf: *mut core::ffi::c_void) -> core::ffi::c_int;
     pub fn ata_write(lba: u32, count: u8, buf: *const core::ffi::c_void) -> core::ffi::c_int;
     pub fn ata_cache_flush();
@@ -154,7 +346,6 @@ unsafe extern "C" {
     pub fn audio_stream_avail() -> core::ffi::c_int;
     pub fn bcache_init();
     pub fn bcache_selftest();
-    pub fn partition_enumerate();
     pub fn blockdev_init() -> core::ffi::c_int;
     pub fn blockdev_read(i: core::ffi::c_int, lba: u64, count: u32, buf: *mut core::ffi::c_void) -> core::ffi::c_int;
     pub fn blockdev_write(i: core::ffi::c_int, lba: u64, count: u32, buf: *const core::ffi::c_void)
@@ -171,14 +362,6 @@ unsafe extern "C" {
     pub fn blockdev_mount_paths_report();
     pub fn blockdev_mounts_format(out: *mut core::ffi::c_char, max: core::ffi::c_int) -> core::ffi::c_int;
     pub fn blockdev_losetup(data: *mut u8, len: u64) -> core::ffi::c_int;
-    pub fn bpf_run_prog(prog: *const bpf_insn, n: core::ffi::c_int, ctx: *const bpf_ctx) -> core::ffi::c_long;
-    pub fn bpf_verify(in_: *const bpf_insn, n: core::ffi::c_int) -> core::ffi::c_int;
-    pub fn bpf_jit_selftest();
-    pub fn bpf_trace_load(prog: *const core::ffi::c_void, bytes: core::ffi::c_ulong) -> core::ffi::c_long;
-    pub fn bpf_trace_loaded() -> core::ffi::c_int;
-    pub fn bpf_trace_run(ctx: *const bpf_ctx) -> core::ffi::c_long;
-    pub fn bpf_map_get(idx: core::ffi::c_uint) -> u64;
-    pub fn syscall_histogram_format(out: *mut core::ffi::c_char, max: core::ffi::c_int) -> core::ffi::c_int;
     pub fn cas_store(data: *const core::ffi::c_void, len: u32, out_hash: *mut u8) -> core::ffi::c_int;
     pub fn cas_fetch(hash: *const u8, out: *mut core::ffi::c_void, max: u32) -> core::ffi::c_long;
     pub fn console_init();
@@ -222,7 +405,6 @@ unsafe extern "C" {
     pub fn floppy_init() -> core::ffi::c_int;
     pub fn floppy_selftest();
     pub fn fpu_init();
-    pub fn fpu_xcr0() -> u64;
     pub fn gdbstub_arm();
     pub fn gdbstub_armed() -> core::ffi::c_int;
     pub fn gdt_init();
@@ -248,12 +430,6 @@ unsafe extern "C" {
         idx: core::ffi::c_int, buf: *mut core::ffi::c_void, max: core::ffi::c_ulong,
     ) -> core::ffi::c_long;
     pub fn inotify_feed(op: core::ffi::c_char, path: *const core::ffi::c_char);
-    pub fn interrupts_init();
-    pub fn interrupts_enable();
-    pub fn interrupts_disable();
-    pub fn irq_install_handler(line: u8, handler: irq_handler_fn);
-    pub fn irq_route_ioapic(line: u8);
-    pub fn watchdog_enable(seconds: core::ffi::c_uint);
     pub fn ioapic_init();
     pub fn ioapic_present() -> core::ffi::c_int;
     pub fn io_uring_enter(ring_uptr: u64) -> core::ffi::c_long;
@@ -530,73 +706,6 @@ unsafe extern "C" {
     pub fn sysv_shmget(key: core::ffi::c_int, size: u64, flags: core::ffi::c_int) -> core::ffi::c_int;
     pub fn sysv_shmat(id: core::ffi::c_int) -> u64;
     pub fn sysv_shmctl(id: core::ffi::c_int, cmd: core::ffi::c_int) -> core::ffi::c_int;
-    pub fn sched_init();
-    pub fn task_finish_switch();
-    pub fn task_create(
-        entry: ::core::option::Option<unsafe extern "C" fn()>, cr3: u64, proc_: *mut core::ffi::c_void,
-    ) -> *mut task_t;
-    pub fn task_create_stack(
-        entry: ::core::option::Option<unsafe extern "C" fn()>, cr3: u64, proc_: *mut core::ffi::c_void,
-        stack_size: core::ffi::c_int,
-    ) -> *mut task_t;
-    pub fn task_create_stack_suspended(
-        entry: ::core::option::Option<unsafe extern "C" fn()>, cr3: u64, proc_: *mut core::ffi::c_void,
-        stack_size: core::ffi::c_int,
-    ) -> *mut task_t;
-    pub fn schedule();
-    pub fn task_yield();
-    pub fn task_exit();
-    pub fn task_free(t: *mut task_t);
-    pub fn task_current_id() -> core::ffi::c_int;
-    pub fn task_self() -> *mut task_t;
-    pub fn task_is_on_cpu(t: *mut task_t) -> core::ffi::c_int;
-    pub fn task_cr3_borrow(cr3: u64) -> u64;
-    pub fn task_cr3_return(prev: u64);
-    pub fn task_set_fs_base(b: u64);
-    pub fn task_copy_tls(dst: *mut task_t, src: *mut task_t);
-    pub fn task_fs_base() -> u64;
-    pub fn task_set_robust(r: u64);
-    pub fn task_robust() -> u64;
-    pub fn task_block();
-    pub fn task_block_timeout(deadline_ms: u64);
-    pub fn task_wake(t: *mut task_t);
-    pub fn task_sleep_ms(ms: u64);
-    pub fn task_stack_low_water(who: *mut *const core::ffi::c_char, total: *mut u64) -> u64;
-    pub fn task_set_name(n: *const core::ffi::c_char);
-    pub fn task_name_of(t: *mut task_t) -> *const core::ffi::c_char;
-    pub fn task_fs_base_selftest();
-    pub fn task_fs_base_live(live: *mut u64, cached: *mut u64, core: *mut core::ffi::c_int);
-    pub fn task_fs_base_last(tid: *mut core::ffi::c_int, seq: *mut u64, now: *mut u64);
-    pub fn task_fs_base_stamp(seq: *mut u64, core: *mut core::ffi::c_int);
-    pub fn task_nswitch_of(t: *mut task_t) -> u64;
-    pub fn task_kernel_enter();
-    pub fn task_kernel_leave();
-    pub fn task_copy_fpu(dst: *mut task_t, src: *mut task_t);
-    pub fn task_fpu_area_size() -> u32;
-    pub fn task_fpu_is_xsave() -> core::ffi::c_int;
-    pub fn task_fpu_snapshot() -> *const core::ffi::c_void;
-    pub fn task_fpu_install(src: *const core::ffi::c_void, len: u32, fx_only: core::ffi::c_int);
-    pub fn task_uframe(t: *mut task_t) -> *mut registers;
-    pub fn task_stop(t: *mut task_t);
-    pub fn task_report_why_idle(t: *mut task_t);
-    pub fn task_off_stack(t: *mut task_t) -> core::ffi::c_int;
-    pub fn task_cont(t: *mut task_t);
-    pub fn task_count() -> core::ffi::c_int;
-    pub fn sched_selftest();
-    pub fn fpu_xsave_arm();
-    pub fn task_snapshot(out: *mut task_info_t, max: core::ffi::c_int) -> core::ffi::c_int;
-    pub fn idle_hlt();
-    pub fn task_set_nice(nice: core::ffi::c_int) -> core::ffi::c_int;
-    pub fn task_get_nice() -> core::ffi::c_int;
-    pub fn task_set_sched(policy: core::ffi::c_int, rt_priority: core::ffi::c_int) -> core::ffi::c_int;
-    pub fn task_sched_get_priority_max(policy: core::ffi::c_int) -> core::ffi::c_int;
-    pub fn task_sched_get_priority_min(policy: core::ffi::c_int) -> core::ffi::c_int;
-    pub fn task_get_sched() -> core::ffi::c_int;
-    pub fn task_get_sched_priority() -> core::ffi::c_int;
-    pub fn task_sched_rr_get_interval(sec: *mut core::ffi::c_long, nsec: *mut core::ffi::c_long);
-    pub fn task_set_affinity(mask: u32) -> core::ffi::c_int;
-    pub fn task_get_affinity() -> u32;
-    pub fn lock_selftest();
     pub fn timer_init();
     pub fn timer_calibrate_tsc();
     pub fn timer_ticks() -> u64;
@@ -657,77 +766,6 @@ unsafe extern "C" {
     pub fn vdso_tick(ticks: u64);
     pub fn vdso_map(cr3: u64);
     pub fn vdso_set_realtime(unix_sec: u64);
-    pub fn vfs_pread(
-        name: *const core::ffi::c_char, buf: *mut core::ffi::c_void, max: core::ffi::c_ulong, off: u64,
-    ) -> core::ffi::c_long;
-    pub fn vfs_pwrite(
-        name: *const core::ffi::c_char, buf: *const core::ffi::c_void, len: core::ffi::c_ulong, off: u64,
-    ) -> core::ffi::c_long;
-    pub fn vfs_overlay_mount(lower: *const core::ffi::c_char, upper: *const core::ffi::c_char);
-    pub fn vfs_cwd_inherit(child: *mut app);
-    pub fn vfs_cwd_set_for(a: *mut app, abs: *const core::ffi::c_char) -> core::ffi::c_int;
-    pub fn vfs_list(out: *mut vfs_dirent, max: core::ffi::c_int) -> core::ffi::c_int;
-    pub fn vfs_list_path(
-        path: *const core::ffi::c_char, out: *mut vfs_dirent, max: core::ffi::c_int,
-    ) -> core::ffi::c_int;
-    pub fn vfs_read(
-        name: *const core::ffi::c_char, buf: *mut core::ffi::c_void, max: core::ffi::c_ulong,
-    ) -> core::ffi::c_long;
-    pub fn vfs_write(
-        name: *const core::ffi::c_char, buf: *const core::ffi::c_void, len: core::ffi::c_ulong,
-    ) -> core::ffi::c_long;
-    pub fn vfs_remove(name: *const core::ffi::c_char) -> core::ffi::c_long;
-    pub fn vfs_mkdir(path: *const core::ffi::c_char) -> core::ffi::c_long;
-    pub fn vfs_symlink(linkpath: *const core::ffi::c_char, target: *const core::ffi::c_char) -> core::ffi::c_long;
-    pub fn vfs_readlink(
-        path: *const core::ffi::c_char, buf: *mut core::ffi::c_void, max: core::ffi::c_ulong,
-    ) -> core::ffi::c_long;
-    pub fn vfs_link(oldpath: *const core::ffi::c_char, newpath: *const core::ffi::c_char) -> core::ffi::c_long;
-    pub fn vfs_rename_path(oldpath: *const core::ffi::c_char, newpath: *const core::ffi::c_char) -> core::ffi::c_long;
-    pub fn vfs_rename2(
-        oldpath: *const core::ffi::c_char, newpath: *const core::ffi::c_char, flags: core::ffi::c_int,
-    ) -> core::ffi::c_long;
-    pub fn vfs_truncate(path: *const core::ffi::c_char, newlen: u64) -> core::ffi::c_long;
-    pub fn vfs_seek_data_hole(
-        path: *const core::ffi::c_char, off: core::ffi::c_long, find_hole: core::ffi::c_int,
-    ) -> core::ffi::c_long;
-    pub fn vfs_utimes(
-        path: *const core::ffi::c_char, atime: core::ffi::c_long, mtime: core::ffi::c_long,
-    ) -> core::ffi::c_long;
-    pub fn vfs_chmod(path: *const core::ffi::c_char, mode: u32) -> core::ffi::c_long;
-    pub fn vfs_chown(
-        path: *const core::ffi::c_char, uid: core::ffi::c_long, gid: core::ffi::c_long,
-    ) -> core::ffi::c_long;
-    pub fn vfs_stat(path: *const core::ffi::c_char, st: *mut statx) -> core::ffi::c_int;
-    pub fn vfs_lstat(path: *const core::ffi::c_char, st: *mut statx) -> core::ffi::c_int;
-    pub fn vfs_fiemap(
-        path: *const core::ffi::c_char, out: *mut ext2_extent_t, max: core::ffi::c_int,
-    ) -> core::ffi::c_int;
-    pub fn vfs_punch_hole(path: *const core::ffi::c_char, offset: u64, len: u64) -> core::ffi::c_long;
-    pub fn vfs_setxattr(
-        path: *const core::ffi::c_char, name: *const core::ffi::c_char, val: *const core::ffi::c_void,
-        vlen: core::ffi::c_ulong,
-    ) -> core::ffi::c_long;
-    pub fn vfs_getxattr(
-        path: *const core::ffi::c_char, name: *const core::ffi::c_char, out: *mut core::ffi::c_void,
-        max: core::ffi::c_ulong,
-    ) -> core::ffi::c_long;
-    pub fn vfs_listxattr(
-        path: *const core::ffi::c_char, out: *mut core::ffi::c_char, max: core::ffi::c_ulong,
-    ) -> core::ffi::c_long;
-    pub fn vfs_removexattr(path: *const core::ffi::c_char, name: *const core::ffi::c_char) -> core::ffi::c_long;
-    pub fn vfs_bind(from: *const core::ffi::c_char, to: *const core::ffi::c_char) -> core::ffi::c_int;
-    pub fn vfs_unshare() -> core::ffi::c_int;
-    pub fn vfs_ready(name: *const core::ffi::c_char) -> core::ffi::c_int;
-    pub fn vfs_chdir(path: *const core::ffi::c_char) -> core::ffi::c_int;
-    pub fn vfs_tree(out: *mut core::ffi::c_char, max: core::ffi::c_int) -> core::ffi::c_long;
-    pub fn vfs_df(freeb: *mut u64, totalb: *mut u64);
-    pub fn vfs_find(
-        want: *const core::ffi::c_char, out: *mut core::ffi::c_char, max: core::ffi::c_int,
-    ) -> core::ffi::c_long;
-    pub fn vfs_rename(path: *const core::ffi::c_char, newname: *const core::ffi::c_char) -> core::ffi::c_long;
-    pub fn vfs_drop_caches_for(abs: *const core::ffi::c_char);
-    pub fn files_selftest();
     pub fn virtio_blk_init() -> core::ffi::c_int;
     pub fn virtio_blk_selftest();
     pub fn virtio_console_init() -> core::ffi::c_int;

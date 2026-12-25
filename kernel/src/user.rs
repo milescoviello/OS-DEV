@@ -49,6 +49,38 @@ pub fn write(address: u64, bytes: &[u8]) -> bool {
     is_writable
 }
 
+pub fn write_words(address: u64, words: &[u64]) -> bool {
+    let mut at = address;
+    words.iter().all(|word| {
+        let is_written = write(at, &word.to_le_bytes());
+        at = at.wrapping_add(8);
+        is_written
+    })
+}
+
+pub fn read_words(address: u64, out: &mut [u64]) -> bool {
+    let mut at = address;
+    out.iter_mut().all(|word| {
+        let mut bytes = [0; 8];
+        let is_read = read(at, &mut bytes);
+        *word = u64::from_le_bytes(bytes);
+        at = at.wrapping_add(8);
+        is_read
+    })
+}
+
+/// Stricter than a write: a page that the program itself may not write to is refused, and a shared one is copied now.
+pub fn prepare_write(start: u64, len: u64) -> bool {
+    let Some(end) = start.checked_add(len) else { return false };
+    let is_own =
+        |page| matches!(user_page(page), UserPage::Mapped(entry) if entry & (COPY_ON_WRITE | WRITABLE) == WRITABLE);
+    is_range_ready(start, len)
+        && (start & !(PAGE - 1)..end).step_by(PAGE as usize).all(|page| {
+            // SAFETY: does what the running program's own write to the page would do.
+            is_own(page) || unsafe { app_fault_handle(page, WRITE_TO_PRESENT_PAGE) } != 0 && is_own(page)
+        })
+}
+
 pub fn has_end(start: u64, most: u64) -> bool {
     let mut at = start;
     let end = start.saturating_add(most);

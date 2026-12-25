@@ -146,7 +146,6 @@ export! {
         // SAFETY: the template has the size and alignment the instruction needs.
         unsafe { save_small(EMPTY_SMALL.0.get().cast()) };
     }
-    fn fpu_xcr0() -> u64 { enabled_state() }
 }
 
 #[cfg(test)]

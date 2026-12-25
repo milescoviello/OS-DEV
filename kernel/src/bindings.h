@@ -3,6 +3,7 @@
 #include "aes.h"
 #include "ahci.h"
 #include "app.h"
+#include "process.h"
 #include "ata.h"
 #include "atapi.h"
 #include "audio.h"

@@ -39,7 +39,7 @@ pub fn use_whole() {
     }
 }
 
-fn is_whole() -> bool {
+pub fn is_whole() -> bool {
     IS_WHOLE.load(Acquire)
 }
 
@@ -122,22 +122,23 @@ fn install(task: &Task, state: Option<&[u8]>, is_small: bool) {
     load(task);
 }
 
-export! {
-    fn task_fpu_area_size() -> u32 { SIZE.load(Relaxed) as u32 }
-    fn task_fpu_is_xsave() -> c_int { is_whole().into() }
-    fn task_fpu_snapshot() -> *const c_void {
-        with_current(core::ptr::null(), |task| {
-            save(task);
-            area(task).map_or(core::ptr::null(), <*mut c_void>::cast_const)
-        })
-    }
+pub fn size() -> usize {
+    SIZE.load(Relaxed)
+}
+
+pub fn snapshot() -> Option<&'static [u8]> {
+    with_current(None, |task| {
+        save(task);
+        // SAFETY: the task owns the area as long as it runs, and it has this size.
+        area(task).map(|area| unsafe { core::slice::from_raw_parts(area.cast(), size()) })
+    })
+}
+
+pub fn install_own(state: Option<&[u8]>, is_small: bool) {
+    with_current((), |task| install(task, state, is_small));
 }
 
 export! {
-    unsafe fn task_fpu_install(state: *const c_void, len: u32, is_small: c_int) {
-        let state = (!state.is_null()).then(|| capi::memory::slice(state.cast(), len as usize));
-        with_current((), |task| install(task, state, is_small != 0));
-    }
     unsafe fn task_copy_fpu(to: *mut Task, from: *mut Task) {
         if let (Some(to), Some(from)) = (to.as_ref(), from.as_ref())
             && let (Some(to), Some(source)) = (area(to), area(from))

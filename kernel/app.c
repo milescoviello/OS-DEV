@@ -1,4 +1,5 @@
 #include "app.h"
+#include "process.h"
 #include "flock.h"
 #include "drm.h"
 #include "virtio_gpu.h"
@@ -39,163 +40,10 @@
 #include "desktop.h"
 #include <stdint.h>
 
-#define MAX_APPS 32
-#define USTACK_BASE  0x50000000ull
-#define USTACK_PAGES 4097
-#define USTACK_EAGER 64
-
-#define UHEAP_BASE   0x48000000ull
-#define UHEAP_LIMIT  USTACK_BASE
-
-struct app {
-    int         used;
-    int         pid;
-    task_t     *task;
-#define APP_MAXTHREAD 192
-    task_t     *thr[APP_MAXTHREAD];
-    const char *title;
-    char        titlebuf[24];
-    char        exe_path[VFS_PATH_MAX];
-    uint64_t cr3, entry, ustack;
-    uint64_t heap_end;
-#define APP_MAXVMA 4096
-#define HUGE_SIZE  0x200000ull
-#define vma_full(a) (vma_pick_slot(a) < 0)
-#define vma_has_offset(v) ((v).file_backed || (v).mfd >= 0)
-#define VMA_NEW(a, slot) do { uint64_t _vf = vma_alloc_lock(a);                                          \
-                        (slot) = vma_pick_slot(a);                                                 \
-                        if ((slot) < 0) (slot) = 0; \
-                        for (unsigned _b = 0; _b < sizeof (a)->vma[0]; _b++) ((char *)&(a)->vma[(slot)])[_b] = 0; \
-                        (a)->vma[(slot)].oline = (unsigned short)__LINE__; \
-                        (a)->vma[(slot)].fidx = -1; (a)->vma[(slot)].mfd = -1;                     \
-                        (a)->vma[(slot)].prot = VMA_PROT_READ | VMA_PROT_WRITE;                    \
-                        (a)->vma[(slot)].len = 1; \
-                        if ((slot) >= (a)->nvma) (a)->nvma = (slot) + 1;                           \
-                        vma_alloc_unlock(a, _vf); } while (0)
-
-#define VMA_PROT_READ  0x1
-#define VMA_PROT_WRITE 0x2
-#define VMA_PROT_EXEC  0x4
-    struct { uint64_t start, len; int sealed, uffd, file_backed, locked, huge, shared; uint64_t foff; short fidx; short mfd; uint8_t prot; uint64_t fvalid; unsigned short oline; } vma[APP_MAXVMA];
-    int      nvma;
-    volatile int vma_lk;
-    struct app *out_to;
-    int      cr3_borrowed;
-    int      vfork_parent;
-    volatile int vfork_waiting;
-    unsigned long lxcalls;
-    unsigned long lxcalls_seen; int stall_ticks, stall_told;
-    void    *vma_owner;
-    int      vma_depth;
-    uint64_t mmap_next;
-    int      mlock_future;
-    uint64_t aslr_mmap_base;
-    uint64_t minflt, majflt;
-    int      cwd_synth; char cwd_sub[128]; uint32_t cwd_fat;
-    uint64_t last_fault_page, last_fault_err;
-    int      fault_repeat;
-    char     cwd_path[160];
-#define APP_NSIG 65
-#define APP_SIG_IGN 1ull
-    uint64_t sig_handler[APP_NSIG];
-    uint32_t sig_flags[APP_NSIG];
-    uint64_t sig_samask[APP_NSIG];
-    uint64_t sig_restorer;
-    struct registers sig_saved;
-    uint64_t sig_uctx;
-    int      sig_in;
-    volatile uint64_t pending_sigs;
-    volatile uint64_t sig_blocked;
-    int      sigfd_armed;
-    uint64_t sigfd_mask;
-#define APP_SIGQ_MAX 32
-    struct { int signo, code; uint64_t value; } sigq[APP_SIGQ_MAX];
-    int      sigq_n;
-    uint64_t fork_sig_blocked;
-    uint64_t sig_q_value;
-    int      sig_q_code;
-    uint64_t sig_fault_addr;
-    int      sig_fault_code, sig_fault_valid;
-    int      lxabi;
-    int      unmapped_told;
-    uint64_t sig_alt_base, sig_alt_size;
-    uint64_t alarm_interval, alarm_next;
-#define APP_NPTIMER 8
-    struct { int used; int signo; uint64_t value; uint64_t next_ms, interval_ms; } ptimer[APP_NPTIMER];
-    int      traced;
-    uint32_t *gfx;
-    int       gfx_w, gfx_h;
-    int       rawkb;
-    volatile unsigned short rawiq[64];
-    volatile int rqh, rqt;
-    volatile int ms_x, ms_y, ms_btn;
-    volatile int ms_dx, ms_dy;
-    volatile int exited;
-    volatile int kill;
-    int      oom_adj;
-    volatile int gdirty;
-    char     launch_arg[128];
-    uint32_t promises;
-    int      pledged;
-#define APP_NUNVEIL 8
-    struct { char path[48]; uint8_t perms; } uv[APP_NUNVEIL];
-    int      nuv;
-    volatile int reaping;
-#define LX_SYSHIST_N 460
-    unsigned int syshist[LX_SYSHIST_N];
-    unsigned int syshist_seen[LX_SYSHIST_N];
-    int      uv_active;
-    int      uv_locked;
-    const void *exec_img; uint64_t exec_imgsz;
-    const char *const *exec_argv; const char *const *exec_envp;
-    struct registers fork_frame;
-    int      parent;
-    int      pgid;
-    int      sid;
-    uint64_t rchar, wchar;
-    uint64_t rlim_nproc;
-    uint64_t rlim_as;
-    uint64_t rlim_data;
-    uint64_t rlim_nofile;
-    uint64_t rlim_cpu;
-    uint64_t cpulimit_next;
-    uint64_t rlim_fsize;
-    uint64_t rlim_memlock;
-    uint64_t rlim_core;
-    int      pdeathsig;
-    int      exit_code;
-    int      kill_sig;
-    int      zombie;
-    volatile int waiting;
-    int      ns_id;
-#define APP_SSTEP_N 64
-    uint64_t sstep_rips[APP_SSTEP_N];
-    int      sstep_n;
-    int      sstep_remaining;
-    uint64_t sc_mask[2];
-    int      sc_armed;
-    volatile int sc_pending;
-    volatile uint64_t sc_nr, sc_a, sc_b, sc_c;
-    volatile long sc_retval;
-    volatile int sc_run_real;
-    void    *sc_sup;
-    int      ptraced;
-    volatile int trace_stopped;
-    volatile int trace_sig;
-    void    *trace_sup;
-    int      trace_stepping;
-#define APP_NFD 1024
-    uint64_t cowq[64];
-    int      ncowq;
-    struct fdent { uint8_t used, type, write_end; int obj; char path[256]; long off; uint8_t cloexec; uint8_t nonblock; uint8_t peer_ip[4]; uint16_t peer_port; uint8_t epwatch; int sndbuf, rcvbuf; uint32_t sockflags; } fd[APP_NFD];
-    struct bpf_insn seccomp_prog[BPF_MAXINSN];
-    int      seccomp_n;
-};
-
 unsigned long g_readahead_pages;
 int g_net_trace;
 static unsigned long g_net_calls;
-static struct app apps[MAX_APPS];
+struct app apps[MAX_APPS];
 static long file_off(struct app *a, int fd);
 static void ofd_ref(int h);
 static void ofd_unref(int h);
@@ -263,7 +111,6 @@ static void app_slot_publish(struct app *a) {
     __atomic_store_n(&g_app_slot_claimed[a - apps], 0, __ATOMIC_RELEASE);
 }
 static int app_new_pid(void) { return __atomic_fetch_add(&next_pid, 1, __ATOMIC_RELAXED); }
-static int fg_pgid;
 int app_oom_kill(void);
 
 struct app;
@@ -1436,8 +1283,8 @@ int app_dirty_clear(app_t *a) { int d = a->gdirty; a->gdirty = 0; return window_
 void app_key(app_t *a, char c) {
     if ((unsigned char)c == 0x83) {
         if (!window_wants_signals(a)) c = 0x03;
-        else if (fg_pgid) { app_killpg(fg_pgid, SIGINT); return; }
-        else if (a->sig_handler[SIGINT]) { app_request_signal(a, SIGINT); return; }
+        else if (app_tcgetpgrp()) { app_killpg(app_tcgetpgrp(), SIGINT); return; }
+        else if (signals_handler(a, SIGINT)) { app_request_signal(a, SIGINT); return; }
     }
     window_press(a, c);
 }
@@ -4061,7 +3908,7 @@ static int app_fault_handle_inner(uint64_t cr2, uint64_t err) {
             return 1;
         }
     }
-    int catches = a->sig_handler[11] && a->sig_handler[11] != APP_SIG_IGN;
+    int catches = signals_handler(a, 11) > 1;
     if (catches && a->unmapped_told >= 4) return 0;
     if (catches && ++a->unmapped_told == 4)
         kprintf("[fault] pid %d catches its own SIGSEGV: this is the last UNMAPPED report for it "
@@ -4115,237 +3962,9 @@ int app_swap_out(uint64_t addr, uint64_t len) {
     return n;
 }
 
-void app_signal_set(int signo, uint64_t handler, uint64_t restorer) {
-    struct app *a = cur();
-    if (!a || signo <= 0 || signo >= APP_NSIG) return;
-    a->sig_handler[signo] = handler;
-    a->sig_flags[signo] = 0;
-    if (restorer) a->sig_restorer = restorer;
-}
 
-void app_sigaction(int signo, uint64_t handler, uint64_t restorer, uint32_t flags) {
-    struct app *a = cur();
-    if (!a || signo <= 0 || signo >= APP_NSIG) return;
-    a->sig_handler[signo] = handler;
-    a->sig_flags[signo] = flags;
-    if (restorer) a->sig_restorer = restorer;
-}
-uint64_t app_sig_handler_of(int signo) {
-    struct app *a = cur();
-    return (a && signo > 0 && signo < APP_NSIG) ? a->sig_handler[signo] : 0;
-}
-uint32_t app_sig_flags_of(int signo) {
-    struct app *a = cur();
-    return (a && signo > 0 && signo < APP_NSIG) ? a->sig_flags[signo] : 0;
-}
-uint64_t app_sig_restorer_of(void) { struct app *a = cur(); return a ? a->sig_restorer : 0; }
-uint64_t app_sig_mask_of(int signo) {
-    struct app *a = cur();
-    return (a && signo > 0 && signo < APP_NSIG) ? a->sig_samask[signo] : 0;
-}
-void app_sigaction_full(int signo, uint64_t handler, uint64_t restorer, uint32_t flags, uint64_t samask) {
-    struct app *a = cur();
-    if (!a || signo <= 0 || signo >= APP_NSIG) return;
-    a->sig_handler[signo] = handler;
-    a->sig_flags[signo] = flags;
-    a->sig_samask[signo] = samask & ~((1ull << 9) | (1ull << 19));
-    if (restorer) a->sig_restorer = restorer;
-}
 
-#define APP_SA_SIGINFO 4u
-#define APP_SA_ONSTACK 0x08000000u
-void app_set_fault_siginfo(uint64_t addr, int code) {
-    struct app *a = cur(); if (!a) return;
-    a->sig_fault_addr = addr; a->sig_fault_code = code; a->sig_fault_valid = 1;
-}
-
-static struct registers *sig_frame_of(task_t *t) {
-    if (!t) return 0;
-    if (!t->sig_saved) t->sig_saved = kmalloc(sizeof(struct registers));
-    return (struct registers *)t->sig_saved;
-}
-
-#define LX_SA_NODEFER            0x40000000u
-#define LX_SA_RESETHAND          0x80000000u
-#define LX_SS_ONSTACK            1
-#define LX_SS_DISABLE            2
-#define LX_UC_FP_XSTATE          0x1
-#define LX_UC_SIGCONTEXT_SS      0x2
-#define LX_UC_STRICT_RESTORE_SS  0x4
-#define LX_FP_XSTATE_MAGIC1      0x46505853u
-#define LX_FP_XSTATE_MAGIC2      0x46505845u
-#define LX_USER_TOP              0x0000800000000000ull
-
-struct lx_sigcontext {
-    uint64_t r8, r9, r10, r11, r12, r13, r14, r15;
-    uint64_t rdi, rsi, rbp, rbx, rdx, rax, rcx, rsp, rip, eflags;
-    uint16_t cs, gs, fs, ss;
-    uint64_t err, trapno, oldmask, cr2;
-    uint64_t fpstate;
-    uint64_t reserved1[8];
-};
-struct lx_ucontext {
-    uint64_t uc_flags, uc_link;
-    uint64_t ss_sp; int32_t ss_flags, ss_pad; uint64_t ss_size;
-    struct lx_sigcontext mc;
-    uint64_t uc_sigmask;
-};
-struct lx_siginfo {
-    int32_t si_signo, si_errno, si_code, si_pad;
-    union {
-        uint64_t addr;
-        struct { int32_t pid; uint32_t uid; uint64_t value; } kill;
-        struct { int32_t tid, overrun; uint64_t value; } timer;
-        uint8_t raw[112];
-    } u;
-};
-struct lx_rt_sigframe { uint64_t pretcode; struct lx_ucontext uc; struct lx_siginfo info; };
-_Static_assert(sizeof(struct lx_sigcontext) == 256, "struct sigcontext is 256 bytes");
-_Static_assert(__builtin_offsetof(struct lx_sigcontext, rip) == 16 * 8, "gregs[REG_RIP]");
-_Static_assert(__builtin_offsetof(struct lx_sigcontext, err) == 19 * 8, "gregs[REG_ERR]");
-_Static_assert(__builtin_offsetof(struct lx_sigcontext, fpstate) == 23 * 8, "mcontext_t.fpregs");
-_Static_assert(__builtin_offsetof(struct lx_ucontext, mc) == 40, "uc_mcontext");
-_Static_assert(__builtin_offsetof(struct lx_ucontext, uc_sigmask) == 296, "uc_sigmask");
-_Static_assert(sizeof(struct lx_siginfo) == 128, "siginfo_t is 128 bytes");
-_Static_assert(__builtin_offsetof(struct lx_siginfo, u) == 16, "si_addr / si_pid");
-_Static_assert(__builtin_offsetof(struct lx_rt_sigframe, info) == 312, "info follows uc");
-
-static int lx_user_prepare_write(uint64_t addr, uint64_t len) {
-    if (!len) return 1;
-    if (addr + len < addr || addr + len > LX_USER_TOP) return 0;
-    for (uint64_t v = addr & ~0xFFFull; v < addr + len; v += 0x1000) {
-        if (!vmm_user_ok(v, 1)) return 0;
-        uint64_t pte = vmm_pte_raw(v);
-        if (!pte) continue;
-        if ((pte & PTE_WRITABLE) && !(pte & PTE_COW)) continue;
-        if (!app_fault_handle(v, 7)) return 0;
-        pte = vmm_pte_raw(v);
-        if (pte && (!(pte & PTE_WRITABLE) || (pte & PTE_COW))) return 0;
-    }
-    return 1;
-}
-
-static int lx_signal_deliver(struct app *a, task_t *th, struct registers *r, int signo) {
-    uint32_t fl = a->sig_flags[signo];
-    int fault = th->lx_fault_valid && th->lx_fault_signo == signo;
-    if (fault && (th->sig_blocked & (1ull << signo))) { th->lx_fault_valid = 0; return 0; }
-
-    uint64_t alt_lo = th->sig_alt_base, alt_hi = th->sig_alt_base + th->sig_alt_size;
-    int on_alt = th->sig_alt_size && r->rsp > alt_lo && r->rsp <= alt_hi;
-    uint64_t sp = r->rsp - 128;
-    if ((fl & APP_SA_ONSTACK) && th->sig_alt_size && !on_alt) sp = alt_hi;
-    int xs = task_fpu_is_xsave();
-    uint32_t fpimg = xs ? task_fpu_area_size() : 512;
-    uint32_t fpspan = fpimg + (xs ? 4 : 0);
-    sp = (sp - fpspan) & ~63ull;
-    uint64_t fpaddr = sp;
-    sp -= sizeof(struct lx_rt_sigframe);
-    uint64_t frame = (sp & ~15ull) - 8;
-    if (!lx_user_prepare_write(frame, fpaddr + fpspan - frame)) return 0;
-    const uint8_t *live = (const uint8_t *)task_fpu_snapshot();
-    if (!live) return 0;
-
-    uint8_t *fp = (uint8_t *)fpaddr;
-    memcpy(fp, live, fpimg);
-    memset(fp + 464, 0, 48);
-    if (xs) {
-        uint32_t *sw = (uint32_t *)(fp + 464);
-        sw[0] = LX_FP_XSTATE_MAGIC1;
-        sw[1] = fpspan;
-        { extern uint64_t fpu_xcr0(void); *(uint64_t *)(sw + 2) = fpu_xcr0(); }
-        sw[4] = fpimg;
-        *(uint32_t *)(fp + fpimg) = LX_FP_XSTATE_MAGIC2;
-    }
-
-    struct lx_rt_sigframe *f = (struct lx_rt_sigframe *)frame;
-    memset(f, 0, sizeof *f);
-    f->pretcode = a->sig_restorer;
-    f->uc.uc_flags = LX_UC_SIGCONTEXT_SS | LX_UC_STRICT_RESTORE_SS | (xs ? LX_UC_FP_XSTATE : 0);
-    f->uc.ss_sp = th->sig_alt_base;
-    f->uc.ss_size = th->sig_alt_size;
-    f->uc.ss_flags = !th->sig_alt_size ? LX_SS_DISABLE : on_alt ? LX_SS_ONSTACK : 0;
-    struct lx_sigcontext *mc = &f->uc.mc;
-    mc->r8 = r->r8;   mc->r9 = r->r9;   mc->r10 = r->r10; mc->r11 = r->r11;
-    mc->r12 = r->r12; mc->r13 = r->r13; mc->r14 = r->r14; mc->r15 = r->r15;
-    mc->rdi = r->rdi; mc->rsi = r->rsi; mc->rbp = r->rbp; mc->rbx = r->rbx;
-    mc->rdx = r->rdx; mc->rax = r->rax; mc->rcx = r->rcx; mc->rsp = r->rsp;
-    mc->rip = r->rip; mc->eflags = r->rflags;
-    mc->cs = (uint16_t)r->cs; mc->ss = (uint16_t)r->ss;
-    if (fault) { mc->err = th->lx_fault_err; mc->trapno = th->lx_fault_trapno; mc->cr2 = th->lx_fault_cr2; }
-    uint64_t back = th->lx_frame_mask_set ? th->lx_frame_mask : th->sig_blocked;
-    mc->oldmask = back >> 1;
-    mc->fpstate = fpaddr;
-    f->uc.uc_sigmask = back >> 1;
-
-    f->info.si_signo = signo;
-    if (fault) {
-        f->info.si_code = th->lx_fault_code;
-        f->info.u.addr = th->lx_fault_addr;
-        th->lx_fault_valid = 0;
-    } else {
-        f->info.si_code = th->sig_q_code;
-        if (th->sig_q_code == -2 ) f->info.u.timer.value = th->sig_q_value;
-        else f->info.u.kill.value = th->sig_q_value;
-    }
-
-    r->rsp = frame;
-    r->rip = a->sig_handler[signo];
-    r->rdi = (uint64_t)signo;
-    r->rsi = frame + __builtin_offsetof(struct lx_rt_sigframe, info);
-    r->rdx = frame + __builtin_offsetof(struct lx_rt_sigframe, uc);
-    r->rax = 0;
-    r->rflags &= ~((1ull << 10) | (1ull << 8) | (1ull << 16));
-    th->sig_blocked |= a->sig_samask[signo] | ((fl & LX_SA_NODEFER) ? 0 : (1ull << signo));
-    th->sig_blocked &= ~((1ull << 9) | (1ull << 19));
-    if (fl & LX_SA_RESETHAND) { a->sig_handler[signo] = 0; a->sig_flags[signo] &= ~APP_SA_SIGINFO; }
-    th->sig_in = 0;
-    return 1;
-}
-
-static void lx_sigreturn(task_t *th, struct registers *r) {
-    struct lx_ucontext uc;
-    uint64_t ucp = r->rsp;
-    if (!vmm_user_ok(ucp, sizeof uc)) goto bad;
-    memcpy(&uc, (const void *)ucp, sizeof uc);
-    struct lx_sigcontext *mc = &uc.mc;
-    if (mc->rip >= LX_USER_TOP || mc->rsp >= LX_USER_TOP) goto bad;
-    if (mc->fpstate && !vmm_user_ok(mc->fpstate, 512)) goto bad;
-
-    r->r8 = mc->r8;   r->r9 = mc->r9;   r->r10 = mc->r10; r->r11 = mc->r11;
-    r->r12 = mc->r12; r->r13 = mc->r13; r->r14 = mc->r14; r->r15 = mc->r15;
-    r->rdi = mc->rdi; r->rsi = mc->rsi; r->rbp = mc->rbp; r->rbx = mc->rbx;
-    r->rdx = mc->rdx; r->rax = mc->rax; r->rcx = mc->rcx; r->rsp = mc->rsp;
-    r->rip = mc->rip;
-    const uint64_t fix = (1ull << 18) | (1ull << 11) | (1ull << 10) | (1ull << 8) | (1ull << 7)
-                       | (1ull << 6) | (1ull << 4) | (1ull << 2) | (1ull << 0) | (1ull << 16);
-    r->rflags = (r->rflags & ~fix) | (mc->eflags & fix) | 0x202;
-    r->cs = USER_CS;
-    r->ss = USER_DS;
-    th->sig_blocked = (uc.uc_sigmask << 1) & ~((1ull << 9) | (1ull << 19));
-    th->sig_in = 0;
-
-    if (!mc->fpstate) {
-        task_fpu_install(0, 0, 0);
-    } else {
-        const uint8_t *fpu = (const uint8_t *)mc->fpstate;
-        const uint32_t *sw = (const uint32_t *)(fpu + 464);
-        uint32_t xsz = sw[4];
-        if (task_fpu_is_xsave() && sw[0] == LX_FP_XSTATE_MAGIC1 && xsz >= 576
-            && xsz <= task_fpu_area_size() && xsz <= sw[1]
-            && vmm_user_ok(mc->fpstate, (uint64_t)xsz + 4)
-            && *(const uint32_t *)(fpu + xsz) == LX_FP_XSTATE_MAGIC2)
-            task_fpu_install(fpu, xsz, 0);
-        else
-            task_fpu_install(fpu, 512, 1);
-    }
-    return;
-bad:
-    kprintf("[signal] pid %d tid %d: rt_sigreturn with an unusable frame at %lx -- killing it, as Linux would\n",
-            app_sys_getpid(), task_current_id(), (unsigned long)ucp);
-    app_sys_exit(128 + 11);
-}
-
-static int lx_addr_in_vma(struct app *a, uint64_t addr) {
+int app_owns_address(app_t *a, uint64_t addr) {
     int in = 0;
     uint64_t fl = vma_lock(a);
     for (int i = 0; i < a->nvma && !in; i++)
@@ -4354,428 +3973,21 @@ static int lx_addr_in_vma(struct app *a, uint64_t addr) {
     return in;
 }
 
-int app_fault_signal(struct registers *r, uint64_t cr2) {
-    struct app *a = cur();
-    task_t *th = task_self();
-    int signo = 11, code = 0x80 ;
-    uint64_t addr = 0;
-    switch (r->int_no) {
-    case 0:  signo = 8;  code = 1; addr = r->rip; break;
-    case 6:  signo = 4;  code = 2; addr = r->rip; break;
-    case 14:
-        signo = 11; code = (a && lx_addr_in_vma(a, cr2)) ? 2 : 1; addr = cr2; break;
-    case 16: case 19: signo = 8; code = 0; addr = r->rip; break;
-    case 17: signo = 7;  code = 1; addr = cr2; break;
-    case 11: case 12: signo = 7; break;
-    default: break;
-    }
-    if (!a || !a->lxabi) {
-        if (r->int_no == 14) app_set_fault_siginfo(cr2, (r->err_code & 1) ? 2 : 1);
-        return 11;
-    }
-    if (th) {
-        th->lx_fault_addr = addr; th->lx_fault_code = code; th->lx_fault_signo = signo;
-        th->lx_fault_err = r->err_code; th->lx_fault_trapno = r->int_no;
-        th->lx_fault_cr2 = (r->int_no == 14) ? cr2 : 0;
-        th->lx_fault_valid = 1;
-    }
-    return signo;
-}
 
-int app_signal_deliver(struct registers *r, int signo) {
-    struct app *a = cur();
-    task_t *th = task_self();
-    if (!a || !th || signo <= 0 || signo >= APP_NSIG) return 0;
-    if (a->lxabi) {
-        if (!a->sig_handler[signo] || a->sig_handler[signo] == APP_SIG_IGN || !a->sig_restorer) return 0;
-        return lx_signal_deliver(a, th, r, signo);
-    }
-    if (th->sig_in) {
-        uint64_t ersp = th->sig_entry_rsp, crsp = r->rsp;
-        int escaped = !ersp || crsp > ersp || crsp + (8ull << 20) < ersp;
-        if (!escaped) return 0;
-        static int told;
-        if (told < 4) {
-            told++;
-            kprintf("[signal] the handler for a previous signal never returned through "
-                    "sigreturn (rsp %lx now, %lx at entry) -- it longjmp'd out. Delivering "
-                    "signal %d rather than killing a process that has a handler for it.\n",
-                    (unsigned long)crsp, (unsigned long)ersp, signo);
-        }
-        th->sig_in = 0;
-        th->sig_saved = 0;
-    }
-    if (!a->sig_handler[signo] || a->sig_handler[signo] == APP_SIG_IGN || !a->sig_restorer) return 0;
-    struct registers *saveto = sig_frame_of(th);
-    if (!saveto) return 0;
 
-    uint64_t base_sp = r->rsp;
-    if ((a->sig_flags[signo] & APP_SA_ONSTACK) && th->sig_alt_size)
-        base_sp = th->sig_alt_base + th->sig_alt_size;
 
-    if (a->sig_flags[signo] & APP_SA_SIGINFO) {
-        uint64_t sp = (base_sp - 128) & ~15ull;
-        sp -= sizeof(struct registers); sp &= ~15ull; uint64_t mctx_addr = sp;
-        sp -= 32; uint64_t si_addr = sp;
-        uint64_t ret = (sp & ~15ull) - 8;
-        if (!vmm_user_ok(ret, 8) || !vmm_user_ok(mctx_addr, sizeof(struct registers))
-            || !vmm_user_ok(si_addr, 32)) return 0;
-        *(struct registers *)mctx_addr = *r;
-        ((int *)si_addr)[0] = signo;
-        ((int *)si_addr)[1] = a->sig_fault_valid ? a->sig_fault_code : th->sig_q_code;
-        ((uint64_t *)si_addr)[1] = a->sig_fault_valid ? a->sig_fault_addr : 0;
-        a->sig_fault_valid = 0;
-        ((uint64_t *)si_addr)[2] = th->sig_q_value;
-        *(volatile uint64_t *)ret = a->sig_restorer;
-        *saveto = *r;
-        th->sig_uctx = mctx_addr;
-        th->sig_in = 1;
-        r->rsp = ret;
-        th->sig_entry_rsp = ret;
-        r->rip = a->sig_handler[signo];
-        r->rdi = (uint64_t)signo;
-        r->rsi = si_addr;
-        r->rdx = mctx_addr;
-        return 1;
-    }
 
-    uint64_t nrsp = ((base_sp - 128) & ~15ull) - 8;
-    if (!vmm_user_ok(nrsp, 8)) return 0;
-    *saveto = *r;
-    th->sig_uctx = 0;
-    th->sig_in = 1;
 
-    *(volatile uint64_t *)nrsp = a->sig_restorer;
-    r->rsp = nrsp;
-    th->sig_entry_rsp = nrsp;
-    r->rip = a->sig_handler[signo];
-    r->rdi = (uint64_t)signo;
-    return 1;
-}
 
-static int app_raise_one(struct app *me, struct app *t, int signo);
-int app_raise_signal_to(int pid, int signo) {
-    struct app *me = cur();
-    if (signo <= 0 || signo >= APP_NSIG) return -1;
-    if (pid > 0) {
-        struct app *t = (me && pid == me->pid) ? me : app_by_pid(pid);
-        return t ? app_raise_one(me, t, signo) : -1;
-    }
-    int grp = pid == 0 ? (me ? me->pgid : 0) : -pid;
-    int found = 0, self_dies = 0;
-    for (int i = 0; i < MAX_APPS; i++) {
-        struct app *t = &apps[i];
-        if (!t->used || t->exited || t->zombie) continue;
-        if (pid == -1) { if (t == me || t->pid == 1) continue; }
-        else if (t->pgid != grp) continue;
-        found = 1;
-        if (t == me) continue;
-        app_raise_one(me, t, signo);
-    }
-    if (me && !me->exited && pid != -1 && me->pgid == grp)
-        self_dies = (app_raise_one(me, me, signo) == 1);
-    return found ? self_dies : -1;
-}
-static int app_raise_one(struct app *me, struct app *t, int signo) {
-    if (t->sig_handler[signo] == APP_SIG_IGN) return 0;
-    if (t->sig_handler[signo]) { app_request_signal((app_t *)t, signo); return 0; }
-    switch (signo) {
-    case 1: case 2: case 3: case 4: case 5: case 6: case 7: case 8:
-    case 9: case 11: case 13: case 14: case 15: case 24: case 25: case 31:
-        if (t == me) return 1;
-        t->kill_sig = signo;
-        t->kill = 1;
-        if (t->task) task_wake((task_t *)t->task);
-        return 2;
-    default:
-        return 0;
-    }
-}
 
-void app_sigreturn(struct registers *r) {
-    struct app *a = cur();
-    task_t *th = task_self();
-    if (a && th && a->lxabi) { lx_sigreturn(th, r); return; }
-    if (!a || !th || !th->sig_in || !th->sig_saved) return;
-    *r = *(struct registers *)th->sig_saved;
-    th->sig_uctx = 0;
-    th->sig_in = 0;
-}
 
-long app_sigaltstack(uint64_t ss_sp, uint64_t ss_size) {
-    struct app *a = cur(); task_t *th = task_self();
-    if (!a || !th) return -1;
-    if (ss_size == 0) { th->sig_alt_base = 0; th->sig_alt_size = 0; return 0; }
-    if (ss_size < 2048 || !vmm_user_ok(ss_sp, ss_size)) return -1;
-    th->sig_alt_base = ss_sp;
-    th->sig_alt_size = ss_size;
-    return 0;
-}
 
-void app_request_signal(app_t *a, int signo) {
-    struct app *ap = (struct app *)a;
-    if (!ap || signo <= 0 || signo >= APP_NSIG) return;
-    if (signo == SIGCONT) { task_cont((task_t *)ap->task); return; }
-    if (signo == SIGSTOP || signo == SIGTSTP) {
-        kprintf("[app] pid %d STOPPED by signal %d\n", ap->pid, signo);
-        task_stop((task_t *)ap->task); return;
-    }
-    int sigfd = ap->sigfd_armed && (ap->sigfd_mask & (1ull << signo));
-    if (!ap->sig_handler[signo] && !sigfd) return;
-    uint64_t f = irq_save();
-    __atomic_fetch_or(&ap->pending_sigs, (1ull << signo), __ATOMIC_ACQ_REL);
-    if (ap->task && !(((task_t *)ap->task)->sig_blocked & (1ull << signo))) task_wake(ap->task);
-    else task_wake(ap->task);
-    for (int k = 0; k < APP_MAXTHREAD; k++)
-        if (ap->thr[k] && ap->thr[k]->state != TASK_DEAD &&
-            !(ap->thr[k]->sig_blocked & (1ull << signo)))
-            task_wake(ap->thr[k]);
-    irq_restore(f);
-}
 
-int app_raise_signal_to_thread(int pid, int tid, int signo) {
-    struct app *me = cur();
-    if (signo <= 0 || signo >= APP_NSIG) return -1;
-    struct app *t = (pid <= 0 || (me && pid == me->pid)) ? me : app_by_pid(pid);
-    if (!t) return -1;
-    task_t *th = 0;
-    if (t->task && ((task_t *)t->task)->id == tid) th = (task_t *)t->task;
-    if (!th) for (int k = 0; k < APP_MAXTHREAD; k++)
-        if (t->thr[k] && t->thr[k]->id == tid) { th = t->thr[k]; break; }
-    if (!th) return -1;
-    if (th->state == TASK_DEAD) return -1;
-    if (t->sig_handler[signo] == APP_SIG_IGN) return 0;
-    if (t->sig_handler[signo]) {
-        uint64_t f = irq_save();
-        __atomic_fetch_or(&th->sig_pending, (1ull << signo), __ATOMIC_ACQ_REL);
-        task_wake(th);
-        irq_restore(f);
-        return 0;
-    }
-    switch (signo) {
-    case 1: case 2: case 3: case 4: case 5: case 6: case 7: case 8:
-    case 9: case 11: case 13: case 14: case 15: case 24: case 25: case 31:
-        if (th == task_self()) return 1;
-        t->kill_sig = signo;
-        t->kill = 1;
-        if (t->task) task_wake((task_t *)t->task);
-        return 2;
-    default:
-        return 0;
-    }
-}
 
-uint64_t app_sigprocmask(int how, uint64_t set) {
-    struct app *a = cur(); task_t *th = task_self();
-    if (!a || !th) return 0;
-    uint64_t old = th->sig_blocked;
-    switch (how) {
-        case 0: th->sig_blocked |= set;  break;
-        case 1: th->sig_blocked &= ~set; break;
-        case 2: th->sig_blocked = set;   break;
-        case 3: break;
-        default: break;
-    }
-    th->sig_blocked &= ~((1ull << 9) | (1ull << 19));
-    return old;
-}
 
-uint64_t app_sigpending(void) {
-    struct app *a = cur();
-    task_t *th = task_self();
-    return a ? (a->pending_sigs | (th ? th->sig_pending : 0)) : 0;
-}
 
-int app_signal_deliverable(void) {
-    struct app *a = cur();
-    task_t *th = task_self();
-    if (!a) return 0;
-    uint64_t thp = th ? th->sig_pending : 0;
-    uint64_t thb = th ? th->sig_blocked : 0;
-    for (int sig = 1; sig < APP_NSIG; sig++)
-        if (((a->pending_sigs | thp) & (1ull << sig)) && a->sig_handler[sig] && a->sig_handler[sig] != APP_SIG_IGN && !(thb & (1ull << sig)))
-            return 1;
-    return 0;
-}
-long app_sigsuspend(struct registers *r, uint64_t mask) {
-    struct app *a = cur();
-    if (!a) return -1;
-    task_t *th = task_self(); if (!th) return -1;
-    uint64_t old = th->sig_blocked;
-    th->sig_blocked = mask & ~((1ull << 9) | (1ull << 19));
-    for (;;) {
-        uint64_t f = irq_save();
-        int deliverable = app_signal_deliverable();
-        irq_restore(f);
-        if (deliverable) break;
-        task_block();
-        if (!a->used) return -1;
-    }
-    if (a->lxabi) {
-        r->rax = (uint64_t)-4;
-        th->lx_frame_mask = old; th->lx_frame_mask_set = 1;
-        int entered = app_deliver_pending(r);
-        th->lx_frame_mask_set = 0;
-        if (!entered) th->sig_blocked = old;
-        return -1;
-    }
-    r->rax = (uint64_t)-1;
-    app_deliver_pending(r);
-    th->sig_blocked = old;
-    return -1;
-}
 
-long app_pause(struct registers *r) {
-    struct app *a = cur();
-    if (!a) return -1;
-    { task_t *th = task_self(); return app_sigsuspend(r, th ? th->sig_blocked : 0); }
-}
 
-#define SI_USER   0
-#define SI_QUEUE  (-1)
-#define SI_TIMER  (-2)
-static int sigq_peek(struct app *a, int signo) {
-    for (int i = 0; i < a->sigq_n; i++) if (a->sigq[i].signo == signo) return i;
-    return -1;
-}
-static void sigq_drop(struct app *a, int i) {
-    for (int j = i + 1; j < a->sigq_n; j++) a->sigq[j - 1] = a->sigq[j];
-    a->sigq_n--;
-}
-static int app_sigqueue_to(struct app *t, int signo, uint64_t value, int code) {
-    if (!t || signo <= 0 || signo >= APP_NSIG) return -1;
-    if (signo == SIGCONT) { task_cont((task_t *)t->task); return 0; }
-    if (signo == SIGSTOP || signo == SIGTSTP) {
-        kprintf("[app] pid %d STOPPED by signal %d (queued)\n", t->pid, signo);
-        task_stop((task_t *)t->task); return 0;
-    }
-    int sigfd = t->sigfd_armed && (t->sigfd_mask & (1ull << signo));
-    if (!t->sig_handler[signo] && !sigfd) return -1;
-    if (t->sig_handler[signo]) {
-        if (t->sigq_n >= APP_SIGQ_MAX) return -1;
-        t->sigq[t->sigq_n].signo = signo;
-        t->sigq[t->sigq_n].code  = code;
-        t->sigq[t->sigq_n].value = value;
-        t->sigq_n++;
-    }
-    __atomic_fetch_or(&t->pending_sigs, (1ull << signo), __ATOMIC_ACQ_REL);
-    task_wake(t->task);
-    return 0;
-}
-int app_sigqueue(int pid, int signo, uint64_t value) {
-    return app_sigqueue_to(pid ? app_by_pid(pid) : cur(), signo, value, SI_QUEUE);
-}
-
-long app_timer_create(int signo, uint64_t value) {
-    struct app *a = cur();
-    if (!a || signo <= 0 || signo >= APP_NSIG) return -1;
-    for (int i = 0; i < APP_NPTIMER; i++) {
-        if (!a->ptimer[i].used) {
-            a->ptimer[i].used = 1; a->ptimer[i].signo = signo; a->ptimer[i].value = value;
-            a->ptimer[i].next_ms = 0; a->ptimer[i].interval_ms = 0;
-            return i;
-        }
-    }
-    return -1;
-}
-long app_timer_settime(int id, int abs, uint64_t value_ms, uint64_t interval_ms) {
-    struct app *a = cur();
-    if (!a || id < 0 || id >= APP_NPTIMER || !a->ptimer[id].used) return -1;
-    if (value_ms == 0) { a->ptimer[id].next_ms = 0; a->ptimer[id].interval_ms = 0; return 0; }
-    a->ptimer[id].next_ms     = abs ? value_ms : timer_ms() + value_ms;
-    a->ptimer[id].interval_ms = interval_ms;
-    return 0;
-}
-long app_timer_gettime(int id) {
-    struct app *a = cur();
-    if (!a || id < 0 || id >= APP_NPTIMER || !a->ptimer[id].used) return -1;
-    if (!a->ptimer[id].next_ms) return 0;
-    uint64_t now = timer_ms();
-    return a->ptimer[id].next_ms > now ? (long)(a->ptimer[id].next_ms - now) : 0;
-}
-long app_timer_delete(int id) {
-    struct app *a = cur();
-    if (!a || id < 0 || id >= APP_NPTIMER || !a->ptimer[id].used) return -1;
-    a->ptimer[id].used = 0; a->ptimer[id].next_ms = 0; a->ptimer[id].interval_ms = 0;
-    return 0;
-}
-void app_timer_tick(void) {
-    uint64_t now = timer_ms();
-    for (int p = 0; p < MAX_APPS; p++) {
-        struct app *a = &apps[p];
-        if (!a->used) continue;
-        for (int i = 0; i < APP_NPTIMER; i++) {
-            if (!a->ptimer[i].used || !a->ptimer[i].next_ms) continue;
-            if (now >= a->ptimer[i].next_ms) {
-                app_sigqueue_to(a, a->ptimer[i].signo, a->ptimer[i].value, SI_TIMER);
-                if (a->ptimer[i].interval_ms) a->ptimer[i].next_ms += a->ptimer[i].interval_ms;
-                else                          a->ptimer[i].next_ms = 0;
-            }
-        }
-    }
-}
-
-int app_setpgid(int pid, int pgid) {
-    struct app *me = cur(); if (!me) return -1;
-    struct app *t = pid ? app_by_pid(pid) : me;
-    if (!t) return -1;
-    t->pgid = pgid ? pgid : t->pid;
-    return 0;
-}
-int app_getpgid(int pid) { struct app *t = pid ? app_by_pid(pid) : cur(); return t ? t->pgid : -1; }
-int app_getsid(int pid)  { struct app *t = pid ? app_by_pid(pid) : cur(); return t ? t->sid : -1; }
-int app_setsid(void)     { struct app *me = cur(); if (!me) return -1; me->sid = me->pgid = me->pid; return me->sid; }
-int app_tcsetpgrp(int pgid) { fg_pgid = pgid; return 0; }
-int app_tcgetpgrp(void)     { return fg_pgid; }
-int app_killpg(int pgid, int signo) {
-    if (pgid <= 0) return -1;
-    int n = 0;
-    for (int i = 0; i < MAX_APPS; i++)
-        if (apps[i].used && !apps[i].exited && apps[i].pgid == pgid) { app_request_signal(&apps[i], signo); n++; }
-    return n;
-}
-
-#define SIGALRM 14
-void app_set_alarm(uint64_t ticks) {
-    struct app *a = cur();
-    if (!a) return;
-    a->alarm_interval = ticks;
-    a->alarm_next = ticks ? timer_ticks() + ticks : 0;
-}
-void app_alarm_tick(void) {
-    task_t *t = task_self();
-    if (!t || !t->proc) return;
-    struct app *a = (struct app *)t->proc;
-    if (!a->alarm_next) return;
-    if (timer_ticks() >= a->alarm_next) {
-        a->alarm_next = a->alarm_interval ? a->alarm_next + a->alarm_interval : 0;
-        app_request_signal(a, SIGALRM);
-    }
-}
-void app_setitimer(uint64_t delay_ticks, uint64_t interval_ticks) {
-    struct app *a = cur();
-    if (!a) return;
-    if (!delay_ticks) { a->alarm_next = 0; a->alarm_interval = 0; return; }
-    a->alarm_next = timer_ticks() + delay_ticks;
-    a->alarm_interval = interval_ticks;
-}
-void app_getitimer(uint64_t *remain_ticks, uint64_t *interval_ticks) {
-    struct app *a = cur();
-    uint64_t now = a ? timer_ticks() : 0;
-    if (remain_ticks)   *remain_ticks   = (a && a->alarm_next && a->alarm_next > now) ? a->alarm_next - now : 0;
-    if (interval_ticks) *interval_ticks = a ? a->alarm_interval : 0;
-}
-
-void app_cpulimit_tick(void) {
-    task_t *t = task_self();
-    if (!t || !t->proc) return;
-    struct app *a = (struct app *)t->proc;
-    if (!a->rlim_cpu) return;
-    if (t->utime_ms + t->stime_ms < a->rlim_cpu * 1000) return;
-    if (timer_ticks() < a->cpulimit_next) return;
-    a->cpulimit_next = timer_ticks() + 100;
-    app_request_signal(a, SIGXCPU);
-}
 
 void app_jail_next(uint32_t promises, const char *path) {
     g_jail_promises = promises;
@@ -4787,81 +3999,7 @@ void app_jail_next(uint32_t promises, const char *path) {
 void app_set_traced(app_t *a, int on) { struct app *ap = (struct app *)a; if (ap) ap->traced = on ? 1 : 0; }
 int  app_is_traced(app_t *a)          { struct app *ap = (struct app *)a; return ap ? ap->traced : 0; }
 
-int app_deliver_pending(struct registers *r) {
-    task_t *t = task_self();
-    if (!t || !t->proc) return 0;
-    struct app *a = (struct app *)t->proc;
-    if (a->kill && a->kill_sig && (r->cs & 3) == 3) {
-        if (!a->exit_code) a->exit_code = 128 + a->kill_sig;
-        a->exited = 1;
-        app_stop_siblings(a);
-        task_exit();
-    }
-    task_t *th = task_self();
-    uint64_t thp = th ? th->sig_pending : 0;
-    uint64_t thb = th ? th->sig_blocked : 0;
-    if (!a->pending_sigs && !thp) return 0;
-    if ((r->cs & 3) != 3) return 0;
-    for (int sig = 1; sig < APP_NSIG; sig++) {
-        int mine = (thp & (1ull << sig)) != 0;
-        if (!mine && !(a->pending_sigs & (1ull << sig))) continue;
-        if (a->sig_handler[sig] == APP_SIG_IGN) {
-            __atomic_fetch_and(&a->pending_sigs, ~(1ull << sig), __ATOMIC_ACQ_REL);
-            if (th) __atomic_fetch_and(&th->sig_pending, ~(1ull << sig), __ATOMIC_ACQ_REL);
-            continue;
-        }
-        if (!a->sig_handler[sig]) continue;
-        if (thb & (1ull << sig)) continue;
-        int qi = sigq_peek(a, sig);
-        if (th) {
-            th->sig_q_code  = (qi >= 0) ? a->sigq[qi].code  : SI_USER;
-            th->sig_q_value = (qi >= 0) ? a->sigq[qi].value : 0;
-        }
-        if (app_signal_deliver(r, sig)) {
-            if (qi >= 0) sigq_drop(a, qi);
-            if (sigq_peek(a, sig) < 0) {
-                __atomic_fetch_and(&a->pending_sigs, ~(1ull << sig), __ATOMIC_ACQ_REL);
-                if (th) __atomic_fetch_and(&th->sig_pending, ~(1ull << sig), __ATOMIC_ACQ_REL);
-            }
-            return 1;
-        }
-        return 0;
-    }
-    return 0;
-}
 
-long app_signalfd(uint32_t mask) {
-    struct app *a = cur();
-    if (!a) return -1;
-    a->sigfd_armed = 1;
-    a->sigfd_mask |= mask;
-    return 0;
-}
-static int sigfd_pick(struct app *a) {
-    for (int s = 1; s < APP_NSIG; s++)
-        if ((a->pending_sigs & (1ull << s)) && (a->sigfd_mask & (1ull << s)) && !a->sig_handler[s]) return s;
-    return 0;
-}
-int app_sigfd_ready(app_t *a) { return a && sigfd_pick((struct app *)a) != 0; }
-long app_sigfd_read(app_t *a, char *buf, int max) {
-    struct app *ap = (struct app *)a;
-    if (!ap || max < 4) return -1;
-    int s;
-    for (;;) {
-        uint64_t f = irq_save();
-        s = sigfd_pick(ap);
-        if (s != 0) __atomic_fetch_and(&ap->pending_sigs, ~(1ull << s), __ATOMIC_ACQ_REL);
-        irq_restore(f);
-        if (s != 0) break;
-        task_block();
-        if (!ap->used) return -1;
-    }
-    int p = 0; char t[6]; int n = 0; int v = s;
-    if (!v) t[n++] = '0'; while (v) { t[n++] = (char)('0' + v % 10); v /= 10; }
-    while (n) buf[p++] = t[--n];
-    buf[p++] = '\n'; buf[p] = 0;
-    return p;
-}
 
 #define GFX_MAX_W 1024
 #define GFX_MAX_H 768
@@ -5200,6 +4338,7 @@ app_t *app_spawn(const void *elf, const char *title, uint64_t elfsz) {
     char mappath[VFS_PATH_MAX];
     { int mi = 0; while (g_pend_mappath[mi] && mi < VFS_PATH_MAX - 1) { mappath[mi] = g_pend_mappath[mi]; mi++; }
       mappath[mi] = 0; g_pend_mappath[0] = 0; }
+    signals_reset(a);
     window_reset(a);
     a->cr3 = vmm_create_address_space();
     if (!a->cr3) { a->used = 0; return 0; }
@@ -8041,13 +7180,9 @@ static long app_fork_common(struct registers *r, uint64_t child_rsp, int share_v
     a->mmap_next = p->mmap_next; a->nvma = p->nvma; a->aslr_mmap_base = p->aslr_mmap_base;
     for (int i = 0; i < APP_MAXVMA; i++) a->vma[i] = p->vma[i];
     for (int i = 0; i < a->nvma; i++) if (a->vma[i].mfd >= 0) memfd_ref(a->vma[i].mfd);
-    for (int i = 0; i < APP_NSIG; i++) {
-        a->sig_handler[i] = p->sig_handler[i];
-        a->sig_flags[i] = p->sig_flags[i];
-        a->sig_samask[i] = p->sig_samask[i];
-    }
+    signals_fork(a, p);
     a->lxabi = p->lxabi;
-    a->sig_restorer = p->sig_restorer; window_take_color(a, p);
+    window_take_color(a, p);
     a->out_to = p->out_to;
     a->rlim_nproc = p->rlim_nproc;
     a->rlim_as = p->rlim_as; a->rlim_data = p->rlim_data;
@@ -8394,14 +7529,8 @@ long app_exec(struct registers *r, const char *name, const char *arg) {
 
     }
     a->aslr_mmap_base = aslr_mmap_pick(); a->mmap_next = a->aslr_mmap_base;
-    for (int i = 0; i < APP_NSIG; i++) a->sig_handler[i] = 0;
-    a->pending_sigs = 0; a->sigfd_armed = 0; a->sigfd_mask = 0; a->alarm_interval = 0; a->alarm_next = 0;
-    { task_t *th = task_self();
-      if (th) { th->sig_in = 0; th->sig_pending = 0; th->sig_blocked = 0;
-                th->sig_uctx = 0; th->sig_alt_base = 0; th->sig_alt_size = 0; } }
-    a->sigq_n = 0;
-
-    for (int i = 0; i < APP_NPTIMER; i++) a->ptimer[i].used = 0;
+    signals_reset(a);
+    signals_reset_task();
     if (a->gfx) { kfree(a->gfx); a->gfx = 0; a->gfx_w = a->gfx_h = 0; }
     int ti = 0; if (title) while (title[ti] && ti < 23) { a->titlebuf[ti] = title[ti]; ti++; }
     a->titlebuf[ti] = 0; a->title = a->titlebuf;
