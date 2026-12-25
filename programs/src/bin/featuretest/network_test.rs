@@ -155,7 +155,10 @@ fn free_port_refuses() -> Outcome {
     check(connect_to(client, &address(PORT)).is_none(), "somebody answers at a free port")?;
     check(uptime_ms() - start < 1000, "it took long")?;
     let error = number_option(client, SOL_SOCKET, SO_ERROR).map(i32::cast_unsigned);
-    check(error == Some(ECONNREFUSED), "another error")
+    check(error == Some(ECONNREFUSED), "another error")?;
+    let (client, start) = (new_socket(STREAM)?, uptime_ms());
+    let is_refused = connect_to(client, &[10, 0, 2, 2, 0, 0]).is_none();
+    check(is_refused && uptime_ms() - start < 1000, "port 0 of another machine is not refused at once")
 }
 
 fn connections_are_separate() -> Outcome {
