@@ -2,7 +2,6 @@ use core::ffi::{c_char, c_int};
 use core::ptr::null_mut;
 use core::sync::atomic::{AtomicPtr, AtomicU64, Ordering::Relaxed};
 
-use capi::export;
 use disk::ext2::{self, Node, Volume};
 
 use super::{Mount, Source};
@@ -165,8 +164,4 @@ impl Files<'_> {
             None => volume.remove_attribute(path.bytes(), name),
         })
     }
-}
-
-export! {
-    fn blockdev_mount_paths_report() { paths::log_use() }
 }

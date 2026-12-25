@@ -1,7 +1,5 @@
 use core::mem::take;
 
-use capi::export;
-
 use super::controller::{CONTROLLER, Source};
 use super::key;
 use crate::bindings::registers;
@@ -104,8 +102,8 @@ unsafe extern "C" fn receive(_: *mut registers) {
     }
 }
 
-export! {
-    fn keyboard_init() { install_line(LINE, Some(receive)) }
+pub fn start() {
+    install_line(LINE, Some(receive));
 }
 
 #[cfg(test)]

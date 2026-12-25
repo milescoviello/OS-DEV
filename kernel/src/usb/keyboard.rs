@@ -1,6 +1,3 @@
-use core::ffi::c_int;
-
-use capi::export;
 use usb::Data;
 use usb::descriptor::{BOOT_KEYBOARD, Transfer};
 use usb::request;
@@ -129,7 +126,7 @@ pub fn poll(mut typed: impl FnMut(u8, u8)) {
     }
 }
 
-fn self_test() {
+pub fn self_test() {
     const POLLS: usize = 200;
     if KEYBOARD.lock().is_none() {
         return log!("[usb-kbd] no USB HID boot keyboard found (none attached; PS/2 keyboard + USB tablet intact).\n");
@@ -145,14 +142,8 @@ fn self_test() {
     log!("[ ok ] usb-kbd up: HID boot keyboard on UHCI, {POLLS} poll(s), {count} key(s) decoded\n");
 }
 
-export! {
-    fn usb_kbd_init() -> c_int {
-        let keyboard = first_device(open);
-        let result = if keyboard.is_some() { 0 } else { -1 };
-        *KEYBOARD.lock() = keyboard;
-        result
-    }
-    fn usb_kbd_selftest() { self_test() }
+pub fn start() {
+    *KEYBOARD.lock() = first_device(open);
 }
 
 #[cfg(test)]

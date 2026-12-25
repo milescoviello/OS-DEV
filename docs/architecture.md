@@ -4,7 +4,6 @@
 
 | Path | What it holds |
 |---|---|
-| `boot/` | Multiboot headers and the switch to 64-bit mode |
 | `kernel/` | The kernel: memory, tasks, drivers, filesystems, network, window manager, both system call layers |
 | `user/`, `programs/` | Programs written for this system. Their library is `crates/ulib`; `crates/program-c` offers it to C programs as `user/ulib.h` |
 | `user/doom`, `user/quake`, `user/nes`, `user/gb`, `user/cc.c` | Third-party programs |
@@ -21,8 +20,8 @@ Rust code that does not depend on the kernel is in `crates/`: `acpi`, `browser`,
 ## Boot
 
 1. QEMU or GRUB loads the kernel at 1 MiB and enters `_start` in 32-bit mode.
-2. `boot.asm` builds page tables, turns on long mode and jumps to the kernel's high address.
-3. `kmain` starts the console, memory, interrupts, the other CPUs, devices and disks, then the desktop.
+2. `kernel/src/start/boot.s` builds page tables, turns on long mode and jumps to the kernel's high address.
+3. `start_kernel` in `kernel/src/start.rs` starts the console, memory, interrupts, the other CPUs, devices and disks, then the desktop.
 
 QEMU's own loader refuses 64-bit ELF files, so `kernel.elf` (for debugging) is copied into a 32-bit container,
 `kernel32.elf` (for booting). The code inside is the same.

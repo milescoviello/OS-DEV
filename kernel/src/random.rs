@@ -1,8 +1,6 @@
 use core::arch::x86_64::{__cpuid, __cpuid_count};
-use core::ffi::{c_int, c_void};
 use core::hint::{black_box, spin_loop};
 
-use capi::export;
 use crypto::chacha20poly1305::keystream;
 use crypto::sha2::Sha256;
 
@@ -141,21 +139,12 @@ pub fn fill(out: &mut [u8]) {
     out.chunks_mut(4096).for_each(|part| GENERATOR.lock().fill(part));
 }
 
-export! {
-    fn random_init() {
-        let mut generator = GENERATOR.lock();
-        generator.start();
-        let name = generator.source.name();
-        drop(generator);
-        log!("[ ok ] random: CSPRNG seeded ({name}) -> /dev/random, /dev/urandom, getrandom");
-    }
-}
-
-export! {
-    unsafe fn random_bytes(out: *mut c_void, len: usize) -> c_int {
-        fill(capi::memory::zeroed(out.cast(), len));
-        0
-    }
+pub fn start() {
+    let mut generator = GENERATOR.lock();
+    generator.start();
+    let name = generator.source.name();
+    drop(generator);
+    log!("[ ok ] random: CSPRNG seeded ({name}) -> /dev/random, /dev/urandom, getrandom");
 }
 
 #[cfg(test)]

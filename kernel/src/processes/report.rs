@@ -1,14 +1,12 @@
 use alloc::vec::Vec;
-use core::ffi::{CStr, c_int};
-use core::sync::atomic::{AtomicBool, AtomicI32, AtomicU32, AtomicU64, Ordering::Relaxed};
-
-use capi::export;
+use core::ffi::CStr;
+use core::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, Ordering::Relaxed};
 
 use super::activity::CALLS;
 use super::{MOST, Process, activity, names};
 use crate::descriptors::{
     self,
-    transfer::{NETWORK_CALLS, g_net_trace},
+    transfer::{LOGS_NETWORK, NETWORK_CALLS},
 };
 use crate::linux_calls::record::{self, Of};
 use crate::memory::{frames, tables, window};
@@ -22,8 +20,7 @@ const BLOCKED: usize = 2;
 const DEAD: usize = 3;
 const STOPPED: usize = 4;
 
-#[unsafe(no_mangle)]
-static g_lx_syshist: AtomicI32 = AtomicI32::new(0);
+pub static LOGS_CALL_COUNTS: AtomicBool = AtomicBool::new(false);
 
 struct Quiet {
     calls: AtomicU64,
@@ -104,7 +101,7 @@ pub fn log_threads(process: Process) {
     }
 }
 
-fn log_waiting(process: Process) {
+pub fn log_waiting(process: Process) {
     let mut counts = [0; STATES.len()];
     let mut places: Vec<(u64, u32)> = Vec::new();
     process.with_tasks(|tasks| {
@@ -176,7 +173,7 @@ fn watch_for_silence(process: Process) {
             unsafe { task::report(core::ptr::from_ref(task).cast_mut()) };
         }
     });
-    futex::app_futex_dump();
+    futex::log_waiting();
     record::print_recent("the stall", Of::Process(process.id()), 40);
 }
 
@@ -185,7 +182,7 @@ pub fn watch_for_silence_everywhere() {
     static NEXT: AtomicU64 = AtomicU64::new(0);
     if is_due(&NEXT, EVERY_MS) {
         for process in running_linux_programs() {
-            if g_lx_syshist.load(Relaxed) != 0 {
+            if LOGS_CALL_COUNTS.load(Relaxed) {
                 log_calls(process);
             }
             watch_for_silence(process);
@@ -198,7 +195,7 @@ pub fn watch_network() {
     static NEXT: AtomicU64 = AtomicU64::new(0);
     static CALLS_BEFORE: AtomicU64 = AtomicU64::new(0);
     static IS_REPORTED: AtomicBool = AtomicBool::new(false);
-    if g_net_trace.load(Relaxed) == 0 || !is_due(&NEXT, EVERY_MS) {
+    if !LOGS_NETWORK.load(Relaxed) || !is_due(&NEXT, EVERY_MS) {
         return;
     }
     let calls = NETWORK_CALLS.load(Relaxed);
@@ -213,36 +210,7 @@ pub fn watch_network() {
     log_threads(process);
 }
 
-export! {
-    fn app_dump_threads(id: c_int) {
-        if let Some(process) = Process::find(id) { log_threads(process); }
-    }
-    fn app_wait_summary(id: c_int) {
-        match Process::find(id) {
-            Some(process) => log_waiting(process),
-            None => log!("[wait] pid {id} is gone"),
-        }
-    }
-    fn app_state_of(id: c_int) -> c_int {
-        const ENDED: c_int = -1;
-        const WITHOUT_TASK: c_int = -2;
-        let process = Process::find(id).filter(|process| !process.has_ended());
-        let of_main = |process: Process| process.with_tasks(|tasks| tasks.next().map(|task| task.state as c_int));
-        process.map_or(ENDED, |process| of_main(process).unwrap_or(WITHOUT_TASK))
-    }
-    fn app_thread_count(id: c_int) -> c_int {
-        let count = |process: Process| process.with_tasks(|tasks| tasks.filter(|task| state(task) != DEAD).count());
-        Process::find(id).map_or(-1, |process| count(process) as c_int)
-    }
-    fn app_biggest_pid() -> c_int {
-        let count = |process: &Process| process.with_tasks(|tasks| tasks.filter(|task| state(task) != DEAD).count());
-        Process::alive().filter(|process| count(process) > 1).max_by_key(count).map_or(-1, Process::id)
-    }
-}
-
-export! {
-    unsafe fn app_live_pids(out: *mut c_int, most: c_int) -> c_int {
-        let found = running_linux_programs().take(usize::try_from(most).unwrap_or(0));
-        found.enumerate().map(|(index, process)| out.add(index).write(process.id())).count() as c_int
-    }
+pub fn largest() -> Option<Process> {
+    let count = |process: &Process| process.with_tasks(|tasks| tasks.filter(|task| state(task) != DEAD).count());
+    Process::alive().filter(|process| count(process) > 1).max_by_key(count)
 }

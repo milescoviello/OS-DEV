@@ -1,6 +1,3 @@
-use core::ffi::c_int;
-
-use capi::export;
 use disk::{Disk, SECTOR};
 
 use super::{MOST_AT_ONCE, check};
@@ -241,7 +238,7 @@ impl Disk for AhciDisk {
     }
 }
 
-fn self_test() {
+pub fn self_test() {
     let disks = || (0..PORTS).map_while(|index| Some((index, sectors(index)?)));
     let count = disks().count();
     let Some((_, first_sectors)) = disks().next() else {
@@ -254,9 +251,4 @@ fn self_test() {
     check::show_sectors("ahci", &AhciDisk(0));
     check::compare_long_read("ahci", &AhciDisk(0), first_sectors);
     log!("[ ok ] AHCI read self-test complete (bytes above are the real disk content).\n");
-}
-
-export! {
-    fn ahci_init() -> c_int { (0..PORTS).map_while(sectors).count() as c_int }
-    fn ahci_selftest() { self_test() }
 }

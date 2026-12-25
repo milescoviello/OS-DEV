@@ -5,7 +5,6 @@ pub mod wallpaper;
 
 use core::fmt;
 
-use capi::export;
 use desktop::Desktop;
 use desktop::system::{Date, Disk, Machine, Pointer, System};
 use draw::{Rect, Surface};
@@ -119,7 +118,7 @@ impl System for Kernel {
     }
 }
 
-fn run() -> ! {
+pub fn run() -> ! {
     task::set_nice(NICEST);
     console::leave_screen();
     if wallpaper::start().is_none() {
@@ -138,8 +137,4 @@ fn run() -> ! {
         }
         task::account::halt_until_interrupt();
     }
-}
-
-export! {
-    fn desktop_run() { run() }
 }

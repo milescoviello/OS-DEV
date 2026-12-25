@@ -2,14 +2,12 @@ mod bochs;
 pub mod console;
 mod pictures;
 pub mod virtio_gpu;
-mod vmware;
+pub mod vmware;
 
 use alloc::vec::Vec;
-use core::ffi::c_int;
 use core::ptr::null_mut;
 use core::sync::atomic::{AtomicPtr, AtomicU32, Ordering::Relaxed};
 
-use capi::export;
 use draw::{Rect, Surface};
 
 use crate::lock::Lock;
@@ -100,12 +98,7 @@ pub fn show_part(picture: &[u32], part: Rect) {
     }
 }
 
-export! {
-    fn fb_init_mb(address: u64, width: c_int, height: c_int, row_bytes: c_int, bits: c_int) -> c_int {
-        let numbers = [width, height, row_bytes].map(|number| u32::try_from(number).unwrap_or(0));
-        let [width, height, row_bytes] = numbers;
-        let is_known = bits == 32 && row_bytes.is_multiple_of(PIXEL as u32);
-        let used = is_known.then(|| use_display(address, [width, height], row_bytes / PIXEL as u32)).flatten();
-        if used.is_some() { 0 } else { -1 }
-    }
+pub fn use_loaders(address: u64, size: [u32; 2], row_bytes: u32, bits: u8) -> Option<()> {
+    let is_known = bits == 32 && row_bytes.is_multiple_of(PIXEL as u32);
+    is_known.then(|| use_display(address, size, row_bytes / PIXEL as u32)).flatten()
 }

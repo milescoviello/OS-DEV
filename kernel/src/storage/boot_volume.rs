@@ -1,7 +1,5 @@
-use core::ffi::c_int;
 use core::fmt::{self, Write};
 
-use capi::export;
 use disk::fat::{Found, Stamp, Volume, Writer};
 use disk::journal::{self, Journal};
 use disk::{Disk, SECTOR};
@@ -28,7 +26,7 @@ pub struct Boot;
 
 pub static BOOT: Boot = Boot;
 
-fn mount() -> Option<()> {
+pub fn mount() -> Option<()> {
     let volume = READER.get(|| Volume::open(DRIVE, 0)).as_ref()?;
     let (journal, _) = Journal::open(DRIVE, volume.end())?;
     *WRITER.lock() = Some(Writer::new(Volume::open(journal, 0)?));
@@ -227,14 +225,12 @@ fn result(works: Option<bool>) -> &'static str {
     if works == Some(true) { "OK" } else { "FAIL" }
 }
 
-export! {
-    fn fat32_mount() -> c_int { if mount().is_some() { 0 } else { -1 } }
-    fn fat32_journal_selftest() {
-        log!("[fatjournal] a crash while a file is made or removed leaves the old or new state: {}", result(test_files()));
-    }
-    fn journal_selftest() {
-        log!("[journalguest] commit, crash after the commit record and replay on the disk: {}", result(test_sectors()));
-    }
+pub fn test_file_journal() {
+    log!("[fatjournal] a crash while a file is made or removed leaves the old or new state: {}", result(test_files()));
+}
+
+pub fn test_journal() {
+    log!("[journalguest] commit, crash after the commit record and replay on the disk: {}", result(test_sectors()));
 }
 
 pub fn print_whole_tree(out: &mut dyn Write) -> fmt::Result {

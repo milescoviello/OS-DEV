@@ -1,9 +1,8 @@
-use core::ffi::{c_int, c_uint, c_void};
+use core::ffi::c_void;
 use core::fmt;
 use core::ptr::null_mut;
-use core::sync::atomic::{AtomicBool, AtomicI32, Ordering::Relaxed};
+use core::sync::atomic::{AtomicBool, Ordering::Relaxed};
 
-use capi::export;
 use wayland::{Counts, End, Host, Layer, Memory, Received, Server};
 
 use crate::descriptors::Step;
@@ -25,8 +24,7 @@ pub struct Kernel {
 
 static SERVER: TaskLock<Server<Kernel>> = TaskLock::new(Server::new(Kernel { listener: None }));
 
-#[unsafe(no_mangle)]
-pub static g_wl_drm_enable: AtomicI32 = AtomicI32::new(0);
+pub static OFFERS_GRAPHICS_CARD: AtomicBool = AtomicBool::new(false);
 
 impl Memory for Shared {
     fn bytes(&self) -> usize {
@@ -123,7 +121,7 @@ impl Host for Kernel {
     }
 
     fn has_render_node(&self) -> bool {
-        g_wl_drm_enable.load(Relaxed) != 0
+        OFFERS_GRAPHICS_CARD.load(Relaxed)
     }
 
     fn log(&self, line: fmt::Arguments) {
@@ -151,7 +149,7 @@ unsafe extern "C" fn serve(_: *mut c_void) {
     }
 }
 
-fn start() -> Option<()> {
+pub fn start() -> Option<()> {
     let Some(listener) = socket::listen(SOCKET) else {
         log!("[wl] could not bind {}", SOCKET.escape_ascii());
         return None;
@@ -163,7 +161,7 @@ fn start() -> Option<()> {
     Some(())
 }
 
-fn is_page_shown(color: u32) -> bool {
+pub fn is_page_shown(color: u32) -> bool {
     const MOST_OF_IT: u32 = 50;
     static IS_REPORTED: AtomicBool = AtomicBool::new(false);
     with_server(|server| {
@@ -184,39 +182,10 @@ fn is_page_shown(color: u32) -> bool {
     })
 }
 
-fn counts() -> Counts {
+pub fn counts() -> Counts {
     with_server(|server| server.counts())
 }
 
-export! {
-    fn wayland_start() -> c_int { if start().is_some() { 0 } else { -1 } }
-    fn wayland_clients() -> c_uint { counts().clients }
-    fn wayland_messages() -> c_uint { counts().messages }
-    fn wayland_commits() -> c_uint { counts().commits }
-    fn wayland_shows_page(color: u32) -> c_int { is_page_shown(color).into() }
-    fn wayland_poke_center() {
-        const LEFT_BUTTON: u32 = 0x110;
-        const S: u32 = 31;
-        with_server(|server| {
-            let Some(client) = server.largest() else { return };
-            let [x, y] = server.size(client).map(|size| size / 2);
-            server.move_pointer([x, y]);
-            server.move_pointer([x + 3, y + 2]);
-            for is_pressed in [true, false] {
-                server.press_button([x + 3, y + 2], LEFT_BUTTON, is_pressed);
-            }
-            for is_pressed in [true, false] {
-                server.press_key(S, is_pressed);
-            }
-        });
-    }
-}
-
-export! {
-    unsafe fn wayland_largest_window(width: *mut u32, height: *mut u32) {
-        let size = with_server(|server| server.largest().map(|client| server.size(client)));
-        let [wide, high] = size.unwrap_or([0, 0]).map(i32::cast_unsigned);
-        width.write(wide);
-        height.write(high);
-    }
+pub fn largest_window() -> [i32; 2] {
+    with_server(|server| server.largest().map(|client| server.size(client))).unwrap_or([0, 0])
 }

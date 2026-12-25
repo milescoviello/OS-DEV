@@ -1,6 +1,6 @@
 pub mod block;
-mod console;
-mod entropy;
+pub mod console;
+pub mod entropy;
 pub mod network;
 pub mod ring;
 

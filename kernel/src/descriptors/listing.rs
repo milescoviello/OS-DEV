@@ -1,7 +1,5 @@
-use core::ffi::{CStr, c_char, c_int};
+use core::ffi::c_int;
 use core::fmt::{self, Write};
-
-use capi::export;
 
 use super::kinds::Kind;
 use super::{Open, all_open, count, get};
@@ -40,13 +38,5 @@ pub fn report_one(number: c_int) {
     match Process::current().and_then(|process| get(process, number)) {
         Some(open) => log!("[fd]   {number}: {}", Printed(&open)),
         None => log!("[fd]   {number}: not open"),
-    }
-}
-
-export! {
-    unsafe fn descriptors_report(id: c_int, why: *const c_char) {
-        if let Some(process) = Process::find_or_current(id) {
-            report(process, CStr::from_ptr(why).to_str().unwrap_or_default());
-        }
     }
 }

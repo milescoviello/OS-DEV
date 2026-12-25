@@ -43,7 +43,7 @@ else
 fi
 need "Page Fault"        "the execute attempt took a page fault"
 need "error_code=0x11"   "err 0x11 = instruction-fetch on a present page == an NX/execute violation"
-need "higher_half_entry" "the backtrace follows the boot task's stack to its first call"
+need "long_mode" "the backtrace follows the boot task's stack to its first call"
 
 if [ "$fail" -eq 0 ]; then
     echo "PASS: W^X/NX enforced -- executing a data page faults (code injection defeated)"

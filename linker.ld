@@ -5,8 +5,8 @@ KERNEL_VMA       = 0xFFFFFFFF80000000;
 KERNEL_LOAD_ADDR = KERNEL_VMA + KERNEL_PHYS_ADDR;
 
 /* The loader jumps to the entry with paging off, and the 32-bit container cuts a high address short. */
-_start_phys = _start - KERNEL_VMA;
-ENTRY(_start_phys)
+EXTERN(_start)
+ENTRY(_start)
 
 SECTIONS
 {
@@ -27,7 +27,7 @@ SECTIONS
         _kimage_end = .;
     }
 
-    .relro : AT(ADDR(.relro) - KERNEL_VMA) {
+    .pointers : AT(ADDR(.pointers) - KERNEL_VMA) {
         *(.data.rel.ro* .got .got.plt)
     }
 

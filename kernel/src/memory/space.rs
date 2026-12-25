@@ -1,7 +1,5 @@
 use core::sync::atomic::{AtomicU64, Ordering::*};
 
-use capi::export;
-
 use super::frames::{self, Frame};
 use super::tables::{
     ACCESSED, ADDRESS, COPY_ON_WRITE, DIRTY, ENTRIES, HUGE, HUGE_PAGE, NO_EXECUTE, PRESENT, Table, USER, WRITABLE,
@@ -163,10 +161,7 @@ pub fn working_set(space: u64) -> vmm_wss_t {
     pages
 }
 
-export! {
-    fn vmm_init() {
-        KERNEL_ROOT.store(root(), Relaxed);
-        map_window();
-    }
-    fn vmm_create_address_space() -> u64 { create().unwrap_or(0) }
+pub fn start() {
+    KERNEL_ROOT.store(root(), Relaxed);
+    map_window();
 }

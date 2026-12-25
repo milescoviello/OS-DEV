@@ -1,4 +1,3 @@
-use capi::export;
 use tls::Peer;
 use tls::certificate::HostMatch;
 
@@ -74,9 +73,7 @@ fn check() {
     }
 }
 
-export! {
-    fn net_demo() {
-        check();
-        log!("[net] boot network self-test finished");
-    }
+pub fn test() {
+    check();
+    log!("[net] boot network self-test finished");
 }

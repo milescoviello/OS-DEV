@@ -4,8 +4,6 @@ use alloc::vec::Vec;
 use core::ffi::{c_int, c_long};
 use core::fmt::{self, Write};
 
-use capi::export;
-
 use crate::executable::Area;
 use crate::lock::Lock;
 use crate::{files, log, symbols};
@@ -93,7 +91,14 @@ fn load_from_disk(path: &[u8], name: &[u8]) -> c_long {
     files::read_at(path, 0, &mut image).map_or(-1, |len| load(&image[..len], name))
 }
 
-fn test() {
+/// Modules find it by this name.
+#[cfg(not(test))]
+#[unsafe(no_mangle)]
+extern "C" fn timer_ms() -> u64 {
+    crate::timer::ms()
+}
+
+pub fn test() {
     let result = load_from_disk(TEST_MODULE, b"testmod");
     let is_unloaded = unload(b"testmod").is_some();
     let mark = if result == 42 && is_unloaded { "ok" } else { "!!" };
@@ -102,10 +107,6 @@ fn test() {
 
 pub fn module_load_builtin() -> c_long {
     load_from_disk(TEST_MODULE, b"testmod")
-}
-
-export! {
-    fn module_selftest() { test() }
 }
 
 pub fn print(out: &mut impl Write) -> fmt::Result {

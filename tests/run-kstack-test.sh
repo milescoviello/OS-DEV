@@ -38,7 +38,7 @@ need() {
 need "deliberately overflowing"  "the M1498 overflow task actually ran"
 need "KERNEL STACK OVERFLOW"     "overflow caught + diagnosed via the guard page (M1495)"
 need "call trace:"               "panic backtrace emitted"
-need "kstack_blow"               "backtrace walked the high-VA guarded stack + symbolized it (M1496)"
+need "guards::go_deeper"               "backtrace walked the high-VA guarded stack + symbolized it (M1496)"
 
 if grep -qiE "task_wake_sleepers|general protection" "$LOG"; then
     echo "  UNEXPECTED: a secondary corruption fault -- overflow not cleanly contained"

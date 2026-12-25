@@ -1,5 +1,5 @@
-mod check;
-mod console;
+pub mod check;
+pub mod console;
 pub mod datagrams;
 pub mod files;
 pub mod filter;
@@ -21,7 +21,6 @@ use alloc::collections::VecDeque;
 use alloc::vec::Vec;
 use core::fmt::{self, Write};
 
-use capi::export;
 use net::tcp::{Connection, Flags, Segment, Sequence};
 use net::wire::{Arp, Content, Frame, Packet, Received, Route, parse};
 use net::{Address, Mac, dhcp};
@@ -384,13 +383,15 @@ pub fn mac() -> Mac {
     cards::address()
 }
 
-export! {
-    fn net_rx_service() {
-        log!("[net] this machine answers other machines while no program uses the network");
-        loop {
-            join_waiting();
-            with(|_, _| ());
-            sleep_until_woken(SERVICE_MS);
-        }
+pub fn serve() {
+    log!("[net] this machine answers other machines while no program uses the network");
+    loop {
+        join_waiting();
+        with(|_, _| ());
+        sleep_until_woken(SERVICE_MS);
     }
+}
+
+pub fn has_lease() -> bool {
+    settings(|settings| settings.is_leased)
 }

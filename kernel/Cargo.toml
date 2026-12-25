@@ -25,6 +25,9 @@ usb = { path = "../crates/usb" }
 wayland = { path = "../crates/wayland" }
 web = { path = "../crates/web" }
 
+[features]
+programs = []
+
 [dev-dependencies]
 testkit = { path = "../crates/testkit" }
 

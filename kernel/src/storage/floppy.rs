@@ -1,7 +1,5 @@
 use core::cell::UnsafeCell;
-use core::ffi::c_int;
 
-use capi::export;
 use disk::{Disk, SECTOR};
 
 use super::check;
@@ -264,7 +262,7 @@ impl Disk for FloppyDisk {
     }
 }
 
-fn self_test() {
+pub fn self_test() {
     let Some(address) = FLOPPY.lock().as_ref().map(|floppy| floppy.address) else {
         return log!("[floppy] no floppy controller/diskette found (none attached; legacy ATA boot intact).\n");
     };
@@ -288,12 +286,6 @@ fn self_test() {
     log!("[ ok ] floppy ISA-DMA read self-test complete (bytes above are the real diskette content).\n");
 }
 
-export! {
-    fn floppy_init() -> c_int {
-        let found = Floppy::find();
-        let result = if found.is_some() { 0 } else { -1 };
-        *FLOPPY.lock() = found;
-        result
-    }
-    fn floppy_selftest() { self_test() }
+pub fn start() {
+    *FLOPPY.lock() = Floppy::find();
 }

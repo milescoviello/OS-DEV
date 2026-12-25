@@ -2,8 +2,6 @@ use core::hint::spin_loop;
 use core::ptr::null_mut;
 use core::sync::atomic::{AtomicBool, AtomicPtr, AtomicU32, Ordering::*};
 
-use capi::export;
-
 use super::interrupt::{CPU_TIMER, FLUSH_MAPPINGS, RESCHEDULE, SPURIOUS, WAKE};
 use super::{MOST_CPUS, count, read_register, this, write_register};
 use crate::log;
@@ -170,8 +168,4 @@ pub fn start_timer() {
         write(TIMER, CPU_TIMER as u32 | PERIODIC);
         write(TIMER_START, count);
     }
-}
-
-export! {
-    fn smp_current_cpu() -> core::ffi::c_int { id() as core::ffi::c_int }
 }

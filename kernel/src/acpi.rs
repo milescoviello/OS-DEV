@@ -5,8 +5,6 @@ use acpi::{
 };
 use core::fmt::{self, Write};
 
-use capi::export;
-
 use crate::cpu::halt;
 use crate::log;
 use crate::memory::{map_device, physical};
@@ -237,6 +235,6 @@ pub fn acpi_reboot() {
     restart()
 }
 
-export! {
-    fn acpi_init() { firmware(); }
+pub fn start() {
+    firmware();
 }

@@ -1,18 +1,15 @@
 use alloc::vec::Vec;
-use core::ffi::{c_char, c_int};
+use core::ffi::c_int;
 use core::sync::atomic::{AtomicI32, Ordering::*};
 
-use capi::export;
-use capi::memory::text;
-
 use super::embedded::find;
-use super::exec::{first_registers, texts};
+use super::exec::first_registers;
 use super::load::{self, File, Loaded, copy};
 use super::{Process, Stage, end, names, rights, threads, waiting_windows};
 use crate::display::virtio_gpu;
 use crate::files::{Path, directory};
 use crate::lock::Lock;
-use crate::wayland::g_wl_drm_enable;
+use crate::wayland::OFFERS_GRAPHICS_CARD;
 use crate::{descriptors, log, measure};
 
 const DISK: &[u8] = b"/disk2";
@@ -140,7 +137,7 @@ fn is_on_disk(path: &[u8]) -> bool {
 }
 
 fn has_graphics_card() -> bool {
-    virtio_gpu::has_3d() && g_wl_drm_enable.load(Relaxed) != 0
+    virtio_gpu::has_3d() && OFFERS_GRAPHICS_CARD.load(Relaxed)
 }
 
 fn start_linux(path: &[u8], arguments: &[&[u8]], argument: &[u8], caller: Caller) -> Option<Process> {
@@ -183,37 +180,20 @@ pub fn linux(path: &[u8], arguments: &[&[u8]]) -> Option<Process> {
     start_linux(path, arguments, b"", Caller::default())
 }
 
-fn status(process: Option<Process>) -> c_int {
-    if process.is_some() { 0 } else { -1 }
-}
-
 fn add_wish(text: &[u8], choose: impl FnOnce(&mut Wishes) -> &mut Vec<Vec<u8>>) {
     if let Some(copy) = copy(text) {
         choose(&mut WISHES.lock()).push(copy);
     }
 }
 
-export! {
-    fn app_last_spawn_pid() -> c_int { LAST.load(Relaxed) }
+pub fn set_for_all(variable: &[u8]) {
+    add_wish(variable, |wishes| &mut wishes.for_all);
 }
 
-export! {
-    unsafe fn app_spawn_named_arg(name: *const c_char, argument: *const c_char) -> c_int {
-        let argument = if argument.is_null() { b"" } else { text(argument) };
-        status(embedded(text(name), argument, None))
-    }
-    unsafe fn app_spawn_linux_from_file(path: *const c_char) -> c_int {
-        status(linux(text(path), &[]))
-    }
-    unsafe fn app_spawn_linux_from_file_arg(path: *const c_char, argument: *const c_char) -> c_int {
-        status(start_linux(text(path), &[], text(argument), Caller::default()))
-    }
-    unsafe fn app_spawn_linux_from_file_argv(
-        path: *const c_char, arguments: *const *const c_char, count: c_int,
-    ) -> c_int {
-        status(linux(text(path), &texts(arguments, count).unwrap_or_default()))
-    }
-    unsafe fn app_set_env(variable: *const c_char) { add_wish(text(variable), |wishes| &mut wishes.for_all) }
-    unsafe fn app_set_next_env(variable: *const c_char) { add_wish(text(variable), |wishes| &mut wishes.for_next) }
-    unsafe fn app_set_next_cwd(path: *const c_char) { WISHES.lock().directory = Path::new(&[text(path)]).ok(); }
+pub fn set_for_next(variable: &[u8]) {
+    add_wish(variable, |wishes| &mut wishes.for_next);
+}
+
+pub fn start_next_in(directory: &[u8]) {
+    WISHES.lock().directory = Path::new(&[directory]).ok();
 }

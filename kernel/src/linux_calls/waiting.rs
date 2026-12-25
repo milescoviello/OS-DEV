@@ -1,8 +1,6 @@
 use core::ffi::c_int;
 use core::sync::atomic::{AtomicBool, AtomicI32, AtomicU64, Ordering::Relaxed};
 
-use capi::export;
-
 use super::errors::*;
 use super::time::{Time, ms_of, ms_rounded_up, now_ms};
 use super::{Arguments, calls};
@@ -13,9 +11,7 @@ use crate::{futex, log, task, timer, user};
 const FOREVER: i64 = -1;
 const NAPPERS: usize = 64;
 
-/// Switched on from the kernel's command line.
-#[unsafe(no_mangle)]
-static g_poll_trace: AtomicI32 = AtomicI32::new(0);
+pub static LOGS_POLLS: AtomicBool = AtomicBool::new(false);
 
 /// Who naps is found by the task's number, because a task that is stopped while it naps gives nothing back.
 static NAPS: [AtomicBool; NAPPERS] = [const { AtomicBool::new(false) }; NAPPERS];
@@ -63,7 +59,7 @@ fn look_until<T>(most_ms: i64, mut look: impl FnMut() -> Option<T>, report: impl
     const LONG_MS: i64 = 3000;
     let start = timer::ms();
     let mut looks = 0;
-    let mut is_reported = g_poll_trace.load(Relaxed) == 0;
+    let mut is_reported = !LOGS_POLLS.load(Relaxed);
     loop {
         if let Some(found) = look() {
             return Some(found);
@@ -193,14 +189,12 @@ calls! {
     epoll_pwait2 441 waits |a| => wait_for_events(a, timeout(a, 3)?)?;
 }
 
-export! {
-    fn linux_report_naps() {
-        let [turns, naps, early, asked, napped] =
-            [&TURNS, &NAPS_TAKEN, &NAPS_ENDED_EARLY, &MS_ASKED, &NS_NAPPED].map(|count| count.load(Relaxed));
-        log!(
-            "[perf] poll and epoll gave way {turns} times and napped {naps} times: {asked} ms asked, {} ms slept, \
-             {early} woken early",
-            napped / 1_000_000
-        );
-    }
+pub fn log_naps() {
+    let [turns, naps, early, asked, napped] =
+        [&TURNS, &NAPS_TAKEN, &NAPS_ENDED_EARLY, &MS_ASKED, &NS_NAPPED].map(|count| count.load(Relaxed));
+    log!(
+        "[perf] poll and epoll gave way {turns} times and napped {naps} times: {asked} ms asked, {} ms slept, \
+         {early} woken early",
+        napped / 1_000_000
+    );
 }

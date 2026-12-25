@@ -1,6 +1,3 @@
-use core::ffi::c_int;
-
-use capi::export;
 use usb::Data;
 use usb::descriptor::Endpoint;
 use usb::mass_storage::MOST_DATA;
@@ -333,11 +330,12 @@ pub(super) fn first_device<T>(mut use_device: impl FnMut(&Found) -> Option<T>) -
     })
 }
 
-export! {
-    fn usb_storage_init() -> c_int { if first_device(|found| UHCI.open_disk(found)).is_some() { 0 } else { -1 } }
-    fn usb_storage_selftest() {
-        if UHCI.check_disk().is_none() {
-            log!("[usb-storage] no USB mass-storage device found (none attached; USB tablet + legacy ATA boot intact).\n");
-        }
+pub fn start() {
+    first_device(|found| UHCI.open_disk(found));
+}
+
+pub fn test_disk() {
+    if UHCI.check_disk().is_none() {
+        log!("[usb-storage] no USB mass-storage device found (none attached; USB tablet + legacy ATA boot intact).\n");
     }
 }

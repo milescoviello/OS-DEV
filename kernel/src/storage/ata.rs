@@ -2,9 +2,8 @@ mod bus_master;
 mod drive;
 mod tests;
 
-use core::sync::atomic::{AtomicI32, AtomicU64, Ordering::Relaxed};
+use core::sync::atomic::{AtomicBool, AtomicU64, Ordering::Relaxed};
 
-use capi::export;
 use disk::{Disk, SECTOR};
 
 use super::{MOST_AT_ONCE, cache};
@@ -13,6 +12,7 @@ use crate::lock::TaskLock;
 use crate::once::Once;
 use bus_master::{BusMaster, Direction};
 pub use drive::*;
+pub use tests::{compare_dma as test_dma, measure, use_cache as test_cache, write_past_128_gib as test_large_disk};
 
 const MOST_SECTORS: usize = 256;
 const MOST_CACHED_AT_ONCE: usize = 256;
@@ -22,12 +22,9 @@ const RETRIES: usize = 3;
 /// Both drives of a channel, and the CD-ROMs, share its registers.
 pub static TURN: TaskLock<()> = TaskLock::new(());
 
-#[unsafe(export_name = "g_ata_dma_reads")]
-static READS_BY_DMA: AtomicI32 = AtomicI32::new(1);
-#[unsafe(export_name = "g_ata_dma_writes")]
-static WRITES_BY_DMA: AtomicI32 = AtomicI32::new(1);
-#[unsafe(export_name = "g_ata_write_flush")]
-static FLUSHES_WRITES: AtomicI32 = AtomicI32::new(1);
+pub static READS_BY_DMA: AtomicBool = AtomicBool::new(true);
+pub static WRITES_BY_DMA: AtomicBool = AtomicBool::new(true);
+pub static FLUSHES_WRITES: AtomicBool = AtomicBool::new(true);
 
 struct Commands {
     read: u8,
@@ -45,16 +42,16 @@ pub enum Failure {
     Dma = 3,
 }
 
-struct Statistics {
-    commands: AtomicU64,
-    commands_by_dma: AtomicU64,
-    sectors: AtomicU64,
-    hits: AtomicU64,
-    cycles: AtomicU64,
-    hit_cycles: AtomicU64,
+pub struct Statistics {
+    pub commands: AtomicU64,
+    pub commands_by_dma: AtomicU64,
+    pub sectors: AtomicU64,
+    pub hits: AtomicU64,
+    pub cycles: AtomicU64,
+    pub hit_cycles: AtomicU64,
 }
 
-static STATISTICS: Statistics = Statistics {
+pub static STATISTICS: Statistics = Statistics {
     commands: AtomicU64::new(0),
     commands_by_dma: AtomicU64::new(0),
     sectors: AtomicU64::new(0),
@@ -113,10 +110,6 @@ fn bus_master() -> Option<&'static BusMaster> {
     BUS_MASTER.get(BusMaster::find).as_ref()
 }
 
-fn is_on(option: &AtomicI32) -> bool {
-    option.load(Relaxed) != 0
-}
-
 fn range(drive: Drive, first: u64, len: usize) -> Option<core::ops::Range<u64>> {
     let end = first.checked_add((len / SECTOR) as u64)?;
     (len != 0 && end <= info(drive)?.sectors).then_some(first..end)
@@ -157,7 +150,7 @@ fn write_by_port(drive: Drive, first: u64, data: &[u8]) -> Result<(), Failure> {
 }
 
 fn flush(drive: Drive, command: u8) {
-    if is_on(&FLUSHES_WRITES) {
+    if FLUSHES_WRITES.load(Relaxed) {
         drive.command(command);
         drive.wait_while_busy();
     }
@@ -183,7 +176,7 @@ fn write_by_dma(drive: Drive, first: u64, data: &[u8]) -> Option<()> {
 }
 
 fn read_from_drive(drive: Drive, first: u64, out: &mut [u8]) -> Option<()> {
-    if is_on(&READS_BY_DMA) && read_by_dma(drive, first, out).is_some() {
+    if READS_BY_DMA.load(Relaxed) && read_by_dma(drive, first, out).is_some() {
         STATISTICS.commands_by_dma.fetch_add(1, Relaxed);
         return Some(());
     }
@@ -222,7 +215,7 @@ pub fn write(drive: Drive, first: u64, data: &[u8]) -> Option<()> {
     range(drive, first, data.len())?;
     let _turn = TURN.lock();
     cache::forget(drive.index() as u32, first, (data.len() / SECTOR) as u32);
-    if is_on(&WRITES_BY_DMA) && write_by_dma(drive, first, data).is_some() {
+    if WRITES_BY_DMA.load(Relaxed) && write_by_dma(drive, first, data).is_some() {
         STATISTICS.commands_by_dma.fetch_add(1, Relaxed);
         flush(drive, SHORT.flush);
         return Some(());
@@ -241,22 +234,3 @@ impl Disk for Drive {
 }
 
 const BOOT_DRIVE: Drive = Drive::ALL[0];
-
-export! {
-    fn ata_dma_commands() -> u64 { STATISTICS.commands_by_dma.load(Relaxed) }
-    fn ata_dma_selftest() { tests::compare_dma() }
-    fn ata_lba48_selftest() { tests::write_past_128_gib() }
-    fn ata_cache_selftest() { tests::use_cache() }
-    fn ata_diskbench() { tests::measure() }
-}
-
-export! {
-    unsafe fn ata_io_stats(
-        commands: *mut u64, sectors: *mut u64, hits: *mut u64, cycles: *mut u64, hit_cycles: *mut u64,
-    ) {
-        let Statistics { commands: a, sectors: b, hits: c, cycles: d, hit_cycles: e, .. } = &STATISTICS;
-        for (out, value) in [(commands, a), (sectors, b), (hits, c), (cycles, d), (hit_cycles, e)] {
-            out.write(value.load(Relaxed));
-        }
-    }
-}

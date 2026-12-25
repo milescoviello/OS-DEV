@@ -60,7 +60,7 @@ pub fn repair() -> bool {
 }
 
 /// Loading a selector clears the register behind the back of the kernel. A copy of what was loaded last would not notice.
-fn test() {
+pub fn test() {
     const ADDRESS: u64 = 0x7000_1122_3000;
     const KERNEL_DATA: u16 = 0x10;
     let _interrupts = NoInterrupts::new();
@@ -82,10 +82,6 @@ pub fn saved() -> u64 {
 pub fn change(address: u64) {
     with_current((), |task| task.fs_base = address);
     load(address);
-}
-
-export! {
-    fn task_fs_base_selftest() { test() }
 }
 
 pub struct Facts {

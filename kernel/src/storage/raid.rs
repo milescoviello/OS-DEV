@@ -1,4 +1,3 @@
-use capi::export;
 use disk::raid::{Array, Layout};
 use disk::{Disk, SECTOR, Sector};
 
@@ -69,7 +68,7 @@ fn linear_works(members: &[Member]) -> bool {
         && linear.read(on_second) == Some(pattern(2))
 }
 
-fn self_test() {
+pub fn self_test() {
     let mut found = scratch_devices();
     let places: [Option<Member>; MOST_DEVICES] = core::array::from_fn(|_| found.next());
     let count = places.iter().flatten().count();
@@ -97,8 +96,4 @@ fn self_test() {
         disk.write(AT, saved);
     }
     log!("[dm] RAID self-test complete ({count} members)");
-}
-
-export! {
-    fn dm_selftest() { self_test() }
 }

@@ -1,7 +1,5 @@
-use core::ffi::c_int;
 use core::sync::atomic::{AtomicU32, Ordering::Relaxed};
 
-use capi::export;
 use disk::{Disk, SECTOR};
 
 use super::ring::Part;
@@ -116,7 +114,7 @@ impl Disk for VirtioDisk {
     }
 }
 
-fn self_test() {
+pub fn self_test() {
     let Some(sectors) = sectors() else {
         return log!("[virtio-blk] no virtio block device found (none attached; legacy ATA boot intact).\n");
     };
@@ -127,13 +125,9 @@ fn self_test() {
     log!("[ ok ] virtio-blk read self-test complete (bytes above are the real disk content).\n");
 }
 
-export! {
-    fn virtio_blk_init() -> c_int {
-        let mut block = BLOCK.lock();
-        if block.is_none() {
-            *block = Block::start();
-        }
-        if block.is_some() { 0 } else { -1 }
+pub fn start() {
+    let mut block = BLOCK.lock();
+    if block.is_none() {
+        *block = Block::start();
     }
-    fn virtio_blk_selftest() { self_test() }
 }

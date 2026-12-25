@@ -5,8 +5,6 @@ pub mod pit;
 use core::hint::spin_loop;
 use core::sync::atomic::{AtomicU64, Ordering::*};
 
-use capi::export;
-
 use crate::bindings::registers;
 use crate::cpu::{is_from_ring_3, time_stamp};
 use crate::memory::{flush, time_page};
@@ -68,7 +66,7 @@ pub fn pass(ticks: u64) {
     TICKS.fetch_add(ticks, Relaxed);
 }
 
-fn start() {
+pub fn start() {
     let [low, high] = ((pit::HZ / HZ as u32) as u16).to_le_bytes();
     pit::COMMAND.write(SQUARE_WAVE);
     CHANNEL_0.write(low);
@@ -130,7 +128,7 @@ fn wait_for_tick(wanted: u64) {
     }
 }
 
-fn calibrate() {
+pub fn calibrate() {
     let first = TICKS.load(Acquire) + 1;
     wait_for_tick(first);
     let start = time_stamp();
@@ -148,14 +146,6 @@ fn calibrate() {
         cycles * HZ / 1_000_000,
         resolution_ns()
     );
-}
-
-export! {
-    fn timer_init() { start() }
-    fn timer_calibrate_tsc() { calibrate() }
-    fn timer_ticks() -> u64 { ticks() }
-    fn timer_ms() -> u64 { ms() }
-    fn timer_wait(ticks: u64) { task::sleep_ms(ticks * TICK_MS) }
 }
 
 #[cfg(test)]

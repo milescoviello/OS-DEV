@@ -1,8 +1,5 @@
-use core::ffi::{c_char, c_int};
+use core::ffi::c_int;
 use core::sync::atomic::Ordering::Relaxed;
-
-use capi::export;
-use capi::memory::text;
 
 use super::{MOST, Process, Stage, activity, end, names, report, start, threads};
 use crate::futex;
@@ -19,7 +16,7 @@ fn log_everything(why: &str, calls: usize) {
         log!("[runsync] pid {} '{}'{has_ended}", process.id(), title.escape_ascii());
         report::log_threads(process);
     }
-    futex::app_futex_dump();
+    futex::log_waiting();
     record::print_recent(why, Of::Everyone, calls);
 }
 
@@ -68,21 +65,16 @@ pub fn run_embedded(name: &[u8], argument: &[u8], most_ms: u64) -> Option<c_int>
     start::embedded(name, argument, None).map(|process| wait_for(process, most_ms))
 }
 
-export! {
-    unsafe fn app_run_linux_sync(
-        path: *const c_char, arguments: *const *const c_char, count: c_int, most_ms: c_int,
-    ) -> c_int {
-        let arguments = super::exec::texts(arguments, count).unwrap_or_default();
-        let Some(process) = start::linux(text(path), &arguments) else {
-            log!(
-                "[runsync] {} WOULD NOT START: {} of {MOST} process slots in use, {}K free. What it prints is missing \
-                 for that reason, and not because the thing it tests is broken",
-                text(path).escape_ascii(),
-                Process::all().count(),
-                frames::bytes_free() >> 10
-            );
-            return -1;
-        };
-        wait_for(process, u64::try_from(most_ms).unwrap_or(0))
-    }
+pub fn run_linux(path: &[u8], arguments: &[&[u8]], most_ms: u64) -> c_int {
+    let Some(process) = start::linux(path, arguments) else {
+        log!(
+            "[runsync] {} WOULD NOT START: {} of {MOST} process slots in use, {}K free. What it prints is missing \
+             for that reason, and not because the thing it tests is broken",
+            path.escape_ascii(),
+            Process::all().count(),
+            frames::bytes_free() >> 10
+        );
+        return -1;
+    };
+    wait_for(process, most_ms)
 }

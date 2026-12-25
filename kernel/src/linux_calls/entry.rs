@@ -1,8 +1,6 @@
 use core::arch::naked_asm;
 use core::cell::UnsafeCell;
 
-use capi::export;
-
 use crate::cpu::{self, MOST_CPUS, read_register, write_register};
 
 const FEATURES: u32 = 0xC000_0080;
@@ -66,10 +64,6 @@ pub fn set_up_this_cpu() {
         write_register(CLEARED_FLAGS, TRAP | INTERRUPTS | DIRECTION | NESTED_TASK | ALIGNMENT_CHECK);
         write_register(FEATURES, read_register(FEATURES) | HAS_SYSTEM_CALLS);
     }
-}
-
-export! {
-    fn linux_set_up_this_cpu() { set_up_this_cpu() }
 }
 
 /// `syscall` leaves the program's stack in use, its next instruction in rcx and its flags in r11. The frame is the same

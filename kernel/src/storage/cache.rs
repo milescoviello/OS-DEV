@@ -1,7 +1,6 @@
 use core::fmt::Write;
-use core::sync::atomic::{AtomicI32, Ordering::Relaxed};
+use core::sync::atomic::{AtomicBool, Ordering::Relaxed};
 
-use capi::export;
 use disk::cache::{Cache, Key};
 use disk::{Disk, SECTOR, Sector};
 
@@ -16,19 +15,18 @@ const MOST_BYTES: u64 = 128 << 20;
 
 static CACHE: Lock<Cache> = Lock::new(Cache::empty());
 
-#[unsafe(export_name = "g_bcache_small")]
-static STAYS_SMALL: AtomicI32 = AtomicI32::new(0);
+pub static STAYS_SMALL: AtomicBool = AtomicBool::new(false);
 
 fn sectors_for(bytes: u64) -> usize {
     let most = (bytes / Cache::BYTES_PER_SECTOR as u64) as usize;
     most.checked_ilog2().map_or(0, |bits| 1 << bits).max(SMALLEST)
 }
 
-fn start() {
+pub fn start() {
     let free = frames::bytes_free();
     let wanted = match STAYS_SMALL.load(Relaxed) {
-        0 => sectors_for((free / SHARE_OF_FREE_MEMORY).min(MOST_BYTES)),
-        _ => SMALLEST,
+        false => sectors_for((free / SHARE_OF_FREE_MEMORY).min(MOST_BYTES)),
+        true => SMALLEST,
     };
     let Some(cache) = Cache::new(wanted).or_else(|| Cache::new(SMALLEST)) else {
         return log!("[bcache] no memory for {SMALLEST} sectors, so nothing is cached");
@@ -75,7 +73,7 @@ pub fn print(out: &mut impl Write) -> core::fmt::Result {
     writeln!(out, "entries {sectors} used {used} protected {twice} hits {hits} miss {misses} evicted {evicted}")
 }
 
-fn self_test() {
+pub fn self_test() {
     const SECTORS: u32 = 2048;
     const LEAST_PERCENT: u64 = 90;
     let read_all = || (0..SECTORS).all(|at| ata::Drive::ALL[0].sector(at.into()).is_some());
@@ -94,9 +92,4 @@ fn self_test() {
         "BCACHESELF: {sectors} entries; re-reading a {span} KiB span hit {hits} of {} ({percent}%) -- {result}",
         hits + misses
     );
-}
-
-export! {
-    fn bcache_init() { start() }
-    fn bcache_selftest() { self_test() }
 }

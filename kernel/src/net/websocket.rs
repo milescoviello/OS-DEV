@@ -1,8 +1,6 @@
 use alloc::vec::Vec;
-use core::ffi::{CStr, c_char, c_int};
+use core::ffi::c_int;
 
-use capi::export;
-use capi::memory::{bytes, zeroed as zeroed_at};
 use crypto::sha1::sha1;
 use net::tcp::Read;
 use web::websocket::{Frame, base64, handshake_status, read_frame, write_frame, write_handshake};
@@ -271,21 +269,4 @@ pub fn serve(port: u16, last: &mut [u8]) -> Option<c_int> {
     };
     stream.close();
     count
-}
-
-export! {
-    unsafe fn ws_open(url: *const c_char, status: *mut c_int) -> c_int {
-        let mut found = 0;
-        let is_open = open(CStr::from_ptr(url).to_bytes(), &mut found).is_some();
-        status.write(found.into());
-        if is_open { 1 } else { -1 }
-    }
-    unsafe fn ws_exchange(
-        _id: c_int, sent: *const c_char, len: c_int, out: *mut c_char, max: c_int, count: *mut c_int,
-    ) -> c_int {
-        let mut received = 0;
-        let written = exchange(bytes(sent, len), zeroed_at(out.cast(), max.max(0) as usize), &mut received);
-        count.write(received);
-        written.map_or(-1, |len| len as c_int)
-    }
 }

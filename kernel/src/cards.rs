@@ -1,10 +1,9 @@
 mod intel;
 mod realtek;
 
-use core::ffi::{CStr, c_char, c_int};
+use core::ffi::CStr;
 use core::sync::atomic::{AtomicU64, Ordering::Relaxed};
 
-use capi::export;
 use net::filter::Direction;
 
 use crate::lock::{Lock, TaskLock};
@@ -106,16 +105,12 @@ pub fn receive(out: &mut [u8]) -> Option<usize> {
     }
 }
 
-export! {
-    fn nic_init() -> c_int { if is_there() { 0 } else { -1 } }
-    fn nic_name() -> *const c_char { known().map_or(c"none", |card| card.name).as_ptr() }
-    fn e1000_report() {
-        if let Some((interrupts, no_descriptor, no_buffer)) = intel::counts() {
-            let received = RECEIVED.load(Relaxed);
-            log!(
-                "[e1000] {interrupts} interrupts, {received} frames received, dropped by the card: {no_descriptor} \
-                 without a descriptor, {no_buffer} without a buffer"
-            );
-        }
+pub fn report() {
+    if let Some((interrupts, no_descriptor, no_buffer)) = intel::counts() {
+        let received = RECEIVED.load(Relaxed);
+        log!(
+            "[e1000] {interrupts} interrupts, {received} frames received, dropped by the card: {no_descriptor} \
+             without a descriptor, {no_buffer} without a buffer"
+        );
     }
 }

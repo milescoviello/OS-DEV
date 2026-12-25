@@ -29,9 +29,7 @@ const MOST_MS: u64 = 2000;
 const MOST_STALE_SECTORS: usize = 512;
 const READS_PER_400_NS: usize = 4;
 
-#[unsafe(export_name = "g_ata_drained_sectors")]
 static DRAINED: AtomicU64 = AtomicU64::new(0);
-#[unsafe(export_name = "g_ata_drain_stuck")]
 static STUCK: AtomicU64 = AtomicU64::new(0);
 
 #[derive(Clone, Copy, PartialEq, Eq)]

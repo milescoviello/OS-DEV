@@ -3,8 +3,6 @@ use core::arch::asm;
 use core::cell::UnsafeCell;
 use core::sync::atomic::{AtomicU32, AtomicU64, Ordering::Relaxed};
 
-use capi::export;
-
 use super::{MOST_CPUS, this};
 
 pub const KERNEL_CODE: u16 = 0x08;
@@ -136,11 +134,9 @@ pub fn set_kernel_stack(stack: u64) {
     linux_calls::use_stack(stack);
 }
 
-export! {
-    fn gdt_init() {
-        fill();
-        load(FIRST_TASK_STATE);
-    }
+pub fn start() {
+    fill();
+    load(FIRST_TASK_STATE);
 }
 
 #[cfg(test)]

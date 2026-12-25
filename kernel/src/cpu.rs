@@ -1,9 +1,10 @@
-mod fault;
+pub mod fault;
 pub mod fpu;
-mod gdb;
+pub mod gdb;
 mod gfni;
+mod guards;
 pub mod interrupt;
-mod io_apic;
+pub mod io_apic;
 pub mod local_apic;
 pub mod msi;
 mod pic;
@@ -15,6 +16,7 @@ mod vectors;
 use core::arch::asm;
 use core::sync::atomic::{AtomicI32, Ordering::*};
 
+pub use guards::{Guards, turn_on_guards};
 pub use interrupt::{
     install_line, is_from_ring_3, is_on_io_apic as is_line_on_io_apic, move_isa_line_to_io_apic,
     move_pci_line_to_io_apic,
@@ -23,7 +25,6 @@ pub use pic::{mask as mask_line, unmask as unmask_line};
 
 pub const MOST_CPUS: usize = 16;
 
-#[unsafe(export_name = "smp_cpu_count")]
 static COUNT: AtomicI32 = AtomicI32::new(1);
 
 #[cfg(test)]
@@ -87,6 +88,11 @@ pub fn enable_interrupts() {
 pub fn wait_for_interrupt() {
     // SAFETY: as above, and the timer interrupt ends the wait.
     unsafe { asm!("sti", "hlt", options(nomem, nostack)) };
+}
+
+pub fn breakpoint() {
+    // SAFETY: the debugger continues behind it.
+    unsafe { asm!("int3") };
 }
 
 pub fn halt() -> ! {

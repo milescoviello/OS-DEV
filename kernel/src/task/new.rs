@@ -183,26 +183,16 @@ pub fn adopt_this_cpu(root: u64) {
     take_cpu(own, idle, root);
 }
 
-type CEntry = Option<unsafe extern "C" fn()>;
+unsafe extern "C" fn call(work: *mut c_void) {
+    // SAFETY: `spawn` passes such a function.
+    unsafe { core::mem::transmute::<*mut c_void, fn()>(work)() };
+}
 
-unsafe fn create_for_c(entry: CEntry, root: u64, program: *mut c_void, size: c_int) -> *mut Task {
-    let (Some(entry), Ok(stack_size)) = (entry, u64::try_from(size)) else { return null_mut() };
-    // SAFETY: a function without parameters ignores the argument register.
-    unsafe {
-        let entry = core::mem::transmute::<unsafe extern "C" fn(), Entry>(entry);
-        create(entry, null_mut(), Plan { root, program, stack_size, ..Plan::KERNEL })
-    }
+pub fn spawn(work: fn(), plan: Plan) -> bool {
+    // SAFETY: `call` takes a function without parameters.
+    !unsafe { create(call, work as *mut c_void, plan) }.is_null()
 }
 
 pub fn count_made() -> u64 {
     NEXT_ID.load(Relaxed) as u64
-}
-
-export! {
-    unsafe fn task_create(entry: CEntry, root: u64, program: *mut c_void) -> *mut Task {
-        create_for_c(entry, root, program, STACK_SIZE as c_int)
-    }
-    unsafe fn task_create_stack(entry: CEntry, root: u64, program: *mut c_void, size: c_int) -> *mut Task {
-        create_for_c(entry, root, program, size)
-    }
 }

@@ -6,7 +6,7 @@ use alloc::vec::Vec;
 use super::{NAME, Name};
 use crate::lock::Lock;
 use crate::task::Task;
-use crate::wait::{Waiters, wait, wait_once};
+use crate::wait::{Waiters, wait, wait_until_signal};
 
 const QUEUES: usize = 16;
 const MOST_MESSAGES: usize = 16;
@@ -95,7 +95,7 @@ pub fn send(index: c_int, bytes: &[u8], priority: u32) -> c_long {
 
 pub fn receive(index: c_int, out: &mut [u8]) -> Option<(usize, u32)> {
     let index = usize::try_from(index).unwrap_or(QUEUES);
-    wait_once(&ALL, |all, may_wait| {
+    wait_until_signal(&ALL, |all, may_wait| {
         let Some(queue) = all.get_mut(index).and_then(Option::as_mut) else { return Some(None) };
         queue.receivers.leave();
         let highest = queue.messages.iter().map(|message| message.priority).max();

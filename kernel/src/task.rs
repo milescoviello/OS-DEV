@@ -1,7 +1,6 @@
 pub mod account;
 pub mod float_state;
-#[cfg(not(test))]
-mod lock_test;
+pub mod lock_test;
 pub mod new;
 mod queue;
 mod sleep;
@@ -15,8 +14,6 @@ pub mod threads;
 use core::ffi::{c_char, c_int};
 use core::ptr::null_mut;
 use core::sync::atomic::{AtomicBool, AtomicI32, AtomicPtr, AtomicU64, Ordering::*};
-
-use capi::export;
 
 pub use account::{count_tick, sample_load, watch_stack};
 pub use float_state::use_whole as use_whole_float_state;
@@ -261,8 +258,4 @@ pub fn name() -> Copied<16> {
 
 pub fn task_set_nice(nice: c_int) -> c_int {
     set_nice(nice)
-}
-
-export! {
-    fn task_current_id() -> c_int { id() }
 }

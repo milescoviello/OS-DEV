@@ -1,5 +1,5 @@
 mod arguments;
-mod check;
+pub mod check;
 mod descriptors;
 mod files;
 mod ipc;

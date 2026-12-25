@@ -6,7 +6,7 @@ use super::{NAME, Name};
 use crate::lock::Lock;
 use crate::task::{self, Task};
 use crate::text::Text;
-use crate::wait::{Waiters, wait_once};
+use crate::wait::{Waiters, wait_until_signal};
 
 const ENTRIES: usize = 8;
 const MESSAGES: usize = 15;
@@ -133,9 +133,9 @@ pub fn write<T: Content>(board: &Board<T>, name: &[u8], bytes: &[u8]) -> Option<
     Some(len)
 }
 
-/// One wait at most: a signal can end it with nothing to read.
+/// A signal can end the wait with nothing to read.
 pub fn read<T: Content>(board: &Board<T>, name: &[u8], out: &mut [u8]) -> Option<usize> {
-    let result = wait_once(board, |entries, may_wait| {
+    let result = wait_until_signal(board, |entries, may_wait| {
         let Some(entry) = entry(entries, name) else { return Some(None) };
         entry.waiting.leave();
         let len = entry.content.read(out);

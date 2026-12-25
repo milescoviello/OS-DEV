@@ -2,16 +2,14 @@ pub mod files;
 
 use core::fmt::{self, Write};
 use core::hint::spin_loop;
-use core::ptr::null_mut;
 use core::sync::atomic::{AtomicU32, Ordering::*};
 
-use capi::export;
-
-use crate::bindings::{pci_device_t, task_create_stack, task_exit, task_yield};
+use crate::bindings::pci_device_t;
 use crate::lock::Lock;
 use crate::log;
 use crate::once::Once;
 use crate::port::Port;
+use crate::task::{self, new::Plan};
 
 const ENABLE: u32 = 1 << 31;
 const NO_DEVICE: u16 = 0xFFFF;
@@ -262,24 +260,21 @@ impl Test {
         for _ in 0..Self::READS {
             self.wrong.fetch_add(u32::from(device.read(IDS) != expected), Relaxed);
             self.reads.fetch_add(1, Relaxed);
-            // SAFETY: called from a task that holds no lock.
-            unsafe { task_yield() };
+            task::give_way();
         }
         self.readers.fetch_sub(1, Release);
     }
 }
 
-unsafe extern "C" fn second_reader() {
+fn second_reader() {
     if let Some(device) = found().get(1) {
         TEST.read(of(device), TEST.expected.load(Relaxed));
     }
-    // SAFETY: this is a task of its own, with nothing left to release.
-    unsafe { task_exit() };
 }
 
 /// Two CPUs read different devices while the gap between choosing a register and reading it is held open, so a missing
 /// lock hands one of them the other's answer.
-fn self_test() {
+pub fn self_test() {
     let [first, second, ..] = found() else {
         return log!("[ ok ] pci: config-space concurrency test skipped (<2 devices)");
     };
@@ -288,8 +283,7 @@ fn self_test() {
     let expected = first.read(IDS);
     SELECT_DELAY.store(2000, Relaxed);
     TEST.readers.store(2, Relaxed);
-    // SAFETY: the task runs a function that only reads statics, on a stack of its own.
-    if unsafe { task_create_stack(Some(second_reader), 0, null_mut(), 16 * 1024) }.is_null() {
+    if !task::new::spawn(second_reader, Plan::KERNEL) {
         TEST.readers.fetch_sub(1, Relaxed);
     }
     TEST.read(first, expected);
@@ -297,8 +291,7 @@ fn self_test() {
         if TEST.readers.load(Acquire) == 0 {
             break;
         }
-        // SAFETY: called from the boot task, which holds no lock.
-        unsafe { task_yield() };
+        task::give_way();
     }
     SELECT_DELAY.store(0, Relaxed);
     let (wrong, reads) = (TEST.wrong.load(Relaxed), TEST.reads.load(Relaxed));
@@ -320,9 +313,8 @@ pub fn print(out: &mut impl Write) -> fmt::Result {
     })
 }
 
-export! {
-    fn pci_enumerate() { crate::console::print(format_args!("{}", fmt::from_fn(|out| print(out)))) }
-    fn pci_selftest() { self_test() }
+pub fn log_devices() {
+    crate::console::print(format_args!("{}", fmt::from_fn(|out| print(out))));
 }
 
 #[cfg(test)]

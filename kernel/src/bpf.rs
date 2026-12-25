@@ -6,7 +6,7 @@ use core::ffi::{c_uint, c_ulong, c_void};
 use core::fmt::{self, Write};
 use core::sync::atomic::{AtomicU64, Ordering::Relaxed};
 
-use capi::export;
+pub use selftest::run as test;
 
 use crate::bindings::{bpf_ctx, bpf_insn};
 use crate::executable::Area;
@@ -249,10 +249,6 @@ pub fn print(out: &mut impl Write) -> fmt::Result {
 
 pub fn bpf_map_get(at: c_uint) -> u64 {
     COUNTS[at as usize % COUNTERS].load(Relaxed)
-}
-
-export! {
-    fn bpf_jit_selftest() { selftest::run() }
 }
 
 #[cfg(test)]

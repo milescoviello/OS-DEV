@@ -1,6 +1,5 @@
 use core::fmt::{self, Write};
 
-use capi::export;
 use net::tcp::Read;
 
 use super::stream::Stream;
@@ -179,19 +178,17 @@ fn serve(out: &mut Output) -> fmt::Result {
     }
 }
 
-export! {
-    fn netcon_task() {
-        if !cards::is_there() {
-            return log!("[netcon] no supported NIC found — debug console unavailable");
-        }
-        let source = if lease::get().is_some() { "DHCP lease" } else { "static/no-lease" };
-        let own = settings(|settings| settings.own);
-        log!("[netcon] debug console on tcp {own}:{PORT}  ({source}, mac {})", ShownMac(mac()));
-        loop {
-            if let Some(stream) = server::accept(PORT, WAIT_MS) {
-                let _ = serve(&mut Output { stream, bytes: [0; 1024], len: 0 });
-                stream.close();
-            }
+pub fn serve_console() {
+    if !cards::is_there() {
+        return log!("[netcon] no supported NIC found — debug console unavailable");
+    }
+    let source = if lease::get().is_some() { "DHCP lease" } else { "static/no-lease" };
+    let own = settings(|settings| settings.own);
+    log!("[netcon] debug console on tcp {own}:{PORT}  ({source}, mac {})", ShownMac(mac()));
+    loop {
+        if let Some(stream) = server::accept(PORT, WAIT_MS) {
+            let _ = serve(&mut Output { stream, bytes: [0; 1024], len: 0 });
+            stream.close();
         }
     }
 }

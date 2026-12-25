@@ -1,7 +1,5 @@
-use core::ffi::c_int;
 use core::sync::atomic::{Ordering::*, fence};
 
-use capi::export;
 use usb::Data;
 use usb::descriptor::Endpoint;
 use usb::mass_storage::MOST_DATA;
@@ -277,7 +275,7 @@ struct Device {
 
 static DEVICE: TaskLock<Option<Device>> = TaskLock::new(None);
 
-fn start() -> Option<()> {
+pub fn start() -> Option<()> {
     let mut host = Ehci::find()?;
     let port = (0..host.ports).find(|&port| host.reset_port(port));
     let device = port.map(|port| Device { port, found: Found::read(&mut host, 1) });
@@ -287,7 +285,7 @@ fn start() -> Option<()> {
     EHCI.open_disk(place.as_ref()?.found.as_ref()?)
 }
 
-fn self_test() {
+pub fn self_test() {
     let version_and_ports = EHCI.host.lock().as_ref().map(|host| (host.version, host.ports));
     let Some((version, ports)) = version_and_ports else {
         return log!("[ehci] no EHCI (USB 2.0) controller found (none attached; UHCI + its devices intact).\n");
@@ -306,9 +304,4 @@ fn self_test() {
     if EHCI.check_disk().is_none() {
         log!("[ehci] the device is no disk, or its READ CAPACITY failed\n");
     }
-}
-
-export! {
-    fn ehci_init() -> c_int { if start().is_some() { 0 } else { -1 } }
-    fn ehci_selftest() { self_test() }
 }

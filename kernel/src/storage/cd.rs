@@ -1,4 +1,3 @@
-use capi::export;
 use disk::SECTOR;
 
 use super::ata::{self, Drive, FEATURES, HAS_DATA, HAS_FAILED, SECTOR_HIGH, SECTOR_MIDDLE, TURN};
@@ -107,7 +106,7 @@ pub fn read(drive: Drive, first: u64, out: &mut [u8]) -> Option<()> {
     Some(())
 }
 
-fn self_test() {
+pub fn self_test() {
     let Some((drive, disc)) = Drive::ALL.into_iter().find_map(|drive| Some((drive, disc(drive)?))) else { return };
     let slot = drive.index();
     log!("[atapi] slot {slot}: ATAPI CD-ROM, {} sectors of {} bytes", disc.sectors, disc.sector_size);
@@ -119,8 +118,4 @@ fn self_test() {
         }
         Some(()) => log!("[atapi] slot {slot}: PVD read but no CD001 magic (byte0={})", start[0]),
     }
-}
-
-export! {
-    fn atapi_selftest() { self_test() }
 }

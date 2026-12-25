@@ -1,5 +1,4 @@
 use alloc::vec::Vec;
-use core::ffi::{CStr, c_char, c_int};
 use core::sync::atomic::Ordering::*;
 
 use super::load::{self, File, Loaded};
@@ -84,22 +83,4 @@ fn slices(texts: &[Vec<u8>]) -> Option<Vec<&[u8]>> {
     slices.try_reserve_exact(texts.len()).ok()?;
     slices.extend(texts.iter().map(Vec::as_slice));
     Some(slices)
-}
-
-/// # Safety
-/// `list` is null, ends with null or has `most` texts. Those are C strings that stay.
-pub unsafe fn texts<'a>(list: *const *const c_char, most: c_int) -> Option<Vec<&'a [u8]>> {
-    let most = if list.is_null() { 0 } else { usize::try_from(most).ok()? };
-    let mut texts = Vec::new();
-    texts.try_reserve(most).ok()?;
-    for index in 0..most {
-        // SAFETY: passed on to the caller.
-        let text = unsafe { list.add(index).read() };
-        if text.is_null() {
-            break;
-        }
-        // SAFETY: as above.
-        texts.push(unsafe { CStr::from_ptr(text) }.to_bytes());
-    }
-    Some(texts)
 }

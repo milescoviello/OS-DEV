@@ -1,6 +1,8 @@
 use core::ptr::null_mut;
 
 use crate::lock::Lock;
+use crate::processes::Process;
+use crate::signals;
 use crate::task::{self, Task};
 
 const MOST: usize = 8;
@@ -69,19 +71,60 @@ pub fn wait<T, R>(state: &Lock<T>, mut attempt: impl FnMut(&mut T) -> Option<R>)
     }
 }
 
-/// Ends after one wake-up, whatever caused it: a signal has to get a task out of these waits.
+fn is_interrupted() -> bool {
+    signals::is_any_deliverable() || Process::current().is_none_or(Process::is_ending)
+}
+
+/// A signal or the end of the process gets a task out without a result. Other wake-ups do not, because one that was
+/// meant for an earlier wait can arrive during the next.
 #[inline(always)]
-pub fn wait_once<T, R>(state: &Lock<T>, mut attempt: impl FnMut(&mut T, Wait) -> Option<R>) -> Option<R> {
-    let first = attempt(&mut state.lock(), Wait::Join);
-    if first.is_some() {
-        return first;
+pub fn wait_until_signal<T, R>(state: &Lock<T>, attempt: impl FnMut(&mut T, Wait) -> Option<R>) -> Option<R> {
+    wait_until(state, attempt, task::block, is_interrupted)
+}
+
+#[inline(always)]
+fn wait_until<T, R>(
+    state: &Lock<T>,
+    mut attempt: impl FnMut(&mut T, Wait) -> Option<R>,
+    block: impl Fn(),
+    is_over: impl Fn() -> bool,
+) -> Option<R> {
+    loop {
+        let found = attempt(&mut state.lock(), Wait::Join);
+        if found.is_some() {
+            return found;
+        }
+        block();
+        if is_over() {
+            return attempt(&mut state.lock(), Wait::GiveUp);
+        }
     }
-    task::block();
-    attempt(&mut state.lock(), Wait::GiveUp)
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub enum Wait {
     Join,
     GiveUp,
+}
+
+#[cfg(test)]
+mod tests {
+    use core::cell::Cell;
+
+    use super::*;
+
+    #[test]
+    fn a_wake_up_without_a_result_does_not_end_a_wait() {
+        let state = Lock::new(0);
+        let wakes = Cell::new(0);
+        let take = |value: &mut i32, _| (*value > 0).then(|| core::mem::take(value));
+        let wake = || {
+            wakes.set(wakes.get() + 1);
+            if wakes.get() == 3 {
+                *state.lock() = 7;
+            }
+        };
+        assert_eq!(wait_until(&state, take, wake, || false), Some(7));
+        assert_eq!(wait_until(&state, take, wake, || true), None);
+    }
 }

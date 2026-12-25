@@ -1,8 +1,8 @@
-mod ehci;
-mod keyboard;
-mod tablet;
-mod uhci;
-mod xhci;
+pub mod ehci;
+pub mod keyboard;
+pub mod tablet;
+pub mod uhci;
+pub mod xhci;
 
 use usb::Data;
 use usb::descriptor::{Configuration, DISK, Endpoint, Interface, Transfer};

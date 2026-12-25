@@ -1,11 +1,10 @@
 use alloc::boxed::Box;
 use alloc::vec::Vec;
-use core::ffi::{c_int, c_void};
+use core::ffi::c_void;
 use core::fmt::Arguments;
 use core::hint::spin_loop;
 use core::time::Duration;
 
-use capi::export;
 use nvidia::{Card, Description, Driver, Files, Setup};
 
 use crate::log;
@@ -121,7 +120,7 @@ unsafe extern "C" fn start_graphics(driver: *mut c_void) {
     driver.start_graphics(&mut Firmware);
 }
 
-fn start(may_write: bool) -> Option<()> {
+pub fn start(may_write: bool) -> Option<()> {
     let is_card = |found: &&_| {
         let found: &crate::bindings::pci_device_t = found;
         (found.vendor_id, found.class_id) == (VENDOR, DISPLAY)
@@ -148,12 +147,4 @@ fn start(may_write: bool) -> Option<()> {
         unsafe { create(start_graphics, driver.cast(), Plan { stack_size: STACK_BYTES, ..Plan::KERNEL }) };
     }
     Some(())
-}
-
-export! {
-    fn nvidia_start(may_write: c_int) {
-        if start(may_write != 0).is_none() {
-            log!("[nv] no NVIDIA card to drive");
-        }
-    }
 }

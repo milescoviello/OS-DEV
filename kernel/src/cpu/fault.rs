@@ -2,8 +2,6 @@ use core::fmt;
 use core::hint::black_box;
 use core::sync::atomic::{AtomicBool, AtomicI32, AtomicU32, AtomicU64, Ordering::*};
 
-use capi::export;
-
 use super::interrupt::{self, is_from_ring_3};
 use super::{faulting_address, gdb, gfni, halt, local_apic, time_stamp};
 use crate::bindings::registers;
@@ -32,12 +30,9 @@ static REPORTS: AtomicU32 = AtomicU32::new(0);
 static PANICKING_CPU: AtomicI32 = AtomicI32::new(NO_CPU);
 static RESTARTS_AFTER_PANIC: AtomicBool = AtomicBool::new(false);
 
-#[unsafe(no_mangle)]
-static g_pf_count: AtomicU64 = AtomicU64::new(0);
-#[unsafe(no_mangle)]
-static g_pf_cycles: AtomicU64 = AtomicU64::new(0);
-#[unsafe(no_mangle)]
-static g_pf_repaired: AtomicU64 = AtomicU64::new(0);
+pub static FAULTS: AtomicU64 = AtomicU64::new(0);
+pub static FAULT_CYCLES: AtomicU64 = AtomicU64::new(0);
+pub static REPAIRED_FAULTS: AtomicU64 = AtomicU64::new(0);
 
 const NAMES: [&str; 32] = [
     "Divide Error",
@@ -137,9 +132,9 @@ fn print_system_calls(page_fault: Option<u64>) {
 fn repair_page(registers: &registers, address: u64) -> bool {
     let start = time_stamp();
     let is_repaired = mappings::handle_fault(address, registers.err_code);
-    g_pf_cycles.fetch_add(time_stamp() - start, Relaxed);
-    g_pf_count.fetch_add(1, Relaxed);
-    g_pf_repaired.fetch_add(is_repaired.into(), Relaxed);
+    FAULT_CYCLES.fetch_add(time_stamp() - start, Relaxed);
+    FAULTS.fetch_add(1, Relaxed);
+    REPAIRED_FAULTS.fetch_add(is_repaired.into(), Relaxed);
     is_repaired
 }
 
@@ -256,9 +251,7 @@ pub fn handle(registers: &mut registers) {
     }
 }
 
-export! {
-    fn watchdog_enable(_seconds: u32) {
-        RESTARTS_AFTER_PANIC.store(true, Relaxed);
-        log!("[ ok ] panic-auto-reboot armed — a crash self-heals via PXE (no HW watchdog).");
-    }
+pub fn restart_after_panic() {
+    RESTARTS_AFTER_PANIC.store(true, Relaxed);
+    log!("[ ok ] panic-auto-reboot armed — a crash self-heals via PXE (no HW watchdog).");
 }

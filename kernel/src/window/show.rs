@@ -1,4 +1,4 @@
-use core::sync::atomic::{AtomicBool, AtomicI32, AtomicUsize, Ordering::Relaxed};
+use core::sync::atomic::{AtomicBool, AtomicUsize, Ordering::Relaxed};
 
 use draw::{Rect, Surface};
 use terminal::{Cell, MOST_COLUMNS, Terminal};
@@ -90,9 +90,7 @@ impl Window {
     }
 }
 
-/// Switched on from the kernel's command line.
-#[unsafe(no_mangle)]
-static g_lx_out_log: AtomicI32 = AtomicI32::new(0);
+pub static LOGS_OUTPUT: AtomicBool = AtomicBool::new(false);
 
 fn since_launch() -> u64 {
     match CLAUDE_STARTED_MS.load(Relaxed) {
@@ -128,7 +126,7 @@ pub fn report_output(process: Process, is_announced: &AtomicBool, text: &[u8]) {
     if !is_announced.swap(true, Relaxed) {
         log!("[app] a Linux child's stdout is going to the window of pid {}", process.id());
     }
-    if g_lx_out_log.load(Relaxed) != 0 {
+    if LOGS_OUTPUT.load(Relaxed) {
         console::write(text);
     }
     let is_claude = names(process).path.get().windows(6).any(|part| part == b"claude");

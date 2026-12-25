@@ -1,5 +1,5 @@
 mod change;
-mod fault;
+pub mod fault;
 mod fill;
 pub mod heap;
 pub mod image;
@@ -7,7 +7,7 @@ mod listing;
 mod map;
 pub mod programs;
 mod ranges;
-mod report;
+pub mod report;
 mod supply;
 #[cfg(test)]
 mod tests;

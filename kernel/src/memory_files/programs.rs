@@ -1,7 +1,5 @@
 use core::ffi::{c_int, c_void};
 
-use capi::export;
-
 use super::{File, LONGEST_NAME, end_all};
 use crate::task;
 
@@ -45,9 +43,7 @@ pub fn remove(name: &[u8]) -> c_int {
     }
 }
 
-export! {
-    fn memory_files_start() {
-        // SAFETY: the task takes no argument.
-        unsafe { task::new::create(end_files, core::ptr::null_mut(), task::new::Plan::KERNEL) };
-    }
+pub fn start() {
+    // SAFETY: the task takes no argument.
+    unsafe { task::new::create(end_files, core::ptr::null_mut(), task::new::Plan::KERNEL) };
 }

@@ -41,9 +41,6 @@ pub fn read_from_socket(end: c_int, out: &mut [u8]) -> c_long {
 
 static CALLS: Mutex<Vec<c_int>> = Mutex::new(Vec::new());
 
-#[unsafe(no_mangle)]
-static g_claude_exec_ms: AtomicU64 = AtomicU64::new(0);
-
 fn note(numbers: &[c_int]) {
     CALLS.lock().expect("the calls").extend(numbers);
 }

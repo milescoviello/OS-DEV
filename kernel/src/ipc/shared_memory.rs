@@ -1,7 +1,6 @@
 use core::fmt::{self, Write};
 
 use alloc::vec::Vec;
-use capi::export;
 
 use super::{NAME, Name};
 use crate::lock::Lock;
@@ -61,7 +60,7 @@ pub fn unlink(name: &[u8]) -> Option<()> {
     Some(())
 }
 
-fn test() {
+pub fn test() {
     const NAME: &[u8] = b"/check";
     let (first, second) = (open(NAME, 2 * PAGE), open(NAME, 2 * PAGE));
     let is_shared = first.zip(second).is_some_and(|(first, second)| {
@@ -70,10 +69,6 @@ fn test() {
     let has_limit = open(b"/too-large", MOST_BYTES + 1).is_none();
     let result = if is_shared && has_limit && unlink(NAME).is_some() { "ok" } else { "FAIL" };
     log!("[ {result} ] shared memory: a name leads to the same frames, up to the largest size");
-}
-
-export! {
-    fn shm_selftest() { test() }
 }
 
 pub fn print(out: &mut impl Write) -> fmt::Result {

@@ -3,8 +3,6 @@ use core::ffi::c_void;
 use core::ops::Range;
 use core::ptr::{null_mut, with_exposed_provenance_mut};
 
-use capi::export;
-
 use super::PAGE;
 use super::frames::{self, Frame};
 use super::tables::{NO_EXECUTE, WRITABLE, map, root, translate, unmap};
@@ -239,20 +237,13 @@ unsafe impl GlobalAlloc for Global {
     }
 }
 
-export! {
-    fn kheap_init() {
-        let _ = HEAP.lock().extend(1);
-    }
-    fn kmalloc(size: usize) -> *mut c_void { allocate(size) }
+pub fn start() {
+    let _ = HEAP.lock().extend(1);
 }
 
 pub fn overflows_and_checks() -> (u64, u64) {
     let heap = HEAP.lock();
     (heap.overflows, heap.checks)
-}
-
-export! {
-    unsafe fn kfree(block: *mut c_void) { free(block) }
 }
 
 #[cfg(test)]

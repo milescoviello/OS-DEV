@@ -1,7 +1,5 @@
-use capi::export;
-
 use super::commands::{LARGEST_SUBMIT, SUBMIT_ROOM, Transfer};
-use super::{Capset, DEVICE, FACTS, Gpu, prepare, test};
+use super::{Capset, DEVICE, FACTS, Gpu};
 use crate::shared::Buffer;
 
 fn run<T>(command: impl FnOnce(&mut Gpu) -> Option<T>) -> Option<T> {
@@ -61,9 +59,4 @@ pub fn submit(context: u32, commands: &[u8]) -> Option<()> {
         device.submit = Buffer::new(SUBMIT_ROOM);
     }
     device.gpu.as_mut()?.submit(context, device.submit.as_ref()?, commands)
-}
-
-export! {
-    fn virtio_gpu_init() { prepare() }
-    fn virtio_gpu_selftest() { test() }
 }

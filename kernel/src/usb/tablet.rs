@@ -1,6 +1,3 @@
-use core::ffi::c_int;
-
-use capi::export;
 use usb::descriptor::{BOOT_KEYBOARD, POINTER_OR_KEYBOARD, Transfer};
 
 use super::uhci::{Reports, first_device};
@@ -44,16 +41,13 @@ pub fn poll() {
     }
 }
 
-export! {
-    fn usb_tablet_init() -> c_int {
-        let tablet = first_device(open);
-        if tablet.is_none() {
-            log!("[usb] no USB tablet");
-            return -1;
-        }
-        let (width, height) = mouse::screen();
-        mouse::put_at(width / 2, height / 2, 0);
-        *TABLET.lock() = tablet;
-        0
-    }
+pub fn start() -> Option<()> {
+    let Some(tablet) = first_device(open) else {
+        log!("[usb] no USB tablet");
+        return None;
+    };
+    let (width, height) = mouse::screen();
+    mouse::put_at(width / 2, height / 2, 0);
+    *TABLET.lock() = Some(tablet);
+    Some(())
 }

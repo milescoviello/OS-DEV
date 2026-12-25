@@ -1,8 +1,6 @@
 use core::arch::asm;
 use core::sync::atomic::{AtomicPtr, AtomicU8, AtomicU32, AtomicU64, Ordering::*};
 
-use capi::export;
-
 use super::{MOST_CPUS, fault, io_apic, local_apic, pic, this, vectors};
 use crate::bindings::{irq_handler_fn, registers};
 use crate::lock::NoInterrupts;
@@ -203,11 +201,7 @@ pub fn irq_install_handler(line: u8, handler: irq_handler_fn) {
     install_line(line, handler)
 }
 
-export! {
-    fn interrupts_init() {
-        vectors::fill();
-        pic::start();
-    }
-    fn interrupts_enable() { super::enable_interrupts() }
-    fn irq_route_ioapic(line: u8) { move_isa_line_to_io_apic(line) }
+pub fn start() {
+    vectors::fill();
+    pic::start();
 }

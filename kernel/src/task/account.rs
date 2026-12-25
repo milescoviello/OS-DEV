@@ -18,15 +18,14 @@ static NEXT_LOAD_SAMPLE: AtomicU64 = AtomicU64::new(0);
 static IS_HALTED: AtomicBool = AtomicBool::new(false);
 static HALTED_MS: AtomicU64 = AtomicU64::new(0);
 
-#[unsafe(no_mangle)]
-static g_stack_samples: AtomicU64 = AtomicU64::new(0);
-#[unsafe(no_mangle)]
-static g_stack_offstack: AtomicU64 = AtomicU64::new(0);
+pub static STACK_SAMPLES: AtomicU64 = AtomicU64::new(0);
+pub static SAMPLES_ELSEWHERE: AtomicU64 = AtomicU64::new(0);
 
-struct Deepest {
-    left: u64,
-    size: u64,
-    name: [u8; NAME],
+#[derive(Clone, Copy)]
+pub struct Deepest {
+    pub left: u64,
+    pub size: u64,
+    pub name: [u8; NAME],
 }
 
 static DEEPEST: Lock<Deepest> = Lock::new(Deepest { left: u64::MAX, size: 0, name: [0; NAME] });
@@ -40,10 +39,10 @@ pub fn watch_stack() {
             return;
         }
         if depth <= task.stack_base || depth > task.kstack_top {
-            g_stack_offstack.fetch_add(1, Relaxed);
+            SAMPLES_ELSEWHERE.fetch_add(1, Relaxed);
             return;
         }
-        g_stack_samples.fetch_add(1, Relaxed);
+        STACK_SAMPLES.fetch_add(1, Relaxed);
         let left = depth - task.stack_base;
         let mut deepest = DEEPEST.lock();
         if left < deepest.left {
@@ -128,7 +127,7 @@ fn runtime() -> u64 {
     with_current(0, |task| task.vruntime)
 }
 
-fn test() {
+pub fn test() {
     const YIELDS: u64 = 64;
     let before = runtime();
     (0..YIELDS).for_each(|_| give_way());
@@ -194,21 +193,7 @@ pub fn snapshot() -> Option<Vec<task_info_t>> {
     Some(all)
 }
 
-export! {
-    fn sched_selftest() { test() }
-}
-
-export! {
-    unsafe fn task_stack_low_water(name: *mut *const c_char, size: *mut u64) -> u64 {
-        static NAME_FOR_C: Lock<[u8; NAME]> = Lock::new([0; NAME]);
-        let deepest = DEEPEST.lock();
-        let mut copy = NAME_FOR_C.lock();
-        *copy = deepest.name;
-        if copy[0] == 0 {
-            copy[0] = b'?';
-        }
-        name.write(copy.as_ptr().cast());
-        size.write(if deepest.size == 0 { 16 * 1024 } else { deepest.size });
-        if deepest.left == u64::MAX { 0 } else { deepest.left }
-    }
+pub fn deepest_stack() -> Option<Deepest> {
+    let deepest = *DEEPEST.lock();
+    (deepest.left != u64::MAX).then_some(deepest)
 }

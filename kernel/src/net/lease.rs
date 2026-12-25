@@ -1,6 +1,3 @@
-use core::ffi::c_int;
-
-use capi::export;
 use net::Address;
 use net::dhcp::{CLIENT_PORT, Kind, LARGEST_MESSAGE, Lease, SERVER_PORT, read_message, write_message};
 use net::wire::{Frame, Route};
@@ -57,8 +54,4 @@ pub fn get() -> Option<()> {
     let lease = ask(transaction, Some(&offer)).filter(|lease| lease.kind == Kind::Confirmed)?;
     use_lease(&lease, &offer);
     Some(())
-}
-
-export! {
-    fn net_dhcp() -> c_int { if get().is_some() { 0 } else { -1 } }
 }

@@ -1,5 +1,5 @@
 use core::hint::spin_loop;
-use core::sync::atomic::{AtomicI32, AtomicU64, AtomicUsize, Ordering::*};
+use core::sync::atomic::{AtomicBool, AtomicI32, AtomicU64, AtomicUsize, Ordering::*};
 
 use crate::cpu::{self, MOST_CPUS, local_apic};
 use crate::lock::{Lock, TaskLock};
@@ -20,13 +20,11 @@ static POOL: Lock<Pool> = Lock::new(Pool { work: None, next: 0, parts: 0 });
 static DONE: AtomicUsize = AtomicUsize::new(0);
 static TURN: TaskLock<()> = TaskLock::new(());
 
-#[unsafe(no_mangle)]
-static smp_selftest_cores: AtomicI32 = AtomicI32::new(0);
-#[unsafe(no_mangle)]
-static smp_selftest_ok: AtomicI32 = AtomicI32::new(0);
+static CORES_USED: AtomicI32 = AtomicI32::new(0);
+static IS_SUM_RIGHT: AtomicBool = AtomicBool::new(false);
 
 pub fn test_result() -> (i32, bool) {
-    (smp_selftest_cores.load(Relaxed), smp_selftest_ok.load(Relaxed) != 0)
+    (CORES_USED.load(Relaxed), IS_SUM_RIGHT.load(Relaxed))
 }
 
 pub fn has_work() -> bool {
@@ -100,7 +98,7 @@ pub fn test() {
     let sums = sums.map(AtomicU64::into_inner);
     let is_right = sums.iter().sum::<u64>() == (NUMBERS as u64) * (NUMBERS as u64 - 1) / 2;
     let cores = sums.iter().filter(|&&sum| sum != 0).count();
-    smp_selftest_cores.store(cores as i32, Relaxed);
-    smp_selftest_ok.store(is_right.into(), Relaxed);
+    CORES_USED.store(cores as i32, Relaxed);
+    IS_SUM_RIGHT.store(is_right, Relaxed);
     log!("[smp] parallel self-test: sum(0..{NUMBERS}) {} on {cores} core(s)", if is_right { "OK" } else { "MISMATCH" });
 }
