@@ -10,7 +10,6 @@ int  unix_ref(int ep);
 int  unix_close(int ep);
 int  unix_wait_any(const int *eps, int n);
 int  unix_socketpair(int *a, int *b);
-void unix_peer_readers(int ep, int *ntid, int *lasttid, unsigned long *calls);
 int  unix_ep_conn(int ep);
 int  unix_readable(int ep);
 int  unix_writable(int ep);

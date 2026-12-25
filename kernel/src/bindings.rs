@@ -50,7 +50,6 @@ unsafe extern "C" {
     pub fn ata_diskbench();
     pub fn ata_io_stats(cmds: *mut u64, sectors: *mut u64, hits: *mut u64, cyc_xfer: *mut u64, cyc_hit: *mut u64);
     pub fn ata_dma_commands() -> u64;
-    pub fn ata_dma_short_count() -> u64;
     pub fn ata_error_counts(retries: *mut u64, failures: *mut u64);
     pub fn ata_last_failure(
         stage: *mut core::ffi::c_uint, status: *mut core::ffi::c_uint, error: *mut core::ffi::c_uint,
@@ -188,10 +187,8 @@ unsafe extern "C" {
     pub fn console_in_panic() -> core::ffi::c_int;
     pub fn console_panic_selftest();
     pub fn dm_selftest();
-    pub fn ehci_storage_present() -> core::ffi::c_int;
-    pub fn ehci_storage_capacity() -> u64;
-    pub fn ehci_storage_read(lba: u32, count: u32, buf: *mut core::ffi::c_void) -> core::ffi::c_int;
-    pub fn ehci_storage_write(lba: u32, count: u32, buf: *const core::ffi::c_void) -> core::ffi::c_int;
+    pub fn ehci_init() -> core::ffi::c_int;
+    pub fn ehci_selftest();
     pub fn timer_read(
         ms: *const core::ffi::c_char, buf: *mut core::ffi::c_void, max: core::ffi::c_ulong,
     ) -> core::ffi::c_long;
@@ -444,8 +441,6 @@ unsafe extern "C" {
     pub fn mouse_buttons() -> core::ffi::c_int;
     pub fn mouse_read_rel(dx: *mut core::ffi::c_int, dy: *mut core::ffi::c_int);
     pub fn mouse_read_wheel() -> core::ffi::c_int;
-    pub fn mouse_add_wheel(dz: core::ffi::c_int);
-    pub fn mouse_set_abs(x: core::ffi::c_int, y: core::ffi::c_int, buttons: core::ffi::c_int);
     pub fn mouse_paint_at(x: core::ffi::c_int, y: core::ffi::c_int);
     pub fn mouse_cursor_w() -> core::ffi::c_int;
     pub fn mouse_cursor_h() -> core::ffi::c_int;
@@ -719,10 +714,6 @@ unsafe extern "C" {
     pub fn unix_close(ep: core::ffi::c_int) -> core::ffi::c_int;
     pub fn unix_wait_any(eps: *const core::ffi::c_int, n: core::ffi::c_int) -> core::ffi::c_int;
     pub fn unix_socketpair(a: *mut core::ffi::c_int, b: *mut core::ffi::c_int) -> core::ffi::c_int;
-    pub fn unix_peer_readers(
-        ep: core::ffi::c_int, ntid: *mut core::ffi::c_int, lasttid: *mut core::ffi::c_int,
-        calls: *mut core::ffi::c_ulong,
-    );
     pub fn unix_ep_conn(ep: core::ffi::c_int) -> core::ffi::c_int;
     pub fn unix_readable(ep: core::ffi::c_int) -> core::ffi::c_int;
     pub fn unix_writable(ep: core::ffi::c_int) -> core::ffi::c_int;
@@ -740,10 +731,13 @@ unsafe extern "C" {
     pub fn unix_unlisten(lid: core::ffi::c_int) -> core::ffi::c_int;
     pub fn unix_shutdown(ep: core::ffi::c_int, how: core::ffi::c_int) -> core::ffi::c_int;
     pub fn unix_format(b: *mut core::ffi::c_char, max: core::ffi::c_int) -> core::ffi::c_int;
-    pub fn usb_storage_present() -> core::ffi::c_int;
-    pub fn usb_storage_capacity() -> u64;
-    pub fn usb_storage_read(lba: u32, count: u32, buf: *mut core::ffi::c_void) -> core::ffi::c_int;
-    pub fn usb_storage_write(lba: u32, count: u32, buf: *const core::ffi::c_void) -> core::ffi::c_int;
+    pub fn usb_tablet_init() -> core::ffi::c_int;
+    pub fn usb_tablet_poll();
+    pub fn usb_kbd_init() -> core::ffi::c_int;
+    pub fn usb_kbd_poll();
+    pub fn usb_kbd_selftest();
+    pub fn usb_storage_init() -> core::ffi::c_int;
+    pub fn usb_storage_selftest();
     pub fn vdso_init();
     pub fn vdso_tick(ticks: u64);
     pub fn vdso_map(cr3: u64);
@@ -792,10 +786,8 @@ unsafe extern "C" {
     pub fn vmm_tlb_discharge();
     pub fn vmm_tlb_shootdown_count() -> core::ffi::c_ulong;
     pub fn vmm_tlb_selftest() -> core::ffi::c_int;
-    pub fn xhci_storage_present() -> core::ffi::c_int;
-    pub fn xhci_storage_capacity() -> u64;
-    pub fn xhci_storage_read(lba: u32, count: u32, buf: *mut core::ffi::c_void) -> core::ffi::c_int;
-    pub fn xhci_storage_write(lba: u32, count: u32, buf: *const core::ffi::c_void) -> core::ffi::c_int;
+    pub fn xhci_init() -> core::ffi::c_int;
+    pub fn xhci_selftest();
     pub fn cpu_harden_ap();
     pub fn app_note_unix_peer_ready(peer_ep: core::ffi::c_int);
 }

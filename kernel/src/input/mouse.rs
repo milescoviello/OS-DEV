@@ -119,9 +119,20 @@ impl Mouse {
     }
 }
 
-fn screen() -> (i32, i32) {
+pub fn screen() -> (i32, i32) {
     // SAFETY: only reads the size of the screen.
     unsafe { (fb_width(), fb_height()) }
+}
+
+pub fn put_at(x: i32, y: i32, buttons: i32) {
+    let screen = screen();
+    let mut mouse = MOUSE.lock();
+    mouse.put_at(x, y, screen);
+    mouse.buttons = buttons;
+}
+
+pub fn turn_wheel(by: i32) {
+    MOUSE.lock().turned += by;
 }
 
 fn wait_until(is_ready: impl Fn(u8) -> bool) -> bool {
@@ -200,13 +211,6 @@ export! {
     fn mouse_y() -> c_int { MOUSE.lock().y }
     fn mouse_buttons() -> c_int { MOUSE.lock().buttons }
     fn mouse_read_wheel() -> c_int { take(&mut MOUSE.lock().turned) }
-    fn mouse_add_wheel(by: c_int) { MOUSE.lock().turned += by }
-    fn mouse_set_abs(x: c_int, y: c_int, buttons: c_int) {
-        let screen = screen();
-        let mut mouse = MOUSE.lock();
-        mouse.put_at(x, y, screen);
-        mouse.buttons = buttons;
-    }
     fn mouse_cursor_w() -> c_int { WIDTH as c_int }
     fn mouse_cursor_h() -> c_int { ARROW.len() as c_int }
     fn mouse_paint_at(x: c_int, y: c_int) {

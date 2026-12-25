@@ -39,7 +39,7 @@ with open(sys.argv[1], "wb") as f:
     f.write(buf)
 with open(sys.argv[2], "w") as f:
     chk = sum(buf[0:SEC]) & 0xFFFFFFFF
-    f.write("sum=%08x first16=%s\n" % (chk, buf[0:16].hex()))
+    f.write("sum=%08x first16=%s\n" % (chk, buf[0:16].hex(" ")))
 PY
 
 echo "booting kernel headless under QEMU with a qemu-xhci controller + a usb-storage flash disk on its bus (COM1 capture)..."
@@ -79,11 +79,11 @@ require "reset + detected a device"           "xHCI root-port reset detected a d
 require "xHCI enumerated device over control transfers"  "device descriptor read over xHCI (ADDRESS DEVICE + EP0 TRB ring)"
 require "idVendor="                            "device idVendor/idProduct/class read over xHCI"
 require "device is BOT/SCSI mass-storage: bulk-in=ep"  "BOT/SCSI mass-storage interface + bulk endpoints found"
-require "xHCI bulk IN: read sector 0 over xHCI"  "sector 0 read over xHCI bulk (BOT/SCSI READ(10))"
+require "[xhci] sector 0 sum="  "sector 0 read over xHCI bulk (BOT/SCSI READ(10))"
 while read -r line; do
     require "$line"                            "xHCI bulk read matches known sector-0 content ($line)"
 done < "$EXP"
-require "registered as a block device (usb-xhci)"  "USB 3.0 disk registered as a block device (READ CAPACITY geometry)"
+require "xhci up: READ CAPACITY"  "USB 3.0 disk registered as a block device (READ CAPACITY geometry)"
 require ": usb-xhci,"                          "usb-xhci listed in the block-device registry"
 require "coherence+durability on usb-xhci"     "block-layer write+read-back+coherence+durability over xHCI bulk"
 
@@ -91,7 +91,7 @@ require "USB tablet active"                    "UHCI USB tablet still active (xH
 require "mounted FAT32 volume"                 "FAT32 still mounted on legacy ATA (boot path intact)"
 require "launching the desktop environment"    "reached desktop launch (no fault on the xHCI path)"
 
-grep -iE "xHCI HC up|ENABLE SLOT|enumerated device over control|bulk IN: read sector 0|registered as a block device" "$LOG" | sed 's/^/      /' || true
+grep -iE "xHCI HC up|ENABLE SLOT|enumerated device over control|sector 0 sum|up: READ CAPACITY" "$LOG" | sed 's/^/      /' || true
 
 forbid() {
     if grep -qiE "$1" "$LOG"; then

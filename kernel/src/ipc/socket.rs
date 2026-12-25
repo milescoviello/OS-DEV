@@ -11,14 +11,13 @@ use super::{Name, bytes};
 use crate::bindings::{app_current_pid, app_note_unix_peer_ready, app_scm_drop_conn};
 use crate::lock::Lock;
 use crate::log;
-use crate::task::{self, Task};
+use crate::task::Task;
 use crate::text::print_to;
 use crate::wait::{Waiters, wait, wait_once};
 
 const LISTENERS: usize = 32;
 const CONNECTIONS: usize = 128;
 const ROOM: usize = 65535;
-const READERS_KNOWN: usize = 4;
 const MOST_WATCHED: usize = 16;
 const TRY_AGAIN: c_long = -11;
 const STOP_WRITING: c_int = 1;
@@ -29,25 +28,6 @@ type Path = Name<127>;
 #[unsafe(no_mangle)]
 static g_unix_verbose: AtomicI32 = AtomicI32::new(0);
 
-/// Kept for the report of a window that stopped: it says which threads read this side.
-struct Readers {
-    known: [c_int; READERS_KNOWN],
-    count: usize,
-    last: c_int,
-    reads: u64,
-}
-
-impl Readers {
-    fn note(&mut self, task: c_int) {
-        self.last = task;
-        self.reads += 1;
-        if !self.known[..self.count].contains(&task) && self.count < READERS_KNOWN {
-            self.known[self.count] = task;
-            self.count += 1;
-        }
-    }
-}
-
 struct Side {
     incoming: Ring<ROOM>,
     program: c_int,
@@ -56,7 +36,6 @@ struct Side {
     has_stopped_writing: bool,
     readers: Waiters,
     writers: Waiters,
-    known_readers: Readers,
 }
 
 impl Side {
@@ -69,7 +48,6 @@ impl Side {
             has_stopped_writing: false,
             readers: Waiters::new(),
             writers: Waiters::new(),
-            known_readers: Readers { known: [0; READERS_KNOWN], count: 0, last: 0, reads: 0 },
         }
     }
 
@@ -256,7 +234,6 @@ unsafe fn receive(number: c_int, out: *mut u8, most: usize) -> c_long {
             own.readers.join();
             return None;
         }
-        own.known_readers.note(task::id());
         // SAFETY: passed on to the caller.
         let len = unsafe { own.incoming.take(out, most) };
         if len > 0 {
@@ -412,20 +389,6 @@ export! {
         first.write(End { connection, side: 0 }.number());
         second.write(End { connection, side: 1 }.number());
         0
-    }
-    unsafe fn unix_peer_readers(end: c_int, count: *mut c_int, last: *mut c_int, reads: *mut c_ulong) {
-        let readers = with(end, None, |_, peer| {
-            let Readers { count, last, reads, .. } = peer.known_readers;
-            Some((count as c_int, last, reads))
-        });
-        match readers {
-            Some(known) => {
-                count.write(known.0);
-                last.write(known.1);
-                reads.write(known.2);
-            }
-            None => count.write(-1),
-        }
     }
     unsafe fn unix_format(out: *mut c_char, room: c_int) -> c_int { print_to(out, room, |out| print(out)) }
 }

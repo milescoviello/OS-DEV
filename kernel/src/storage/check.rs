@@ -8,7 +8,7 @@ use crate::text::Hex;
 
 const LONG_READ_AT: u64 = 2048;
 
-struct Printable<'a>(&'a [u8]);
+pub struct Printable<'a>(pub &'a [u8]);
 
 impl core::fmt::Display for Printable<'_> {
     fn fmt(&self, out: &mut core::fmt::Formatter) -> core::fmt::Result {

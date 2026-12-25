@@ -15,7 +15,6 @@ use crate::timer::poll;
 const NVME: [u8; 3] = [0x01, 0x08, 0x02];
 const QEMU: (u16, u16) = (0x1B36, 0x0010);
 const REGISTERS: u64 = 0x4000;
-const BARS: u8 = 0x10;
 
 const CAPABILITIES: usize = 0x00;
 const CONFIGURATION: usize = 0x14;
@@ -131,10 +130,7 @@ impl Nvme {
     fn find() -> Option<Self> {
         let device = pci::find_class(NVME).or_else(|| pci::find(QEMU.0, QEMU.1))?;
         device.enable_memory();
-        let start = device.memory(0).unwrap_or(0) | u64::from(device.read(BARS + 4)) << 32;
-        if start == 0 {
-            return None;
-        }
+        let start = device.memory_64(0)?;
         // SAFETY: the device says its registers are here, and it only gets the addresses of its own buffers.
         let registers = unsafe { Shared::registers(start..start + REGISTERS) };
         let capabilities: u64 = registers.read(CAPABILITIES);

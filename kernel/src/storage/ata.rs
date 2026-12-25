@@ -12,7 +12,7 @@ use super::{MOST_AT_ONCE, cache, sectors_at, status};
 use crate::cpu::time_stamp;
 use crate::lock::TaskLock;
 use crate::once::Once;
-use bus_master::{BusMaster, Direction, ended_short};
+use bus_master::{BusMaster, Direction};
 pub use drive::*;
 
 const MOST_SECTORS: usize = 256;
@@ -277,7 +277,6 @@ fn last_failure(index: usize) -> u8 {
 export! {
     fn ata_cache_flush() { cache::forget_all() }
     fn ata_dma_commands() -> u64 { STATISTICS.commands_by_dma.load(Relaxed) }
-    fn ata_dma_short_count() -> u64 { ended_short() }
     fn ata_fail_stage_name() -> *const c_char {
         let name: &CStr = match last_failure(0) {
             1 => c"timed out waiting for BSY to clear",

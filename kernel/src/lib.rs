@@ -43,6 +43,7 @@ mod text;
 mod text_screen;
 mod timer;
 mod trace;
+mod usb;
 mod user;
 mod user_files;
 mod virtio;

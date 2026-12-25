@@ -117,6 +117,14 @@ impl Device {
         Some(u64::from(self.bar(bar))).filter(|&address| address != 0)
     }
 
+    pub fn memory_64(self, bar: u8) -> Option<u64> {
+        const IS_64_BIT: u32 = 2 << 1;
+        const KIND: u32 = 3 << 1;
+        let is_long = self.read(BARS + bar * 4) & KIND == IS_64_BIT;
+        let high = if is_long { self.read(BARS + (bar + 1) * 4) } else { 0 };
+        Some(u64::from(high) << 32 | u64::from(self.bar(bar))).filter(|&address| address != 0)
+    }
+
     pub fn ports(self, bar: u8) -> u16 {
         self.bar(bar) as u16
     }

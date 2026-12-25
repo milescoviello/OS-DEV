@@ -68,6 +68,8 @@
 #include "task.h"
 #include "timer.h"
 #include "unixsock.h"
+#include "usb.h"
+#include "usb_kbd.h"
 #include "usb_storage.h"
 #include "vdso.h"
 #include "vfs.h"

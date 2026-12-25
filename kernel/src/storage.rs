@@ -3,13 +3,13 @@ mod ata;
 mod cache;
 mod cd;
 pub mod check;
-mod counters;
 mod driver;
 mod floppy;
 mod list;
 mod mount;
 mod nvme;
 mod raid;
+mod refusal;
 
 use core::ffi::{CStr, c_char, c_int, c_void};
 use core::ptr::null_mut;
@@ -22,8 +22,8 @@ use crate::bindings::blockdev_t;
 use crate::lock::TaskLock;
 use crate::log;
 use crate::once::Once;
-use counters::{Refusal, refuse};
 use driver::Driver;
+use refusal::{Refusal, refuse};
 
 const MOST_DEVICES: usize = 8;
 /// As much as one DMA buffer of a driver holds.
@@ -70,7 +70,6 @@ fn register(name: &'static CStr, driver: Driver, sectors: u64) {
     let _turn = REGISTERING.lock();
     if let Some(known) = devices().find(|device| device.driver == driver) {
         known.shown.sectors.store(sectors, Relaxed);
-        counters::REGISTERED_AGAIN.fetch_add(1, Relaxed);
         return;
     }
     let index = COUNT.load(Relaxed);
@@ -94,7 +93,6 @@ fn register(name: &'static CStr, driver: Driver, sectors: u64) {
 }
 
 fn find_all() -> usize {
-    counters::SEARCHES.fetch_add(1, Relaxed);
     driver::for_each_present(register);
     COUNT.load(Relaxed)
 }
@@ -173,11 +171,7 @@ impl Device {
 
     fn write(&self, first: u64, data: &[u8]) -> Option<()> {
         let count = (data.len() / SECTOR) as u64;
-        if self.check(first, count).is_err() {
-            counters::refuse_write(first);
-            return None;
-        }
-        counters::count_write(self.index, first, data);
+        self.check(first, count).ok()?;
         if self.has_own_cache() {
             self.driver.write(first, data)?;
         } else {

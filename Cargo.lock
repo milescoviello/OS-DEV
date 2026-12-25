@@ -95,6 +95,7 @@ dependencies = [
  "crypto",
  "disk",
  "testkit",
+ "usb",
  "web",
 ]
 
@@ -131,6 +132,10 @@ dependencies = [
 
 [[package]]
 name = "ulib"
+version = "0.0.0"
+
+[[package]]
+name = "usb"
 version = "0.0.0"
 
 [[package]]

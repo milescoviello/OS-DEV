@@ -1,9 +1,7 @@
 use core::ffi::CStr;
 
-use disk::SECTOR;
-
 use super::{ahci, ata, cd, nvme};
-use crate::bindings::*;
+use crate::usb::{EHCI, UHCI, XHCI};
 use crate::virtio::block as virtio_block;
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -38,16 +36,14 @@ pub fn for_each_present(mut found: impl FnMut(&'static CStr, Driver, u64)) {
     if let Some(sectors) = nvme::sectors() {
         found(c"nvme0n1", Driver::Nvme, sectors);
     }
-    // SAFETY: the drivers only report what they found.
-    let usb = unsafe {
-        [
-            (c"usb-storage", Driver::UsbUhci, usb_storage_present(), usb_storage_capacity()),
-            (c"usb-ehci", Driver::UsbEhci, ehci_storage_present(), ehci_storage_capacity()),
-            (c"usb-xhci", Driver::UsbXhci, xhci_storage_present(), xhci_storage_capacity()),
-        ]
-    };
-    for (name, driver, _, sectors) in usb.into_iter().filter(|&(_, _, is_present, _)| is_present != 0) {
-        found(name, driver, sectors);
+    for (name, driver, sectors) in [
+        (c"usb-storage", Driver::UsbUhci, UHCI.sectors()),
+        (c"usb-ehci", Driver::UsbEhci, EHCI.sectors()),
+        (c"usb-xhci", Driver::UsbXhci, XHCI.sectors()),
+    ] {
+        if let Some(sectors) = sectors {
+            found(name, driver, sectors);
+        }
     }
     for drive in ata::Drive::ALL {
         if let Some(sectors) = cd::sectors(drive) {
@@ -62,34 +58,28 @@ impl Driver {
     }
 
     pub fn read(self, first: u64, out: &mut [u8]) -> Option<()> {
-        let read_usb = match self {
-            Self::Ata(drive) => return ata::read(drive, first, out),
-            Self::Ahci(disk) => return ahci::read(disk, first, out),
-            Self::VirtioBlk => return virtio_block::read(first, out),
-            Self::Nvme => return nvme::read(first, out),
-            Self::CdRom(drive) => return cd::read(drive, first, out),
-            Self::UsbUhci => usb_storage_read,
-            Self::UsbEhci => ehci_storage_read,
-            Self::UsbXhci => xhci_storage_read,
-        };
-        let (first, count) = (u32::try_from(first).ok()?, (out.len() / SECTOR) as u32);
-        // SAFETY: the buffer has room for `count` sectors.
-        (unsafe { read_usb(first, count, out.as_mut_ptr().cast()) } >= 0).then_some(())
+        match self {
+            Self::Ata(drive) => ata::read(drive, first, out),
+            Self::Ahci(disk) => ahci::read(disk, first, out),
+            Self::VirtioBlk => virtio_block::read(first, out),
+            Self::Nvme => nvme::read(first, out),
+            Self::UsbUhci => UHCI.read(first, out),
+            Self::UsbEhci => EHCI.read(first, out),
+            Self::UsbXhci => XHCI.read(first, out),
+            Self::CdRom(drive) => cd::read(drive, first, out),
+        }
     }
 
     pub fn write(self, first: u64, data: &[u8]) -> Option<()> {
-        let write_usb = match self {
-            Self::Ata(drive) => return ata::write(drive, first, data),
-            Self::Ahci(disk) => return ahci::write(disk, first, data),
-            Self::VirtioBlk => return virtio_block::write(first, data),
-            Self::Nvme => return nvme::write(first, data),
-            Self::CdRom(_) => return None,
-            Self::UsbUhci => usb_storage_write,
-            Self::UsbEhci => ehci_storage_write,
-            Self::UsbXhci => xhci_storage_write,
-        };
-        let (first, count) = (u32::try_from(first).ok()?, (data.len() / SECTOR) as u32);
-        // SAFETY: the buffer holds `count` sectors.
-        (unsafe { write_usb(first, count, data.as_ptr().cast()) } >= 0).then_some(())
+        match self {
+            Self::Ata(drive) => ata::write(drive, first, data),
+            Self::Ahci(disk) => ahci::write(disk, first, data),
+            Self::VirtioBlk => virtio_block::write(first, data),
+            Self::Nvme => nvme::write(first, data),
+            Self::UsbUhci => UHCI.write(first, data),
+            Self::UsbEhci => EHCI.write(first, data),
+            Self::UsbXhci => XHCI.write(first, data),
+            Self::CdRom(_) => None,
+        }
     }
 }

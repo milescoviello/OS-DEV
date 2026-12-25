@@ -1,6 +1,6 @@
 pub mod key;
 mod keyboard;
-mod mouse;
+pub mod mouse;
 
 use core::ffi::{c_char, c_int, c_ushort};
 use core::sync::atomic::{AtomicU64, Ordering::Relaxed};
@@ -44,24 +44,15 @@ impl<T: Copy> Waiting<T> {
 static CHARACTERS: Lock<Waiting<u8>> = Lock::new(Waiting::new(0));
 static EVENTS: Lock<Waiting<u16>> = Lock::new(Waiting::new(0));
 
-#[unsafe(export_name = "g_in_pushed")]
-static PUSHED: AtomicU64 = AtomicU64::new(0);
-#[unsafe(export_name = "g_in_dropped")]
-static DROPPED: AtomicU64 = AtomicU64::new(0);
-
 pub fn push(character: u8) {
-    let pushed = PUSHED.fetch_add(1, Relaxed) + 1;
+    static DROPPED: AtomicU64 = AtomicU64::new(0);
     let has_room = CHARACTERS.lock().put(character);
-    if has_room {
-        return;
-    }
-    let dropped = DROPPED.fetch_add(1, Relaxed) + 1;
-    if dropped <= MOST_REPORTS {
-        log!("[kbd] ** the input ring is FULL: dropped a keystroke ({pushed} pushed, {dropped} dropped) **");
+    if !has_room && DROPPED.fetch_add(1, Relaxed) < MOST_REPORTS {
+        log!("[kbd] nobody reads the keyboard: a character was dropped");
     }
 }
 
-fn push_event(event: u16) {
+pub fn push_event(event: u16) {
     EVENTS.lock().put(event);
 }
 

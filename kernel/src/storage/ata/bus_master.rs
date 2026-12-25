@@ -1,5 +1,3 @@
-use core::sync::atomic::{AtomicU64, Ordering::Relaxed};
-
 use disk::SECTOR;
 
 use super::Failure;
@@ -33,12 +31,6 @@ const MOST_MS: u64 = 2000;
 
 const ENTRY: usize = 8;
 const IS_LAST: u16 = 0x8000;
-
-static ENDED_SHORT: AtomicU64 = AtomicU64::new(0);
-
-pub fn ended_short() -> u64 {
-    ENDED_SHORT.load(Relaxed)
-}
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub enum Direction {
@@ -104,9 +96,6 @@ impl BusMaster {
         command.write(to_memory);
 
         let is_done = end.is_some_and(|end| end & (HAS_ERROR | HAS_INTERRUPT) == HAS_INTERRUPT);
-        if end.is_some_and(|end| end & (HAS_ERROR | HAS_INTERRUPT) == 0) {
-            ENDED_SHORT.fetch_add(1, Relaxed);
-        }
         let has_error = status.read() & HAS_ERROR != 0;
         status.write(HAS_ERROR | HAS_INTERRUPT);
         drive.wait_while_busy().ok_or(Failure::StaysBusy)?;
