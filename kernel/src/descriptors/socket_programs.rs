@@ -1,19 +1,17 @@
-use core::ffi::{c_char, c_int, c_ulong, c_void};
+use core::ffi::c_int;
 
-use capi::export;
-use capi::memory::{slice, text};
 use net::Address;
 
 use super::file::MemoryFile;
 use super::kinds::Kind;
-use super::programs::{add_own, status};
+use super::programs::add_own;
 pub use super::sockets::NoPort;
 use super::sockets::{Place, Socket, State};
 use super::*;
 use crate::ipc::socket;
+use crate::memory_files;
 use crate::net::datagrams::Datagram;
 use crate::net::{server, sockets};
-use crate::{log, memory_files};
 
 const DOES_NOT_WAIT: c_int = 0x800;
 const ENDS_AT_EXEC: c_int = 0x8_0000;
@@ -92,7 +90,7 @@ pub fn receive_file(end: c_int) -> Option<c_int> {
     number
 }
 
-fn receive_shared_memory_file(end: c_int) -> Result<memory_files::File, &'static str> {
+pub fn receive_shared_memory_file(end: c_int) -> Result<memory_files::File, &'static str> {
     let open = socket::receive_file(end).ok_or("no descriptor came with it")?;
     let file = match &open.kind {
         Kind::Memory(file) if file.file().info().room > 0 => {
@@ -108,7 +106,7 @@ fn receive_shared_memory_file(end: c_int) -> Result<memory_files::File, &'static
     file
 }
 
-fn send_memory_file(end: c_int, name: &[u8], data: &[u8]) -> Option<()> {
+pub fn send_memory_file(end: c_int, name: &[u8], data: &[u8]) -> Option<()> {
     let file = MemoryFile::new(memory_files::File::new(name)?);
     file.file().write(0, data)?;
     socket::send_file(end, Open::new(Kind::Memory(file), true))
@@ -211,29 +209,6 @@ pub fn take_file(number: c_int) -> Option<c_int> {
 
 pub fn has_file(number: c_int) -> bool {
     local_end(number).is_some_and(socket::has_file)
-}
-
-export! {
-    unsafe fn app_scm_take_memfd_idx(
-        end: c_int, start: *mut *mut c_void, size: *mut c_ulong, index: *mut c_int,
-    ) -> c_int {
-        match receive_shared_memory_file(end) {
-            Ok(file) => {
-                let info = file.info();
-                start.write(info.start.cast());
-                size.write(if info.size > 0 { info.size } else { info.room });
-                index.write(file.index());
-                0
-            }
-            Err(why) => {
-                log!("[scm] no shared memory for end {end}: {why}");
-                -1
-            }
-        }
-    }
-    unsafe fn app_scm_give_kernel_memfd(end: c_int, name: *const c_char, data: *const c_void, len: c_ulong) -> c_int {
-        status(send_memory_file(end, text(name), slice(data.cast(), len as usize)))
-    }
 }
 
 fn answer(number: c_int, run: impl FnOnce(&Socket) -> Result<c_int, c_int>) -> c_int {

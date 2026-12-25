@@ -13,8 +13,8 @@ if ! pkg-config --exists xkbcommon 2>/dev/null && [ ! -f /usr/include/xkbcommon/
     echo "SKIP: xkb keymap test (libxkbcommon headers not installed)"; exit 0
 fi
 cc -std=c11 -O1 -g -fsanitize=address,undefined -fno-omit-frame-pointer \
-   -Wall -Wextra -Ikernel/include -o $OUT/xkbmap_test tests/xkb/xkbmap_test.c -lxkbcommon
-$OUT/xkbmap_test
+   -Wall -Wextra -o $OUT/xkbmap_test tests/xkb/xkbmap_test.c -lxkbcommon
+$OUT/xkbmap_test crates/wayland/src/keymap.xkb
 # ...and the same layout as a DATA TREE, resolved the way a toolkit asks for it:
 # by RMLVO names, through rules/evdev. GTK takes this path during display-open,
 # before the compositor has sent it anything, and a failure there is a g_error

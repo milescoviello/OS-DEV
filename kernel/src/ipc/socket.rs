@@ -1,15 +1,13 @@
-use core::ffi::{c_char, c_int, c_long, c_ulong, c_void};
+use core::ffi::c_int;
 use core::fmt::{self, Write};
 use core::sync::atomic::{AtomicI32, Ordering::Relaxed};
 
 use alloc::collections::VecDeque;
 use alloc::sync::Arc;
-use capi::export;
-use capi::memory::{slice, slice_mut};
 
+use super::Name;
 use super::ring::Ring;
-use super::{Name, bytes};
-use crate::descriptors::{self, FAILED, Open, Outcome, Refusal, Step};
+use crate::descriptors::{self, FAILED, Open, Refusal, Step};
 use crate::lock::Lock;
 use crate::log;
 use crate::processes::Process;
@@ -372,10 +370,6 @@ pub fn stop(number: c_int, how: c_int) -> c_int {
     if how == STOP_WRITING || how == STOP_BOTH { status(stop_writing(number)) } else { 0 }
 }
 
-fn len(outcome: Outcome) -> c_long {
-    outcome.map_or(-1, |len| len as c_long)
-}
-
 pub fn unix_unlisten(listener: c_int) -> c_int {
     status(stop_listening(index(listener)))
 }
@@ -386,31 +380,4 @@ pub fn unix_accept(listener: c_int) -> c_int {
 
 pub fn unix_shutdown(end: c_int, how: c_int) -> c_int {
     stop(end, how)
-}
-
-export! {
-    fn unix_accept_nb(listener: c_int) -> c_int { accept_pending(index(listener)).unwrap_or(-1) }
-    fn unix_pending(listener: c_int) -> c_int { has_pending(index(listener)).into() }
-    fn unix_close(end: c_int) -> c_int { status(close(end)) }
-    fn unix_readable(end: c_int) -> c_int { can_read(end).into() }
-    fn unix_peer_pid(end: c_int) -> c_int { program_of_peer(end).unwrap_or(-1) }
-}
-
-export! {
-    unsafe fn unix_listen(path: *const c_char) -> c_int { listen(bytes(path)).map_or(-1, |index| index as c_int) }
-    unsafe fn unix_send_ex(end: c_int, bytes: *const c_void, len_: c_ulong, does_not_wait: c_int) -> c_long {
-        const TRY_AGAIN: c_long = -11;
-        let bytes = slice(bytes.cast(), len_ as usize);
-        if does_not_wait == 0 {
-            return len(descriptors::wait_until_done(|| send(end, bytes, Wait::Join)));
-        }
-        match send(end, bytes, Wait::GiveUp) {
-            Step::Done(outcome) => len(outcome),
-            _ => TRY_AGAIN,
-        }
-    }
-    unsafe fn unix_recv(end: c_int, out: *mut c_void, most: c_ulong) -> c_long {
-        let out = slice_mut(out.cast(), most as usize);
-        len(descriptors::wait_until_done(|| receive(end, out, Wait::Join)))
-    }
 }

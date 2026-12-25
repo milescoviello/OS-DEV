@@ -1,0 +1,34 @@
+use core::fmt;
+
+pub type End = i32;
+
+pub enum Received {
+    Nothing,
+    Bytes(usize),
+    Closed,
+}
+
+/// The client's memory stays for as long as there is a copy of this.
+pub trait Memory: Clone {
+    fn bytes(&self) -> usize;
+    fn room(&self) -> usize;
+    fn word(&self, start: usize) -> u32;
+}
+
+pub trait Host {
+    type Memory: Memory;
+
+    fn accept(&mut self) -> Option<End>;
+    fn receive(&mut self, end: End, out: &mut [u8]) -> Received;
+    fn send(&mut self, end: End, bytes: &[u8]) -> usize;
+    fn close(&mut self, end: End);
+    fn process(&self, end: End) -> i32;
+    fn take_memory(&mut self, end: End) -> Option<Self::Memory>;
+    fn give_memory(&mut self, end: End, name: &str, bytes: &[u8]) -> bool;
+
+    fn ms(&self) -> u64;
+    fn cycles(&self) -> u64;
+    fn screen_size(&self) -> [u32; 2];
+    fn has_render_node(&self) -> bool;
+    fn log(&self, line: fmt::Arguments);
+}

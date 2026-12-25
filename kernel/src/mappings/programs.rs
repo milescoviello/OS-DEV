@@ -1,4 +1,4 @@
-use core::ffi::{c_int, c_long, c_ulong};
+use core::ffi::{c_int, c_long};
 use core::sync::atomic::Ordering::Relaxed;
 
 use capi::export;
@@ -6,8 +6,6 @@ use capi::export;
 use super::map::{ANYWHERE, At};
 use super::*;
 use crate::descriptors::{memory_file_of, node_of, process_of};
-use crate::memory::tables;
-use crate::memory_files::File;
 use crate::user;
 
 const NO_ADDRESS: u64 = u64::MAX;
@@ -82,18 +80,6 @@ pub fn map_file_at(
     is_shared: bool,
 ) -> Option<u64> {
     map::map_file(process, at.map_or(ANYWHERE, At::Exactly), path, len, offset, is_shared)
-}
-
-fn mapper_of(file: File, offset: u64) -> Option<(Process, u64, u64)> {
-    let current = Process::current();
-    Process::alive().filter(|&process| Some(process) != current).find_map(|process| {
-        let space = space(process);
-        let is_it = |mapping: &&Mapping| {
-            matches!(&mapping.content, Content::MemoryFile { file: mapped, .. } if mapped.file() == file)
-        };
-        let address = space.ranges.all().iter().find(is_it)?.start + offset;
-        Some((process, address, tables::translate(root_of(process), address)?))
-    })
 }
 
 pub fn aslr_base(id: c_int) -> u64 {
@@ -215,12 +201,6 @@ export! {
 }
 
 export! {
-    unsafe fn app_memfd_mapper_at(index: c_int, offset: c_ulong, address: *mut u64, frame: *mut u64) -> c_int {
-        let Some((process, found, physical)) = File::get(index).and_then(|file| mapper_of(file, offset)) else { return -1 };
-        address.write(found);
-        frame.write(physical);
-        process.id()
-    }
     unsafe fn app_fault_kinds(
         from_files: *mut u64, empty: *mut u64, copied: *mut u64, outdated: *mut u64, repairs: *mut u64,
     ) {

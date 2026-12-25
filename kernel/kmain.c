@@ -266,10 +266,10 @@ static void ffshow_watch_task(void) {
         unsigned long ns = lx_syscalls_made();
         uint64_t pf1 = g_pf_count;
         uint32_t pw = 0, ph = 0;
-        wl_largest_window(&pw, &ph);
+        wayland_largest_window(&pw, &ph);
         kprintf("[ffshow] t=%ds: largest window %ux%u, %u Wayland client(s), "
                 "+%lu syscalls, +%lu faults\n", (k + 1) * 15, pw, ph,
-                wl_clients_connected(), ns - ps, (unsigned long)(pf1 - pf0));
+                wayland_clients(), ns - ps, (unsigned long)(pf1 - pf0));
         if (ns == ps) {
             static int dumped;
             if (dumped++ < 2) {
@@ -297,7 +297,7 @@ static void ffshow_watch_task(void) {
                         (unsigned long)(se > psx ? se - psx : 0),
                         (unsigned long)(h > ph2 ? h - ph2 : 0));
                 pc = c; psx = se; ph2 = h; }
-            int onscreen = wl_page_probe(0x101820);
+            int onscreen = wayland_shows_page(0x101820);
             if (onscreen && !seen) {
                 seen = 1;
                 kprintf("[time] PAGE ON SCREEN at %lu ms since boot -- it is on the "
@@ -602,7 +602,7 @@ void kmain(uint64_t mb_info, uint64_t magic) {
         if (cmdline_has(cl, "lxdrm"))      g_lxdrm = 1;
         if (cmdline_has(cl, "lxnvdrm"))    g_lxnvdrm = 1;
         if (cmdline_has(cl, "lxgl"))       g_lxgl = 1;
-        if (cmdline_has(cl, "ffgpu"))    { extern int g_wl_drm_enable; g_wl_drm_enable = 1; }
+        if (cmdline_has(cl, "ffgpu"))    g_wl_drm_enable = 1;
         if (cmdline_has(cl, "lxdns"))      { g_lxabi_test = 1; g_lxdns = 1; }
         if (cmdline_has(cl, "wlraw"))      g_wlraw = 1;
         if (cmdline_has(cl, "fftest"))     { g_lxabi_test = 1; g_wltest = 1; g_fftest = 1; }
@@ -629,7 +629,6 @@ void kmain(uint64_t mb_info, uint64_t magic) {
         }
         if (cmdline_has(cl, "ffalone")) g_wltest = 0;
         if (cmdline_has(cl, "ffurl")) g_ffurl = 1;
-        if (cmdline_has(cl, "ffptroot")) { extern int g_ptr_focus_root; g_ptr_focus_root = 1; }
         if (cmdline_has(cl, "ffe10s")) g_ffe10s = 1;
         if (cmdline_has(cl, "ffnowr")) g_ffnowr = 1;
         if (cmdline_has(cl, "wlmt")) g_wlmt = 1;
@@ -647,7 +646,7 @@ void kmain(uint64_t mb_info, uint64_t magic) {
         if (cmdline_has(cl, "ffmozlog"))   g_ffmozlog = 1;
         if (cmdline_has(cl, "ffgl"))     { g_ffgl = 1; g_lx_out_log = 1; }
         if (cmdline_has(cl, "ffshot"))     { g_lxabi_test = 1; g_ffshot = 1; }
-        if (cmdline_has(cl, "wlverbose")) { g_wl_verbose = 1; g_unix_verbose = 1; }
+        if (cmdline_has(cl, "unixverbose")) g_unix_verbose = 1;
         if (cmdline_has(cl, "wltest"))     { g_lxabi_test = 1; g_wltest = 1; }
         if (cmdline_has(cl, "lxclaudetest")) { g_lxabi_test = 1; g_lxclaude_test = 1; }
         if (cmdline_has(cl, "lxhist")) { g_lxhist = 1; extern int g_lx_syshist; g_lx_syshist = 1; }
@@ -1061,9 +1060,7 @@ void kmain(uint64_t mb_info, uint64_t magic) {
         }
         if (g_wltest) {
             vfs_mkdir("/disk2/run");
-            wl_selftest();
-            if (wl_compositor_init() == 0) {
-                task_create_stack(wl_server_task, 0, 0, 256 * 1024);
+            if (wayland_start() == 0) {
                 if (g_wlraw) {
                     kprintf("[wl] raw handshake client...\n");
                     app_run_linux_sync("/disk2/lxwlraw", 0, 0, 60000);
@@ -1076,10 +1073,9 @@ void kmain(uint64_t mb_info, uint64_t magic) {
                 app_spawn_linux_from_file("/disk2/lxwl");
                 for (int t = 0; t < 6000; t++) {
                     task_sleep_ms(10);
-                    if (wl_commits() > 0 && t > 60) break;
+                    if (wayland_commits() > 0 && t > 60) break;
                 }
                 if (g_ffwl) {
-                    { extern void wl_page_watch(uint32_t argb); wl_page_watch(0x101820); }
                     {   static const char *av_small[] = { "--small", "65536" };
                         int src = app_run_linux_sync("/disk2/lxmapcmp", av_small, 2, 60000);
                         kprintf("[ff] static-input check -> %d (0 = ffpage.html and the prefs "
@@ -1212,7 +1208,7 @@ void kmain(uint64_t mb_info, uint64_t magic) {
                                     lx_trace_dump_pid("this quiet second", 10, bp > 0 ? bp : fpid);
                                 }
                                 ps = ns; pf0 = pf1;
-                                {   uint32_t pw = 0, ph = 0; wl_largest_window(&pw, &ph);
+                                {   uint32_t pw = 0, ph = 0; wayland_largest_window(&pw, &ph);
                                     if (pw >= 640 && ph >= 480) {
                                         kprintf("[t] PAINTED at t=%ds\n", q + 1);
                                         for (int k = 0; k < 40; k++) {
@@ -1236,7 +1232,7 @@ void kmain(uint64_t mb_info, uint64_t magic) {
                                                         (unsigned long)(se > ps ? se - ps : 0),
                                                         (unsigned long)(h > ph ? h - ph : 0));
                                                 pc = c; ps = se; ph = h; }
-                                            if (wl_page_probe(0x101820)) {
+                                            if (wayland_shows_page(0x101820)) {
                                                 static int said_page;
                                                 if (!said_page) {
                                                     said_page = 1;
@@ -1247,19 +1243,9 @@ void kmain(uint64_t mb_info, uint64_t magic) {
                                                             k + 1);
                                                 }
                                             }
-                                            if (k == 19 || k == 39) wl_page_dump();
                                             if (k == 6 || k == 14 || k == 24) {
-                                                uint32_t pw2 = 0, ph2 = 0;
-                                                wl_largest_window(&pw2, &ph2);
-                                                int mx = (int)pw2 / 2, my = (int)ph2 / 2;
-                                                kprintf("[page] poking the browser: motion to %d,%d, a click and a key\n",
-                                                        mx, my);
-                                                wl_post_motion(mx, my);
-                                                wl_post_motion(mx + 3, my + 2);
-                                                wl_post_button(mx + 3, my + 2, 0x110 , 1);
-                                                wl_post_button(mx + 3, my + 2, 0x110, 0);
-                                                wl_post_key(31 , 1);
-                                                wl_post_key(31, 0);
+                                                kprintf("[page] poking the browser: motion to its center, a click and a key\n");
+                                                wayland_poke_center();
                                             }
                                             if (k == 4 || k == 20 || k == 38) {
                                                 int pids[16];
@@ -1291,7 +1277,7 @@ void kmain(uint64_t mb_info, uint64_t magic) {
                                         break;
                                     }
                                 }
-                                if (app_state_of(fpid) < 0 && wl_clients_connected() < 2) {
+                                if (app_state_of(fpid) < 0 && wayland_clients() < 2) {
                                     kprintf("[t] no Wayland client left at t=%ds "
                                             "(launcher pid %d also gone)\n", q + 1, fpid);
                                     break;
@@ -1305,22 +1291,22 @@ void kmain(uint64_t mb_info, uint64_t magic) {
                             int bp2 = app_biggest_pid();
                             kprintf("[ff] t=%ds launcher pid %d state=%d, browser pid %d, "
                                     "%u Wayland client(s), syscalls +%lu\n",
-                                    (t + 1) * 15, fpid, st, bp2, wl_clients_connected(), now - prev);
+                                    (t + 1) * 15, fpid, st, bp2, wayland_clients(), now - prev);
                             prev = now;
                             {   int cpid = 0, csig = lx_fatal_signal(&cpid);
                                 if (csig) { kprintf("[ff] *** pid %d CRASHED with signal %d ***\n",
                                                     cpid, csig); break; } }
-                            if (st < 0 && wl_clients_connected() < 2) {
+                            if (st < 0 && wayland_clients() < 2) {
                                 kprintf("[ff] no Wayland client left (launcher pid %d also gone)\n", fpid);
                                 break;
                             }
-                            {   uint32_t pw = 0, ph = 0; wl_largest_window(&pw, &ph);
+                            {   uint32_t pw = 0, ph = 0; wayland_largest_window(&pw, &ph);
                                 if (pw >= 640 && ph >= 480) {
                                     kprintf("[time] FIRST PAINT at %lu ms since boot\n",
                                             (unsigned long)timer_ms());
                                     kprintf("[ff] it has PAINTED: a %ux%u window is ready -- "
                                             "handing over to the desktop now rather than at t=360s\n", pw, ph);
-                                    wl_page_probe(0x101820);
+                                    wayland_shows_page(0x101820);
                                     kmain_budget("Firefox has painted its first frame");
                                     break;
                                 }
@@ -1339,13 +1325,10 @@ void kmain(uint64_t mb_info, uint64_t magic) {
                     int frc = app_run_linux_sync("/disk2/usr/lib64/firefox/firefox", av_ff, 1, 1200000);
                     kprintf("[ff] firefox --version -> %d\n", frc);
                 }
-                {   uint32_t ew = 0, eh = 0; wl_largest_window(&ew, &eh);
-                    kprintf("[wl] window ready: root surface %ux%u, biggest client tree %ux%u -- "
-                            "handing over to the desktop\n",
-                            wl_last_width(), wl_last_height(), ew, eh); }
-                if (wl_messages_handled() < 4) lx_trace_dump_last("a stalled Wayland client", 0);
-                kprintf("[wl] summary: %u client(s), %u message(s), %u global(s) sent\n",
-                        wl_clients_connected(), wl_messages_handled(), wl_globals_sent());
+                {   uint32_t ew = 0, eh = 0; wayland_largest_window(&ew, &eh);
+                    kprintf("[wl] window ready: the largest is %ux%u -- handing over to the desktop\n", ew, eh); }
+                if (wayland_messages() < 4) lx_trace_dump_last("a stalled Wayland client", 0);
+                kprintf("[wl] summary: %u client(s), %u message(s)\n", wayland_clients(), wayland_messages());
             }
         }
         if (g_ffshot) {
@@ -1696,10 +1679,9 @@ void kmain(uint64_t mb_info, uint64_t magic) {
     virtio_gpu_selftest();
 
     if (g_lxgl) {
-        { extern int g_wl_drm_enable;
-          if (g_wl_drm_enable) app_set_next_env("LXGL_WAYLAND=1"); }
+        if (g_wl_drm_enable) app_set_next_env("LXGL_WAYLAND=1");
         kprintf("[lxabi] the GL chain: EGL -> Mesa virgl -> our render node -> the host GPU (%s)...\n",
-                ({ extern int g_wl_drm_enable; g_wl_drm_enable; })
+                g_wl_drm_enable
                     ? "WAYLAND platform, as Firefox does it" : "surfaceless");
         int grc = app_run_linux_sync("/disk2/lxgl", 0, 0, 60000);
         kprintf("[lxabi] lxgl exit -> %d\n", grc);

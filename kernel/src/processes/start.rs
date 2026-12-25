@@ -12,6 +12,7 @@ use super::{Process, Stage, end, names, rights, threads, waiting_windows};
 use crate::display::virtio_gpu;
 use crate::files::{Path, directory};
 use crate::lock::Lock;
+use crate::wayland::g_wl_drm_enable;
 use crate::{descriptors, log, measure};
 
 const DISK: &[u8] = b"/disk2";
@@ -139,11 +140,7 @@ fn is_on_disk(path: &[u8]) -> bool {
 }
 
 fn has_graphics_card() -> bool {
-    unsafe extern "C" {
-        static g_wl_drm_enable: AtomicI32;
-    }
-    // SAFETY: a switch from the kernel's command line.
-    virtio_gpu::has_3d() && unsafe { g_wl_drm_enable.load(Relaxed) } != 0
+    virtio_gpu::has_3d() && g_wl_drm_enable.load(Relaxed) != 0
 }
 
 fn start_linux(path: &[u8], arguments: &[&[u8]], argument: &[u8], caller: Caller) -> Option<Process> {

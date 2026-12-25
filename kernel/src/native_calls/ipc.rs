@@ -105,7 +105,7 @@ calls! {
     SYS_unix_accept STDIO |a| => socket::unix_accept(a.int(0));
     SYS_unix_send STDIO |a| => { let data = a.input(1, a.len(2))?; wait_until_done(|| socket::send(a.int(0), data, Wait::Join)) };
     SYS_unix_recv STDIO |a| => { let out = a.output(1, a.len(2))?; wait_until_done(|| socket::receive(a.int(0), out, Wait::Join)) };
-    SYS_unix_close STDIO |a| => socket::unix_close(a.int(0));
+    SYS_unix_close STDIO |a| => socket::close(a.int(0))?;
     SYS_unix_shutdown STDIO |a| => socket::unix_shutdown(a.int(0), a.int(1));
     SYS_unix_unlisten STDIO |a| => socket::unix_unlisten(a.int(0));
     SYS_unix_wait_any STDIO |a| => wait_for_any(a)?;

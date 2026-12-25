@@ -129,6 +129,7 @@ dependencies = [
  "testkit",
  "tls",
  "usb",
+ "wayland",
  "web",
 ]
 
@@ -185,6 +186,13 @@ version = "0.0.0"
 [[package]]
 name = "usb"
 version = "0.0.0"
+
+[[package]]
+name = "wayland"
+version = "0.0.0"
+dependencies = [
+ "testkit",
+]
 
 [[package]]
 name = "web"

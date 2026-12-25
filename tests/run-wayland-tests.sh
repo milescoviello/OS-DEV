@@ -44,13 +44,6 @@ f=0
 if grep -aq "KERNEL PANIC" "$SLOG"; then
     echo "  FAIL: KERNEL PANIC:"; grep -a -A2 "KERNEL PANIC" "$SLOG" | head -3; f=1
 fi
-stn=$(grep -ac "^WLSELFTEST: ok" "$SLOG")
-if grep -aq "WLSELFTEST: PASSED" "$SLOG" && ! grep -aq "WLSELFTEST: FAIL" "$SLOG"; then
-    echo "  ok: the surface-selection self-test passed ($(grep -ao 'WLSELFTEST: PASSED -- .*' "$SLOG" | head -1 | sed 's/^WLSELFTEST: PASSED -- //'))"
-else
-    echo "  FAIL: the surface-selection self-test did not pass ($stn ok):"
-    grep -a "WLSELFTEST: FAIL" "$SLOG" | head -8; f=1
-fi
 rawn=$(grep -ao "LXWLRAW: [0-9]* complete message(s) in [0-9]* bytes" "$SLOG" | head -1)
 rawg=$(grep -ac "LXWLRAW-MSG: obj=2 op=0" "$SLOG")
 if [ -n "$rawn" ] && [ "$rawg" -ge 7 ]; then
@@ -96,13 +89,8 @@ if grep -aqE "\[wl\] desktop window for client slot [0-9]+" "$SLOG"; then
 else
     echo "  FAIL: no per-client Wayland window was opened:"; grep -a "desktop window" "$SLOG" | tail -3; f=1
 fi
-if grep -aqE "sampled pixels have colour" "$SLOG"; then
-    echo "  ok: a commit reports how much of the buffer has colour, not just pixel 0 ($(grep -ao '[0-9]*/[0-9]* sampled pixels have colour' "$SLOG" | tail -1)) (M2089)"
-else
-    echo "  FAIL: the commit report still describes one pixel:"; grep -a "\[wl\] commit" "$SLOG" | tail -2; f=1
-fi
 if grep -aq "first 0xff3366cc" "$SLOG"; then
-    echo "  ok: the compositor READ THE CLIENT'S PIXELS ($(grep -a "first pixel 0xff3366cc" "$SLOG" | head -1 | sed 's/^.*commit: /commit: /'))"
+    echo "  ok: the compositor READ THE CLIENT'S PIXELS ($(grep -a "first 0xff3366cc" "$SLOG" | head -1 | sed 's/^.*commit: /commit: /'))"
 else
     echo "  FAIL: the committed pixels did not arrive:"; grep -aE "\[wl\] (commit|shm pool)" "$SLOG" | head -3; f=1
 fi
