@@ -140,7 +140,7 @@ impl Shell {
 
     fn run_into(&mut self, line: &[u8], redirect: &Redirect) {
         let output = self.capture(|shell| _ = shell.run_command(line));
-        let before = if redirect.appends { self.read(&redirect.file).unwrap_or_default() } else { Vec::new() };
+        let before = if redirect.appends { Self::content(&redirect.file).unwrap_or_default() } else { Vec::new() };
         files::write(&redirect.file, &[before, output].concat());
     }
 

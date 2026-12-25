@@ -5,6 +5,7 @@ use super::errors::*;
 use super::files::{CLOSE_AT_EXEC, DO_NOT_WAIT};
 use super::{Arguments, calls};
 use crate::descriptors::programs as open_files;
+use crate::signals::{self, timers};
 use crate::task;
 use crate::timer::{self, clock_chip};
 
@@ -12,6 +13,8 @@ const REAL_TIME: i32 = 0;
 const MS_PER_SECOND: i64 = 1000;
 const NS_PER_MS: i64 = 1_000_000;
 const NS_PER_SECOND: i64 = 1_000_000_000;
+const US_PER_SECOND: i64 = 1_000_000;
+const US_PER_TICK: u64 = US_PER_SECOND as u64 / timer::HZ;
 
 pub type Time = [i64; 2];
 
@@ -31,11 +34,11 @@ pub fn now_ms(is_real_time: bool) -> i64 {
 }
 
 pub fn ms_of([seconds, ns]: Time) -> i64 {
-    seconds.wrapping_mul(MS_PER_SECOND).wrapping_add(ns / NS_PER_MS)
+    seconds.saturating_mul(MS_PER_SECOND).saturating_add(ns / NS_PER_MS)
 }
 
 pub fn ms_rounded_up([seconds, ns]: Time) -> i64 {
-    ms_of([seconds, ns.wrapping_add(NS_PER_MS - 1)])
+    ms_of([seconds, ns.saturating_add(NS_PER_MS - 1)])
 }
 
 fn time_of(ms: i64) -> Time {
@@ -48,11 +51,56 @@ fn now(clock: i32) -> Time {
 }
 
 fn sleep(a: &Arguments, clock: i32, is_absolute: bool, times_at: usize) -> Result<(), Errno> {
-    const LONGEST_MS: i64 = 60_000;
+    const LONGEST_WAIT_MS: u64 = 60_000;
     let asked = ms_rounded_up(a.read::<Time>(times_at)?);
     let ms = if is_absolute { asked.saturating_sub(now_ms(clock == REAL_TIME)) } else { asked };
-    task::sleep_ms(ms.clamp(0, LONGEST_MS) as u64);
-    a.write_if_wanted(times_at + 1, [0i64; 2])
+    let end = timer::ms().saturating_add(ms.max(0) as u64);
+    loop {
+        let left = end.saturating_sub(timer::ms());
+        if left == 0 {
+            return Ok(());
+        }
+        if signals::is_any_deliverable() {
+            if !is_absolute {
+                a.write_if_wanted(times_at + 1, time_of(left.cast_signed()))?;
+            }
+            return Err(EINTR);
+        }
+        task::sleep_until_woken(left.min(LONGEST_WAIT_MS));
+    }
+}
+
+fn set_alarm(a: &Arguments) -> u64 {
+    let [left, _] = timers::remaining();
+    timers::setitimer(u64::from(a.word(0) as u32) * timer::HZ, 0);
+    left.div_ceil(timer::HZ)
+}
+
+fn interval_timer() -> [Time; 2] {
+    let time_of = |ticks: u64| {
+        let us = (ticks * US_PER_TICK).cast_signed();
+        [us / US_PER_SECOND, us % US_PER_SECOND]
+    };
+    let [left, interval] = timers::remaining();
+    [interval, left].map(time_of)
+}
+
+fn check_is_real_time(a: &Arguments) -> Result<(), Errno> {
+    if a.int(0) == REAL_TIME { Ok(()) } else { Err(EINVAL) }
+}
+
+fn set_interval_timer(a: &Arguments) -> Result<(), Errno> {
+    check_is_real_time(a)?;
+    let [interval, first] = if a.has(1) { a.read::<[Time; 2]>(1)? } else { [[0; 2]; 2] };
+    let ticks_of = |[seconds, us]: Time| {
+        let us = Some(us).filter(|us| (0..US_PER_SECOND).contains(us)).and_then(|us| u64::try_from(us).ok())?;
+        let whole = u64::try_from(seconds).ok()?.checked_mul(timer::HZ)?;
+        whole.checked_add(us.div_ceil(US_PER_TICK))
+    };
+    let (interval, first) = (ticks_of(interval).ok_or(EINVAL)?, ticks_of(first).ok_or(EINVAL)?);
+    a.write_if_wanted(2, interval_timer())?;
+    timers::setitimer(first, interval);
+    Ok(())
 }
 
 fn new_timer(a: &Arguments) -> Result<i32, Errno> {
@@ -105,6 +153,9 @@ fn usage(a: &Arguments) -> Result<(), Errno> {
 
 calls! {
     nanosleep 35 waits |a| => sleep(a, 1, false, 0)?;
+    getitimer 36 |a| => { check_is_real_time(a)?; a.write(1, interval_timer())? };
+    alarm 37 |a| => set_alarm(a);
+    setitimer 38 |a| => set_interval_timer(a)?;
     gettimeofday 96 |a| => a.write_if_wanted(0, [now_seconds(), timer::ms().cast_signed() % MS_PER_SECOND * 1000])?;
     getrusage 98 |a| => usage(a)?;
     time 201 |a| => { a.write_if_wanted(0, now_seconds())?; now_seconds() };

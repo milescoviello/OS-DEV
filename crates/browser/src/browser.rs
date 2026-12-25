@@ -168,7 +168,9 @@ impl<P: Platform> Browser<P> {
                 self.document().url = b"home".to_vec();
             }
             self.arrive(visit);
-            return if address::is_home(&url) { self.show_home() } else { self.show_file(&url[b"file:".len()..]) };
+            let Some(name) = url.strip_prefix(b"file:") else { return self.show_home() };
+            let end = name.iter().position(|byte| matches!(byte, b'?' | b'#')).unwrap_or(name.len());
+            return self.show_file(&name[..end]);
         }
         if self.document().is_loading {
             self.is_queued = true;

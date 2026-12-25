@@ -2,19 +2,32 @@ use alloc::vec::Vec;
 
 use super::at;
 
-/// A byte in quotes that would mean something to the shell gets this bit until a command uses it.
-const MARK: u8 = 0x80;
+const SPECIAL: &[u8] = b" \t;|&<>*?~\"'(){},$`\\";
+
+/// A byte in quotes that would mean something to the shell becomes a control byte until a command uses it. The control
+/// bytes that text has are not among them.
+const MARKS: &[u8; SPECIAL.len()] = b"\x01\x02\x03\x04\x05\x06\x07\x08\x0E\x0F\x10\x11\x12\x13\x14\x15\x16\x17\x18\x19";
+
+fn translated(byte: u8, from: &[u8], to: &[u8]) -> u8 {
+    from.iter().position(|&other| other == byte).map_or(byte, |index| to[index])
+}
+
+fn mark(byte: u8) -> u8 {
+    translated(byte, SPECIAL, MARKS)
+}
 
 pub fn is_marked(byte: u8) -> bool {
-    byte & MARK != 0
+    MARKS.contains(&byte)
 }
 
 pub fn unmark(text: &mut [u8]) {
-    text.iter_mut().for_each(|byte| *byte &= !MARK);
+    text.iter_mut().for_each(|byte| *byte = translated(*byte, MARKS, SPECIAL));
 }
 
 pub fn unmarked(text: &[u8]) -> Vec<u8> {
-    text.iter().map(|byte| byte & !MARK).collect()
+    let mut text = text.to_vec();
+    unmark(&mut text);
+    text
 }
 
 /// What stands in `$( )` keeps its quotes, because it goes through here again when it runs.
@@ -36,12 +49,12 @@ pub fn mark_quoted(line: &[u8]) -> Vec<u8> {
             None => out.push(byte),
             Some(open) if open == byte => quote = None,
             Some(b'"') if byte == b'\\' && matches!(next, b'"' | b'\\' | b'$' | b'`') => {
-                out.push(next | MARK);
+                out.push(mark(next));
                 index += 1;
             }
             Some(open) => {
                 let is_special = b" \t;|&<>*?~\"'".contains(&byte) || open == b'\'' && b"(){},$`".contains(&byte);
-                out.push(if is_special { byte | MARK } else { byte });
+                out.push(if is_special { mark(byte) } else { byte });
             }
         }
     }

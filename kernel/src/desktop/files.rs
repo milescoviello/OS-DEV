@@ -19,7 +19,11 @@ impl Files for Kernel {
         }
         let listed = files::list(directory, &mut |entry| {
             let (date, time) = entry.date_and_time;
-            entries.push(Entry { name: Path::new(entry.name), bytes: entry.size, date, time });
+            let mut name = Path::new(entry.name);
+            if entry.is_directory && !entry.name.ends_with(b"/") {
+                name.add(b"/");
+            }
+            entries.push(Entry { name, bytes: entry.size, date, time });
             entries.len() < MOST_FILES
         });
         if listed.is_err() {

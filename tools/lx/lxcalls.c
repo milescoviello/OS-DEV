@@ -10,6 +10,7 @@
 #include <sys/socket.h>
 #include <sys/stat.h>
 #include <sys/syscall.h>
+#include <sys/time.h>
 #include <sys/uio.h>
 #include <sys/wait.h>
 #include <time.h>
@@ -20,7 +21,7 @@
 #define MISSING_PROCESS 999999
 
 static int failures;
-static volatile sig_atomic_t handled;
+static volatile sig_atomic_t handled, alarms;
 
 static void check(int is_right, const char *what)
 {
@@ -33,6 +34,7 @@ static void check(int is_right, const char *what)
 static void handle(int signal)
 {
     handled = signal;
+    alarms += signal == SIGALRM;
 }
 
 static int took_ms(struct timespec since)
@@ -176,10 +178,35 @@ static void protected_pages(void)
     munmap(page, 2 * PAGE);
 }
 
+static void alarm_clocks(void)
+{
+    struct timespec start, wanted = { 5, 0 }, rest = { 0, 0 };
+    struct itimerval every = { { 0, 100000 }, { 0, 200000 } }, now, off = { { 0, 0 }, { 0, 0 } };
+
+    clock_gettime(CLOCK_MONOTONIC, &start);
+    alarms = 0;
+    check(alarm(9) == 0 && alarm(1) == 9, "alarm says what was left");
+    check(nanosleep(&wanted, &rest) == -1 && errno == EINTR && alarms == 1, "the alarm ends a sleep");
+    check(took_ms(start) >= 900 && took_ms(start) < 3000 && rest.tv_sec >= 2 && rest.tv_sec <= 4,
+          "after one second, and the sleep says what was left");
+    alarms = 0;
+    clock_gettime(CLOCK_MONOTONIC, &start);
+    check(setitimer(ITIMER_REAL, &every, NULL) == 0 && getitimer(ITIMER_REAL, &now) == 0, "an interval timer starts");
+    check(now.it_interval.tv_usec == 100000 && now.it_value.tv_sec == 0 && now.it_value.tv_usec > 0
+              && now.it_value.tv_usec <= 210000, "getitimer reads it");
+    while (alarms < 4 && took_ms(start) < 5000)
+        pause();
+    check(alarms == 4 && took_ms(start) >= 450, "it comes back every 100 ms");
+    setitimer(ITIMER_REAL, &off, NULL);
+    getitimer(ITIMER_REAL, &now);
+    check(now.it_value.tv_sec == 0 && now.it_value.tv_usec == 0, "it stops");
+}
+
 int main(void)
 {
     struct sigaction action = { .sa_handler = handle };
     sigaction(SIGUSR2, &action, NULL);
+    sigaction(SIGALRM, &action, NULL);
     sigaction(SIGUSR1, &action, NULL);
     mkdir(DIRECTORY, 0700);
     links();
@@ -189,6 +216,7 @@ int main(void)
     missing_processes();
     waits();
     protected_pages();
+    alarm_clocks();
     unlink(FILE_NAME);
     unlink(DIRECTORY "/link");
     rmdir(DIRECTORY);

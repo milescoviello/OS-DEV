@@ -21,7 +21,7 @@ const WORDS: [&[u8; LETTERS]; 119] = [
     b"money", b"mouse", b"music", b"night", b"noble", b"ocean", b"olive", b"paint", b"panel", b"pearl", b"phone",
     b"piano", b"pilot", b"plant", b"plate", b"poker", b"pride", b"prime", b"prize", b"proof", b"proud", b"queen",
     b"quiet", b"quill", b"quilt", b"radio", b"raven", b"river", b"robot", b"royal", b"sugar", b"saint", b"scale",
-    b"scout", b"shark", b"sheep", b"shine", b"shore", b"sight", b"silk\0", b"skate", b"sleep", b"slice", b"smile",
+    b"scout", b"shark", b"sheep", b"shine", b"shore", b"sight", b"skill", b"skate", b"sleep", b"slice", b"smile",
     b"smoke", b"snail", b"snake", b"solar", b"sound", b"space", b"spark", b"spice", b"spine", b"spoon", b"stone",
     b"storm", b"story", b"sweet", b"table", b"tiger", b"toast", b"tower", b"train", b"treat", b"trend", b"trout",
     b"tulip", b"vivid", b"vocal", b"wagon", b"whale", b"wheat", b"witch", b"world", b"zebra",

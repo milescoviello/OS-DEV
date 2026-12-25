@@ -8,7 +8,7 @@ use core::f32::consts::PI;
 
 use programs::scenery::{Glow, draw_sky};
 use programs::trig::{cos, sin, sqrt};
-use ulib::keys::{ESCAPE, poll_key};
+use ulib::keys::{self, ESCAPE, poll_key};
 use ulib::{Canvas, canvas, console, sleep_ms};
 
 const WIDTH: usize = 480;
@@ -281,7 +281,7 @@ impl Camera {
         let per_depth = 1.0 / depth;
         Corner {
             x: WIDTH as f32 * 0.5 + (x * FOCAL) * per_depth,
-            y: HEIGHT as f32 * 0.5 + (y * FOCAL) * per_depth,
+            y: HEIGHT as f32 * 0.5 - (y * FOCAL) * per_depth,
             per_depth,
             values: [point.texture[0] * per_depth, point.texture[1] * per_depth, light * per_depth],
         }
@@ -398,6 +398,8 @@ struct Scene {
     spins: bool,
     spin: f32,
     distance: f32,
+    yaw: f32,
+    pitch: f32,
     lights: [Vector; 2],
 }
 
@@ -417,6 +419,8 @@ impl Scene {
             spins: true,
             spin: 0.0,
             distance: 4.2,
+            yaw: YAW,
+            pitch: PITCH,
             lights: [unit([0.4, 0.7, 0.6]), unit([-0.5, 0.2, -0.5])],
         }
     }
@@ -430,6 +434,10 @@ impl Scene {
             }
             b'+' | b'=' => self.distance = (self.distance - 0.3).max(2.2),
             b'-' | b'_' => self.distance = (self.distance + 0.3).min(9.0),
+            keys::LEFT => self.yaw -= 0.12,
+            keys::RIGHT => self.yaw += 0.12,
+            keys::UP => self.pitch = (self.pitch + 0.1).min(1.45),
+            keys::DOWN => self.pitch = (self.pitch - 0.1).max(0.05),
             b'r' | b'R' => self.spins = !self.spins,
             b't' | b'T' => self.is_textured = !self.is_textured,
             b'f' | b'F' => self.has_floor = !self.has_floor,
@@ -438,7 +446,7 @@ impl Scene {
     }
 
     fn camera(&self, turn: f32) -> Camera {
-        Camera { yaw: Turn::new(turn), pitch: Turn::new(PITCH), distance: self.distance, lights: self.lights }
+        Camera { yaw: Turn::new(turn), pitch: Turn::new(-self.pitch), distance: self.distance, lights: self.lights }
     }
 
     fn draw_floor(&mut self, camera: &Camera) {
@@ -513,7 +521,7 @@ impl Scene {
     }
 
     fn draw_mesh(&mut self) {
-        let camera = self.camera(YAW + self.spin);
+        let camera = self.camera(self.yaw + self.spin);
         let paint =
             if self.is_textured { Paint::Textured(&self.texture) } else { Paint::Flat(middle_of(&self.texture)) };
         let corners: Vec<Corner> = self.mesh.points.iter().map(|point| camera.project(point)).collect();
@@ -538,7 +546,7 @@ impl Scene {
             let hash = hash ^ hash >> 15;
             (y < HEIGHT as i32 / 3 && hash & 1023 == 0).then_some(150 + (hash >> 10 & 63) as i32)
         });
-        let camera = self.camera(YAW);
+        let camera = self.camera(self.yaw);
         if self.has_floor {
             self.draw_floor(&camera);
             self.draw_shadow(&camera);

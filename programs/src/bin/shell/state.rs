@@ -152,11 +152,13 @@ impl Shell {
         self.captured.pop().unwrap_or_default()
     }
 
-    pub fn read(&mut self, name: &[u8]) -> Option<Vec<u8>> {
+    pub fn content(name: &[u8]) -> Option<Vec<u8>> {
         const LARGEST: usize = (32 << 20) - 1;
-        let name = unmarked(name);
-        let is_whole = |text: &Vec<u8>| text.len() < LARGEST;
-        let text = files::read_start(&name, LARGEST).filter(is_whole);
+        files::read_start(unmarked(name), LARGEST).filter(|text| text.len() < LARGEST)
+    }
+
+    pub fn read(&mut self, name: &[u8]) -> Option<Vec<u8>> {
+        let text = Self::content(name);
         if text.is_none() {
             self.status = 1;
         }

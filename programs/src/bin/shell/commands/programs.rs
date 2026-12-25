@@ -88,12 +88,12 @@ fn jail_program(shell: &mut Shell, rest: &[u8]) {
 
 fn start_linux(shell: &mut Shell, rest: &[u8]) {
     let mut words = Words(rest);
-    let Some(path) = words.marked() else {
+    let Some(path) = words.next() else {
         say!(shell, "usage: linux <path> [args...]\n");
         shell.status = 2;
         return;
     };
-    match run_linux(Name(path), Name(words.rest())) {
+    match run_linux(Name(&path), Name(&words.joined_arguments())) {
         Some(process) => say!(shell, "linux: started ", path, format!(" as pid {process}\n")),
         None => {
             say!(shell, "linux: could not start ", path, "\n");
@@ -198,11 +198,14 @@ impl Shell {
     }
 
     fn run_linux_program(&mut self, path: &[u8], arguments: &[u8]) {
-        match run_linux(Name(path), Name(arguments)).and_then(|process| u32::try_from(process).ok()) {
-            Some(process) => _ = wait_for(process),
-            None => say!(self, "could not start ", path, "\n"),
-        }
-        self.status = 0;
+        const NOT_STARTED: i32 = 126;
+        self.status = match run_linux(Name(path), Name(arguments)).and_then(|process| u32::try_from(process).ok()) {
+            Some(process) => wait_for(process).unwrap_or(1),
+            None => {
+                say!(self, "could not start ", path, "\n");
+                NOT_STARTED
+            }
+        };
     }
 
     pub fn run_unknown(&mut self, line: &[u8], name: &[u8]) {
@@ -212,7 +215,7 @@ impl Shell {
             return;
         }
         if let Some(path) = Self::find_linux_program(&name) {
-            let arguments = Words(line.get(name.len()..).unwrap_or_default()).rest().to_vec();
+            let arguments = Words(line.get(name.len()..).unwrap_or_default()).joined_arguments();
             return self.run_linux_program(&path, &arguments);
         }
         self.write_in(ulib::Color::Red, [b"unknown command: ", line, b"  (try 'help')\n"].concat());

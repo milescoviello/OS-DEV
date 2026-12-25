@@ -82,7 +82,7 @@ fn resolve(fold: &mut Fold, base: &[u8], reference: &[u8], size: usize) {
 }
 
 #[test]
-fn matches_the_c() {
+fn matches_the_recording() {
     let mut recording = Recording::open("url");
     let mut fold = Fold::default();
     for url in URLS.map(str::as_bytes) {
@@ -130,4 +130,25 @@ fn dot_segments_stop_at_the_root() {
     let mut out = [0; 64];
     let len = url::resolve(b"http://e.com/a/b/p.html", b"../../../x.png", &mut out).unwrap();
     assert_eq!(&out[..len], b"http://e.com/x.png");
+}
+
+#[test]
+fn addresses_resolve_as_the_standard_says() {
+    let cases = [
+        ("http://e.com/x/y", "a/..?q", "http://e.com/x/?q"),
+        ("http://e.com/x/y", "a/.#top", "http://e.com/x/a/#top"),
+        ("http://e.com/x/y", "../..#top", "http://e.com/#top"),
+        ("file:/page.htm", "other.htm", "file:/other.htm"),
+        ("file:/disk2/docs/page.htm#part", "../a.htm?q", "file:/disk2/a.htm?q"),
+        ("file:/disk2/page.htm", "/a.htm", "file:/a.htm"),
+        ("file:page.htm", "other.htm", "file:other.htm"),
+        ("file:docs/page.htm", "../a/../b.htm", "file:docs/../a/../b.htm"),
+        ("file:/page.htm", "//e.com/a", "http://e.com/a"),
+        ("file:/page.htm", "http://e.com/a", "http://e.com/a"),
+    ];
+    for (base, reference, expected) in cases {
+        let mut out = [0; 64];
+        let len = url::resolve(base.as_bytes(), reference.as_bytes(), &mut out).unwrap();
+        assert_eq!(core::str::from_utf8(&out[..len]), Ok(expected), "{reference} on {base}");
+    }
 }

@@ -56,7 +56,7 @@ fn system_facts(page: &mut Vec<u8>) {
 }
 
 fn file_links(page: &mut Vec<u8>) {
-    const MOST_BYTES: usize = 8 << 10;
+    const MOST_BYTES: usize = 1 << 20;
     for line in files::list(MOST_BYTES).split_inclusive(|&byte| byte == b'\n') {
         let name_len = line.iter().position(|byte| matches!(byte, b' ' | b'\n')).unwrap_or(line.len());
         let (name, rest) = line.split_at(name_len);
@@ -85,7 +85,7 @@ fn found(kind: &str, body: &[u8]) -> Vec<u8> {
 }
 
 fn serve_file(name: &[u8]) -> Vec<u8> {
-    const MOST_BYTES: usize = 6143;
+    const MOST_BYTES: usize = 4 << 20;
     let is_safe =
         !name[1..].iter().any(|byte| matches!(byte, b'/' | b'\\')) && !name.windows(2).any(|two| two == b"..");
     let name = if is_safe { name } else { b"" };

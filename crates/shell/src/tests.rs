@@ -67,7 +67,14 @@ fn matches(pattern: &[u8], line: &[u8]) -> String {
 fn answer(kind: &str, words: &[Vec<u8>]) -> String {
     let first = &words[0][..];
     match kind {
-        "quote" => shown(&quote::mark_quoted(first)),
+        "quote" => {
+            const MARK_OF_THE_C: u8 = 0x80;
+            let mut marked = quote::mark_quoted(first);
+            for byte in marked.iter_mut().filter(|byte| quote::is_marked(**byte)) {
+                *byte = quote::unmarked(&[*byte])[0] | MARK_OF_THE_C;
+            }
+            shown(&marked)
+        }
         "split" => {
             let places = [split::find_and_or(first), split::find_here_document(first)].map(place);
             format!("{} {} {}", split::command_len(first), places[0], places[1])
@@ -126,4 +133,20 @@ fn works_like_the_c() {
         let text: Vec<_> = words.iter().map(|word| String::from_utf8_lossy(word)).collect();
         assert_eq!(answer(kind, &words), wanted, "{kind} {text:?}");
     }
+}
+
+#[test]
+fn quoted_text_comes_out_as_it_went_in() {
+    let line = "echo 'Grüße; a|b' \"€ $ \\\" *\"".as_bytes();
+    let marked = quote::mark_quoted(line);
+    assert!(!marked.contains(&b';') && !marked.contains(&b'|') && !marked.contains(&b'*'));
+    assert_eq!(quote::unmarked(&marked), "echo Grüße; a|b € $ \" *".as_bytes());
+}
+
+#[test]
+fn an_escaped_dot_repeats_only_as_a_dot() {
+    let found = |pattern: &[u8], line: &[u8]| Pattern::new(pattern, false).find(line, 0);
+    assert_eq!(found(b"a\\.*b", b"xa...b"), Some((1, 6)));
+    assert_eq!(found(b"a\\.*b", b"a12b"), None);
+    assert_eq!(found(b"a.*b", b"a12b"), Some((0, 4)));
 }

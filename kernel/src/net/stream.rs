@@ -62,6 +62,9 @@ pub fn has_request(port: u16) -> bool {
 
 impl Stream {
     pub fn start(to: Address, port: u16) -> Result<Self, Failure> {
+        if port == 0 {
+            return Err(Failure::Refused);
+        }
         let route = route_to(to).ok_or(Failure::Unreachable)?;
         let is_inside = with(|network, _| network.wire.route_inside(to).is_some());
         if is_inside && !is_listened_on(port) && !server::is_expected_back(port) {

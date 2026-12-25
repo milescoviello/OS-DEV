@@ -93,9 +93,14 @@ pub fn show(picture: &[u32]) {
 }
 
 pub fn show_part(picture: &[u32], part: Rect) {
-    if let Some(mut display) = display() {
-        display.copy_part(picture, part);
+    let Some(mut display) = display() else { return };
+    display.copy_part(picture, part);
+    let mut shown = core::mem::take(&mut *SHOWN.lock());
+    let [width, height] = size();
+    if let Some(mut shown) = Surface::new(&mut shown, [width, height], width) {
+        shown.copy_part(picture, part);
     }
+    *SHOWN.lock() = shown;
 }
 
 pub fn use_loaders(address: u64, size: [u32; 2], row_bytes: u32, bits: u8) -> Option<()> {

@@ -482,10 +482,13 @@ impl System for Machine {
 
     fn show(&mut self, picture: &[u32]) {
         Surface::new(&mut self.display, [WIDTH, HEIGHT], WIDTH).unwrap().copy_changes(picture, &mut self.shown);
+        assert!(self.display == picture, "the display differs from the picture");
     }
 
     fn show_part(&mut self, picture: &[u32], part: Rect) {
-        Surface::new(&mut self.display, [WIDTH, HEIGHT], WIDTH).unwrap().copy_part(picture, part);
+        for pixels in [&mut self.display, &mut self.shown] {
+            Surface::new(pixels, [WIDTH, HEIGHT], WIDTH).unwrap().copy_part(picture, part);
+        }
     }
 
     fn save_screen(&mut self, name: &[u8]) -> bool {

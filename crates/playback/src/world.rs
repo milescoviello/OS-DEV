@@ -11,6 +11,8 @@ use abi::*;
 
 const FAILED: i64 = -1;
 const TICK_MS: u64 = 10;
+const LINUX_PROGRAM: i64 = 7;
+const EXIT_CODE: i32 = 3;
 const SCREEN: u64 = 1;
 const SOUND_FRAMES_PER_MS: u64 = 48;
 const MOST_CLOCK_READS: u32 = 100_000;
@@ -25,7 +27,6 @@ const CALLS_WITH_NAMES: &[(u32, usize)] = &[
     (SYS_gzip, 2),
     (SYS_jail, 3),
     (SYS_link, 2),
-    (SYS_linux_run, 2),
     (SYS_losetup, 1),
     (SYS_pinghost, 1),
     (SYS_rename, 2),
@@ -397,6 +398,14 @@ impl World {
                 0
             }
             SYS_getpid => 1,
+            SYS_linux_run => {
+                self.note(&format!("starts {} with {}", text(a), text(b).replace('\x1f', " | ")));
+                LINUX_PROGRAM
+            }
+            SYS_waitpid if a as i64 == LINUX_PROGRAM => {
+                memory::write(b, &EXIT_CODE.to_le_bytes());
+                LINUX_PROGRAM
+            }
             SYS_getarg => Self::print_text(&self.session.argument, a, b),
             SYS_list => Self::print_text(&self.files.list(), b, c),
             SYS_chdir => outcome(self.files.enter(&text(a))),

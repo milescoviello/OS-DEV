@@ -64,7 +64,7 @@ impl<'a> Pattern<'a> {
                     next.filter(|&byte| self.is_in_class(class, byte))?;
                     len
                 }
-                [b'\\', wanted, b'*', rest @ ..] => return self.repeat(rest, line, index, is_repeatable(*wanted)),
+                [b'\\', wanted, b'*', rest @ ..] => return self.repeat(rest, line, index, is_same(*wanted)),
                 [b'\\', wanted, ..] => {
                     next.filter(|&byte| is_same(*wanted)(byte))?;
                     2

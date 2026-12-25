@@ -63,7 +63,7 @@ impl<S: System> Desktop<S> {
     fn open_client(&mut self, index: usize) {
         let Some(client) = self.system.client(index).filter(|client| client.has_window) else { return };
         let [width, height] = client.size;
-        let has_window = self.windows.list().iter().any(|window| window.client() == Some(index));
+        let has_window = self.windows.everywhere().any(|window| window.client() == Some(index));
         if has_window || width == 0 || height == 0 {
             return;
         }

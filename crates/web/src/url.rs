@@ -1,4 +1,5 @@
 const SCHEMES: [&[u8]; 2] = [b"http://", b"https://"];
+const FILE: &[u8] = b"file:";
 const MAX_BASE_HOST: usize = 95;
 
 fn skip_scheme(url: &[u8]) -> usize {
@@ -49,13 +50,16 @@ impl Output<'_> {
     fn finish(self) -> usize {
         let text = &mut self.bytes[..self.len];
         let len = find(text, b"\0");
-        let scheme = skip_scheme(&text[..len]);
-        let path = scheme + find(&text[scheme..len], b"/");
-        path + remove_dot_segments(&mut text[path..len])
+        let is_file = has_prefix(&text[..len], FILE);
+        let start = if is_file { FILE.len() } else { skip_scheme(&text[..len]) };
+        let to_path = find(&text[start..len], b"/");
+        if is_file && to_path > 0 {
+            return len;
+        }
+        start + to_path + remove_dot_segments(&mut text[start + to_path..len])
     }
 }
 
-/// RFC 3986 section 5.2.4, except that a dot segment right before `?` or `#` stays (#91).
 fn remove_dot_segments(path: &mut [u8]) -> usize {
     if path.is_empty() {
         return 0;
@@ -65,10 +69,9 @@ fn remove_dot_segments(path: &mut [u8]) -> usize {
     while read < end {
         let segment = find(&path[read..end], b"/");
         let next = (read + segment + 1).min(end);
-        let closed = matches!(path.get(read + segment), None | Some(b'/'));
         match &path[read..read + segment] {
-            b"." if closed => {}
-            b".." if closed => write = path[..write - 1].iter().rposition(|&byte| byte == b'/').unwrap_or(0) + 1,
+            b"." => {}
+            b".." => write = path[..write - 1].iter().rposition(|&byte| byte == b'/').unwrap_or(0) + 1,
             _ => {
                 path.copy_within(read..next, write);
                 write += next - read;
@@ -85,7 +88,7 @@ fn has_prefix(bytes: &[u8], prefix: &[u8]) -> bool {
 }
 
 pub fn resolve(base: &[u8], reference: &[u8], out: &mut [u8]) -> Option<usize> {
-    if reference.is_empty() || out.is_empty() || has_prefix(reference, b"file:") || has_prefix(reference, b"data:") {
+    if reference.is_empty() || out.is_empty() || has_prefix(reference, FILE) || has_prefix(reference, b"data:") {
         return None;
     }
     let mut out = Output { bytes: out, len: 0 };
@@ -96,10 +99,15 @@ pub fn resolve(base: &[u8], reference: &[u8], out: &mut [u8]) -> Option<usize> {
         out.push(reference);
         return Some(out.finish());
     }
-    let rest = &base[skip_scheme(base)..];
-    let (host, path) = rest.split_at(find(rest, b"/").min(MAX_BASE_HOST));
+    let is_file = has_prefix(base, FILE);
+    let rest = &base[if is_file { FILE.len() } else { skip_scheme(base) }..];
+    let (host, path) = rest.split_at(if is_file { 0 } else { find(rest, b"/").min(MAX_BASE_HOST) });
     let path = &path[..find(path, b"?#")];
-    out.push(if base.starts_with(b"https://") { b"https://" } else { b"http://" });
+    out.push(match base {
+        _ if is_file && !reference.starts_with(b"//") => FILE,
+        _ if base.starts_with(b"https://") => b"https://",
+        _ => b"http://",
+    });
     match reference {
         [b'/', b'/', authority @ ..] => out.push(authority),
         [b'/', ..] => {
@@ -114,8 +122,10 @@ pub fn resolve(base: &[u8], reference: &[u8], out: &mut [u8]) -> Option<usize> {
         _ => {
             let directory = path.iter().rposition(|&byte| byte == b'/').map_or(0, |slash| slash + 1);
             out.push(host);
-            out.push(b"/");
-            out.push(path[..directory].strip_prefix(b"/").unwrap_or(&path[..directory]));
+            if !is_file && !path[..directory].starts_with(b"/") {
+                out.push(b"/");
+            }
+            out.push(&path[..directory]);
             out.push(reference);
         }
     }
