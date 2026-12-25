@@ -1,6 +1,6 @@
 use core::ffi::c_int;
 use core::fmt::{self, Write};
-use core::sync::atomic::{AtomicI32, Ordering::Relaxed};
+use core::sync::atomic::{AtomicBool, Ordering::Relaxed};
 
 use alloc::collections::VecDeque;
 use alloc::sync::Arc;
@@ -12,7 +12,7 @@ use crate::lock::Lock;
 use crate::log;
 use crate::processes::Process;
 use crate::task::Task;
-use crate::wait::{Wait, Waiters, wait_once};
+use crate::wait::{Wait, Waiters, wait_until_signal};
 
 const LISTENERS: usize = 32;
 const CONNECTIONS: usize = 128;
@@ -23,8 +23,7 @@ const STOP_BOTH: c_int = 2;
 
 type Path = Name<127>;
 
-#[unsafe(no_mangle)]
-static g_unix_verbose: AtomicI32 = AtomicI32::new(0);
+pub static LOGS_SOCKETS: AtomicBool = AtomicBool::new(false);
 
 struct Side {
     incoming: Ring<ROOM>,
@@ -168,7 +167,7 @@ pub fn connect(path: &[u8]) -> Option<c_int> {
 
 fn accept(index: usize) -> Option<End> {
     let program = this_program();
-    wait_once(&ALL, |all, may_wait| {
+    wait_until_signal(&ALL, |all, may_wait| {
         let Some(listener) = all.listeners.get_mut(index).and_then(Option::as_mut) else { return Some(None) };
         listener.waiting.leave();
         let Some(connection) = listener.pending.pop_front() else {
@@ -220,7 +219,7 @@ pub fn receive(number: c_int, out: &mut [u8], wait: Wait) -> Step {
             return Step::Done(Ok(len));
         }
         if peer.writes_no_more() {
-            if g_unix_verbose.load(Relaxed) != 0 {
+            if LOGS_SOCKETS.load(Relaxed) {
                 log!("[usock] recv(ep {number}) EOF: closed={} stopped={}", peer.is_closed, peer.has_stopped_writing);
             }
             return Step::Done(Ok(0));
@@ -272,7 +271,7 @@ pub fn close(number: c_int) -> Option<()> {
     let end = End::from_number(number)?;
     let mut all = ALL.lock();
     let (own, peer) = all.sides(end)?;
-    if g_unix_verbose.load(Relaxed) != 0 {
+    if LOGS_SOCKETS.load(Relaxed) {
         log!("[usock] close(ep {number})");
     }
     own.is_closed = true;
@@ -313,7 +312,7 @@ pub fn pair() -> Option<[c_int; 2]> {
 
 pub fn wait_for_any(numbers: &[c_int]) -> Option<usize> {
     let ends = || numbers.iter().map(|&number| End::from_number(number));
-    wait_once(&ALL, |all, may_wait| {
+    wait_until_signal(&ALL, |all, may_wait| {
         let ready = ends().position(|end| end.is_some_and(|end| all.can_read(end)));
         for end in ends().flatten() {
             if let Some((own, _)) = all.sides(end) {

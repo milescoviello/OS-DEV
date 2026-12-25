@@ -1,7 +1,3 @@
-use core::ffi::c_int;
-
-use capi::export;
-
 use super::ring::Part;
 use super::{Device, Queue, READY};
 use crate::lock::Lock;
@@ -36,22 +32,18 @@ impl Console {
     }
 }
 
-export! {
-    fn virtio_console_init() -> c_int {
-        let console = Console::start();
-        let result = if console.is_some() { 0 } else { -1 };
-        *CONSOLE.lock() = console;
-        result
-    }
-    fn virtio_console_selftest() {
-        let is_sent = CONSOLE.lock().as_mut().map(Console::greet);
-        match is_sent {
-            None => log!("[virtio-console] no virtio console device found (none attached).\n"),
-            Some(true) => log!(
-                "[ ok ] virtio-console up: wrote {} bytes out the transmit virtqueue (host chardev sink received them).\n",
-                MESSAGE.len()
-            ),
-            Some(false) => log!("[virtio-console] WRITE FAILED\n"),
-        }
+pub fn start() {
+    *CONSOLE.lock() = Console::start();
+}
+
+pub fn test() {
+    let is_sent = CONSOLE.lock().as_mut().map(Console::greet);
+    match is_sent {
+        None => log!("[virtio-console] no virtio console device found (none attached).\n"),
+        Some(true) => log!(
+            "[ ok ] virtio-console up: wrote {} bytes out the transmit virtqueue (host chardev sink received them).\n",
+            MESSAGE.len()
+        ),
+        Some(false) => log!("[virtio-console] WRITE FAILED\n"),
     }
 }

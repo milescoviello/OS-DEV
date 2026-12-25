@@ -1,7 +1,5 @@
-use core::ffi::c_int;
 use core::sync::atomic::{Ordering::*, fence};
 
-use capi::export;
 use usb::Data;
 use usb::descriptor::Endpoint;
 use usb::mass_storage::MOST_DATA;
@@ -440,7 +438,7 @@ struct Device {
 
 static DEVICE: TaskLock<Option<Device>> = TaskLock::new(None);
 
-fn start() -> Option<()> {
+pub fn start() -> Option<()> {
     let mut host = Xhci::find()?;
     let device = (0..host.ports).find(|&port| host.reset_port(port)).map(|port| Device {
         port,
@@ -453,7 +451,7 @@ fn start() -> Option<()> {
     XHCI.open_disk(place.as_ref()?.found.as_ref()?)
 }
 
-fn self_test() {
+pub fn self_test() {
     let limits = XHCI.host.lock().as_ref().map(|host| (host.version, host.slots, host.ports));
     let Some((version, slots, ports)) = limits else {
         return log!(
@@ -475,9 +473,4 @@ fn self_test() {
     if XHCI.check_disk().is_none() {
         log!("[xhci] the device is no disk, or its READ CAPACITY failed\n");
     }
-}
-
-export! {
-    fn xhci_init() -> c_int { if start().is_some() { 0 } else { -1 } }
-    fn xhci_selftest() { self_test() }
 }

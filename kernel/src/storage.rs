@@ -1,22 +1,21 @@
-mod ahci;
-mod ata;
+pub mod ahci;
+pub mod ata;
 pub mod boot_volume;
 pub mod cache;
-mod cd;
+pub mod cd;
 pub mod check;
 mod driver;
-mod floppy;
+pub mod floppy;
 pub mod list;
 pub mod mount;
-mod nvme;
-mod paths;
-mod raid;
-mod readers;
+pub mod nvme;
+pub mod paths;
+pub mod raid;
+pub mod readers;
 
 use core::ffi::{CStr, c_char};
 use core::sync::atomic::{AtomicU64, AtomicUsize, Ordering::*};
 
-use capi::export;
 use disk::{Disk, SECTOR};
 
 use crate::lock::TaskLock;
@@ -232,7 +231,7 @@ impl ScratchDisk {
     }
 }
 
-fn self_test() {
+pub fn self_test() {
     let Some(device) = scratch_devices().next() else {
         return log!("  blockdev cache: no non-boot writable device; write self-test skipped");
     };
@@ -249,8 +248,4 @@ fn self_test() {
     device.write(last, &saved);
     let result = if works { "OK" } else { "FAILED" };
     log!("  blockdev cache: write+read-back+coherence+durability on {name} lba {last}: {result}");
-}
-
-export! {
-    fn blockdev_selftest() { self_test() }
 }

@@ -1,5 +1,3 @@
-use capi::export;
-
 use super::tables::{
     HUGE_PAGE, NO_EXECUTE, PRESENT, WRITABLE, entry, forget_all, protect, root, split_huge, translate, unmap,
 };
@@ -8,6 +6,7 @@ use crate::log;
 
 unsafe extern "C" {
     static _kimage_start: u8;
+    static _kimage_end: u8;
     static _srodata: u8;
     static _sdata: u8;
     static _jitexec_start: u8;
@@ -25,7 +24,13 @@ fn name_of(value: u64) -> &'static str {
     }
 }
 
-fn harden() {
+pub fn measured() -> &'static [u8] {
+    let start = &raw const _kimage_start;
+    // SAFETY: the linker puts the kernel's code and constants between the two.
+    unsafe { core::slice::from_raw_parts(start, (&raw const _kimage_end).offset_from_unsigned(start)) }
+}
+
+pub fn harden() {
     let at = |symbol: *const u8| symbol.addr() as u64;
     let (code, constants, data) = (at(&raw const _kimage_start), at(&raw const _srodata), at(&raw const _sdata));
     let end = at(&raw const kernel_end).next_multiple_of(PAGE);
@@ -51,7 +56,7 @@ fn harden() {
     forget_all();
 }
 
-fn test_window() {
+pub fn test_window() {
     let (span, ram) = (frames::bytes_spanned(), frames::bytes_of_ram());
     let (span_mib, ram_mib) = (span >> 20, ram >> 20);
     if span <= ram {
@@ -74,9 +79,4 @@ fn test_window() {
             "FAILED: the allocator can return a frame the kernel cannot touch"
         }
     );
-}
-
-export! {
-    fn vmm_harden_kernel() { harden() }
-    fn vmm_hhdm_selftest() { test_window() }
 }

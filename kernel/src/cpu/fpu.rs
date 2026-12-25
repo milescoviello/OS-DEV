@@ -3,8 +3,6 @@ use core::arch::x86_64::{__cpuid, __cpuid_count};
 use core::cell::UnsafeCell;
 use core::ffi::c_void;
 
-use capi::export;
-
 const EMULATE: u64 = 1 << 2;
 const MONITOR: u64 = 1 << 1;
 const FXSR: u64 = 1 << 9;
@@ -140,12 +138,10 @@ pub fn save_empty_whole() {
     unsafe { save(EMPTY_WHOLE.0.get().cast()) };
 }
 
-export! {
-    fn fpu_init() {
-        turn_on();
-        // SAFETY: the template has the size and alignment the instruction needs.
-        unsafe { save_small(EMPTY_SMALL.0.get().cast()) };
-    }
+pub fn start() {
+    turn_on();
+    // SAFETY: the template has the size and alignment the instruction needs.
+    unsafe { save_small(EMPTY_SMALL.0.get().cast()) };
 }
 
 #[cfg(test)]

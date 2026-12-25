@@ -32,7 +32,7 @@ timeout 25 gdb -nx -batch "$ELF" \
     -ex 'set architecture i386:x86-64' \
     -ex "target remote :$PORT" \
     -ex 'info registers rip' \
-    -ex 'break vdso_init' \
+    -ex 'break kernel::task::new::create' \
     -ex 'continue' \
     -ex 'info registers rip' \
     -ex 'stepi' \
@@ -41,17 +41,17 @@ timeout 25 gdb -nx -batch "$ELF" \
     -ex 'x/1xg $rsp-65536' \
     -ex 'detach' > "$OUT" 2>&1
 
-if ! { grep -q 'kmain' "$OUT" && grep -qE 'rip[[:space:]]+0x[0-9a-f]' "$OUT"; }; then
+if ! { grep -q 'start_kernel' "$OUT" && grep -qE 'rip[[:space:]]+0x[0-9a-f]' "$OUT"; }; then
     echo "gdbstubtest: FAIL -- gdb did not read/symbolize registers over the stub"
     sed -n '1,20p' "$OUT"; exit 1
 fi
-if ! grep -q 'vdso_init' "$OUT"; then
-    echo "gdbstubtest: FAIL -- gdb breakpoint at vdso_init was not hit (Z0/continue)"
+if ! grep -q '<create+' "$OUT"; then
+    echo "gdbstubtest: FAIL -- gdb breakpoint at kernel::task::new::create was not hit (Z0/continue)"
     sed -n '1,20p' "$OUT"; exit 1
 fi
 if ! grep -qi 'cafef00d' "$OUT"; then
     echo "gdbstubtest: FAIL -- gdb memory write/read-back (M/m) did not round-trip"
     sed -n '1,24p' "$OUT"; exit 1
 fi
-echo "gdbstubtest: PASS -- gdb attached, read+symbolized regs (->kmain), breakpoint hit (->vdso_init), stepped, mem write/read round-trip"
+echo "gdbstubtest: PASS -- gdb attached, read+symbolized regs (->start_kernel), breakpoint hit (->task::new::create), stepped, mem write/read round-trip"
 exit 0

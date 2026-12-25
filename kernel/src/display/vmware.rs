@@ -1,5 +1,3 @@
-use capi::export;
-
 use crate::lock::TaskLock;
 use crate::log;
 use crate::memory::map_memory;
@@ -176,7 +174,7 @@ impl Adapter {
     }
 }
 
-fn start() {
+pub fn start() {
     let Some(adapter) = Adapter::find().and_then(Adapter::start) else { return };
     log!(
         "[ ok ] vmware-svga up: SVGA_ID_2 confirmed, mode {}x{}@32 (FB {:#x} {} KB, FIFO {:#x} {} KB; boot display \
@@ -191,7 +189,7 @@ fn start() {
     *ADAPTER.lock() = Some(adapter);
 }
 
-fn test() {
+pub fn test() {
     let mut adapter = ADAPTER.lock();
     let Some(adapter) = &mut *adapter else {
         return log!(
@@ -229,9 +227,4 @@ fn test() {
     } else {
         log!("[vmware-svga] PRESENT CYCLE FAILED (a step did not confirm OK).\n");
     }
-}
-
-export! {
-    fn svga_init() { start() }
-    fn svga_selftest() { test() }
 }

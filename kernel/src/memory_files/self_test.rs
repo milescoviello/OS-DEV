@@ -1,5 +1,3 @@
-use capi::export;
-
 use super::{File, MOST, end_all};
 use crate::memory::{PAGE, tables};
 use crate::{log, task};
@@ -47,11 +45,11 @@ fn check_that_places_come_back() -> Result<(), &'static str> {
     Ok(())
 }
 
-export! {
-    fn memory_files_selftest() {
-        match check() {
-            Ok(()) => log!("[ ok ] memory files: one of {MOST} grew in place, kept what was written and gave its pages back"),
-            Err(wrong) => log!("[FAIL] memory files: {wrong}"),
+pub fn test() {
+    match check() {
+        Ok(()) => {
+            log!("[ ok ] memory files: one of {MOST} grew in place, kept what was written and gave its pages back")
         }
+        Err(wrong) => log!("[FAIL] memory files: {wrong}"),
     }
 }

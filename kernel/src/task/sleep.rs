@@ -93,36 +93,11 @@ unsafe extern "C" fn block_from(from: u64) {
     block(NO_LIMIT, from, false);
 }
 
-unsafe extern "C" fn block_until_from(ms: u64, from: u64) {
-    block(ms * NS_PER_MS, from, false);
-}
-
-unsafe extern "C" fn sleep_from(ms: u64, from: u64) {
-    sleep(ms, from);
-}
-
 /// # Safety
 /// The caller is a task that holds no lock.
-#[cfg_attr(not(test), unsafe(no_mangle))]
 #[unsafe(naked)]
 unsafe extern "C" fn task_block() {
     naked_asm!("mov rdi, [rsp]", "jmp {}", sym block_from)
-}
-
-/// # Safety
-/// As for `task_block`.
-#[cfg_attr(not(test), unsafe(no_mangle))]
-#[unsafe(naked)]
-unsafe extern "C" fn task_block_timeout(ms: u64) {
-    naked_asm!("mov rsi, [rsp]", "jmp {}", sym block_until_from)
-}
-
-/// # Safety
-/// As for `task_block`.
-#[cfg_attr(not(test), unsafe(no_mangle))]
-#[unsafe(naked)]
-unsafe extern "C" fn task_sleep_ms(ms: u64) {
-    naked_asm!("mov rsi, [rsp]", "jmp {}", sym sleep_from)
 }
 
 /// Another CPU may only now be choosing what to run instead of this task. Its stack is still in use then, so the next

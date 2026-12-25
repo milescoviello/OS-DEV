@@ -3,7 +3,6 @@ use core::arch::{asm, naked_asm};
 use super::queue::{QUEUE, remove};
 use super::*;
 use crate::cpu::segments;
-use crate::memory::tables;
 use crate::{cpu, log};
 
 pub const STACK_MARK: u64 = 0x9E3B_8A7C_5D6F_1024;
@@ -220,10 +219,4 @@ pub fn change_tables(root: u64) {
     let _interrupts = NoInterrupts::new();
     with_current((), |task| task.cr3 = root);
     use_tables(root);
-}
-
-export! {
-    fn sched_init() { new::adopt_first_cpu(tables::root()) }
-    fn task_yield() { give_way() }
-    fn task_exit() { exit() }
 }

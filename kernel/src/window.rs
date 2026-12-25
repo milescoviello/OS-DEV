@@ -2,7 +2,7 @@ mod clipboard;
 pub mod console;
 pub mod reading;
 pub mod settings;
-mod show;
+pub mod show;
 
 use core::ffi::c_int;
 use core::sync::atomic::{AtomicBool, Ordering::Relaxed};

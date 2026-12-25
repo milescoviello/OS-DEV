@@ -1,13 +1,10 @@
-use core::ffi::{CStr, c_char};
 use core::fmt::{self, Write};
 use core::hint::spin_loop;
 use core::sync::atomic::{AtomicBool, AtomicI32, AtomicU8, AtomicU32, Ordering::*};
 
-use capi::export;
+pub mod selftest;
 
-mod selftest;
-
-use crate::{display, printf, serial, task, text_screen};
+use crate::{display, serial, task, text_screen};
 
 const LOG_SIZE: usize = 65536;
 const NOBODY: i32 = -1;
@@ -134,27 +131,17 @@ pub fn show_on_screen() {
     DESKTOP_OWNS_SCREEN.store(false, Relaxed);
 }
 
-/// # Safety
-/// `format` is a C string, and the arguments are of the types it names.
-#[cfg_attr(not(test), unsafe(no_mangle))]
-pub unsafe extern "C" fn kprintf(format: *const c_char, mut arguments: ...) {
-    let _turn = Turn::take();
-    // SAFETY: passed on to the caller.
-    unsafe { printf::format(CStr::from_ptr(format).to_bytes(), &mut arguments, &mut put) }
-}
-
-const _: [unsafe extern "C" fn(*const c_char, ...); 2] = [kprintf, crate::bindings::kprintf];
-
 pub fn leave_screen() {
     DESKTOP_OWNS_SCREEN.store(true, Relaxed);
 }
 
-export! {
-    fn console_init() {
-        serial::start();
-        text_screen::start();
-    }
-    fn console_enable_gfx() { USES_FRAMEBUFFER.store(true, Relaxed) }
+pub fn start() {
+    serial::start();
+    text_screen::start();
+}
+
+pub fn use_framebuffer() {
+    USES_FRAMEBUFFER.store(true, Relaxed);
 }
 
 pub fn write(text: &[u8]) {

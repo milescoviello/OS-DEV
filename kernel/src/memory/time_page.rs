@@ -1,7 +1,5 @@
 use core::sync::atomic::{AtomicU32, AtomicU64, Ordering::*};
 
-use capi::export;
-
 use super::frames::{self, Frame};
 use super::tables::{ADDRESS, NO_EXECUTE, USER, map, translate};
 use super::window;
@@ -69,9 +67,7 @@ pub fn vdso_set_realtime(seconds: u64) {
     set_time(seconds)
 }
 
-export! {
-    fn vdso_init() {
-        FRAME.get(new_page);
-        tick(timer::ticks());
-    }
+pub fn start() {
+    FRAME.get(new_page);
+    tick(timer::ticks());
 }

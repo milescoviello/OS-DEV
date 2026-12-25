@@ -6,7 +6,7 @@ use crate::bindings::registers;
 use crate::lock::Lock;
 use crate::memory::PAGE;
 use crate::task::{self, Task};
-use crate::wait::{Waiters, wait_once};
+use crate::wait::{Waiters, wait_until_signal};
 use crate::{mappings, user};
 
 const TRAP: c_int = 5;
@@ -111,14 +111,16 @@ fn stop(process: Process, signal: c_int) {
 }
 
 fn watch<T>(process: Process, mut find: impl FnMut(&mut Trace) -> Option<T>) -> Option<T> {
-    wait_once(trace(process), |trace, may_wait| {
+    let found = wait_until_signal(trace(process), |trace, may_wait| {
         trace.watchers.leave();
         let found = find(trace);
-        if found.is_none() {
+        if found.is_none() && !process.is_ending() {
             trace.watchers.join_if(may_wait);
+            return None;
         }
-        found
-    })
+        Some(found)
+    });
+    found.flatten()
 }
 
 /// One call at a time: another thread of the process waits until the call before was answered.
@@ -131,10 +133,15 @@ fn ask_supervisor(process: Process, call: Call) -> Option<Answer> {
         trace.watchers.wake();
         Some(())
     })?;
-    let answer = wait_as(process, |trace| trace.answer.take());
-    let mut trace = trace(process).lock();
-    trace.call = None;
-    trace.own.wake();
+    let answer = wait_as(process, |trace| {
+        let answer = trace.answer.take()?;
+        trace.call = None;
+        trace.own.wake();
+        Some(answer)
+    });
+    if answer.is_none() {
+        trace(process).lock().call = None;
+    }
     answer
 }
 

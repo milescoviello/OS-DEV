@@ -1,6 +1,6 @@
 use alloc::sync::Arc;
 use core::ffi::c_int;
-use core::sync::atomic::{AtomicI32, AtomicU64, Ordering::Relaxed};
+use core::sync::atomic::{AtomicBool, AtomicU64, Ordering::Relaxed};
 
 use net::tcp::Read;
 
@@ -20,9 +20,7 @@ const DATAGRAM_WAIT_MS: u64 = 2000;
 const STREAM_WAIT_MS: u64 = 300_000;
 
 pub static NETWORK_CALLS: AtomicU64 = AtomicU64::new(0);
-/// Switched on from the kernel's command line.
-#[unsafe(no_mangle)]
-pub static g_net_trace: AtomicI32 = AtomicI32::new(0);
+pub static LOGS_NETWORK: AtomicBool = AtomicBool::new(false);
 
 /// These wait inside the network. A task that is stopped there gives nothing back, so it must not hold the open file,
 /// which would then never be closed.
@@ -137,7 +135,7 @@ fn note(number: c_int, outcome: Outcome, is_write: bool) -> Outcome {
 }
 
 fn trace(process: Process, number: c_int, open: &Open, outcome: Outcome, is_write: bool) {
-    if g_net_trace.load(Relaxed) == 0 || !matches!(open.kind, Kind::Socket(_)) {
+    if !LOGS_NETWORK.load(Relaxed) || !matches!(open.kind, Kind::Socket(_)) {
         return;
     }
     let what = if is_write { "send" } else { "recv" };

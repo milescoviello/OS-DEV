@@ -1,8 +1,6 @@
 use alloc::vec::Vec;
 use core::sync::atomic::{AtomicU64, Ordering::Relaxed};
 
-use capi::export;
-
 use super::mount::{Mount, first_ext2_volume};
 use crate::files::{Entry, FileSystem, Path};
 use crate::log;
@@ -64,7 +62,7 @@ fn find_places(files: &Mount) -> Vec<Place> {
     places
 }
 
-fn check() {
+pub fn check() {
     let Some(files) = first_ext2_volume() else { return log!("READERS: SKIP (no ext2 volume)") };
     let places = find_places(files);
     if places.len() < FEWEST_PLACES {
@@ -89,8 +87,4 @@ fn check() {
         "READERS: {reads} reads of {} places by {THREADS} threads: {failed} failed, {wrong} wrong -- {result}",
         places.len()
     );
-}
-
-export! {
-    fn blockdev_readers_check() { check() }
 }

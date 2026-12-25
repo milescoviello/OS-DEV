@@ -1,5 +1,3 @@
-use capi::export;
-
 use crate::task;
 use crate::timer::{self, pit};
 
@@ -38,8 +36,8 @@ pub fn play(hz: u32, ms: u32) {
     off();
 }
 
-export! {
-    fn speaker_chime() { CHIME_HZ.iter().for_each(|&hz| play(hz, CHIME_NOTE_MS)) }
+pub fn chime() {
+    CHIME_HZ.iter().for_each(|&hz| play(hz, CHIME_NOTE_MS));
 }
 
 #[cfg(test)]

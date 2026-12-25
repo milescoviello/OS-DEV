@@ -1,6 +1,6 @@
 mod controller;
 pub mod key;
-mod keyboard;
+pub mod keyboard;
 pub mod mouse;
 
 use core::sync::atomic::{AtomicU64, Ordering::Relaxed};

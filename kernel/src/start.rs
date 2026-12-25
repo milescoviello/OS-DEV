@@ -1,0 +1,356 @@
+mod browser;
+mod budget;
+mod demos;
+mod guards;
+mod linux;
+mod loader;
+mod options;
+mod processors;
+mod steps;
+mod tools;
+
+use core::sync::atomic::Ordering::Relaxed;
+
+use alloc::vec::Vec;
+
+use crate::bindings::{vga_color_VGA_BLACK, vga_color_VGA_LIGHT_CYAN, vga_color_VGA_LIGHT_GREY};
+use crate::cpu::{self, fault, fpu, gdb, interrupt, io_apic, segments, start as other_cpus};
+use crate::display::{self, virtio_gpu, vmware};
+use crate::files;
+use crate::input::{keyboard, mouse};
+use crate::memory::{flush, frames, heap, image, space, stacks, time_page};
+use crate::storage::{ahci, ata, boot_volume, cache, cd, floppy, list, nvme, raid, readers};
+use crate::task::{self, new::Plan};
+use crate::timer::{self, clock_chip, hpet};
+use crate::usb::{ehci, keyboard as usb_keyboard, tablet, uhci, xhci};
+use crate::virtio::{block, console as virtio_console, entropy};
+use crate::{
+    acpi, audio, bpf, cards, console, descriptors, desktop, ipc, linux_calls, log, mappings, measure, memory_files,
+    module, native_calls, net, nvidia, pci, processes, random, serial, speaker, storage, text_screen, wayland, window,
+};
+use loader::{Framebuffer, Report};
+use options::Options;
+
+const SMALL_STACK: u64 = 64 * 1024;
+const LARGE_STACK: u64 = 512 * 1024;
+
+#[cfg(not(test))]
+core::arch::global_asm!(include_str!("start/boot.s"), start_kernel = sym start_kernel, options(att_syntax));
+
+/// # Safety
+/// The boot code calls it once, with what the boot loader left in its registers.
+unsafe extern "C" fn start_kernel(info: u32, magic: u32) -> ! {
+    budget::start();
+    console::start();
+    // SAFETY: passed on to the caller.
+    let report = unsafe { loader::read(magic, info) };
+    let options = Options::parse(report.command_line);
+    set_switches(&options);
+    text_screen::set_colour(vga_color_VGA_LIGHT_CYAN, vga_color_VGA_BLACK);
+    log!("OS-DEV  -  x86_64 kernel");
+    text_screen::set_colour(vga_color_VGA_LIGHT_GREY, vga_color_VGA_BLACK);
+    log!("========================\n");
+    start_machine(&report);
+    stop_for_debugging(&options);
+    start_tasks();
+    start_screen(report.framebuffer, options.screen);
+    log!("[ ok ] full bring-up complete ({} MiB RAM).\n", frames::bytes_of_ram() >> 20);
+    test_limits(&options);
+    demos::show_preemption();
+    demos::show_isolation();
+    start_devices(&options);
+    start_network(&options);
+    cache::start();
+    block::start();
+    virtio_gpu::prepare();
+    if options.starts_linux() {
+        linux::run_programs(&options);
+    }
+    show_boot_volume(&options);
+    start_disks(&options);
+    start_graphics(&options);
+    start_usb();
+    test_disks(&options);
+    test_kernel(&options);
+    budget::report("the desktop is taking over");
+    log!("[main] launching the desktop environment...");
+    speaker::chime();
+    desktop::run()
+}
+
+fn set_switches(options: &Options) {
+    let switches = [
+        (options.nodma, &ata::READS_BY_DMA, false),
+        (options.nodmawrite, &ata::WRITES_BY_DMA, false),
+        (options.noflush, &ata::FLUSHES_WRITES, false),
+        (options.bcachesmall, &cache::STAYS_SMALL, true),
+        (options.lxout || options.ffgl || options.lxask, &window::show::LOGS_OUTPUT, true),
+        (options.lxkeys, &window::console::LOGS_KEYS, true),
+        (options.lxnettrace, &descriptors::transfer::LOGS_NETWORK, true),
+        (options.polltrace, &linux_calls::waiting::LOGS_POLLS, true),
+        (options.unixverbose, &ipc::socket::LOGS_SOCKETS, true),
+        (options.lxhist, &processes::report::LOGS_CALL_COUNTS, true),
+        (options.ffgpu, &wayland::OFFERS_GRAPHICS_CARD, true),
+    ];
+    for (_, switch, value) in switches.into_iter().filter(|(is_set, ..)| *is_set) {
+        switch.store(value, Relaxed);
+    }
+    if options.gdbstub {
+        gdb::arm();
+    }
+}
+
+fn start_machine(report: &Report) {
+    segments::start();
+    interrupt::start();
+    linux_calls::set_up_this_cpu();
+    fpu::start();
+    task::use_whole_float_state();
+    cpu::turn_on_guards();
+    log!("[ ok ] CPU hardening: {}", cpu::Guards);
+    timer::start();
+    keyboard::start();
+    cpu::enable_interrupts();
+    timer::calibrate();
+    serial::receive_by_interrupt();
+    // SAFETY: only the kernel's image and what the boot loader left are in the memory, and the report was copied.
+    unsafe { frames::start(report.usable_memory()) };
+    space::start();
+    heap::start();
+    acpi::start();
+    hpet::start();
+    other_cpus::start_others();
+    io_apic::start();
+    if io_apic::is_present() {
+        const TIMER: u8 = 0;
+        const KEYBOARD: u8 = 1;
+        const SERIAL: u8 = 4;
+        [TIMER, KEYBOARD, SERIAL].into_iter().for_each(interrupt::move_isa_line_to_io_apic);
+        log!(
+            "[ ok ] ISA IRQs 0 (PIT), 1 (keyboard), 4 (serial) routed via the I/O APIC (off the 8259 PIC; GSI + \
+             polarity/trigger from the ACPI MADT).\n"
+        );
+    }
+}
+
+fn stop_for_debugging(options: &Options) {
+    if options.watchdog {
+        fault::restart_after_panic();
+    }
+    if options.wdhang {
+        log!("[wdhang] wedging the CPU to test the watchdog...");
+        cpu::halt();
+    }
+    if gdb::is_armed() {
+        log!("[gdbstub] waiting for gdb on COM2 (target remote :PORT); 'continue' resumes boot");
+        cpu::breakpoint();
+    }
+}
+
+fn start_tasks() {
+    random::start();
+    time_page::start();
+    measure::start();
+    measure::extend(measure::KERNEL, image::measured(), b"kernel");
+    image::harden();
+    stacks::test();
+    task::new::adopt_first_cpu(crate::memory::tables::root());
+    memory_files::start();
+}
+
+fn start_screen(framebuffer: Option<Framebuffer>, wanted: [u16; 2]) {
+    if let Some(Framebuffer { address, size, row_bytes, bits }) = framebuffer
+        && display::use_loaders(address, size, row_bytes, bits).is_some()
+    {
+        let [width, height] = size;
+        log!("[ ok ] Multiboot framebuffer {width}x{height} {bits}-bpp @ {address:#x} -- bare-metal graphics path");
+    }
+    if display::console::start(wanted).is_some() {
+        console::use_framebuffer();
+        text_screen::set_colour(vga_color_VGA_LIGHT_CYAN, vga_color_VGA_BLACK);
+    }
+    log!("OS-DEV  -  x86_64 kernel  (graphical console)");
+    log!("=============================================\n");
+    other_cpus::test_flush();
+}
+
+fn test_limits(options: &Options) {
+    if options.kstackover {
+        task::new::spawn(guards::overflow_the_stack, Plan::KERNEL);
+    }
+    if options.ustackover {
+        processes::start::embedded(b"crash", b"stack", None);
+    }
+    if options.wxtest {
+        guards::run_data();
+    }
+    if options.smeptest {
+        guards::run_page_of_a_program();
+    }
+    if options.smpthreadtest {
+        processors::test_threads();
+    }
+    if options.smpschedtest {
+        processors::test_scheduler();
+    }
+    if options.journalguest {
+        boot_volume::test_journal();
+    }
+}
+
+fn start_devices(options: &Options) {
+    log!("[ ok ] PCI devices on the bus:");
+    pci::log_devices();
+    log!("");
+    if nvidia::start(options.nvexec).is_none() {
+        log!("[nv] no NVIDIA card to drive");
+    }
+    audio::start();
+    log!("[ ok ] audio output: {}", audio::name());
+    audio::self_test();
+    bpf::test();
+}
+
+fn start_network(options: &Options) {
+    let has_card = cards::is_there();
+    if !options.netcon {
+        let is_leased = has_card && net::lease::get().is_some();
+        let source = if is_leased { "DHCP" } else { "no lease -- SLIRP default, only valid under QEMU user-mode" };
+        let name = if has_card { cards::name() } else { "no NIC" };
+        log!("[net] {name} up, IP = {} ({source})", net::own_address());
+    }
+    task::new::spawn(net::serve, Plan { stack_size: SMALL_STACK, ..Plan::KERNEL });
+    if options.netcon {
+        task::new::spawn(net::console::serve_console, Plan { stack_size: SMALL_STACK, ..Plan::KERNEL });
+    }
+    if options.nonetdemo {
+        let state = if has_card { "initialised" } else { "absent" };
+        log!("[net] boot network self-test skipped (-append nonetdemo); NIC {state}\n");
+    } else if !options.netcon {
+        task::new::spawn(net::check::test, Plan { stack_size: LARGE_STACK, ..Plan::KERNEL });
+    }
+}
+
+fn show_boot_volume(options: &Options) {
+    const MOST_FILES: usize = 32;
+    if options.nodisk || boot_volume::mount().is_none() {
+        return log!("[warn] no FAT32 disk found (run with a disk image).\n");
+    }
+    log!("[ ok ] mounted FAT32 volume (ATA primary master).\n");
+    if options.fatjournaltest {
+        boot_volume::test_file_journal();
+    }
+    let mut found: Vec<(Vec<u8>, u32)> = Vec::new();
+    let listed = files::list(b"", &mut |entry| {
+        let slash: &[u8] = if entry.is_directory { b"/" } else { b"" };
+        found.push(([entry.name, slash].concat(), entry.size));
+        found.len() < MOST_FILES
+    });
+    if listed.is_ok() {
+        log!("  / contains {} file(s):", found.len());
+    }
+    for (name, size) in found {
+        log!("    {}  ({size} bytes)", name.escape_ascii());
+    }
+    let mut start = [0; 255];
+    if let Ok(len) = files::read_once(b"README.TXT", &mut start) {
+        log!("  --- README.TXT ---");
+        console::write(&start[..len]);
+        log!("  -------------------\n");
+    }
+}
+
+fn start_disks(options: &Options) {
+    list::log_ata_drives();
+    log!("");
+    if options.nodisk {
+        log!(
+            "[boot] nodisk: skipping ALL disk-write self-tests (ata/ahci/nvme/virtio-blk/blockdev/raid) — real disks \
+             left untouched"
+        );
+    } else {
+        ata::test_dma();
+        ata::test_large_disk();
+        ata::test_cache();
+        if options.diskbench {
+            cache::self_test();
+            ata::measure();
+        }
+    }
+    ahci::self_test();
+    cd::self_test();
+    block::start();
+    entropy::start();
+    virtio_console::start();
+    nvme::start();
+    floppy::start();
+    if !options.nodisk {
+        block::self_test();
+        nvme::self_test();
+        floppy::self_test();
+    }
+    entropy::self_test();
+    virtio_console::test();
+}
+
+fn start_graphics(options: &Options) {
+    virtio_gpu::prepare();
+    virtio_gpu::test();
+    linux::run_graphics_programs(options);
+    vmware::start();
+    vmware::test();
+}
+
+fn start_usb() {
+    if tablet::start().is_some() {
+        log!("[ ok ] USB tablet active (absolute pointer).");
+    } else {
+        mouse::start();
+        log!("[ ok ] PS/2 mouse on IRQ12 (relative fallback).");
+    }
+    uhci::start();
+    uhci::test_disk();
+    usb_keyboard::start();
+    usb_keyboard::self_test();
+    ehci::start();
+    ehci::self_test();
+    xhci::start();
+    xhci::self_test();
+}
+
+fn test_disks(options: &Options) {
+    list::log_all();
+    if !options.nodisk {
+        storage::self_test();
+        raid::self_test();
+    }
+    log!("");
+}
+
+fn test_kernel(options: &Options) {
+    if options.selftest {
+        task::account::test();
+        clock_chip::test();
+        pci::self_test();
+        task::lock_test::test();
+        console::selftest::write_from_two_tasks();
+        flush::test();
+        console::selftest::print_while_another_task_holds_the_console();
+    }
+    memory_files::self_test::test();
+    image::test_window();
+    if options.faultvaddr {
+        mappings::report::test_library_address();
+    }
+    if options.readers {
+        readers::check();
+    }
+    files::check::run();
+    ipc::shared_memory::test();
+    task::thread_pointer::test();
+    module::test();
+    native_calls::check::test();
+    if options.featuretest {
+        native_calls::check::test_features();
+    }
+}

@@ -1,22 +1,19 @@
 use core::arch::global_asm;
 use core::sync::atomic::{AtomicU64, Ordering::*};
 
-use capi::export;
-
 use super::{
     COUNT, MOST_CPUS, count, enable_interrupts, fpu, local_apic, segments, time_stamp, vectors, wait_for_interrupt,
 };
 use crate::linux_calls;
 use crate::memory::{flush, stacks, tables, window};
-use crate::{acpi, bindings, log, parallel, task, timer};
+use crate::{acpi, log, parallel, task, timer};
 
 const CODE_PAGE: u32 = 8;
 const CODE: u64 = CODE_PAGE as u64 * 4096;
 const PARAMETERS: u64 = 0x7000;
 const STACK_SIZE: u64 = 256 * 1024;
 
-#[unsafe(no_mangle)]
-static g_idle_cycles: AtomicU64 = AtomicU64::new(0);
+pub static IDLE_CYCLES: AtomicU64 = AtomicU64::new(0);
 
 #[repr(C)]
 struct Parameters {
@@ -117,7 +114,7 @@ unsafe extern "C" {
 pub fn sleep_until_interrupt() {
     let start = time_stamp();
     wait_for_interrupt();
-    g_idle_cycles.fetch_add(time_stamp() - start, Relaxed);
+    IDLE_CYCLES.fetch_add(time_stamp() - start, Relaxed);
 }
 
 pub fn idle() {
@@ -133,8 +130,7 @@ unsafe extern "C" fn run() -> ! {
     vectors::load();
     fpu::turn_on();
     linux_calls::set_up_this_cpu();
-    // SAFETY: a C part of this CPU's own start-up.
-    unsafe { bindings::cpu_harden_ap() };
+    super::turn_on_guards();
     task::use_whole_float_state();
     local_apic::start_timer();
     COUNT.fetch_add(1, SeqCst);
@@ -155,7 +151,7 @@ unsafe extern "C" fn run() -> ! {
     }
 }
 
-fn start_others() {
+pub fn start_others() {
     local_apic::find();
     let this = local_apic::id();
     let mut ids = [0; MOST_CPUS];
@@ -196,7 +192,7 @@ fn start_others() {
     parallel::test();
 }
 
-fn test_flush() {
+pub fn test_flush() {
     if count() <= 1 {
         return log!("[ ok ] TLB shootdown: 1 core, nothing to shoot down");
     }
@@ -208,10 +204,4 @@ fn test_flush() {
         timer::ms() - start,
         flush::count()
     );
-}
-
-export! {
-    fn smp_init() { start_others() }
-    fn smp_tlb_shootdown_selftest() { test_flush() }
-    fn fpu_xsave_arm() { task::use_whole_float_state() }
 }

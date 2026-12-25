@@ -1,8 +1,5 @@
-use core::ffi::c_int;
 use core::hint::spin_loop;
 use core::sync::atomic::{AtomicU32, Ordering::Relaxed};
-
-use capi::export;
 
 use super::ring::Part;
 use super::{Device, Queue, READY};
@@ -85,7 +82,7 @@ fn test_messages(vector: Option<usize>) {
     }
 }
 
-fn self_test() {
+pub fn self_test() {
     let mut source = SOURCE.lock();
     let Some(source_now) = &mut *source else {
         drop(source);
@@ -114,12 +111,6 @@ fn self_test() {
     test_messages(vector);
 }
 
-export! {
-    fn virtio_rng_init() -> c_int {
-        let source = Source::start();
-        let result = if source.is_some() { 0 } else { -1 };
-        *SOURCE.lock() = source;
-        result
-    }
-    fn virtio_rng_selftest() { self_test() }
+pub fn start() {
+    *SOURCE.lock() = Source::start();
 }

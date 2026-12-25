@@ -1,7 +1,5 @@
 use core::sync::atomic::{AtomicU8, AtomicUsize, Ordering::Relaxed};
 
-use capi::export;
-
 use crate::bindings::vga_color;
 use crate::port::Port;
 
@@ -104,10 +102,8 @@ pub fn put(byte: u8) {
     show_cursor();
 }
 
-export! {
-    fn vga_set_color(foreground: vga_color, background: vga_color) {
-        SCREEN.colour.store((background << 4 | foreground) as u8, Relaxed);
-    }
+pub fn set_colour(foreground: vga_color, background: vga_color) {
+    SCREEN.colour.store((background << 4 | foreground) as u8, Relaxed);
 }
 
 #[cfg(test)]

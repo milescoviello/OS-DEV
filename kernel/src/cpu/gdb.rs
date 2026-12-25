@@ -1,8 +1,6 @@
 use core::fmt::{self, Write};
 use core::sync::atomic::{AtomicBool, Ordering::Relaxed};
 
-use capi::export;
-
 use super::segments::KERNEL_DATA;
 use crate::bindings::registers;
 use crate::lock::Lock;
@@ -314,9 +312,8 @@ pub fn serve(registers: &mut registers) {
     STUB.lock().serve(registers);
 }
 
-export! {
-    fn gdbstub_arm() { IS_ARMED.store(true, Relaxed) }
-    fn gdbstub_armed() -> core::ffi::c_int { is_armed().into() }
+pub fn arm() {
+    IS_ARMED.store(true, Relaxed);
 }
 
 #[cfg(test)]

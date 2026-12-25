@@ -1,7 +1,3 @@
-use core::ffi::c_int;
-
-use capi::export;
-
 use super::pic;
 use crate::lock::Lock;
 use crate::shared::Shared;
@@ -59,7 +55,7 @@ pub fn route(input: u32, vector: u8, is_active_low: bool, is_level: bool) {
     }
 }
 
-fn start() {
+pub fn start() {
     let Some((address, first_input)) = acpi::io_apic() else {
         return log!("[ioapic] no I/O APIC in the ACPI MADT (interrupts stay on the 8259 PIC).\n");
     };
@@ -83,9 +79,4 @@ fn start() {
         if works { " — routing ready (entries masked until each IRQ is routed over)" } else { " READBACK FAILED" }
     );
     *IO_APIC.lock() = Some(io_apic);
-}
-
-export! {
-    fn ioapic_init() { start() }
-    fn ioapic_present() -> c_int { is_present().into() }
 }

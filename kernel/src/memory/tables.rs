@@ -1,9 +1,6 @@
 use core::arch::asm;
-use core::ffi::c_int;
 use core::ops::Range;
 use core::sync::atomic::{AtomicBool, AtomicU64, Ordering::*};
-
-use capi::export;
 
 use super::frames::{self, Frame};
 use super::{PAGE, PHYSICAL_MEMORY, window};
@@ -274,16 +271,4 @@ pub fn map_window() {
         map_huge(root(), PHYSICAL_MEMORY + start, start, WRITABLE);
     }
     WINDOW_IS_MAPPED.store(true, Relaxed);
-}
-
-fn result(done: Option<()>) -> c_int {
-    if done.is_some() { 0 } else { -1 }
-}
-
-export! {
-    fn vmm_map(address: u64, frame: u64, flags: u64) -> c_int { result(map(root(), address, frame, flags)) }
-    fn vmm_map_to(root: u64, address: u64, frame: u64, flags: u64) -> c_int {
-        result(map(root & ADDRESS, address, frame, flags))
-    }
-    fn vmm_unmap(address: u64) { unmap(address) }
 }

@@ -1,7 +1,5 @@
 use core::ffi::c_int;
 
-use capi::export;
-
 use crate::once::Once;
 use crate::shared::Shared;
 use crate::{acpi, log};
@@ -80,6 +78,6 @@ pub fn hpet_ns() -> u64 {
     hpet().map_or(0, |hpet| hpet.read(COUNTER).wrapping_mul(hpet.period_fs) / FS_PER_NS)
 }
 
-export! {
-    fn hpet_init() { hpet(); }
+pub fn start() {
+    hpet();
 }

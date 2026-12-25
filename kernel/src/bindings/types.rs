@@ -372,6 +372,7 @@ pub const F_DUPFD: u32 = 0;
 pub const F_GETFD: u32 = 1;
 pub const F_SETFD: u32 = 2;
 pub const F_DUPFD_CLOEXEC: u32 = 1030;
+pub const POLLOUT: u32 = 4;
 pub const O_WRONLY: u32 = 1;
 pub const O_APPEND: u32 = 2;
 pub const O_TRUNC: u32 = 4;
@@ -470,60 +471,6 @@ pub struct io_ring {
     pub _resv: [u32; 4usize],
     pub sqe: [io_sqe; 16usize],
     pub cqe: [io_cqe; 16usize],
-}
-#[repr(C)]
-#[derive(Debug, Copy, Clone)]
-pub struct ksym {
-    pub addr: core::ffi::c_ulong,
-    pub name: *const core::ffi::c_char,
-}
-#[repr(C, packed)]
-#[derive(Debug, Copy, Clone)]
-pub struct multiboot_info {
-    pub flags: u32,
-    pub mem_lower: u32,
-    pub mem_upper: u32,
-    pub boot_device: u32,
-    pub cmdline: u32,
-    pub mods_count: u32,
-    pub mods_addr: u32,
-    pub syms: [u32; 4usize],
-    pub mmap_length: u32,
-    pub mmap_addr: u32,
-    pub drives_length: u32,
-    pub drives_addr: u32,
-    pub config_table: u32,
-    pub boot_loader_name: u32,
-    pub apm_table: u32,
-    pub vbe_control_info: u32,
-    pub vbe_mode_info: u32,
-    pub vbe_mode: u16,
-    pub vbe_interface_seg: u16,
-    pub vbe_interface_off: u16,
-    pub vbe_interface_len: u16,
-    pub framebuffer_addr: u64,
-    pub framebuffer_pitch: u32,
-    pub framebuffer_width: u32,
-    pub framebuffer_height: u32,
-    pub framebuffer_bpp: u8,
-    pub framebuffer_type: u8,
-}
-#[repr(C, packed)]
-#[derive(Debug, Copy, Clone)]
-pub struct multiboot_mmap_entry {
-    pub size: u32,
-    pub addr: u64,
-    pub len: u64,
-    pub type_: u32,
-}
-#[repr(C)]
-#[derive(Debug, Copy, Clone)]
-pub struct net_settings_t {
-    pub ip: [u8; 4usize],
-    pub gateway: [u8; 4usize],
-    pub dns: [u8; 4usize],
-    pub mac: [u8; 6usize],
-    pub is_leased: core::ffi::c_int,
 }
 #[repr(C)]
 #[derive(Debug, Copy, Clone)]
@@ -669,13 +616,6 @@ pub struct utsname {
     pub version: [core::ffi::c_char; 65usize],
     pub machine: [core::ffi::c_char; 65usize],
 }
-#[repr(C)]
-#[derive(Debug)]
-pub struct smp_thread {
-    _unused: [u8; 0],
-}
-pub type smp_thread_t = smp_thread;
-pub type smp_thread_fn = ::core::option::Option<unsafe extern "C" fn(arg: *mut core::ffi::c_void)>;
 pub const task_state_t_TASK_READY: task_state_t = 0;
 pub const task_state_t_TASK_RUNNING: task_state_t = 1;
 pub const task_state_t_TASK_BLOCKED: task_state_t = 2;
@@ -762,14 +702,6 @@ pub struct task_info_t {
     pub nice: core::ffi::c_int,
     pub policy: core::ffi::c_int,
     pub rt_priority: core::ffi::c_int,
-}
-#[repr(C)]
-#[derive(Debug, Copy, Clone)]
-pub struct vfs_dirent {
-    pub name: [core::ffi::c_char; 256usize],
-    pub size: u32,
-    pub date: u16,
-    pub time: u16,
 }
 pub const vga_color_VGA_BLACK: vga_color = 0;
 pub const vga_color_VGA_BLUE: vga_color = 1;

@@ -1,8 +1,6 @@
 use core::ffi::c_int;
 use core::sync::atomic::Ordering::*;
 
-use capi::export;
-
 use super::{MOST, Process, Stage, core_dump, ended_at, exec, screen, threads, wait};
 use crate::bindings::registers;
 use crate::ipc::{file_lock, terminal};
@@ -80,8 +78,8 @@ pub fn clean(process: Process) -> bool {
     true
 }
 
-export! {
-    fn processes_clean_up() {
-        for process in (0..MOST).filter_map(ended_at) { clean(process); }
+pub fn clean_up() {
+    for process in (0..MOST).filter_map(ended_at) {
+        clean(process);
     }
 }

@@ -1,16 +1,10 @@
-use core::sync::atomic::{AtomicBool, AtomicU8, Ordering::Relaxed};
-
-use capi::export;
-
 use super::tables::HUGE_PAGE;
 use super::{PAGE, window};
-use crate::bindings::{multiboot_info, multiboot_mmap_entry};
 use crate::lock::Lock;
 use crate::log;
+use core::ops::Range;
+use core::sync::atomic::{AtomicBool, AtomicU8, Ordering::Relaxed};
 
-const HAS_MEMORY_MAP: u32 = 1 << 6;
-const USABLE: u32 = 1;
-const FIRST_MEGABYTE: u64 = 1 << 20;
 const WORD: u64 = 64;
 
 const COUNTED: usize = 1 << 22;
@@ -188,34 +182,13 @@ pub fn bytes_of_ram() -> u64 {
 }
 
 /// # Safety
-/// `info` is the boot loader's information.
-unsafe fn usable_memory(info: *const multiboot_info) -> impl Iterator<Item = core::ops::Range<u64>> + Clone {
-    // SAFETY: the caller passes the boot loader's structure.
-    let info = unsafe { info.read() };
-    let has_map = info.flags & HAS_MEMORY_MAP != 0;
-    let (mut at, end) = (info.mmap_addr, info.mmap_addr.wrapping_add(info.mmap_length));
-    let map = core::iter::from_fn(move || {
-        if at >= end {
-            return None;
-        }
-        let entry = core::ptr::with_exposed_provenance::<multiboot_mmap_entry>(at as usize);
-        // SAFETY: the boot loader wrote whole entries between the two addresses, which are not aligned.
-        let entry = unsafe { entry.read_unaligned() };
-        at += entry.size + 4;
-        Some((entry.type_, entry.addr..entry.addr + entry.len))
-    });
-    let mapped = map.filter(|(kind, _)| *kind == USABLE).map(|(_, range)| range);
-    let assumed = FIRST_MEGABYTE..FIRST_MEGABYTE + u64::from(info.mem_upper) * 1024;
-    mapped.filter(move |_| has_map).chain((!has_map).then_some(assumed))
-}
-
-/// # Safety
-/// `info` is the boot loader's information, and the memory after `reserved_end` is not in use yet.
-unsafe fn start(info: *const multiboot_info, reserved_end: *mut u8) {
-    // SAFETY: passed on to the caller.
-    let memory = unsafe { usable_memory(info) };
-    let total = memory.clone().map(|range| range.end / PAGE).max().unwrap_or(0);
-    let start = reserved_end.map_addr(|end| end.next_multiple_of(PAGE as usize));
+/// Nothing uses the memory behind the kernel's image yet.
+pub unsafe fn start(memory: &[Range<u64>]) {
+    unsafe extern "C" {
+        static mut kernel_end: u8;
+    }
+    let total = memory.iter().map(|range| range.end / PAGE).max().unwrap_or(0);
+    let start = (&raw mut kernel_end).map_addr(|end| end.next_multiple_of(PAGE as usize));
     // SAFETY: the memory after the kernel's image is mapped and free, and the map marks it as used below.
     let used = unsafe { core::slice::from_raw_parts_mut(start.cast::<u64>(), total.div_ceil(WORD) as usize) };
     let end = start.addr() + size_of_val(used) - super::KERNEL_IMAGE;
@@ -228,20 +201,6 @@ unsafe fn start(info: *const multiboot_info, reserved_end: *mut u8) {
     frames.ram = frames.free;
     (0..(end as u64).div_ceil(PAGE)).for_each(|frame| frames.take(frame));
     *FRAMES.lock() = frames;
-}
-
-export! {
-    fn pmm_alloc_frame() -> u64 { Frame::new().map_or(0, Frame::into_address) }
-    fn pmm_free_frame(address: u64) { release(address) }
-    fn pmm_total_bytes() -> u64 { bytes_of_ram() }
-    fn pmm_free_bytes() -> u64 { bytes_free() }
-    fn pmm_init(info: u64) {
-        unsafe extern "C" {
-            static mut kernel_end: u8;
-        }
-        // SAFETY: the start-up code passes the boot loader's structure, and nothing uses the memory behind the image.
-        unsafe { start(core::ptr::with_exposed_provenance(info as usize), &raw mut kernel_end) }
-    }
 }
 
 #[cfg(test)]

@@ -3,9 +3,8 @@ mod hda;
 
 use alloc::collections::VecDeque;
 use alloc::vec::Vec;
-use core::ffi::{CStr, c_char, c_int};
+use core::ffi::c_int;
 
-use capi::export;
 use codec::wav;
 
 use crate::lock::Lock;
@@ -50,10 +49,10 @@ impl Device {
         hda::Device::find(pages).map(Self::Hda).or_else(|| ac97::Device::find(pages).map(Self::Ac97))
     }
 
-    fn name(&self) -> &'static CStr {
+    fn name(&self) -> &'static str {
         match self {
-            Self::Hda(_) => c"hda",
-            Self::Ac97(_) => c"ac97",
+            Self::Hda(_) => "hda",
+            Self::Ac97(_) => "ac97",
         }
     }
 
@@ -201,7 +200,7 @@ pub fn play_file(file: &[u8]) -> Option<()> {
     play(&decode(file)?)
 }
 
-fn self_test() {
+pub fn self_test() {
     const FRAMES: usize = 9600;
     const PERIOD: usize = 109;
     const MOVE_MS: u64 = 50;
@@ -229,10 +228,6 @@ fn self_test() {
     with(Player::stop);
 }
 
-fn status(done: Option<()>) -> c_int {
-    if done.is_some() { 0 } else { -1 }
-}
-
 pub fn audio_stream_avail() -> c_int {
     with(|player| MOST_WAITING - player.waiting.len()).unwrap_or(0) as c_int
 }
@@ -241,25 +236,23 @@ pub fn audio_stop_bg() {
     let _stopped = with(|player| player.music.take());
 }
 
-export! {
-    fn audio_init() -> c_int {
-        let player = Buffer::new(PAGES * PAGE).and_then(|pages| {
-            Some(Player {
-                device: Device::find(&pages)?,
-                pages,
-                has_sound: [false; PAGES],
-                next: 0,
-                is_running: false,
-                waiting: VecDeque::new(),
-                music: None,
-            })
-        });
-        let result = status(player.as_ref().map(|_| ()));
-        *PLAYER.lock() = player;
-        result
-    }
-    fn audio_name() -> *const c_char { with(|player| player.device.name()).unwrap_or(c"none").as_ptr() }
-    fn audio_selftest() { self_test() }
+pub fn start() {
+    let player = Buffer::new(PAGES * PAGE).and_then(|pages| {
+        Some(Player {
+            device: Device::find(&pages)?,
+            pages,
+            has_sound: [false; PAGES],
+            next: 0,
+            is_running: false,
+            waiting: VecDeque::new(),
+            music: None,
+        })
+    });
+    *PLAYER.lock() = player;
+}
+
+pub fn name() -> &'static str {
+    with(|player| player.device.name()).unwrap_or("none")
 }
 
 pub fn tick() {

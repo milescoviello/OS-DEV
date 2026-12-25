@@ -1,8 +1,6 @@
-use core::ffi::{CStr, c_char, c_int, c_ulong};
+use core::ffi::c_int;
 use core::fmt;
 use core::sync::atomic::{AtomicI32, AtomicU32, AtomicU64, Ordering::Relaxed};
-
-use capi::export;
 
 use super::{name, path_argument};
 use crate::bindings::registers;
@@ -187,25 +185,12 @@ pub fn note_fatal_signal(process: c_int, signal: c_int) {
     FATAL_SIGNAL.store(signal, Relaxed);
 }
 
-export! {
-    fn lx_syscalls_made() -> c_ulong { count_made() }
-    fn lx_syscall_top(most: c_int) { TIMES.print_largest("calls", "", 1, most.max(0) as usize) }
-    fn lx_syscall_time_top(most: c_int) {
-        CYCLES.print_largest("time in calls", " ms", timer::cycles_per_ms().max(1), most.max(0) as usize)
-    }
+pub fn log_largest(most: usize) {
+    TIMES.print_largest("calls", "", 1, most);
+    CYCLES.print_largest("time in calls", " ms", timer::cycles_per_ms().max(1), most);
 }
 
-export! {
-    unsafe fn lx_fatal_signal(process: *mut c_int) -> c_int {
-        if let Some(process) = process.as_mut() {
-            *process = FATAL_PROCESS.load(Relaxed);
-        }
-        FATAL_SIGNAL.load(Relaxed)
-    }
-    unsafe fn lx_trace_dump_last(why: *const c_char, most: c_ulong) {
-        print_recent(CStr::from_ptr(why).to_str().unwrap_or_default(), Of::Everyone, most as usize);
-    }
-    unsafe fn lx_trace_dump_pid(why: *const c_char, most: c_ulong, process: c_int) {
-        print_recent(CStr::from_ptr(why).to_str().unwrap_or_default(), Of::Process(process), most as usize);
-    }
+pub fn fatal_signal() -> Option<(c_int, c_int)> {
+    let signal = FATAL_SIGNAL.load(Relaxed);
+    (signal != 0).then(|| (FATAL_PROCESS.load(Relaxed), signal))
 }

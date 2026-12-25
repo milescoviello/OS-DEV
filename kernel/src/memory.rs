@@ -1,7 +1,7 @@
 pub mod flush;
 pub mod frames;
 pub mod heap;
-mod image;
+pub mod image;
 pub mod space;
 pub mod stacks;
 pub mod swap;

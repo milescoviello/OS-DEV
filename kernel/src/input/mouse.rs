@@ -1,6 +1,5 @@
 use core::mem::take;
 
-use capi::export;
 use draw::Surface;
 
 use super::controller::{CONTROLLER, Source};
@@ -148,7 +147,7 @@ fn turn_on() {
     controller.send((settings | MOUSE_INTERRUPTS) & !MOUSE_CLOCK_OFF);
 }
 
-fn start() {
+pub fn start() {
     turn_on();
     tell_mouse(&[USE_DEFAULTS]);
     let has_wheel = has_wheel();
@@ -194,10 +193,6 @@ pub fn take_wheel_turns() -> i32 {
 
 pub fn draw(surface: &mut Surface, x: i32, y: i32) {
     arrow().for_each(|(right, down, color)| surface.set_pixel(x + right, y + down, color));
-}
-
-export! {
-    fn mouse_init() { start() }
 }
 
 #[cfg(test)]

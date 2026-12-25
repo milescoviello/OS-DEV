@@ -1,10 +1,8 @@
-use capi::export;
 use net::Address;
 use net::wire::{Frame, LARGEST_FRAME};
 
 use super::neighbours::route_to;
-use super::{mac, settings, wait, with};
-use crate::bindings::net_settings_t;
+use super::{settings, wait, with};
 use crate::cards;
 
 pub const LONGEST_DATAGRAM: usize = 1400;
@@ -51,16 +49,4 @@ pub fn receive_raw(out: &mut [u8], most_ms: u64) -> Option<usize> {
     let len = frame.len().min(out.len());
     out[..len].copy_from_slice(&frame[..len]);
     Some(len)
-}
-
-export! {
-    fn net_settings() -> net_settings_t {
-        settings(|settings| net_settings_t {
-            ip: settings.own.0,
-            gateway: settings.gateway.0,
-            dns: settings.name_server.0,
-            mac: mac(),
-            is_leased: settings.is_leased.into(),
-        })
-    }
 }

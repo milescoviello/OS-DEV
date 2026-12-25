@@ -1,11 +1,10 @@
 use core::sync::atomic::{AtomicBool, AtomicU32, Ordering::*};
 
-use capi::export;
-
-use crate::bindings::{rtc_time, task_create_stack, task_exit, task_yield};
+use crate::bindings::rtc_time;
 use crate::lock::TaskLock;
 use crate::log;
 use crate::port::Port;
+use crate::task::{self, new::Plan};
 
 const SECONDS: u8 = 0x00;
 const FIELDS: [u8; 6] = [SECONDS, 0x02, 0x04, 0x07, 0x08, 0x09];
@@ -32,8 +31,7 @@ impl Chip {
     fn read(&self, register: u8) -> u8 {
         self.index.write(register);
         if YIELDS_BETWEEN_PORTS.load(Relaxed) {
-            // SAFETY: only the self-test sets this, and it runs as a task.
-            unsafe { task_yield() };
+            task::give_way();
         }
         self.data.read()
     }
@@ -156,7 +154,6 @@ static TEST: Test = Test {
 impl Test {
     const READS: u32 = 40;
     const MOST_WAITS: u32 = 100_000;
-    const STACK: i32 = 16 * 1024;
 
     fn read(&self) {
         let time = now();
@@ -168,32 +165,25 @@ impl Test {
             && time.year <= 2099;
         self.impossible.fetch_add(u32::from(!is_possible), Relaxed);
         self.reads.fetch_add(1, Relaxed);
-        // SAFETY: both readers are tasks that hold no lock here.
-        unsafe { task_yield() };
+        task::give_way();
     }
 
-    unsafe extern "C" fn read_from_a_second_task() {
+    fn read_from_a_second_task() {
         while !TEST.is_over.load(Acquire) {
             TEST.read();
         }
         TEST.is_done.store(true, Release);
-        // SAFETY: this task has nothing left to give back.
-        unsafe { task_exit() };
     }
 
     fn run(&self) {
-        // SAFETY: the entry point never returns.
-        let peer =
-            unsafe { task_create_stack(Some(Self::read_from_a_second_task), 0, core::ptr::null_mut(), Self::STACK) };
-        if peer.is_null() {
+        if !task::new::spawn(Self::read_from_a_second_task, Plan::KERNEL) {
             return log!("[ ok ] rtc: concurrency self-test skipped (no task slot)");
         }
         YIELDS_BETWEEN_PORTS.store(true, Relaxed);
         (0..Self::READS).for_each(|_| self.read());
         self.is_over.store(true, Release);
         for _ in (0..Self::MOST_WAITS).take_while(|_| !self.is_done.load(Acquire)) {
-            // SAFETY: as in `read`.
-            unsafe { task_yield() };
+            task::give_way();
         }
         YIELDS_BETWEEN_PORTS.store(false, Relaxed);
         let (reads, impossible) = (self.reads.load(Relaxed), self.impossible.load(Relaxed));
@@ -208,12 +198,8 @@ impl Test {
     }
 }
 
-export! {
-    fn rtc_selftest() { TEST.run() }
-}
-
-export! {
-    unsafe fn rtc_now(out: *mut rtc_time) { out.write(now()) }
+pub fn test() {
+    TEST.run();
 }
 
 #[cfg(test)]

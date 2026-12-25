@@ -1,5 +1,3 @@
-use capi::export;
-
 use super::name;
 use crate::log;
 use crate::processes::run_embedded;
@@ -13,7 +11,7 @@ fn share_heap() {
     }
 }
 
-fn test_features() {
+pub fn test_features() {
     const MOST_MS: u64 = 120_000;
     match run_embedded(b"featuretest", b"all", MOST_MS) {
         Some(0) => log!("[ ok ] features: every test in featuretest passed"),
@@ -29,7 +27,7 @@ fn run() {
     }
 }
 
-export! {
-    fn native_calls_selftest() { run(); share_heap(); }
-    fn feature_selftest() { test_features() }
+pub fn test() {
+    run();
+    share_heap();
 }

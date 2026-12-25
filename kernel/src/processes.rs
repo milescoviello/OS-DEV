@@ -10,7 +10,7 @@ pub mod memory_use;
 pub mod names;
 pub mod report;
 pub mod rights;
-mod run;
+pub mod run;
 pub mod screen;
 mod stack;
 pub mod start;

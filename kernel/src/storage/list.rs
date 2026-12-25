@@ -1,6 +1,5 @@
 use core::fmt::{self, Write};
 
-use capi::export;
 use disk::fat::Volume;
 use disk::partition::{self, Partition, Scheme};
 use disk::{Disk, SECTOR, has_boot_signature};
@@ -87,7 +86,7 @@ fn log_fat_volumes(device: &'static Device) -> usize {
     volumes
 }
 
-fn log_all() {
+pub fn log_all() {
     let count = find_all_once();
     log!("[ ok ] block devices: {count} present (browsable across all storage drivers).");
     let mut volumes = 0;
@@ -169,16 +168,11 @@ fn log_ata_drive(drive: ata::Drive, place: &str, info: &ata::Info) {
     }
 }
 
-fn log_ata_drives() {
+pub fn log_ata_drives() {
     let drives = || ata::Drive::ALL.into_iter().filter_map(|drive| Some((drive, ata::info(drive)?)));
     log!("[ ok ] ATA drives: {} present (probed all 4 legacy slots).", drives().count());
     for (drive, info) in drives() {
         let place = ["primary master", "primary slave", "secondary master", "secondary slave"][drive.index()];
         log_ata_drive(drive, place, info);
     }
-}
-
-export! {
-    fn blockdev_enumerate() { log_all() }
-    fn partition_enumerate() { log_ata_drives() }
 }

@@ -1,9 +1,6 @@
 use alloc::vec::Vec;
-use core::ffi::{CStr, c_char, c_int, c_void};
 use core::fmt::{self, Write};
 
-use capi::export;
-use capi::memory::slice;
 use crypto::sha2::{Sha256, sha256};
 
 use crate::lock::Lock;
@@ -56,27 +53,18 @@ impl Measured {
     }
 }
 
-export! {
-    fn measure_init() { *MEASURED.lock() = Measured { registers: [[0; 32]; REGISTERS], events: Vec::new() } }
+pub fn start() {
+    *MEASURED.lock() = Measured { registers: [[0; 32]; REGISTERS], events: Vec::new() };
 }
 
 pub fn print(out: &mut impl Write) -> fmt::Result {
     MEASURED.lock().print(out)
 }
 
+pub const KERNEL: usize = 0;
 pub const PROGRAMS: usize = 1;
 
 pub fn extend(register: usize, data: &[u8], name: &[u8]) {
     let hash = sha256(data);
     MEASURED.lock().extend(register, hash, name);
-}
-
-export! {
-    unsafe fn measure_extend(register: c_int, data: *const c_void, len: u64, name: *const c_char) {
-        let register = usize::try_from(register).unwrap_or(REGISTERS);
-        if register < REGISTERS && !data.is_null() {
-            let name = if name.is_null() { &[] } else { CStr::from_ptr(name).to_bytes() };
-            extend(register, slice(data.cast(), len as usize), name);
-        }
-    }
 }

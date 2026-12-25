@@ -1,8 +1,5 @@
-use core::ffi::{c_int, c_ulong};
 use core::hint::spin_loop;
 use core::sync::atomic::{AtomicBool, AtomicU64, Ordering::*};
-
-use capi::export;
 
 use super::tables::forget_all;
 use crate::cpu::{self, MOST_CPUS, local_apic, this, time_stamp};
@@ -73,7 +70,7 @@ pub fn count() -> u64 {
     ASKED.load(Relaxed)
 }
 
-fn test() -> bool {
+pub fn test() -> bool {
     let count = others().count();
     if count == 0 {
         log!("[tlbtest] single core: nothing to shoot down (skipped)");
@@ -102,9 +99,4 @@ fn test() -> bool {
         log!("[tlbtest] TLBSELFTEST FAILED ({failures})");
     }
     failures == 0
-}
-
-export! {
-    fn vmm_tlb_shootdown_count() -> c_ulong { count() }
-    fn vmm_tlb_selftest() -> c_int { (!test()).into() }
 }

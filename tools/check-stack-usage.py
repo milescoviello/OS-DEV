@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Fails when a task's deepest known call chain needs 75% of its kernel stack or more.
 
-Reads the disassembly of the linked kernel, so C and Rust count alike. Only direct calls are visible: the real depth
+Reads the disassembly of the linked kernel, Only direct calls are visible: the real depth
 can be higher, which is what the last 25% are for. Recursion is listed and not added up.
 """
 import collections, glob, os, re, subprocess, sys
@@ -129,8 +129,8 @@ def value(expression, source):
     """A size as it stands in a call: numbers, or a constant of the same file."""
     def constant(match):
         name = match.group(1)
-        found = re.search(rf'const {name}: [^=]*= ([^;]+);|#define {name}\s+([^\n]+)', source)
-        return f'({found.group(1) or found.group(2)})' if found else match.group(0)
+        found = re.search(rf'const {name}: [^=]*= ([^;]+);', source)
+        return f'({found.group(1)})' if found else match.group(0)
     text = re.sub(r'\b(?:Self::)?([A-Z][A-Z_]+)\b', constant, expression)
     return int(eval(text)) if re.fullmatch(r'[\d\s*()<x_]+', text) else None
 
@@ -138,7 +138,7 @@ def value(expression, source):
 def calls_in_sources(*names):
     """Every call of these functions as (path, source, name, arguments)."""
     opening = re.compile(rf'(?<![\w])({"|".join(names)})\(')
-    for path in glob.glob('kernel/*.c') + glob.glob('kernel/src/**/*.rs', recursive=True):
+    for path in [p for p in glob.glob('kernel/src/**/*.rs', recursive=True) if not p.endswith('tests.rs')]:
         source = open(path, errors='replace').read()
         for match in opening.finditer(source):
             nesting, arguments = 0, ['']
@@ -161,11 +161,9 @@ def function_name(argument):
 def find(name, path, functions):
     """The function that a source file means by `name`. Rust names carry their module."""
     last = name.split('::')[-1]
-    if path.endswith('.c'):
-        return [address for address, f in functions.items() if f.name.split('.')[0] == last]
     module = re.sub(r'(/mod)?\.rs$', '', path.removeprefix('kernel/src/')).replace('/', '::')
     return [address for address, f in functions.items()
-            if f.name.split('::')[-1].rstrip('>') == last and (module in f.name or f.name == last)]
+            if f.name.split('::')[-1].rstrip('>') == last and (module in f.name or '::' in name and f.name.endswith(f'::{name}'))]
 
 
 def follow_table(functions, entry, module):
@@ -188,27 +186,22 @@ def main():
     follow_table(functions, linux, 'linux_calls')
     follow_table(functions, interrupt, 'native_calls')
 
-    stacks = {interrupt: LARGE_STACK, by_name['kmain']: LARGE_STACK, linux: LARGE_STACK}
+    start = next(address for name, address in by_name.items() if name.endswith('start::start_kernel'))
+    stacks = {interrupt: LARGE_STACK, start: LARGE_STACK, linux: LARGE_STACK}
     missing = []
-    for path, source, creator, arguments in calls_in_sources('task_create_stack', 'task_create'):
+    for path, source, _, arguments in calls_in_sources('create', 'spawn'):
         name = function_name(arguments[0])
-        size = value(arguments[-1], source) if creator == 'task_create_stack' else DEFAULT_STACK
-        if name is None or name in ('entry', 'void') or size is None:
+        if name is None or 'Plan' not in arguments[-1]:
             continue
+        plan = re.search(r'stack_size: (\w+)', arguments[-1])
+        size = value(plan.group(1), source) if plan else DEFAULT_STACK
         found = find(name, path, functions)
         missing += [] if found else [f'{name} in {path}']
         for address in found:
             stacks[address] = min(size, stacks.get(address, size))
 
-    for path, source, _, arguments in calls_in_sources('create'):
-        name = function_name(arguments[0])
-        plan = re.search(r'stack_size: (\w+)', arguments[-1])
-        found = find(name, path, functions) if name and 'Plan' in arguments[-1] else []
-        for address in found:
-            stacks[address] = value(plan.group(1), source) if plan else DEFAULT_STACK
-
     handlers = set()
-    for path, _, _, arguments in calls_in_sources('irq_install_handler', 'install_line', 'connect', 'msi_alloc_vector'):
+    for path, _, _, arguments in calls_in_sources('irq_install_handler', 'install_line', 'connect'):
         name = function_name(arguments[-1])
         handlers.update(find(name, path, functions) if name else [])
     saved = SAVED_BY_INTERRUPT + functions[interrupt].deepest

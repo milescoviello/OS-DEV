@@ -323,7 +323,7 @@ fn start() -> Result<Capset, &'static str> {
     Ok(capset)
 }
 
-fn prepare() {
+pub fn prepare() {
     FACTS.get(|| match start() {
         Ok(capset) => Facts { why_missing: "", capset },
         Err(why_missing) => Facts { why_missing, capset: Capset::NONE },
@@ -341,7 +341,7 @@ fn paint(screen: &Screen) -> Option<()> {
     Some(())
 }
 
-fn test() {
+pub fn test() {
     let mut device = DEVICE.lock();
     let device = &mut *device;
     let Some(gpu) = &mut device.gpu else {

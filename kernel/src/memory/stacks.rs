@@ -1,8 +1,6 @@
 use core::ops::Range;
 use core::sync::atomic::{AtomicU64, Ordering::Relaxed};
 
-use capi::export;
-
 use super::PAGE;
 use super::frames::{self, Frame};
 use super::tables::{NO_EXECUTE, WRITABLE, map, root, translate, unmap};
@@ -57,7 +55,7 @@ pub fn is_in_window(address: u64) -> bool {
     WINDOW.contains(&address)
 }
 
-fn test() {
+pub fn test() {
     let Some(start) = new(TEST_SIZE) else {
         return log!("[ !! ] guarded kernel stacks: self-test alloc failed");
     };
@@ -72,8 +70,4 @@ fn test() {
         u8::from(low),
         u8::from(high)
     );
-}
-
-export! {
-    fn kstack_selftest() { test() }
 }

@@ -21,7 +21,6 @@ CI runs `./check.sh --no-guest` and a few boot suites. The rest run before a mer
 
 These take long or need more than the repository:
 
-- `make selfhosttest`: the system builds its own kernel and boots it.
 - `make nodetest`: Node.js with files, sockets and timers.
 - `make firefoxtest`, `make firefoxpagetest`: Firefox starts and shows a page.
 - `make claudetest`, `make claudebashtest`: Claude Code answers and runs a command. Needs a login on the host.

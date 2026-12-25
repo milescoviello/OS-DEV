@@ -1,8 +1,6 @@
 use core::arch::x86_64::_rdtsc;
-use core::ffi::c_int;
 use core::sync::atomic::{AtomicU64, Ordering::Relaxed};
 
-use capi::export;
 use draw::Rect;
 use font::{HEIGHT, WIDTH};
 
@@ -113,7 +111,7 @@ fn choose_mode(wanted: [u16; 2]) -> Option<()> {
 }
 
 /// A display that the boot loader set up is used as it is.
-fn start(wanted: [u16; 2]) -> Option<()> {
+pub fn start(wanted: [u16; 2]) -> Option<()> {
     if size()[0] == 0 {
         choose_mode(wanted)?;
     }
@@ -121,25 +119,14 @@ fn start(wanted: [u16; 2]) -> Option<()> {
     Some(())
 }
 
-export! {
-    fn display_console_start(width: c_int, height: c_int) -> c_int {
-        let wanted = [width, height].map(|size| u16::try_from(size).unwrap_or(0));
-        if start(wanted).is_some() { 0 } else { -1 }
-    }
+pub struct Statistics {
+    pub lines: u64,
+    pub scrolls: u64,
+    pub cycles: u64,
 }
 
-export! {
-    unsafe fn fbcon_stats(
-        characters: *mut u64, lines: *mut u64, scrolls: *mut u64, glyph_cycles: *mut u64, scroll_cycles: *mut u64,
-    ) {
-        let counts = [
-            (characters, &CHARACTERS), (lines, &LINES), (scrolls, &SCROLLS), (glyph_cycles, &GLYPH_CYCLES),
-            (scroll_cycles, &SCROLL_CYCLES),
-        ];
-        for (out, count) in counts {
-            if let Some(out) = out.as_mut() {
-                *out = count.load(Relaxed);
-            }
-        }
-    }
+pub fn statistics() -> Statistics {
+    let [lines, scrolls, glyphs, moves] =
+        [&LINES, &SCROLLS, &GLYPH_CYCLES, &SCROLL_CYCLES].map(|count| count.load(Relaxed));
+    Statistics { lines, scrolls, cycles: glyphs + moves }
 }

@@ -1,5 +1,5 @@
 pub mod binds;
-mod check;
+pub mod check;
 pub mod directory;
 mod memory;
 pub mod overlay;
@@ -9,12 +9,9 @@ mod services;
 mod snapshots;
 mod system;
 
-use core::ffi::{c_char, c_int, c_long, c_ulong, c_void};
+use core::ffi::{c_int, c_long};
 
-use capi::export;
-use capi::memory::{slice, slice_mut, text};
-
-use crate::bindings::{ext2_extent_t, statx, vfs_dirent};
+use crate::bindings::{ext2_extent_t, statx};
 use crate::trace;
 pub use directory::boot_cluster;
 pub use path::Path;
@@ -180,18 +177,6 @@ impl Status {
 impl<'a> Entry<'a> {
     pub fn new(name: &'a [u8], size: u32) -> Self {
         Self { name, size, is_directory: false, date_and_time: (0, 0) }
-    }
-
-    fn shown(&self, marks_directories: bool) -> vfs_dirent {
-        let mut shown = vfs_dirent { name: [0; 256], size: self.size, date: 0, time: 0 };
-        (shown.date, shown.time) = self.date_and_time;
-        let last = shown.name.len() - 1;
-        let slash = (marks_directories && self.is_directory).then_some(&b'/');
-        shown.name[..last]
-            .iter_mut()
-            .zip(self.name.iter().chain(slash))
-            .for_each(|(to, byte)| *to = byte.cast_signed());
-        shown
     }
 }
 
@@ -366,74 +351,6 @@ pub fn list_runs(name: &[u8], out: &mut [ext2_extent_t]) -> Option<usize> {
     listed.ok().map(|()| count)
 }
 
-fn list_for_c(name: &[u8], out: &mut [vfs_dirent], marks_directories: bool) -> Result<usize> {
-    let mut places = out.iter_mut();
-    let mut count = 0;
-    list(name, &mut |entry| {
-        let Some(place) = places.next() else { return false };
-        *place = entry.shown(marks_directories);
-        count += 1;
-        true
-    })?;
-    Ok(count)
-}
-
-fn len(result: Result<usize>) -> c_long {
-    result.map_or(-1, |len| len as c_long)
-}
-
-fn done(result: Result<()>) -> c_long {
-    result.map_or(-1, |()| 0)
-}
-
 fn unless_negative<T: TryFrom<u64>>(value: c_long) -> Option<T> {
     u64::try_from(value).ok().and_then(|value| T::try_from(value).ok())
-}
-
-/// # Safety
-/// `out` can be written to.
-unsafe fn show_status(name: &[u8], follows: bool, out: *mut statx) -> c_int {
-    let Some(shown) = shown_status(name, follows) else { return -1 };
-    // SAFETY: passed on to the caller.
-    unsafe { out.write(shown) };
-    0
-}
-
-export! {
-    unsafe fn vfs_read(name: *const c_char, out: *mut c_void, room: c_ulong) -> c_long {
-        len(read_once(text(name), slice_mut(out.cast(), room as usize)))
-    }
-    unsafe fn vfs_pread(name: *const c_char, out: *mut c_void, room: c_ulong, offset: u64) -> c_long {
-        len(read_at(text(name), offset, slice_mut(out.cast(), room as usize)))
-    }
-    unsafe fn vfs_write(name: *const c_char, data: *const c_void, size: c_ulong) -> c_long {
-        len(write(text(name), slice(data.cast(), size as usize)))
-    }
-    unsafe fn vfs_remove(name: *const c_char) -> c_long { done(remove(text(name))) }
-    unsafe fn vfs_mkdir(name: *const c_char) -> c_long {
-        const EXISTS: c_long = -2;
-        match make_directory(text(name)) {
-            Err(Error::Exists) => EXISTS,
-            result => done(result),
-        }
-    }
-}
-
-export! {
-    unsafe fn vfs_stat(name: *const c_char, out: *mut statx) -> c_int { show_status(text(name), true, out) }
-    unsafe fn vfs_list(out: *mut vfs_dirent, most: c_int) -> c_int {
-        let out = core::slice::from_raw_parts_mut(out, most.max(0) as usize);
-        len(list_for_c(b"", out, true)) as c_int
-    }
-    unsafe fn vfs_list_path(name: *const c_char, out: *mut vfs_dirent, most: c_int) -> c_int {
-        if out.is_null() || most <= 0 {
-            return -1;
-        }
-        let name = if name.is_null() || *name == 0 { b"/" } else { text(name) };
-        len(list_for_c(name, core::slice::from_raw_parts_mut(out, most as usize), false)) as c_int
-    }
-}
-
-export! {
-    fn files_selftest() { check::run() }
 }

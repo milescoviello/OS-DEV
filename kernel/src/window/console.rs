@@ -1,4 +1,4 @@
-use core::sync::atomic::{AtomicI32, AtomicU32, Ordering::Relaxed};
+use core::sync::atomic::{AtomicBool, AtomicU32, Ordering::Relaxed};
 
 use terminal::keys::sequence_of;
 
@@ -6,8 +6,7 @@ use super::{Window, window_of};
 use crate::log;
 use crate::processes::Process;
 
-#[unsafe(no_mangle)]
-static g_lx_keytrace: AtomicI32 = AtomicI32::new(0);
+pub static LOGS_KEYS: AtomicBool = AtomicBool::new(false);
 
 /// A process that a shell started reads and writes in the window of that shell.
 fn shown_in(process: Process) -> Process {
@@ -17,7 +16,7 @@ fn shown_in(process: Process) -> Process {
 fn report_key(process: Process, key: u8) {
     const MOST_REPORTS: u32 = 64;
     static REPORTS: AtomicU32 = AtomicU32::new(0);
-    if g_lx_keytrace.load(Relaxed) == 0 || REPORTS.fetch_add(1, Relaxed) >= MOST_REPORTS {
+    if !LOGS_KEYS.load(Relaxed) || REPORTS.fetch_add(1, Relaxed) >= MOST_REPORTS {
         return;
     }
     let name = match key {

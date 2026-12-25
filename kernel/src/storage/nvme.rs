@@ -1,7 +1,5 @@
-use core::ffi::c_int;
 use core::sync::atomic::{Ordering::*, fence};
 
-use capi::export;
 use disk::{Disk, SECTOR};
 
 use super::{MOST_AT_ONCE, check};
@@ -295,7 +293,7 @@ impl Disk for NvmeDisk {
     }
 }
 
-fn self_test() {
+pub fn self_test() {
     let found = CONTROLLER.lock().as_ref().map(|nvme| (nvme.sectors, nvme.sector_size));
     let Some((sectors, sector_size)) = found else {
         return log!("[nvme] no NVMe controller found (none attached; legacy ATA boot intact).\n");
@@ -314,12 +312,6 @@ fn self_test() {
     log!("[ ok ] NVMe read self-test complete (bytes above are the real disk content).\n");
 }
 
-export! {
-    fn nvme_init() -> c_int {
-        let found = Nvme::find();
-        let result = if found.is_some() { 0 } else { -1 };
-        *CONTROLLER.lock() = found;
-        result
-    }
-    fn nvme_selftest() { self_test() }
+pub fn start() {
+    *CONTROLLER.lock() = Nvme::find();
 }

@@ -1,8 +1,6 @@
 use core::ffi::{c_int, c_long};
 use core::sync::atomic::{AtomicI32, AtomicU32, Ordering::*};
 
-use capi::export;
-
 use crate::lock::Lock;
 use crate::memory::tables;
 use crate::memory::window;
@@ -127,20 +125,18 @@ pub fn futex(address: u64, operation: c_int, value: c_int, most_ms: c_long) -> c
     }
 }
 
-export! {
-    fn app_futex_dump() {
-        for waiting in WAITING.lock().0.iter().flatten() {
-            // SAFETY: a task leaves the table before it is freed.
-            let task = unsafe { &*waiting.task };
-            let page = tables::translate(task.cr3, waiting.address);
-            // SAFETY: as in `value_at`.
-            let now = page.map(|page| unsafe { &*window::<AtomicI32>(page) }.load(Relaxed));
-            log!(
-                "[futex] tid {} waits at {:#x} because it was {}. It is {now:?} now",
-                task.id,
-                waiting.address,
-                waiting.expected
-            );
-        }
+pub fn log_waiting() {
+    for waiting in WAITING.lock().0.iter().flatten() {
+        // SAFETY: a task leaves the table before it is freed.
+        let task = unsafe { &*waiting.task };
+        let page = tables::translate(task.cr3, waiting.address);
+        // SAFETY: as in `value_at`.
+        let now = page.map(|page| unsafe { &*window::<AtomicI32>(page) }.load(Relaxed));
+        log!(
+            "[futex] tid {} waits at {:#x} because it was {}. It is {now:?} now",
+            task.id,
+            waiting.address,
+            waiting.expected
+        );
     }
 }

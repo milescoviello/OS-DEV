@@ -15,7 +15,7 @@ SSH="ssh -o BatchMode=yes -o ConnectTimeout=20 root@$H"
   [ "$LOGT" -ge "$T0" ] || { echo "ttp-profile: boot.log is STALE (mtime $LOGT < start $T0) -- refusing"; exit 2; }
 }
 
-$SSH "grep -aE 'PAGE ON SCREEN|\[ff\] firefox rc|\[net\] t=|\[exec\] pid|desktop is taking over|\[resolver\]|\[sock\] connect' $D/boot.log | tr -d '\000'" > /tmp/ttp.txt 2>/dev/null || true
+$SSH "grep -aE 'PAGE ON SCREEN|\[ff\] firefox pid|\[net\] t=|\[exec\] pid|desktop is taking over|\[resolver\]|\[sock\] connect' $D/boot.log | tr -d '\000'" > /tmp/ttp.txt 2>/dev/null || true
 python3 - /tmp/ttp.txt <<'PY'
 import re, sys
 lines = open(sys.argv[1]).read().splitlines()

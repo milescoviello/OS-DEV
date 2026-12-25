@@ -1,7 +1,4 @@
 use core::ffi::{c_int, c_long};
-use core::sync::atomic::Ordering::Relaxed;
-
-use capi::export;
 
 use super::map::{ANYWHERE, At};
 use super::*;
@@ -202,20 +199,4 @@ pub fn msync(start: u64, len: u64) -> c_int {
 
 pub fn madvise(start: u64, len: u64, advice: c_int) -> c_int {
     counted(own(|process| advise(process, start, len, advice)))
-}
-
-export! {
-    fn mappings_test_library_address() { report::test_library_address() }
-}
-
-export! {
-    unsafe fn app_fault_kinds(
-        from_files: *mut u64, empty: *mut u64, copied: *mut u64, outdated: *mut u64, repairs: *mut u64,
-    ) {
-        let counts = &fault::COUNTS;
-        let values = [&counts.from_files, &counts.empty, &counts.copied, &counts.outdated, &crate::task::REPAIRS];
-        for (out, value) in [from_files, empty, copied, outdated, repairs].into_iter().zip(values) {
-            out.write(value.load(Relaxed));
-        }
-    }
 }

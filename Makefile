@@ -1,6 +1,6 @@
 # Some distributions let GCC build for newer CPUs by default. Floating-point results would differ, too.
 CC      := gcc -march=x86-64
-AS      := nasm
+AS      := as
 LD      := ld
 OBJCOPY := objcopy
 export QEMU ?= $(CURDIR)/tools/qemu.sh
@@ -12,7 +12,6 @@ CFLAGS  := -std=gnu11 -ffreestanding -nostdlib \
            -fno-omit-frame-pointer \
            -Wall -Wextra -Ikernel/include -O2 -g -MMD -MP
 
-ASFLAGS := -f elf64
 LDFLAGS := -n -T linker.ld
 # The image has a writable and executable segment for the eBPF JIT and the module loader, so newer ld
 # warns about it. Older ld rejects the flag that silences the warning.
@@ -57,12 +56,7 @@ TESTAUDIOFLAGS := -device AC97,audiodev=snd0 -audiodev none,id=snd0
 HDAAUDIOFLAGS := -device intel-hda -device hda-output,audiodev=snd0 -audiodev $(AUDIODEV),id=snd0
 TESTHDAFLAGS := -device intel-hda -device hda-output,audiodev=snd0 -audiodev none,id=snd0
 
-C_SRCS  := $(shell find kernel -name '*.c')
-ASM_SRCS:= $(shell find boot kernel -name '*.asm')
-OBJS    := $(patsubst %.c,$(BUILD)/%.o,$(C_SRCS)) \
-           $(patsubst %.asm,$(BUILD)/%.o,$(ASM_SRCS))
-
-.PHONY: all stackusagetest guestlogintest nodetest selfhosttest linuxabitest run run-rtl8139 run-virtio-net run-hda test rtl8139test virtionettest virtioblktest virtiorngtest virtioconsoletest nvmetest floppytest parttest blockdevtest raidtest nodisktest ahcitest atapitest atalba48test idedmatest virtiogputest rendernodetest svgatest firstkeystest usbstoragetest usbkbdtest ehcitest xhcitest desktoptest ipctest hdatest httpdtest lxinettest claudetest waylandtest firefoxtest firefoxpagetest lanreachabletest claudebashtest firefoxonscreentest faultvaddrtest readerstest check check-all clean
+.PHONY: all stackusagetest guestlogintest nodetest linuxabitest run run-rtl8139 run-virtio-net run-hda test rtl8139test virtionettest virtioblktest virtiorngtest virtioconsoletest nvmetest floppytest parttest blockdevtest raidtest nodisktest ahcitest atapitest atalba48test idedmatest virtiogputest rendernodetest svgatest firstkeystest usbstoragetest usbkbdtest ehcitest xhcitest desktoptest ipctest hdatest httpdtest lxinettest claudetest waylandtest firefoxtest firefoxpagetest lanreachabletest claudebashtest firefoxonscreentest faultvaddrtest readerstest check check-all clean
 
 all: $(KERNEL) $(DISK)
 
@@ -77,7 +71,7 @@ RUST_PROGRAMS := aclock adv asteroids badcalls battleship bclock bj breakout c4 
 PROGRAM_RS := $(PROGRAMS_OUT)/libprogram_c.a
 HOST_RS := $(CARGO_OUT)/debug/libhost_c.a
 $(KERNEL_RS): FORCE
-	@$(CARGO_BUILD) rustc -p kernel --lib --crate-type staticlib --release --target x86_64-unknown-none --target-dir $(CARGO_OUT)
+	@$(CARGO_BUILD) rustc -p kernel --features programs --lib --crate-type staticlib --release --target x86_64-unknown-none --target-dir $(CARGO_OUT)
 
 $(PROGRAM_RS): FORCE
 	@CARGO_TARGET_X86_64_UNKNOWN_LINUX_GNU_RUSTFLAGS=-Crelocation-model=static \
@@ -467,7 +461,7 @@ $(LXROOT)/lxdyn: tools/lx/lxdyn.c
 
 LXBINS := $(LXROOT)/lxfault $(LXROOT)/lxthread $(LXROOT)/lxdyn $(LXROOT)/hellofree $(LXROOT)/hellolibc $(LXROOT)/lxfileio $(LXROOT)/lxbox $(LXROOT)/lxmmap $(LXROOT)/lxnone $(LXROOT)/lxsigctx $(LXROOT)/lxcowprot $(LXROOT)/lxfmap $(LXROOT)/lxvmagap $(LXROOT)/lxinet $(LXROOT)/lxnopie $(LXROOT)/lxnopiedyn $(LXROOT)/lxscm $(LXROOT)/lxmemfd $(LXROOT)/lxcwd $(LXROOT)/lxcage $(LXROOT)/lxanon $(LXROOT)/lxnbpipe $(LXROOT)/lxpollout $(LXROOT)/lxpty $(LXROOT)/lxshcow $(LXROOT)/lxwait $(LXROOT)/lxepoll $(LXROOT)/lxlongname $(LXROOT)/lxsig $(LXROOT)/lxfutex $(LXROOT)/lxzero $(LXROOT)/lxstack $(LXROOT)/lxtsig $(LXROOT)/lxtls $(LXROOT)/lxlock $(LXROOT)/lxblocked $(LXROOT)/lxnread $(LXROOT)/lxmadv $(LXROOT)/lxsockopt $(LXROOT)/lxtlsmany $(LXROOT)/lxmsg $(LXROOT)/lxcow $(LXROOT)/lxpriv $(LXROOT)/lxmapcmp $(LXROOT)/lxwrite $(LXROOT)/lxrelo $(LXROOT)/gcstress.js $(LXROOT)/gcstress2.js $(LXROOT)/lxgcage $(LXROOT)/lxcage3 $(LXROOT)/lxtime $(LXROOT)/lxisa $(LXROOT)/lxstress $(LXROOT)/lxwl $(LXROOT)/lxwlraw $(LXROOT)/lxgai $(LXROOT)/lxdns $(LXROOT)/lxport $(LXROOT)/lxdrm $(LXROOT)/lxnvdrm $(LXROOT)/lxgl $(LXROOT)/lxgtk3
 
-LXTOOLS := as ld objcopy nasm bash git grep sed awk find ps wc head tail cut sort uniq xargs tr env
+LXTOOLS := as ld objcopy bash git grep sed awk find ps wc head tail cut sort uniq xargs tr env
 
 $(LXROOT)/hello.s: tools/lx/hello.s
 	@mkdir -p $(LXROOT)
@@ -479,22 +473,14 @@ $(LXROOT)/hello.c: tools/lx/hello.c
 	@cp -f $< $@
 	@echo "  STAGE   $@ (source for the in-guest COMPILE demo)"
 
-$(LXROOT)/.src-staged: $(wildcard kernel/*.c kernel/include/*.h boot/*.asm kernel/asm/*.asm) tools/lx/Makefile.kernel
-	@mkdir -p $(LXROOT)/src/build
-	@cp -rp kernel boot linker.ld $(LXROOT)/src/ 2>/dev/null || true
-	@cp -fp tools/lx/Makefile.kernel $(LXROOT)/src/Makefile
-	@cp -fp build/*.elf build/*.bin build/*.ko $(LXROOT)/src/build/ 2>/dev/null || true
-	@printf '#include "ksyms.h"\nconst struct ksym ksyms[]={{0,0}};\nconst int ksyms_count=0;\n' > $(LXROOT)/src/ksyms_stub.c
-	@rm -rf $(LXROOT)/src/.git
-	@printf 'build/\n' > $(LXROOT)/src/.gitignore
-	@cd $(LXROOT)/src && git init -q -b main >/dev/null 2>&1 && \
-	   git add -A kernel boot linker.ld Makefile ksyms_stub.c .gitignore >/dev/null 2>&1 && \
-	   git -c user.name='OS-DEV' -c user.email='osdev@localhost' \
-	       -c commit.gpgsign=false commit -q \
-	       -m 'OS-DEV kernel source as staged into the guest volume' >/dev/null 2>&1 && \
-	   git repack -adq >/dev/null 2>&1 || true
+$(LXROOT)/.src-staged: linker.ld
+	@rm -rf $(LXROOT)/src && mkdir -p $(LXROOT)/src
+	@cp -rp kernel crates linker.ld Cargo.toml Cargo.lock $(LXROOT)/src/
+	@cd $(LXROOT)/src && git init -q -b main && git add -A && \
+	   git -c user.name='OS-DEV' -c user.email='osdev@localhost' -c commit.gpgsign=false commit -q \
+	       -m 'OS-DEV kernel source as staged into the guest volume' && git repack -adq
 	@touch $@
-	@echo "  STAGE   $(LXROOT)/src (OS-DEV's own kernel source + Makefile + a real git repo, for the in-guest build)"
+	@echo "  STAGE   $(LXROOT)/src (OS-DEV's own kernel source in a real git repo)"
 
 $(LXROOT)/ffpage.html: tools/lx/ffpage.html
 	@mkdir -p $(LXROOT)
@@ -638,18 +624,10 @@ $(BUILD)/ext2.img: $(EXT2_DEPS)
 	@echo "  MKE2FS  $@ ($(EXT2SIZE), 4K blocks, classic ext2, Linux binaries staged in)"
 	@python3 -c "import struct,sys; f=open('$@','rb'); f.seek(1024); sb=f.read(1024); 	 tb,fb=struct.unpack_from('<I',sb,4)[0],struct.unpack_from('<I',sb,12)[0]; 	 ti,fi=struct.unpack_from('<I',sb,0)[0],struct.unpack_from('<I',sb,16)[0]; 	 mb=fb*4096//1048576; 	 print('  SPACE   %d MB free (%.1f%%), %d inodes free' % (mb, 100.0*fb/tb, fi)); 	 sys.exit(0 if mb >= 500 else 1)" || 	  { echo '  FATAL   the image is nearly full before the guest has written a byte.'; 	    echo '          Raise EXT2SIZE in the Makefile -- a full ext2 makes every'; 	    echo '          runtime mkdir/write fail, which presents as a hung desktop.'; exit 1; }
 
-$(BUILD)/%.o: %.c Makefile
-	@mkdir -p $(dir $@)
-	$(CC) $(CFLAGS) -c $< -o $@
-
 $(BUILD)/testmod.ko: $(wildcard crates/testmod/src/*.rs) Makefile
 	@mkdir -p $(dir $@)
 	@CARGO_PROFILE_RELEASE_LTO=off $(CARGO_BUILD) rustc -p testmod --lib --release --target x86_64-unknown-none --target-dir $(CARGO_OUT) -- \
 	    -Ccodegen-units=1 --emit obj=$@
-
-$(BUILD)/%.o: %.asm
-	@mkdir -p $(dir $@)
-	$(AS) $(ASFLAGS) $< -o $@
 
 USER_CFLAGS := -ffreestanding -nostdlib -fno-pic -fno-pie -mno-red-zone \
                -mgeneral-regs-only -std=gnu11 -O2 -fwrapv -Wall -Ikernel/include -MMD -MP
@@ -733,20 +711,16 @@ $(BUILD)/gb.elf: $(GB_OBJS) $(PROGRAM_RS) user/user.ld
 	$(LD) --gc-sections --strip-debug -T user/user.ld -o $@ $(GB_OBJS) $(PROGRAM_RS)
 	@echo "Built $@ (Game Boy)"
 
-$(BUILD)/kernel/asm/user_blob.o: $(USER_ELFS)
+$(KERNEL_RS): $(USER_ELFS)
 
-KSYMSC  := $(BUILD)/ksyms_table.c
-KSYMSO  := $(BUILD)/ksyms_table.o
+SYMBOLS := $(BUILD)/symbols
 # Two link passes: the first fixes the function addresses for the symbol table, which lands after .text
 # and so moves none of them.
-$(KERNEL64): $(OBJS) $(KERNEL_RS) linker.ld tools/gen_ksyms.sh
-	@mkdir -p $(dir $@)
-	@printf '#include "ksyms.h"\nconst struct ksym ksyms[]={{0,0}};\nconst int ksyms_count=0;\n' > $(KSYMSC)
-	$(CC) $(filter-out -MMD -MP,$(CFLAGS)) -c $(KSYMSC) -o $(KSYMSO)
-	$(LD) $(LDFLAGS) -o $(BUILD)/kernel_pass1.elf $(OBJS) $(KSYMSO) $(KERNEL_RS)
-	@nm -n --demangle $(BUILD)/kernel_pass1.elf | sh tools/gen_ksyms.sh > $(KSYMSC)
-	$(CC) $(filter-out -MMD -MP,$(CFLAGS)) -c $(KSYMSC) -o $(KSYMSO)
-	$(LD) $(LDFLAGS) -o $@ $(OBJS) $(KSYMSO) $(KERNEL_RS)
+$(KERNEL64): $(KERNEL_RS) linker.ld tools/gen_ksyms.sh
+	@sh tools/gen_ksyms.sh < /dev/null | $(AS) -o $(SYMBOLS).o
+	$(LD) $(LDFLAGS) -o $(BUILD)/kernel_pass1.elf $(SYMBOLS).o $(KERNEL_RS)
+	@nm -n --demangle $(BUILD)/kernel_pass1.elf | sh tools/gen_ksyms.sh | $(AS) -o $(SYMBOLS).o
+	$(LD) $(LDFLAGS) -o $@ $(SYMBOLS).o $(KERNEL_RS)
 
 $(KERNEL): $(KERNEL64)
 	$(OBJCOPY) -I elf64-x86-64 -O elf32-i386 $< $@
@@ -766,7 +740,7 @@ iso: $(KERNEL)
 efi: $(KERNEL)
 	printf 'set timeout=0\nset default=0\ninsmod all_video\nmenuentry "OS-DEV" {\n\tmultiboot2 /boot/kernel32.elf\n\tboot\n}\n' > $(BUILD)/grub-efi.cfg
 	grub-mkstandalone -O x86_64-efi -o $(BUILD)/BOOTX64.EFI \
-	    --modules="multiboot2 normal all_video efi_gop efi_uga part_gpt fat" \
+	    --modules="multiboot2 normal all_video efi_gop part_gpt fat" \
 	    "boot/grub/grub.cfg=$(BUILD)/grub-efi.cfg" "boot/kernel32.elf=$(KERNEL)"
 	@echo "Built $(BUILD)/BOOTX64.EFI — copy to <USB>/EFI/BOOT/BOOTX64.EFI on a FAT ESP"
 
@@ -781,7 +755,7 @@ iso-bringup: $(KERNEL)
 efi-bringup: $(KERNEL)
 	printf 'set timeout=0\nset default=0\ninsmod all_video\nmenuentry "OS-DEV (netcon bring-up)" {\n\tmultiboot2 /boot/kernel32.elf netcon nodisk watchdog\n\tboot\n}\n' > $(BUILD)/grub-efi-bringup.cfg
 	grub-mkstandalone -O x86_64-efi -o $(BUILD)/BOOTX64-bringup.EFI \
-	    --modules="multiboot2 normal all_video efi_gop efi_uga part_gpt fat" \
+	    --modules="multiboot2 normal all_video efi_gop part_gpt fat" \
 	    "boot/grub/grub.cfg=$(BUILD)/grub-efi-bringup.cfg" "boot/kernel32.elf=$(KERNEL)"
 	@echo "Built $(BUILD)/BOOTX64-bringup.EFI (cmdline: netcon) — copy to <USB>/EFI/BOOT/BOOTX64.EFI on a FAT ESP"
 
@@ -887,8 +861,6 @@ nettest:
 nodetest: $(KERNEL) $(DISK) $(EXT2IMG)
 	@sh tests/run-node-test.sh
 
-selfhosttest: $(KERNEL) $(DISK) $(EXT2IMG)
-	@sh tests/run-selfhost-test.sh
 
 guestlogintest: $(EXT2IMG)
 	@CLAUDE_CREDS="$(CLAUDE_CREDS)" tests/run-guest-login-test.sh
@@ -1050,7 +1022,7 @@ HOST_SUITES := xkbtest x509test tlsfuzztest nettest ext2test \
 	sha1test \
 	completetest
 GUEST_SUITES := stackusagetest guestlogintest waylandtest lxinettest boottest featuretest kstacktest ustacktest wxtest smeptest smpthreadtest smpschedtest \
-	journalguesttest fatjournaltest netcontest gdbstubtest rtl8139test virtionettest virtioblktest virtiorngtest \
+	journalguesttest fatjournaltest netcontest gdbstubtest efitest rtl8139test virtionettest virtioblktest virtiorngtest \
 	virtioconsoletest nvmetest floppytest parttest blockdevtest raidtest nodisktest ahcitest atapitest atalba48test idedmatest \
 	virtiogputest rendernodetest svgatest firstkeystest usbstoragetest ehcitest xhcitest hdatest ipctest faultvaddrtest readerstest linuxabitest
 
