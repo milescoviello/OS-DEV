@@ -125,4 +125,4 @@ int     task_get_sched_priority(void);
 void    task_sched_rr_get_interval(long *sec, long *nsec);
 int      task_set_affinity(uint32_t mask);
 uint32_t task_get_affinity(void);
-
+void lock_selftest(void);

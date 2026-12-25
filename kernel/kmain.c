@@ -1795,6 +1795,7 @@ void kmain(uint64_t mb_info, uint64_t magic) {
         sched_selftest();
         rtc_selftest();
         pci_selftest();
+        lock_selftest();
         console_selftest();
         vmm_tlb_selftest();
         app_reap_selftest();

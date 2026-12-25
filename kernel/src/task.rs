@@ -1,5 +1,7 @@
 pub mod account;
 mod float_state;
+#[cfg(not(test))]
+mod lock_test;
 pub mod new;
 mod queue;
 mod sleep;
