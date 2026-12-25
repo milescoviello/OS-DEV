@@ -141,3 +141,4 @@ pub const IO_GETRANDOM: u32 = 5;
 pub const IO_READ: u32 = 6;
 pub const IO_WRITE: u32 = 7;
 pub const IO_OPMAX: u32 = 8;
+pub const ARGUMENT_SEPARATOR: u8 = 0x1F;

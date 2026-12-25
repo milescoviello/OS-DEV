@@ -10,7 +10,7 @@ use crate::processes::{
 use crate::task::account::Info;
 use crate::task::{self, account, thread_pointer};
 use crate::timer;
-use abi::{rlimit, ru_timeval, rusage, siginfo, tms};
+use abi::{ARGUMENT_SEPARATOR, rlimit, ru_timeval, rusage, siginfo, tms};
 
 const OWN: u64 = 0;
 
@@ -24,20 +24,13 @@ fn start_jailed(a: &Arguments) -> Option<()> {
     start::embedded(&a.text(0)?, b"", Some((promises, &a.text_or_empty(2)?))).map(|_| ())
 }
 
-/// The shell marks a character that it keeps from separating words with the highest bit.
-pub fn split_words(line: &[u8]) -> Vec<Vec<u8>> {
-    const MOST: usize = 16;
-    const MARK: u8 = 0x80;
-    let words = line.split(|&byte| byte == b' ').filter(|word| !word.is_empty());
-    words.take(MOST).map(|word| word.iter().map(|byte| byte & !MARK).collect()).collect()
-}
-
 fn start_linux(a: &Arguments) -> Option<c_int> {
     let name = a.path(0)?;
     let is_on_disk = !name.bytes().starts_with(b"/") || name.bytes().starts_with(b"/disk");
     let path = if is_on_disk { name } else { Path::new(&[b"/disk2", name.bytes()]).ok()? };
-    let words = split_words(&a.text_or_empty(1).unwrap_or_default());
-    let arguments: Vec<&[u8]> = words.iter().map(Vec::as_slice).collect();
+    let joined = a.text_or_empty(1)?;
+    let words = joined.split(|&byte| byte == ARGUMENT_SEPARATOR);
+    let arguments: Vec<&[u8]> = words.filter(|word| !word.is_empty()).collect();
     run_linux(path.bytes(), &arguments, a.process?).map(Process::id)
 }
 

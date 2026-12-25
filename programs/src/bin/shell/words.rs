@@ -1,6 +1,7 @@
 use alloc::vec::Vec;
 
 use shell::quote::unmarked;
+use ulib::system::ARGUMENT_SEPARATOR;
 
 #[derive(Clone, Copy)]
 pub struct Words<'a>(pub &'a [u8]);
@@ -38,6 +39,10 @@ impl<'a> Words<'a> {
 
     pub fn next(&mut self) -> Option<Vec<u8>> {
         self.marked().map(unmarked)
+    }
+
+    pub fn joined_arguments(&mut self) -> Vec<u8> {
+        core::iter::from_fn(|| self.next()).collect::<Vec<_>>().join(&ARGUMENT_SEPARATOR)
     }
 
     pub fn take(&mut self, start: &[u8]) -> bool {

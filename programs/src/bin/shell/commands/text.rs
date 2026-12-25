@@ -31,7 +31,8 @@ struct Part {
 fn part(words: &mut Words) -> Part {
     const USUAL: usize = 20;
     let is_bytes = words.take(b"-c");
-    let has_count = is_bytes || matches!(words.rest(), [b'-', b'0'..=b'9', ..]) && words.take(b"-");
+    let has_count =
+        is_bytes || words.take(b"-n") || matches!(words.rest(), [b'-', b'0'..=b'9', ..]) && words.take(b"-");
     let count = if has_count { words.digits() } else { None };
     let count = count.and_then(|count| usize::try_from(count).ok()).filter(|&count| count > 0);
     Part { count: count.unwrap_or(USUAL), is_bytes }
