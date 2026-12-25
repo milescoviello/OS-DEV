@@ -15,9 +15,12 @@ const STATE_HEADER: usize = 512;
 const HALF: usize = 16;
 
 const VEX: u8 = 0xC4;
+const MAP_0F38: u8 = 0x02;
 const MAP_0F3A: u8 = 0x03;
+const NARROW_66: u8 = 0x01;
 const WIDE_66: u8 = 0x81;
 const AFFINE: u8 = 0xCE;
+const MULTIPLY: u8 = 0xCF;
 
 type Vector = [u8; 2 * HALF];
 
@@ -58,12 +61,18 @@ enum Operand {
     Value(Vector),
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Operation {
+    Affine { constant: u8 },
+    Multiply,
+}
+
 struct Instruction {
+    operation: Operation,
     destination: usize,
     source: usize,
-    matrix: Operand,
+    other: Operand,
     width: usize,
-    constant: u8,
     len: u64,
 }
 
@@ -93,10 +102,12 @@ impl<Read: FnMut(u64, &mut [u8]) -> bool> Code<'_, Read> {
     }
 
     fn decode(mut self) -> Option<Instruction> {
-        let [prefix, extensions, options, operation] = self.next()?;
-        if prefix != VEX || extensions & 0x1F != MAP_0F3A || options & 0x83 != WIDE_66 || operation != AFFINE {
-            return None;
-        }
+        let [prefix, extensions, options, code] = self.next()?;
+        let is_affine = match (prefix, extensions & 0x1F, options & 0x83, code) {
+            (VEX, MAP_0F3A, WIDE_66, AFFINE) => true,
+            (VEX, MAP_0F38, NARROW_66, MULTIPLY) => false,
+            _ => return None,
+        };
         let extend = |bit: u8, number: u8| if extensions & bit == 0 { number | 8 } else { number };
         let [operands] = self.next()?;
         let (mode, middle, low) = (operands >> 6, operands >> 3 & 7, operands & 7);
@@ -128,8 +139,13 @@ impl<Read: FnMut(u64, &mut [u8]) -> bool> Code<'_, Read> {
                 _ => 0,
             });
         }
-        let [constant] = self.next()?;
-        let matrix = if mode == 3 {
+        let operation = if is_affine {
+            let [constant] = self.next()?;
+            Operation::Affine { constant }
+        } else {
+            Operation::Multiply
+        };
+        let other = if mode == 3 {
             Operand::Register(extend(0x20, low).into())
         } else {
             let start = if is_relative { self.registers.rip.wrapping_add(self.len) } else { 0 };
@@ -140,11 +156,11 @@ impl<Read: FnMut(u64, &mut [u8]) -> bool> Code<'_, Read> {
             Operand::Value(value)
         };
         Some(Instruction {
+            operation,
             destination: extend(0x80, middle).into(),
             source: usize::from(!options >> 3 & 0xF),
-            matrix,
+            other,
             width,
-            constant,
             len: self.len,
         })
     }
@@ -158,19 +174,31 @@ fn affine(source: &Vector, matrix: &Vector, constant: u8) -> Vector {
     })
 }
 
+/// Modulo x^8 + x^4 + x^3 + x + 1, as in AES.
+fn multiply(a: u8, b: u8) -> u8 {
+    const POLYNOMIAL: u8 = 0x1B;
+    let double = |value: u8| value << 1 ^ if value & 0x80 != 0 { POLYNOMIAL } else { 0 };
+    let powers = core::iter::successors(Some(a), |&power| Some(double(power)));
+    powers.zip(0..8).filter(|(_, bit)| b >> bit & 1 != 0).fold(0, |sum, (power, _)| sum ^ power)
+}
+
 impl Instruction {
     fn run(&self, state: &mut State) {
-        let matrix = match self.matrix {
+        let other = match self.other {
             Operand::Register(register) => state.read(register),
             Operand::Value(value) => value,
         };
-        let mut result = affine(&state.read(self.source), &matrix, self.constant);
+        let source = state.read(self.source);
+        let mut result = match self.operation {
+            Operation::Affine { constant } => affine(&source, &other, constant),
+            Operation::Multiply => core::array::from_fn(|at| multiply(source[at], other[at])),
+        };
         result[self.width..].fill(0);
         state.write(self.destination, &result);
     }
 }
 
-/// The Linux programs on the disk image are built for a CPU with GFNI, and older CPUs refuse its instruction.
+/// The Linux programs on the disk image are built for a CPU with GFNI, and older CPUs refuse its instructions.
 pub fn emulate(registers: &mut registers) -> bool {
     let size = fpu::state_size().max(LEAST_STATE);
     if fpu::enabled_state() & AVX == 0 || size > MOST_STATE {
@@ -192,7 +220,7 @@ pub fn emulate(registers: &mut registers) -> bool {
     }
     if !IS_REPORTED.swap(true, Relaxed) {
         log!(
-            "[vexemu] completing vgf2p8affineqb in software -- this CPU does not implement GFNI, and every binary \
+            "[vexemu] completing GFNI instructions in software -- this CPU does not implement them, and every binary \
              here is built for one that does"
         );
     }
@@ -273,6 +301,33 @@ mod tests {
         };
         let instruction = (Code { registers: &registers, len: 0, read }).decode().expect("the instruction");
         assert_eq!(asked, CODE_AT + code.len() as u64 + 0x10);
-        assert_eq!((instruction.len, instruction.constant, instruction.width), (10, 0x5A, HALF));
+        assert_eq!((instruction.len, instruction.width), (10, HALF));
+        assert_eq!(instruction.operation, Operation::Affine { constant: 0x5A });
+    }
+
+    #[test]
+    fn bytes_are_multiplied_as_in_aes() {
+        for (a, b, product) in [(0x57, 0x83, 0xC1), (0x57, 0x13, 0xFE), (0x53, 0xCA, 1), (0x80, 2, 0x1B), (7, 0, 0)] {
+            assert_eq!((multiply(a, b), multiply(b, a)), (product, product));
+        }
+        // SAFETY: the structure is plain numbers.
+        let registers = registers { rip: CODE_AT, ..unsafe { core::mem::zeroed() } };
+        for (options, width) in [(0x75, 2 * HALF), (0x71, HALF)] {
+            let code = [VEX, 0x62, options, MULTIPLY, 0xCA];
+            let read = |address: u64, out: &mut [u8]| {
+                let start = (address - CODE_AT) as usize;
+                code.get(start..start + out.len()).map(|source| out.copy_from_slice(source)).is_some()
+            };
+            let instruction = (Code { registers: &registers, len: 0, read }).decode().expect("the instruction");
+            assert_eq!((instruction.len, instruction.width, instruction.destination), (5, width, 9));
+            let mut bytes = [0xAA; LEAST_STATE];
+            let mut state = State { bytes: &mut bytes, high_halves: HIGH_HALVES };
+            state.write(1, &[0x57; 2 * HALF]);
+            state.write(2, &[0x83; 2 * HALF]);
+            instruction.run(&mut state);
+            let mut expected = [0; 2 * HALF];
+            expected[..width].fill(0xC1);
+            assert_eq!(state.read(9), expected);
+        }
     }
 }
