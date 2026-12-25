@@ -10,6 +10,8 @@ mod bindings;
 mod browser;
 mod codec;
 mod crypto;
+#[cfg(feature = "deflate")]
+mod deflate;
 mod export;
 mod font;
 mod image;

@@ -2,7 +2,7 @@ use crate::library::first_two;
 use crate::machine::{Machine, Timer};
 use crate::parser::push;
 use crate::value::Value;
-use crate::{Eval, Host, Stop, number};
+use crate::{Eval, Host, Stop};
 
 const MAX_TIMERS: usize = 256;
 

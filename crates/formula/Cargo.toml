@@ -1,0 +1,16 @@
+[package]
+name = "formula"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[dependencies]
+number = { path = "../number" }
+
+[dev-dependencies]
+testkit = { path = "../testkit" }
+
+[lints]
+workspace = true

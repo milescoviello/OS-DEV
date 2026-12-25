@@ -4,7 +4,7 @@ use crate::heap::{Kind, ObjectId, Str, copy};
 use crate::library::{first_two, nth};
 use crate::machine::Machine;
 use crate::value::Value;
-use crate::{Eval, Host, MAX_DEPTH, Stop, names, number};
+use crate::{Eval, Host, MAX_DEPTH, Stop, names};
 
 const INVALID: Stop = Stop::Failed("JSON.parse: invalid JSON");
 const MAX_INDENT: usize = 15;

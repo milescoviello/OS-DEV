@@ -1,3 +1,6 @@
+#![cfg_attr(not(test), no_std)]
+#![forbid(unsafe_code)]
+
 pub const PI: f64 = core::f64::consts::PI;
 const HALF_PI: f64 = core::f64::consts::FRAC_PI_2;
 const TWO_PI: f64 = core::f64::consts::TAU;
@@ -127,10 +130,9 @@ pub fn exp(x: f64) -> f64 {
         term *= rest / f64::from(i);
         sum += term;
     }
-    let doublings = to_int(doublings);
-    let factor = if doublings >= 0 { 2.0 } else { 0.5 };
+    let factor = if doublings >= 0.0 { 2.0 } else { 0.5 };
     let mut power = 1.0_f64;
-    for _ in 0..doublings.unsigned_abs() {
+    for _ in 0..doublings.abs() as u64 {
         power *= factor;
         if power == 0.0 || power.is_infinite() {
             break;
@@ -629,4 +631,15 @@ pub fn parse_integer(text: &[u8], radix: i32) -> f64 {
     let radix = if (2..=36).contains(&radix) { radix as u8 } else { 10 };
     let (Some(value), _) = integer(digits, radix) else { return f64::NAN };
     if negative { value.wrapping_neg() as f64 } else { value as f64 }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::exp;
+
+    #[test]
+    fn exp_of_huge_numbers() {
+        assert_eq!([710.0, 1e10, 1e300].map(exp), [f64::INFINITY; 3]);
+        assert_eq!([-1e10, -1e300].map(exp), [0.0; 2]);
+    }
 }

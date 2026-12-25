@@ -3,7 +3,7 @@ use crate::heap::{Kind, ObjectId, ScopeId, Str};
 use crate::library::promise;
 use crate::machine::Machine;
 use crate::value::Value;
-use crate::{Eval, Host, MAX_DEPTH, Stop, names, number};
+use crate::{Eval, Host, MAX_DEPTH, Stop, names};
 
 impl<H: Host> Machine<H> {
     pub fn nested<T>(

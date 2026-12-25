@@ -20,9 +20,6 @@ unsafe extern "C" {
     pub fn decode_svg(
         data: *const u8, len: core::ffi::c_int, ow: *mut core::ffi::c_int, oh: *mut core::ffi::c_int,
     ) -> *mut u8;
-    pub fn png_encode(
-        rgb: *const u8, w: core::ffi::c_int, h: core::ffi::c_int, out: *mut u8, outcap: core::ffi::c_int,
-    ) -> core::ffi::c_int;
     pub fn inflate(
         src: *const u8, srclen: core::ffi::c_int, dst: *mut u8, dstcap: core::ffi::c_int,
     ) -> core::ffi::c_int;

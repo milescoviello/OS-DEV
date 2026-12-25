@@ -6,7 +6,7 @@ use crate::heap::{Kind, ObjectId, ScopeId, Str};
 use crate::machine::Machine;
 use crate::parser::push;
 use crate::value::Value;
-use crate::{Eval, Host, Stop, number};
+use crate::{Eval, Host, Stop};
 
 const MAX_LENGTH: usize = 1 << 24;
 

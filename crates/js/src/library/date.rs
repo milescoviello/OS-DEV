@@ -4,7 +4,7 @@ use crate::heap::{Kind, ObjectId};
 use crate::library::nth;
 use crate::machine::Machine;
 use crate::value::Value;
-use crate::{Eval, Host, Stop, number};
+use crate::{Eval, Host, Stop};
 
 const DAY: i64 = 86_400;
 const MOST: i64 = 1_000_000_000;

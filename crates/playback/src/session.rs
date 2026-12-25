@@ -23,6 +23,7 @@ pub struct Plan {
     pub sessions: u64,
     seconds: u64,
     keys: Vec<u8>,
+    typed: Vec<u8>,
     scan_codes: Vec<u8>,
     uses_mouse: bool,
     slowest_ms: u64,
@@ -31,13 +32,23 @@ pub struct Plan {
     files: Vec<(String, String)>,
 }
 
+fn first_key(text: &str) -> Option<(usize, u8)> {
+    let named = NAMED_KEYS.iter().find(|(name, _)| text.starts_with(name));
+    named.map(|&(name, key)| (name.len(), key)).or_else(|| Some((1, text.bytes().next()?)))
+}
+
+fn typed_keys(mut text: &str) -> Vec<u8> {
+    let next = || {
+        let (len, key) = first_key(text)?;
+        text = &text[len..];
+        Some(key)
+    };
+    std::iter::from_fn(next).collect()
+}
+
 fn keys(mut text: &str) -> Vec<u8> {
     let mut keys = Vec::new();
-    while let Some(first) = text.bytes().next() {
-        let (len, key) = NAMED_KEYS
-            .iter()
-            .find(|(name, _)| text.starts_with(name))
-            .map_or((1, first), |&(name, key)| (name.len(), key));
+    while let Some((len, key)) = first_key(text) {
         match text.as_bytes() {
             [from, b'-', to, ..] if len == 1 && from.is_ascii_alphanumeric() && to.is_ascii_alphanumeric() => {
                 keys.extend(*from..=*to);
@@ -54,7 +65,8 @@ fn keys(mut text: &str) -> Vec<u8> {
 
 impl Plan {
     fn read(line: &str) -> Self {
-        let (settings, lines) = line.split_once(" lines=").unwrap_or((line, ""));
+        let (settings, typed) = line.split_once(" typed=").unwrap_or((line, ""));
+        let (settings, lines) = settings.split_once(" lines=").unwrap_or((settings, ""));
         let mut words = settings.split_whitespace();
         let mut plan = Self { sessions: 4, seconds: 60, slowest_ms: 400, ..Self::default() };
         plan.name = words.next().expect("a program's name").to_owned();
@@ -77,6 +89,8 @@ impl Plan {
                 _ => panic!("{}: what is {word}?", plan.name),
             }
         }
+        plan.typed = typed_keys(typed);
+        plan.sessions += u64::from(!plan.typed.is_empty());
         plan
     }
 
@@ -117,11 +131,16 @@ fn times(random: &mut Rng, start: u64, end: u64, slowest_ms: u64) -> Vec<u64> {
 impl Session {
     pub fn new(plan: &Plan, number: u64) -> Self {
         const LAST_MS: u64 = 2000;
+        const TYPING_MS: u64 = 60;
         let mut random = Rng::new(number);
         let start_ms = 5000 + random.next_u64() % 100_000;
         let play_end = start_ms + plan.seconds * 1000;
         let mut keys = Vec::new();
-        if !plan.keys.is_empty() {
+        if !plan.typed.is_empty() && number + 1 == plan.sessions {
+            let times = times(&mut random, start_ms, play_end, TYPING_MS);
+            assert!(times.len() >= plan.typed.len(), "{}: too much to type", plan.name);
+            keys = times.into_iter().zip(plan.typed.iter().copied()).collect();
+        } else if !plan.keys.is_empty() {
             let times = times(&mut random, start_ms, play_end, plan.slowest_ms);
             keys = times.into_iter().map(|time| (time, random.pick(&plan.keys))).collect();
         }

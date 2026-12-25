@@ -44,7 +44,7 @@ A program in `tests/record/` runs the C on fixed and seeded random inputs and wr
 
 `make programtest` runs every program in `tests/programs.txt` on the host. `crates/playback` loads the ELF file, answers
 its system calls, and gives it seeded keys, mouse moves, lines and files by a clock that only moves when the program
-sleeps. It notes the screen at every sleep, and the hash of a whole session must match `tests/recorded/programs.txt`.
+sleeps. With `typed=TEXT` at the end of a program's line, one more session types exactly that. It notes the screen at every sleep, and the hash of a whole session must match `tests/recorded/programs.txt`.
 
 - `playback compare tests/programs.txt OLD NEW [NAME...]` plays two builds of the same programs and writes the first
   screen that differs to a file for each.

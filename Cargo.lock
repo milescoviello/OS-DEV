@@ -88,6 +88,14 @@ dependencies = [
 ]
 
 [[package]]
+name = "formula"
+version = "0.0.0"
+dependencies = [
+ "number",
+ "testkit",
+]
+
+[[package]]
 name = "host-c"
 version = "0.0.0"
 dependencies = [
@@ -107,6 +115,7 @@ dependencies = [
 name = "js"
 version = "0.0.0"
 dependencies = [
+ "number",
  "testkit",
 ]
 
@@ -142,6 +151,10 @@ dependencies = [
 ]
 
 [[package]]
+name = "number"
+version = "0.0.0"
+
+[[package]]
 name = "nvidia"
 version = "0.0.0"
 dependencies = [
@@ -169,7 +182,11 @@ dependencies = [
 name = "programs"
 version = "0.0.0"
 dependencies = [
+ "codec",
  "draw",
+ "formula",
+ "image",
+ "number",
  "ulib",
 ]
 

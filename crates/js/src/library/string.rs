@@ -42,7 +42,7 @@ impl<H: Host> Machine<H> {
             b"toString" | b"valueOf" | b"normalize" => text.into(),
             b"at" => self.index(first, len)?.map_or(Value::Undefined, |at| text.slice(at, at + 1).into()),
             b"charAt" | b"charCodeAt" | b"codePointAt" => {
-                let at = crate::number::to_int_or_zero(self.as_number(first)?);
+                let at = number::to_int_or_zero(self.as_number(first)?);
                 let at = usize::try_from(at).ok().filter(|&at| at < len);
                 match (at, name) {
                     (Some(at), b"charAt") => text.slice(at, at + 1).into(),
@@ -289,7 +289,7 @@ impl<H: Host> Machine<H> {
     pub fn string_from_codes(&mut self, arguments: &[Value]) -> Eval {
         let mut text = Vec::new();
         for &value in arguments {
-            let code = crate::number::to_long(self.as_number(value)?);
+            let code = number::to_long(self.as_number(value)?);
             push(&mut text, code as u8)?;
         }
         self.heap.string(&text).map(Value::String)
