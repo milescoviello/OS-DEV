@@ -1,7 +1,7 @@
 use super::errors::*;
 use super::{Arguments, calls};
 use crate::descriptors::programs::{self as open_files, Sort};
-use crate::mappings::programs as mappings;
+use crate::mappings::programs::{self as mappings, ANYWHERE, At};
 use crate::memory::PAGE;
 
 const SHARED: u64 = 0x1;
@@ -10,54 +10,48 @@ const ANONYMOUS: u64 = 0x20;
 const FIXED_IF_FREE: u64 = 0x10_0000;
 const NO_FILE: i32 = -1;
 
-fn mapped(address: u64) -> Result<u64, Errno> {
-    if address == 0 { Err(ENOMEM) } else { Ok(address) }
+fn place(a: &Arguments) -> At {
+    match a.word(0) {
+        start if a.flag(3, FIXED_IF_FREE) => At::IfFree(start),
+        start if a.flag(3, FIXED) => At::Exactly(start),
+        _ => ANYWHERE,
+    }
 }
 
-fn map_zeros(a: &Arguments, len: u64) -> Result<u64, Errno> {
+fn map_zeros(a: &Arguments, len: u64) -> Option<u64> {
+    let map = |at| crate::mappings::map_zeros(a.process().ok()?, at, len);
     let wanted = a.word(0);
-    if a.flag(3, FIXED) {
-        return mapped(mappings::mmap_fixed(wanted, len));
-    }
-    let is_possible = wanted != 0 && wanted.is_multiple_of(PAGE);
-    let hinted = if is_possible { mappings::mmap_hint(wanted, len) } else { 0 };
-    mapped(if hinted == 0 { mappings::mmap(len) } else { hinted })
+    let has_wish = !a.flag(3, FIXED | FIXED_IF_FREE) && wanted != 0 && wanted.is_multiple_of(PAGE);
+    if has_wish { map(At::IfFree(wanted)).or_else(|| map(ANYWHERE)) } else { map(place(a)) }
 }
 
-fn map_memory_file(a: &Arguments, len: u64) -> Result<u64, Errno> {
-    const WRITE: u64 = 2;
+fn is_sealed(number: i32) -> bool {
     const NO_WRITES: u32 = 8;
-    let (number, offset, is_private) = (a.int(4), a.word(5), !a.flag(3, SHARED));
-    if !is_private && a.flag(2, WRITE) && open_files::seal(number, 0).is_some_and(|seals| seals & NO_WRITES != 0) {
-        return Err(EPERM);
-    }
-    mapped(mappings::mmap_memfd_ex(number, len, offset, a.int(2), is_private.into()))
-}
-
-fn map_file(a: &Arguments, len: u64) -> Result<u64, Errno> {
-    let path = open_files::path_of(a.int(4)).ok_or(ENODEV)?;
-    let at = Some(a.word(0)).filter(|&at| a.flag(3, FIXED) && at != 0);
-    mappings::map_file_at(a.process()?, path.bytes(), at, len, a.word(5), a.flag(3, SHARED)).ok_or(ENOMEM)
+    open_files::seal(number, 0).is_some_and(|seals| seals & NO_WRITES != 0)
 }
 
 fn map(a: &Arguments) -> Result<u64, Errno> {
+    const WRITE: u64 = 2;
     let len = Some(a.word(1)).filter(|len| (1..=i64::MAX as u64).contains(len)).ok_or(EINVAL)?;
-    let number = a.int(4);
-    let start = if a.flag(3, ANONYMOUS) {
+    let (at, protection, number, offset, is_shared) = (place(a), a.int(2), a.int(4), a.word(5), a.flag(3, SHARED));
+    let found = if a.flag(3, ANONYMOUS) {
         if number > NO_FILE {
             return Err(EINVAL);
         }
-        map_zeros(a, len)?
+        map_zeros(a, len).inspect(|&start| _ = mappings::mprotect(start, len, protection))
     } else {
         match open_files::sort(number) {
-            Some(Sort::Node | Sort::Memory) if a.flag(3, FIXED | FIXED_IF_FREE) => return Err(EINVAL),
-            Some(Sort::Node) => return mapped(mappings::mmap_drm(number, len, a.word(5))),
-            Some(Sort::Memory) => return map_memory_file(a, len),
-            _ => map_file(a, len)?,
+            Some(Sort::Node) => mappings::map_graphics(number, at, len, offset, protection),
+            Some(Sort::Memory) if is_shared && a.flag(2, WRITE) && is_sealed(number) => return Err(EPERM),
+            Some(Sort::Memory) => mappings::map_memory_file(number, at, len, offset, protection, is_shared),
+            _ => {
+                let path = open_files::path_of(number).ok_or(ENODEV)?;
+                mappings::map_file_at(a.process()?, path.bytes(), at, len, offset, is_shared)
+                    .inspect(|&start| _ = mappings::mprotect(start, len, protection))
+            }
         }
     };
-    mappings::mprotect(start, len, a.int(2));
-    Ok(start)
+    found.ok_or(if a.flag(3, FIXED_IF_FREE) { EEXIST } else { ENOMEM })
 }
 
 fn done(result: i32) -> Result<(), Errno> {

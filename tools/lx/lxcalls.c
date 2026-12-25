@@ -202,6 +202,31 @@ static void alarm_clocks(void)
     check(now.it_value.tv_sec == 0 && now.it_value.tv_usec == 0, "it stops");
 }
 
+static void fixed_places(void)
+{
+    enum { PAGE = 4096 };
+    int file = syscall(SYS_memfd_create, "fixed", 0);
+    ftruncate(file, 2 * PAGE);
+    pwrite(file, "second", 7, PAGE);
+    char *area = mmap(NULL, 4 * PAGE, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
+    strcpy(area, "before");
+    strcpy(area + 3 * PAGE, "after");
+    char *wanted = area + PAGE;
+    check(mmap(wanted, PAGE, PROT_READ | PROT_WRITE, MAP_SHARED | MAP_FIXED, file, PAGE) == wanted
+              && !strcmp(wanted, "second"), "a memory file goes to a fixed address");
+    strcpy(wanted, "changed");
+    char room[8] = { 0 };
+    check(pread(file, room, 8, PAGE) == 8 && !strcmp(room, "changed"), "and shares its memory there");
+    check(!strcmp(area, "before") && !strcmp(area + 3 * PAGE, "after"), "the pages around it stay");
+    check(mmap(wanted, PAGE, PROT_READ, MAP_SHARED | MAP_FIXED_NOREPLACE, file, 0) == MAP_FAILED && errno == EEXIST
+              && !strcmp(wanted, "changed"), "MAP_FIXED_NOREPLACE keeps what is there");
+    munmap(wanted, PAGE);
+    check(mmap(wanted, PAGE, PROT_READ, MAP_SHARED | MAP_FIXED_NOREPLACE, file, 0) == wanted,
+          "and takes the place when it is free");
+    munmap(area, 4 * PAGE);
+    close(file);
+}
+
 int main(void)
 {
     struct sigaction action = { .sa_handler = handle };
@@ -217,6 +242,7 @@ int main(void)
     waits();
     protected_pages();
     alarm_clocks();
+    fixed_places();
     unlink(FILE_NAME);
     unlink(DIRECTORY "/link");
     rmdir(DIRECTORY);

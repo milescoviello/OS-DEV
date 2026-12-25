@@ -63,12 +63,15 @@ impl Space {
     fn map_frames(
         &mut self,
         process: Process,
+        at: At,
         len: u64,
-        is_shared: bool,
+        access: u8,
         mut frame_at: impl FnMut(u64, u64) -> Option<Frame>,
     ) -> Option<u64> {
-        let start = self.map(process, ANYWHERE, len, Content::Zeros, |mapping| mapping.is_shared = is_shared)?;
-        let flags = page_flags(READ | WRITE);
+        let start = self.map(process, at, len, Content::Zeros, |mapping| {
+            (mapping.access, mapping.is_shared) = (access, true);
+        })?;
+        let flags = page_flags(access);
         let is_mapped = (0..len).step_by(PAGE as usize).try_for_each(|offset| {
             let frame = frame_at(start, offset)?;
             tables::map(root_of(process), start + offset, frame.address(), flags)?;
@@ -108,6 +111,7 @@ pub fn map_file(process: Process, at: At, path: &[u8], len: u64, offset: u64, is
 /// The file gets its memory now, so that a program with a mapping never faults for want of it.
 pub fn map_memory_file(
     process: Process,
+    at: At,
     file: File,
     len: u64,
     offset: u64,
@@ -117,28 +121,29 @@ pub fn map_memory_file(
     let len = whole_pages(len).filter(|_| offset.is_multiple_of(PAGE))?;
     file.reserve(offset.checked_add(len)?)?;
     let content = Content::MemoryFile { file: Shared::new(file), offset };
-    space(process).map(process, ANYWHERE, len, content, |mapping| {
+    space(process).map(process, at, len, content, |mapping| {
         (mapping.access, mapping.is_shared) = (access | READ, is_shared);
     })
 }
 
-pub fn map_graphics(process: Process, node: &Node, len: u64, offset: u64) -> Option<u64> {
+pub fn map_graphics(process: Process, at: At, node: &Node, len: u64, offset: u64, access: u8) -> Option<u64> {
     let len = whole_pages(len)?.min(node.bytes_at(offset));
-    space(process).map_frames(process, len, true, |_, at| node.page_at(offset, at / PAGE))
+    space(process).map_frames(process, at, len, access, |_, at| node.page_at(offset, at / PAGE))
 }
 
 /// The same pages twice, one behind the other, so that a program can write over the end of its ring.
 pub fn map_ring(process: Process, len: u64) -> Option<u64> {
     let len = whole_pages(len)?;
-    space(process).map_frames(process, len.checked_mul(2)?, true, |start, offset| match offset.checked_sub(len) {
+    let frame_at = |start, offset: u64| match offset.checked_sub(len) {
         None => Frame::zeroed(),
         Some(offset) => Frame::shared(tables::translate(root_of(process), start + offset)?),
-    })
+    };
+    space(process).map_frames(process, ANYWHERE, len.checked_mul(2)?, READ | WRITE, frame_at)
 }
 
 pub fn map_named(process: Process, name: &[u8], size: u64) -> Option<u64> {
     let frames = shared_memory::open(name, size)?;
     let len = frames.len() as u64 * PAGE;
     let mut frames = frames.into_iter();
-    space(process).map_frames(process, len, true, |_, _| frames.next())
+    space(process).map_frames(process, ANYWHERE, len, READ | WRITE, |_, _| frames.next())
 }

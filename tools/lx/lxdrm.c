@@ -1,25 +1,7 @@
-/* lxdrm — does OS-DEV offer a DRM render node a GL driver could use? (M2347)
- *
- * A PROBE SMALLER THAN THE PROGRAM. The program is Mesa: ~40 MB of gallium
- * that opens /dev/dri/renderD128, asks four questions, and if any answer is
- * wrong falls back to software with a message nobody sees. Debugging the
- * kernel through it would mean reading a swrast fallback as "the ioctl is
- * broken", which is the shape of failure this project has been burned by
- * repeatedly. So: ask the same four questions directly, print every answer,
- * and name which one failed.
- *
- * The questions, in the order Mesa asks them:
- *   1. DRM_IOCTL_VERSION            -- who are you? ("virtio_gpu")
- *   2. GETPARAM(3D_FEATURES)        -- can you do 3D at all?
- *   3. GETPARAM(CAPSET_QUERY_FIX)   -- is GET_CAPS the fixed ABI or the old one?
- *   4. GET_CAPS(virgl2)             -- hand over the renderer's capabilities
- *
- * Uses the REAL uapi headers, not hand-computed ioctl numbers. _IOC arithmetic
- * that is one struct-size off produces ENOTTY, which is indistinguishable from
- * "not implemented" -- so the numbers come from the same header Mesa compiles
- * against or the probe proves nothing. */
 #define _GNU_SOURCE
 #include <stdio.h>
+#include <sys/wait.h>
+#include <signal.h>
 #include <string.h>
 #include <errno.h>
 #include <fcntl.h>
@@ -43,7 +25,6 @@ int main(void) {
     }
     printf("LXDRM: open(%s) = %d\n", node, fd);
 
-    /* 1. Who are you. */
     {   char name[64] = {0}, date[64] = {0}, desc[64] = {0};
         struct drm_version v;
         memset(&v, 0, sizeof v);
@@ -56,7 +37,6 @@ int main(void) {
            v.version_patchlevel, desc);
     }
 
-    /* 2 + 3. The two params Mesa's virgl driver refuses to load without. */
     {   struct drm_virtgpu_getparam gp;
         uint64_t val = 0;
         memset(&gp, 0, sizeof gp);
@@ -73,15 +53,11 @@ int main(void) {
            r, r ? strerror(errno) : "ok", (unsigned long long)val);
     }
 
-    /* 4. The capability blob itself. Its SIZE is the assertion: the kernel
-     * reported 1384 bytes for virgl2 at boot, so a short read means the
-     * copy-out is wrong even though the ioctl "succeeded". */
     {   static unsigned char caps[4096];
         struct drm_virtgpu_get_caps gc;
         memset(&gc, 0, sizeof gc);
         memset(caps, 0, sizeof caps);
-        gc.cap_set_id = 2;                 /* VIRGL2 */
-        gc.cap_set_ver = 2;
+        gc.cap_set_id = 2;        gc.cap_set_ver = 2;
         gc.addr = (uint64_t)(uintptr_t)caps;
         gc.size = 1384;
         int r = ioctl(fd, DRM_IOCTL_VIRTGPU_GET_CAPS, &gc);
@@ -97,25 +73,10 @@ int main(void) {
                    ((uint32_t *)caps)[6], ((uint32_t *)caps)[7]);
     }
 
-    /* ---- part 2: an object, a mapping, and a round trip THROUGH the host ----
-     *
-     * Everything above is a conversation about capabilities. This is the part
-     * that proves the host actually holds our pages: create a 64x64 render
-     * target, mmap its guest backing, write a pattern, TRANSFER_TO_HOST, wipe
-     * the guest copy, TRANSFER_FROM_HOST, and compare.
-     *
-     * The wipe is the whole point. Without it the comparison passes whether or
-     * not either transfer did anything -- the bytes would still be in the
-     * buffer we wrote them to. It is the same trap as an fps counter on a page
-     * that never started: the check has to be one that a do-nothing
-     * implementation FAILS. */
     {
         struct drm_virtgpu_resource_create rc;
         memset(&rc, 0, sizeof rc);
-        rc.target = 2;              /* PIPE_TEXTURE_2D */
-        rc.format = 1;              /* VIRGL_FORMAT_B8G8R8A8_UNORM */
-        rc.bind   = 2;              /* PIPE_BIND_RENDER_TARGET */
-        rc.width = 64; rc.height = 64; rc.depth = 1; rc.array_size = 1;
+        rc.target = 2;        rc.format = 1;        rc.bind   = 2;        rc.width = 64; rc.height = 64; rc.depth = 1; rc.array_size = 1;
         rc.size = 64 * 64 * 4; rc.stride = 64 * 4;
         int r = ioctl(fd, DRM_IOCTL_VIRTGPU_RESOURCE_CREATE, &rc);
         OK(r == 0 && rc.bo_handle && rc.res_handle,
@@ -141,8 +102,7 @@ int main(void) {
             /* A pattern no zero-fill and no memcpy-of-itself can produce. */
             for (unsigned i = 0; i < rc.size; i++) p[i] = (unsigned char)(i * 7 + 13);
 
-            struct drm_virtgpu_3d_transfer_to_host tr;   /* same layout as _from_host */
-            memset(&tr, 0, sizeof tr);
+            struct drm_virtgpu_3d_transfer_to_host tr;            memset(&tr, 0, sizeof tr);
             tr.bo_handle = rc.bo_handle;
             tr.box.w = 64; tr.box.h = 64; tr.box.d = 1;
             tr.stride = 64 * 4;
@@ -173,6 +133,19 @@ int main(void) {
             r = ioctl(fd, DRM_IOCTL_VIRTGPU_WAIT, &wt);
             OK(r == 0, "WAIT(handle %u) -> rc %d (%s)", rc.bo_handle, r, r ? strerror(errno) : "ok");
             munmap(p, rc.size);
+
+            char *area = mmap(NULL, 2 * rc.size, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
+            const unsigned char *fixed = mmap(area, rc.size, PROT_READ, MAP_SHARED | MAP_FIXED, fd, (off_t)mp.offset);
+            OK((const char *)fixed == area && fixed[1] == 20, "the buffer goes to a fixed address, over what was there");
+            pid_t writer = fork();
+            if (writer == 0) {
+                *(volatile char *)area = 1;
+                _exit(0);
+            }
+            int end = 0;
+            waitpid(writer, &end, 0);
+            OK(WIFSIGNALED(end) && WTERMSIG(end) == SIGSEGV, "a write to its read-only mapping ends the program");
+            munmap(area, 2 * rc.size);
         }
 
         struct drm_gem_close gc;

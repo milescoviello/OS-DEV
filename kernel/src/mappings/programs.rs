@@ -1,6 +1,6 @@
 use core::ffi::{c_int, c_long};
 
-use super::map::{ANYWHERE, At};
+pub use super::map::{ANYWHERE, At};
 use super::*;
 use crate::descriptors::{memory_file_of, process_of, programs::on_node};
 use crate::user;
@@ -65,18 +65,11 @@ fn advise_other(process: Process, other: c_int, start: u64, len: u64, advice: c_
 }
 
 pub fn map_file(process: Process, path: &[u8], len: u64, is_shared: bool) -> Option<u64> {
-    map_file_at(process, path, None, len, 0, is_shared)
+    map_file_at(process, path, ANYWHERE, len, 0, is_shared)
 }
 
-pub fn map_file_at(
-    process: Process,
-    path: &[u8],
-    at: Option<u64>,
-    len: u64,
-    offset: u64,
-    is_shared: bool,
-) -> Option<u64> {
-    map::map_file(process, at.map_or(ANYWHERE, At::Exactly), path, len, offset, is_shared)
+pub fn map_file_at(process: Process, path: &[u8], at: At, len: u64, offset: u64, is_shared: bool) -> Option<u64> {
+    map::map_file(process, at, path, len, offset, is_shared)
 }
 
 pub fn aslr_base(id: c_int) -> u64 {
@@ -147,23 +140,22 @@ pub fn mmap(len: u64) -> u64 {
     address(own(|process| map::map_zeros(process, ANYWHERE, len)))
 }
 
-pub fn mmap_fixed(start: u64, len: u64) -> u64 {
-    address(own(|process| map::map_zeros(process, At::Exactly(start), len)))
-}
-
-pub fn mmap_hint(start: u64, len: u64) -> u64 {
-    address(own(|process| map::map_zeros(process, At::IfFree(start), len)))
-}
-
-pub fn mmap_memfd_ex(number: c_int, len: u64, offset: u64, protection: c_int, is_private: c_int) -> u64 {
-    address(own(|process| {
+pub fn map_memory_file(
+    number: c_int,
+    at: At,
+    len: u64,
+    offset: u64,
+    protection: c_int,
+    is_shared: bool,
+) -> Option<u64> {
+    own(|process| {
         let file = memory_file_of(process, number)?;
-        map::map_memory_file(process, file.file(), len, offset, access(protection), is_private == 0)
-    }))
+        map::map_memory_file(process, at, file.file(), len, offset, access(protection), is_shared)
+    })
 }
 
-pub fn mmap_drm(number: c_int, len: u64, offset: u64) -> u64 {
-    address(own(|process| on_node(number, |node| map::map_graphics(process, node, len, offset))?))
+pub fn map_graphics(number: c_int, at: At, len: u64, offset: u64, protection: c_int) -> Option<u64> {
+    own(|process| on_node(number, |node| map::map_graphics(process, at, node, len, offset, access(protection)))?)
 }
 
 pub fn munmap(start: u64, len: u64) -> c_int {
