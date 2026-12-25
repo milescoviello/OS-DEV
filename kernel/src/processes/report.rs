@@ -53,14 +53,12 @@ fn name(task: &Task) -> &CStr {
     unsafe { CStr::from_ptr(task.name.as_ptr()) }
 }
 
-/// The word at an address of a program that may not run now.
 fn word(root: u64, address: u64) -> Option<u64> {
     let physical = tables::translate(root, address)?;
     // SAFETY: the page is mapped in the window, and the caller passes a multiple of 8.
     Some(unsafe { window::<u64>(physical).read_volatile() })
 }
 
-/// Where the thread is, and which addresses on its stack look like callers.
 fn log_place(process: Process, instruction: u64, stack: u64) {
     const WORDS: u64 = 256;
     const MOST_CALLERS: usize = 4;
@@ -182,38 +180,40 @@ fn watch_for_silence(process: Process) {
     record::print_recent("the stall", Of::Process(process.id()), 40);
 }
 
-export! {
-    fn app_stall_watchdog() {
-        const EVERY_MS: u64 = 15_000;
-        static NEXT: AtomicU64 = AtomicU64::new(0);
-        if is_due(&NEXT, EVERY_MS) {
-            for process in running_linux_programs() {
-                if g_lx_syshist.load(Relaxed) != 0 {
-                    log_calls(process);
-                }
-                watch_for_silence(process);
+pub fn watch_for_silence_everywhere() {
+    const EVERY_MS: u64 = 15_000;
+    static NEXT: AtomicU64 = AtomicU64::new(0);
+    if is_due(&NEXT, EVERY_MS) {
+        for process in running_linux_programs() {
+            if g_lx_syshist.load(Relaxed) != 0 {
+                log_calls(process);
             }
+            watch_for_silence(process);
         }
     }
-    fn app_net_stall_watch() {
-        const EVERY_MS: u64 = 5000;
-        static NEXT: AtomicU64 = AtomicU64::new(0);
-        static CALLS_BEFORE: AtomicU64 = AtomicU64::new(0);
-        static IS_REPORTED: AtomicBool = AtomicBool::new(false);
-        if g_net_trace.load(Relaxed) == 0 || !is_due(&NEXT, EVERY_MS) {
-            return;
-        }
-        let calls = NETWORK_CALLS.load(Relaxed);
-        if CALLS_BEFORE.swap(calls, Relaxed) != calls {
-            return IS_REPORTED.store(false, Relaxed);
-        }
-        let mut waiting = running_linux_programs().filter(|&process| descriptors::count_streams(process) > 0);
-        let Some(process) = waiting.next().filter(|_| !IS_REPORTED.swap(true, Relaxed)) else { return };
-        log!("[nettrace] pid {} has not touched a socket in 5 s. It does this instead:", process.id());
-        record::print_recent("the quiet socket", Of::Everyone, 0);
-        descriptors::report(process, "no network traffic for 5 s");
-        log_threads(process);
+}
+
+pub fn watch_network() {
+    const EVERY_MS: u64 = 5000;
+    static NEXT: AtomicU64 = AtomicU64::new(0);
+    static CALLS_BEFORE: AtomicU64 = AtomicU64::new(0);
+    static IS_REPORTED: AtomicBool = AtomicBool::new(false);
+    if g_net_trace.load(Relaxed) == 0 || !is_due(&NEXT, EVERY_MS) {
+        return;
     }
+    let calls = NETWORK_CALLS.load(Relaxed);
+    if CALLS_BEFORE.swap(calls, Relaxed) != calls {
+        return IS_REPORTED.store(false, Relaxed);
+    }
+    let mut waiting = running_linux_programs().filter(|&process| descriptors::count_streams(process) > 0);
+    let Some(process) = waiting.next().filter(|_| !IS_REPORTED.swap(true, Relaxed)) else { return };
+    log!("[nettrace] pid {} has not touched a socket in 5 s. It does this instead:", process.id());
+    record::print_recent("the quiet socket", Of::Everyone, 0);
+    descriptors::report(process, "no network traffic for 5 s");
+    log_threads(process);
+}
+
+export! {
     fn app_dump_threads(id: c_int) {
         if let Some(process) = Process::find(id) { log_threads(process); }
     }

@@ -201,7 +201,6 @@ export! {
 }
 
 export! {
-    unsafe fn app_spawn_named(name: *const c_char) -> c_int { status(embedded(text(name), b"", None)) }
     unsafe fn app_spawn_named_arg(name: *const c_char, argument: *const c_char) -> c_int {
         let argument = if argument.is_null() { b"" } else { text(argument) };
         status(embedded(text(name), argument, None))

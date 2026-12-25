@@ -55,7 +55,6 @@
 #include "speaker.h"
 #include "audio.h"
 #include "module.h"
-#include "desktop.h"
 #include <stdint.h>
 
 extern void fpu_init(void);
@@ -550,10 +549,7 @@ static int g_fault_vaddr_test;
 
 static void clean_up_behind_programs(void) {
     task_sleep_ms(200);
-    for (int i = 0; i < app_slot_max(); i++) {
-        app_t *ended = app_exited_slot(i);
-        if (ended) app_reap(ended);
-    }
+    processes_clean_up();
 }
 
 void kmain(uint64_t mb_info, uint64_t magic) {

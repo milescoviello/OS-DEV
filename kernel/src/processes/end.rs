@@ -3,8 +3,8 @@ use core::sync::atomic::Ordering::*;
 
 use capi::export;
 
-use super::{Process, Stage, core_dump, exec, screen, threads, wait};
-use crate::bindings::{app, registers};
+use super::{MOST, Process, Stage, core_dump, ended_at, exec, screen, threads, wait};
+use crate::bindings::registers;
 use crate::ipc::{file_lock, terminal};
 use crate::signals::{self, Signal};
 use crate::{descriptors, futex, mappings, task, window};
@@ -81,5 +81,7 @@ pub fn clean(process: Process) -> bool {
 }
 
 export! {
-    fn app_reap(program: *mut app) -> c_int { Process::of(program).is_none_or(clean).into() }
+    fn processes_clean_up() {
+        for process in (0..MOST).filter_map(ended_at) { clean(process); }
+    }
 }

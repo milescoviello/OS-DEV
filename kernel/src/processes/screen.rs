@@ -1,12 +1,11 @@
 use alloc::collections::VecDeque;
 use alloc::vec::Vec;
-use core::ffi::{c_int, c_long, c_ushort};
+use core::ffi::{c_int, c_long};
 use core::sync::atomic::{AtomicBool, Ordering::Relaxed};
 
-use capi::export;
+use draw::Surface;
 
 use super::{MOST, Process};
-use crate::bindings::app;
 use crate::lock::{Lock, TaskLock};
 use crate::signals::{self, INTERRUPT};
 use crate::{user, window};
@@ -41,10 +40,6 @@ static SCREENS: [Screen; MOST] = [const { Screen::new() }; MOST];
 
 fn screen(process: Process) -> &'static Screen {
     &SCREENS[process.slot()]
-}
-
-fn of(program: *mut app) -> Option<&'static Screen> {
-    Process::of(program).map(screen)
 }
 
 fn own() -> Option<&'static Screen> {
@@ -118,7 +113,7 @@ pub fn forget(process: Process) {
 }
 
 /// Ctrl+C is a signal for programs that take it as one, and a key for the others.
-fn press(process: Process, key: u8) {
+pub fn press(process: Process, key: u8) {
     const CONTROL_C: u8 = 0x83;
     const END_OF_TEXT: u8 = 3;
     if key != CONTROL_C {
@@ -163,48 +158,40 @@ pub fn get_mouse_rel() -> c_long {
     c_long::from(down) << 32 | c_long::from(right.cast_unsigned())
 }
 
-export! {
-    fn app_dirty_clear(program: *mut app) -> c_int {
-        let Some(process) = Process::of(program) else { return 0 };
-        let has_changed = screen(process).has_changed.swap(false, Relaxed);
-        (window::take_change(process) || has_changed).into()
-    }
-    fn app_key(program: *mut app, key: core::ffi::c_char) {
-        if let Some(process) = Process::of(program) { press(process, key.cast_unsigned()); }
-    }
-    fn app_get_rawkb(program: *mut app) -> c_int {
-        of(program).is_some_and(|screen| screen.wants_raw_keys.load(Relaxed)).into()
-    }
-    fn app_key_raw(program: *mut app, event: c_ushort) {
-        let Some(screen) = of(program) else { return };
-        let mut keys = screen.raw_keys.lock();
-        if keys.len() < MOST_KEYS {
-            keys.push_back(event);
-        }
-    }
-    fn app_set_mouse(program: *mut app, x: c_int, y: c_int, buttons: c_int) {
-        let Some(screen) = of(program) else { return };
-        let mut mouse = screen.mouse.lock();
-        *mouse = Mouse { x, y, buttons, ..*mouse };
-    }
-    fn app_add_mouse_rel(program: *mut app, right: c_int, down: c_int) {
-        if let Some(screen) = of(program) {
-            let moved = &mut screen.mouse.lock().moved;
-            *moved = (moved.0.wrapping_add(right), moved.1.wrapping_add(down));
-        }
+pub fn take_change(process: Process) -> bool {
+    let has_changed = screen(process).has_changed.swap(false, Relaxed);
+    window::take_change(process) || has_changed
+}
+
+pub fn wants_key_events(process: Process) -> bool {
+    screen(process).wants_raw_keys.load(Relaxed)
+}
+
+pub fn send_key_event(process: Process, event: u16) {
+    let mut keys = screen(process).raw_keys.lock();
+    if keys.len() < MOST_KEYS {
+        keys.push_back(event);
     }
 }
 
-export! {
-    unsafe fn app_gfx_get(program: *mut app, pixels: *mut *mut u32, columns: *mut c_int, rows: *mut c_int) -> c_int {
-        let Some(screen) = of(program) else { return 0 };
-        let mut picture = screen.picture.lock();
-        if picture.columns == 0 {
-            return 0;
-        }
-        pixels.write(picture.pixels.as_mut_ptr());
-        columns.write(picture.columns as c_int);
-        rows.write(picture.rows as c_int);
-        1
-    }
+pub fn point(process: Process, place: Option<[i32; 2]>, buttons: u32) {
+    const OUTSIDE: [i32; 2] = [-1, -1];
+    let [x, y] = place.unwrap_or(OUTSIDE);
+    let mut mouse = screen(process).mouse.lock();
+    *mouse = Mouse { x, y, buttons: buttons.cast_signed(), ..*mouse };
+}
+
+pub fn move_pointer(process: Process, [right, down]: [i32; 2]) {
+    let moved = &mut screen(process).mouse.lock().moved;
+    *moved = (moved.0.wrapping_add(right), moved.1.wrapping_add(down));
+}
+
+pub fn picture_size(process: Process) -> Option<[i32; 2]> {
+    let picture = screen(process).picture.lock();
+    (picture.columns > 0).then_some([picture.columns as i32, picture.rows as i32])
+}
+
+pub fn draw_picture(process: Process, surface: &mut Surface, x: i32, y: i32, scale: i32) {
+    let picture = screen(process).picture.lock();
+    surface.copy_picture(x, y, &picture.pixels, [picture.columns, picture.rows], scale.max(0) as usize);
 }

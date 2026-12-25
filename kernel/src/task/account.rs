@@ -102,7 +102,7 @@ fn idle_ms(cpu: &Cpu) -> u64 {
     idle.run_ms + since
 }
 
-fn halt_until_interrupt() {
+pub fn halt_until_interrupt() {
     IS_HALTED.store(true, Relaxed);
     cpu::wait_for_interrupt();
     IS_HALTED.store(false, Relaxed);
@@ -196,8 +196,6 @@ pub fn snapshot() -> Option<Vec<task_info_t>> {
 
 export! {
     fn sched_selftest() { test() }
-    fn idle_hlt() { halt_until_interrupt() }
-    fn task_count() -> c_int { alive() as c_int }
 }
 
 export! {

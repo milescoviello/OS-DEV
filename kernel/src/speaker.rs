@@ -39,7 +39,6 @@ pub fn play(hz: u32, ms: u32) {
 }
 
 export! {
-    fn beep(hz: u32, ms: u32) { play(hz, ms) }
     fn speaker_chime() { CHIME_HZ.iter().for_each(|&hz| play(hz, CHIME_NOTE_MS)) }
 }
 

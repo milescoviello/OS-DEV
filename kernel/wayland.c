@@ -11,7 +11,7 @@
 
 #define WL_SOCK_PATH "/disk2/run/wayland-0"
 
-#define WL_MAXCLIENT 8
+
 #define WL_INBUF     16384
 #define WL_OUTBUF 262144
 

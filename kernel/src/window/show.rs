@@ -1,15 +1,13 @@
-use core::ffi::c_int;
 use core::sync::atomic::{AtomicBool, AtomicI32, AtomicUsize, Ordering::Relaxed};
 
-use capi::export;
-use draw::Rect;
+use draw::{Rect, Surface};
 use terminal::{Cell, MOST_COLUMNS, Terminal};
 
 use super::{Window, window_of};
-use crate::bindings::{app, desktop_wallpaper_sample};
+use crate::console;
+use crate::desktop::wallpaper;
 use crate::linux_calls::processes::CLAUDE_STARTED_MS;
 use crate::processes::{Process, has_picture, names};
-use crate::{console, display};
 use crate::{log, timer};
 
 const COLORS: [u32; 16] = [
@@ -38,22 +36,17 @@ fn color(number: u8) -> u32 {
 fn background_at(place: Place) -> u32 {
     const DARK: i32 = 10;
     const PERCENT: i32 = 18;
-    // SAFETY: takes plain numbers.
-    let wallpaper = unsafe { desktop_wallpaper_sample(place.x, place.y) };
+    let wallpaper = wallpaper::color_at(place.x, place.y);
     let mix = |shift: u32| (DARK + ((wallpaper >> shift & 0xFF) as i32 - DARK) * PERCENT / 100) as u32;
     mix(16) << 16 | mix(8) << 8 | mix(0)
 }
 
-fn draw(place: Place, glyph: u8, color: u32, background: u32) {
-    display::glyph(place.x, place.y, glyph, color, background);
-}
-
-fn fill(place: Place, width: i32, height: i32, color: u32) {
-    display::fill(Rect::new(place.x, place.y, width, height), color);
+fn fill(surface: &mut Surface, place: Place, width: i32, height: i32, color: u32) {
+    surface.fill(Rect::new(place.x, place.y, width, height), color);
 }
 
 impl Window {
-    fn show_row(&self, start: Place, row: usize) {
+    fn show_row(&self, surface: &mut Surface, start: Place, row: usize) {
         let mut cells = [Cell { glyph: b' ', color: 0, background: None }; MOST_COLUMNS];
         let (columns, selected) = self.look(|terminal| {
             let columns = terminal.size().0;
@@ -63,36 +56,36 @@ impl Window {
         for (column, cell) in cells[..columns].iter().enumerate() {
             let place = Place { x: start.x + column as i32 * WIDTH, y: start.y };
             if selected.contains(&column) {
-                draw(place, cell.glyph, SELECTED.0, SELECTED.1);
+                surface.glyph(place.x, place.y, cell.glyph, SELECTED.0, Some(SELECTED.1));
             } else {
                 let background = cell.background.map_or_else(|| background_at(place), color);
-                draw(place, cell.glyph, color(cell.color), background);
+                surface.glyph(place.x, place.y, cell.glyph, color(cell.color), Some(background));
             }
         }
     }
 
-    fn show_scroll_bar(&self, start: Place) {
+    fn show_scroll_bar(&self, surface: &mut Surface, start: Place) {
         const THINNEST: i32 = 8;
         const BAR_WIDTH: i32 = 3;
         let ((columns, lines), bar) = self.look(|terminal| (terminal.size(), terminal.scroll_bar()));
         let Some(bar) = bar else { return };
         let place = Place { x: start.x + columns as i32 * WIDTH + 1, y: start.y };
         let height = lines as i32 * HEIGHT;
-        fill(place, BAR_WIDTH, height, BAR);
+        fill(surface, place, BAR_WIDTH, height, BAR);
         let thumb = (height * lines as i32 / bar.all_lines as i32).max(THINNEST);
         let kept = (bar.all_lines - lines) as i32;
         let top = (height - thumb) * bar.lines_above as i32 / kept;
-        fill(Place { y: place.y + top, ..place }, BAR_WIDTH, thumb, BAR_THUMB);
+        fill(surface, Place { y: place.y + top, ..place }, BAR_WIDTH, thumb, BAR_THUMB);
     }
 
-    fn show_caret(&self, start: Place) {
+    fn show_caret(&self, surface: &mut Surface, start: Place) {
         let Some((row, column, glyph)) = self.look(Terminal::caret) else { return };
         let place = Place { x: start.x + column as i32 * WIDTH, y: start.y + row as i32 * HEIGHT };
         let is_dark = (timer::ms() / 1000).is_multiple_of(2);
         if !is_dark {
-            draw(place, glyph, UNDER_CARET, CARET);
+            surface.glyph(place.x, place.y, glyph, UNDER_CARET, Some(CARET));
         } else {
-            draw(place, glyph, CARET, background_at(place));
+            surface.glyph(place.x, place.y, glyph, CARET, Some(background_at(place)));
         }
     }
 }
@@ -144,20 +137,17 @@ pub fn report_output(process: Process, is_announced: &AtomicBool, text: &[u8]) {
     }
 }
 
-export! {
-    fn app_render(program: *mut app, x: c_int, y: c_int, is_focused: c_int) {
-        let Some(process) = Process::of(program) else { return };
-        let window = window_of(process);
-        let start = Place { x, y };
-        let lines = window.look(|terminal| terminal.size().1);
-        (0..lines).for_each(|row| window.show_row(Place { y: y + row as i32 * HEIGHT, ..start }, row));
-        window.show_scroll_bar(start);
-        if is_focused != 0 && !has_picture(process) {
-            window.show_caret(start);
-        }
+pub fn draw(process: Process, surface: &mut Surface, x: i32, y: i32, is_focused: bool) {
+    let window = window_of(process);
+    let start = Place { x, y };
+    let lines = window.look(|terminal| terminal.size().1);
+    (0..lines).for_each(|row| window.show_row(surface, Place { y: y + row as i32 * HEIGHT, ..start }, row));
+    window.show_scroll_bar(surface, start);
+    if is_focused && !has_picture(process) {
+        window.show_caret(surface, start);
     }
-    fn app_shows_caret(program: *mut app) -> c_int {
-        let shows = |process| !has_picture(process) && !window_of(process).look(Terminal::hides_caret);
-        Process::of(program).is_some_and(shows).into()
-    }
+}
+
+pub fn has_caret(process: Process) -> bool {
+    !has_picture(process) && !window_of(process).look(Terminal::hides_caret)
 }

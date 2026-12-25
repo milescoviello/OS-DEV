@@ -51,6 +51,12 @@ impl Fold {
         (bytes.len() as u64).to_le_bytes().iter().chain(bytes).for_each(|&byte| self.byte(byte));
     }
 
+    pub fn words(&mut self, words: &[u32]) {
+        for &word in words {
+            self.0 = (self.0 ^ u64::from(word)).wrapping_mul(0x100_0000_01B3);
+        }
+    }
+
     pub fn value(&self) -> u64 {
         self.0
     }

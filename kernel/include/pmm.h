@@ -11,4 +11,3 @@ int      pmm_refcountable(uint64_t phys);
 
 uint64_t pmm_total_bytes(void);
 uint64_t pmm_free_bytes(void);
-uint64_t pmm_span_bytes(void);

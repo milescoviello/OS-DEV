@@ -10,6 +10,9 @@ trap 'rm -r "$dir"' EXIT
 mkdir -p tests/recorded
 for part in "$@"; do
     git archive "$TAG" kernel user | tar -x -C "$dir"
+    sed -n 's|^// newer: ||p' "tests/record/$part.c" | while read -r commit file; do
+        git show "$commit:kernel/$file" > "$dir/kernel/$file"
+    done
     sed -n 's|^// fixed: ||p' "tests/record/$part.c" | while read -r file change; do
         cp "$dir/kernel/$file" "$dir/before"
         sed -i "$change" "$dir/kernel/$file"

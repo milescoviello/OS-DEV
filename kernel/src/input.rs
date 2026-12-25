@@ -2,10 +2,7 @@ pub mod key;
 mod keyboard;
 pub mod mouse;
 
-use core::ffi::c_int;
 use core::sync::atomic::{AtomicU64, Ordering::Relaxed};
-
-use capi::export;
 
 use crate::lock::Lock;
 use crate::log;
@@ -56,9 +53,12 @@ pub fn push_event(event: u16) {
     EVENTS.lock().put(event);
 }
 
-export! {
-    fn input_trygetchar() -> c_int { CHARACTERS.lock().take().map_or(-1, c_int::from) }
-    fn input_pop_raw() -> c_int { EVENTS.lock().take().map_or(-1, c_int::from) }
+pub fn next_character() -> Option<u8> {
+    CHARACTERS.lock().take()
+}
+
+pub fn next_event() -> Option<u16> {
+    EVENTS.lock().take()
 }
 
 #[cfg(test)]

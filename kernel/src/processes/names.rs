@@ -1,14 +1,11 @@
-use core::ffi::{c_char, c_int, c_long};
+use core::ffi::{c_int, c_long};
 use core::sync::atomic::{AtomicU8, Ordering::Relaxed};
 
-use capi::export;
-
 use super::{MOST, Process};
-use crate::bindings::app;
 use crate::files::Path;
 use crate::user;
 
-/// Ends with a zero, because C keeps pointers to it. One that changes meanwhile can be read half old and half new.
+/// One that changes meanwhile can be read half old and half new.
 pub struct Name<const SIZE: usize>([AtomicU8; SIZE]);
 
 #[derive(Clone, Copy)]
@@ -43,10 +40,6 @@ impl<const SIZE: usize> Name<SIZE> {
 
     pub fn get(&self) -> Copied<SIZE> {
         Copied(self.0.each_ref().map(|place| place.load(Relaxed)))
-    }
-
-    fn as_ptr(&self) -> *const c_char {
-        self.0.as_ptr().cast()
     }
 }
 
@@ -154,30 +147,6 @@ fn control(process: Process, option: c_int, address: u64) -> Option<()> {
     Some(())
 }
 
-fn name_of<const SIZE: usize>(
-    program: *mut app,
-    name: impl Fn(&'static Names) -> &'static Name<SIZE>,
-) -> *const c_char {
-    Process::of(program).map_or(c"".as_ptr(), |process| name(names(process)).as_ptr())
-}
-
 pub fn prctl(option: c_int, address: u64) -> c_long {
     Process::current().and_then(|process| control(process, option, address)).map_or(-1, |()| 0)
-}
-
-export! {
-    fn app_title(program: *mut app) -> *const c_char { name_of(program, |names| &names.title) }
-}
-
-/// # Safety
-/// `out` has `room` bytes.
-pub unsafe fn copy_out(name: &[u8], out: *mut c_char, room: usize) -> usize {
-    let Some(most) = room.checked_sub(1) else { return 0 };
-    let len = name.len().min(most);
-    // SAFETY: passed on to the caller.
-    unsafe {
-        out.cast::<u8>().copy_from_nonoverlapping(name.as_ptr(), len);
-        out.add(len).write(0);
-    }
-    len
 }

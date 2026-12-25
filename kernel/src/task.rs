@@ -132,7 +132,7 @@ pub fn count_lock(change: c_int) {
     with_current((), |task| task.locks += change);
 }
 
-fn set_nice(nice: c_int) -> c_int {
+pub fn set_nice(nice: c_int) -> c_int {
     with_current(0, |task| {
         task.nice = nice.clamp(*NICE.start(), *NICE.end());
         task.weight = WEIGHTS[(task.nice - NICE.start()) as usize];
@@ -257,7 +257,10 @@ pub fn name() -> Copied<16> {
     with_current([0; 16], |task| task.name).map(c_char::cast_unsigned).into()
 }
 
+pub fn task_set_nice(nice: c_int) -> c_int {
+    set_nice(nice)
+}
+
 export! {
     fn task_current_id() -> c_int { id() }
-    fn task_set_nice(nice: c_int) -> c_int { set_nice(nice) }
 }

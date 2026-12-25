@@ -159,7 +159,7 @@ pub fn print_objects(out: &mut impl Write) -> fmt::Result {
     Ok(())
 }
 
-fn power_off() -> ! {
+pub fn power_off() -> ! {
     let write = |port, value| {
         // SAFETY: the firmware, or one of the emulators, turns the machine off through this port.
         unsafe { Port::<u16>::new(port) }.write(value);
@@ -229,8 +229,14 @@ pub fn count_objects(kind: Option<Kind>) -> c_int {
     objects.iter().filter(|object| kind.is_none_or(|kind| object.kind == kind)).count() as c_int
 }
 
+pub fn acpi_poweroff() {
+    power_off()
+}
+
+pub fn acpi_reboot() {
+    restart()
+}
+
 export! {
     fn acpi_init() { firmware(); }
-    fn acpi_poweroff() { power_off() }
-    fn acpi_reboot() { restart() }
 }

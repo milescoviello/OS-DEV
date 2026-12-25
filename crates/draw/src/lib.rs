@@ -60,6 +60,25 @@ fn widen<const SCALE: usize>(row: &mut [u32], source: &[u32]) {
     }
 }
 
+/// Colors with an alpha value are already multiplied with it.
+pub struct Layer<'a> {
+    pub pixels: &'a [u32],
+    pub size: [usize; 2],
+    pub row: usize,
+    pub has_alpha: bool,
+}
+
+fn over(above: u32, below: u32) -> u32 {
+    let hidden = 255 - (above >> 24);
+    if hidden == 255 {
+        return below;
+    }
+    [16, 8, 0].into_iter().fold(0, |color, shift| {
+        let [above, below] = [above, below].map(|color| color >> shift & 0xFF);
+        color | (above + below * hidden / 255).min(255) << shift
+    })
+}
+
 pub struct Surface<'a> {
     pixels: &'a mut [u32],
     row: usize,
@@ -76,6 +95,10 @@ impl<'a> Surface<'a> {
 
     pub fn clipped(self, clip: Rect) -> Self {
         Self { visible: self.visible.and(clip), ..self }
+    }
+
+    pub fn part(&mut self, area: Rect) -> Surface<'_> {
+        Surface { pixels: self.pixels, row: self.row, visible: self.visible.and(area) }
     }
 
     fn rows(&mut self, area: Rect) -> impl Iterator<Item = &mut [u32]> {
@@ -119,6 +142,10 @@ impl<'a> Surface<'a> {
         }
     }
 
+    pub fn change(&mut self, area: Rect, change: impl Fn(u32) -> u32) {
+        self.rows(area).flatten().for_each(|pixel| *pixel = change(*pixel));
+    }
+
     pub fn copy_picture(&mut self, x: i32, y: i32, picture: &[u32], [width, height]: [usize; 2], scale: usize) {
         if scale == 0 || width == 0 || picture.len() < width * height {
             return;
@@ -152,6 +179,23 @@ impl<'a> Surface<'a> {
                 3 => widen::<3>(rest, source),
                 4 => widen::<4>(rest, source),
                 _ => rest.chunks_mut(scale).zip(source).for_each(|(pixels, color)| pixels.fill(color & RGB)),
+            }
+        }
+    }
+
+    pub fn draw_layer(&mut self, x: i32, y: i32, layer: &Layer) {
+        let [width, height] = layer.size;
+        let area = Rect::new(x, y, width as i32, height as i32);
+        let shown = area.and(self.visible);
+        if shown.is_empty() {
+            return;
+        }
+        let (skipped_columns, skipped_rows) = ((shown.left - area.left) as usize, (shown.top - area.top) as usize);
+        let rows = layer.pixels.chunks(layer.row.max(1)).skip(skipped_rows);
+        for (row, source) in self.rows(shown).zip(rows) {
+            let source = source.get(skipped_columns..).unwrap_or_default();
+            for (pixel, &color) in row.iter_mut().zip(source) {
+                *pixel = if layer.has_alpha { over(color, *pixel) } else { color & RGB };
             }
         }
     }

@@ -37,6 +37,13 @@ fn follow(report: [u8; 8], len: usize) {
     }
 }
 
+pub fn poll() {
+    let report = TABLET.lock().as_mut().and_then(Reports::next);
+    if let Some((report, len)) = report {
+        follow(report, len);
+    }
+}
+
 export! {
     fn usb_tablet_init() -> c_int {
         let tablet = first_device(open);
@@ -48,11 +55,5 @@ export! {
         mouse::put_at(width / 2, height / 2, 0);
         *TABLET.lock() = tablet;
         0
-    }
-    fn usb_tablet_poll() {
-        let report = TABLET.lock().as_mut().and_then(Reports::next);
-        if let Some((report, len)) = report {
-            follow(report, len);
-        }
     }
 }

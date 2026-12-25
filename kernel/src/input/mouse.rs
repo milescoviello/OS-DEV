@@ -1,8 +1,7 @@
-use core::ffi::c_int;
 use core::mem::take;
 
 use capi::export;
-use draw::Rect;
+use draw::Surface;
 
 use crate::bindings::registers;
 use crate::cpu;
@@ -196,6 +195,8 @@ unsafe extern "C" fn receive(_: *mut registers) {
     }
 }
 
+pub const CURSOR_SIZE: [i32; 2] = [WIDTH as i32, ARROW.len() as i32];
+
 fn arrow() -> impl Iterator<Item = (i32, i32, u32)> {
     ARROW.iter().zip(0..).flat_map(|(row, y)| {
         row.iter().zip(0..).filter_map(move |(&dot, x)| match dot {
@@ -206,31 +207,25 @@ fn arrow() -> impl Iterator<Item = (i32, i32, u32)> {
     })
 }
 
-export! {
-    fn mouse_init() { start() }
-    fn mouse_x() -> c_int { MOUSE.lock().x }
-    fn mouse_y() -> c_int { MOUSE.lock().y }
-    fn mouse_buttons() -> c_int { MOUSE.lock().buttons }
-    fn mouse_read_wheel() -> c_int { take(&mut MOUSE.lock().turned) }
-    fn mouse_cursor_w() -> c_int { WIDTH as c_int }
-    fn mouse_cursor_h() -> c_int { ARROW.len() as c_int }
-    fn mouse_paint_at(x: c_int, y: c_int) {
-        for (right, down, colour) in arrow() {
-            display::fill(Rect::new(x + right, y + down, 1, 1), colour);
-        }
-    }
+pub fn place_and_buttons() -> (i32, i32, i32) {
+    let mouse = MOUSE.lock();
+    (mouse.x, mouse.y, mouse.buttons)
+}
+
+pub fn take_movement() -> (i32, i32) {
+    take(&mut MOUSE.lock().moved)
+}
+
+pub fn take_wheel_turns() -> i32 {
+    take(&mut MOUSE.lock().turned)
+}
+
+pub fn draw(surface: &mut Surface, x: i32, y: i32) {
+    arrow().for_each(|(right, down, color)| surface.set_pixel(x + right, y + down, color));
 }
 
 export! {
-    unsafe fn mouse_read_rel(x: *mut c_int, y: *mut c_int) {
-        let moved = take(&mut MOUSE.lock().moved);
-        if let Some(x) = x.as_mut() {
-            *x = moved.0;
-        }
-        if let Some(y) = y.as_mut() {
-            *y = moved.1;
-        }
-    }
+    fn mouse_init() { start() }
 }
 
 #[cfg(test)]
