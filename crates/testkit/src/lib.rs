@@ -103,7 +103,7 @@ impl Recording {
     pub fn check(&mut self, name: &str, actual: &[u8]) {
         let hex = self.next(name);
         let actual: String = actual.iter().map(|byte| format!("{byte:02x}")).collect();
-        assert_eq!(actual, hex, "{}: {name} differs from the C", self.part);
+        assert_eq!(actual, hex, "{}: {name} differs from the recording", self.part);
     }
 
     #[track_caller]

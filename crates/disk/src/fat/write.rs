@@ -192,24 +192,31 @@ impl<D: Disk> Writer<D> {
         MOST_IN_ONE_CHANGE.min((crate::journal::MOST_SECTORS - 6) / self.volume.copies.max(1) as usize)
     }
 
+    /// The old content stays in its clusters until the entry leads to the new ones. Without the journal a crash can
+    /// leave clusters that no file has, but the file always has its old or its new content.
     pub fn write(&mut self, directory: u32, path: &[u8], data: &[u8], stamp: Stamp) -> Option<()> {
         let size = u32::try_from(data.len()).ok()?;
         let place = self.place(directory, path)?;
-        match self.volume.find_from(place.directory, place.name) {
-            Some(found) if found.is_directory => return None,
-            Some(_) => self.remove(directory, path)?,
-            None => {}
+        let mut slot = self.slot_of(&place);
+        let before = slot.as_mut().map(|slot| Entry(*slot.entry()));
+        if before.as_ref().is_some_and(Entry::is_directory) {
+            return None;
         }
+        let old = before.map(|entry| entry.first_cluster());
         let cluster_size = self.volume.sectors_per_cluster as usize * SECTOR;
         let count = data.len().div_ceil(cluster_size).max(1);
-        self.change(count <= self.most_clusters(), |writer| {
+        let most = self.most_clusters();
+        let old_count = old.map_or(0, |first| self.volume.chain(first).take(most).count());
+        self.change(count + old_count <= most, |writer| {
             let mut first = None;
             let result = writer.write_chain(data, count, cluster_size, &mut first).and_then(|()| {
                 let entry = new_entry(&raw_name(place.name), IS_FILE, first?, size, stamp);
-                writer.add_entry(place.directory, &entry)
+                let Some(slot) = &mut slot else { return writer.add_entry(place.directory, &entry) };
+                *slot.entry() = entry;
+                writer.write_slot(slot)
             });
-            if let (None, Some(first)) = (result, first) {
-                writer.free_chain(first);
+            if let Some(unused) = if result.is_some() { old } else { first } {
+                writer.free_chain(unused);
             }
             result
         })
