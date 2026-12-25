@@ -1,5 +1,5 @@
 use core::ffi::{c_char, c_int, c_long, c_uint};
-use core::sync::atomic::{AtomicI32, AtomicU64, Ordering::Relaxed};
+use core::sync::atomic::AtomicU64;
 use std::panic::{AssertUnwindSafe, catch_unwind, resume_unwind};
 use std::sync::Mutex;
 
@@ -15,10 +15,11 @@ use super::terminal::*;
 use super::{board, file_lock, named_pipe, pipe, queue, socket, system_v, terminal, watch};
 use crate::bindings::sembuf;
 use crate::descriptors::Step;
+use crate::processes::{self, Process};
+use crate::signals::Signal;
 use crate::task::{self, WouldWait};
 use crate::wait::Wait;
 
-static PROGRAM: AtomicI32 = AtomicI32::new(0);
 static CALLS: Mutex<Vec<c_int>> = Mutex::new(Vec::new());
 
 #[unsafe(no_mangle)]
@@ -28,23 +29,14 @@ fn note(numbers: &[c_int]) {
     CALLS.lock().expect("the calls").extend(numbers);
 }
 
-#[unsafe(no_mangle)]
-extern "C" fn app_current_pid() -> c_int {
-    10 + PROGRAM.load(Relaxed)
-}
-
-#[unsafe(no_mangle)]
-extern "C" fn app_sys_getpid() -> c_int {
-    app_current_pid()
-}
-
-#[unsafe(no_mangle)]
-extern "C" fn app_killpg(group: c_int, signal: c_int) -> c_int {
-    note(&[group, signal]);
+pub fn send_to_group(group: c_int, signal: Signal) -> usize {
+    note(&[group, signal.number()]);
     0
 }
 
 struct Machine {
+    running: processes::tests::Running,
+    programs: [Process; 3],
     rng: Rng,
     fold: Fold,
     data: Vec<u8>,
@@ -85,7 +77,8 @@ impl Machine {
     /// Each buffer passed on is as large as the size passed with it.
     unsafe fn step(&mut self) {
         const NAMES: [&core::ffi::CStr; 4] = [c"", c"/run/a", c"/run/b", c"/long/er/name"];
-        PROGRAM.store(1 + self.rng.below(3) as i32, Relaxed);
+        let process = self.programs[self.rng.below(3)];
+        self.running.run_as(process);
         let kind = self.rng.below(40);
         let (a, b) = (self.number(6), self.number(4));
         let len = if self.rng.below(4) != 0 { self.rng.below(300) } else { self.rng.below(8000) };
@@ -96,7 +89,7 @@ impl Machine {
         }
         let path = NAMES[self.rng.below(4)];
         let (name, path) = (path.to_bytes(), path.as_ptr());
-        let program = app_current_pid();
+        let program = process.id();
         let (data, out) = (self.data.as_mut_ptr(), self.out.as_mut_ptr());
         let (size, count) = (len as u64, len as c_int);
         let (index, other) = (a as usize, b as usize);
@@ -342,7 +335,16 @@ fn programs_exchange_data_as_they_did_through_the_c() {
     }));
     CALLS.lock().expect("the calls").clear();
     let mut recording = Recording::open("ipc");
-    let mut machine = Machine { rng: Rng::new(37), fold: Fold::default(), data: vec![0; 8000], out: vec![0; 8000] };
+    let programs = [11, 12, 13].map(processes::tests::start);
+    let running = processes::tests::Running::new();
+    let mut machine = Machine {
+        running,
+        programs,
+        rng: Rng::new(37),
+        fold: Fold::default(),
+        data: vec![0; 8000],
+        out: vec![0; 8000],
+    };
     for round in 0..40 {
         for _ in 0..1000 {
             // SAFETY: both buffers hold 8,000 bytes, and no size is larger.
@@ -374,6 +376,7 @@ fn programs_exchange_data_as_they_did_through_the_c() {
     }
     recording.finish();
     give_everything_back();
+    machine.programs.into_iter().for_each(processes::tests::end);
 }
 
 /// Random operations leave the tables nearly full, and other tests use them too.

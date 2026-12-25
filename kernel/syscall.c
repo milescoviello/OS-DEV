@@ -705,12 +705,7 @@ static void syscall_dispatch_body(struct registers *r) {
         }
         for (int q = 0; lp[q] && fk < VFS_PATH_MAX - 1; q++) full[fk++] = lp[q];
         full[fk] = 0;
-        {
-            app_arm_next_spawn((app_t *)self, app_pid_of((app_t *)self));
-            int rc_l = app_spawn_linux_from_file_argv(full, (const char *const *)av, nav);
-            int npid = (rc_l < 0) ? -1 : app_last_spawn_pid();
-            r->rax = (uint64_t)(long)npid;
-        }
+        r->rax = (uint64_t)(long)app_spawn_linux_for((app_t *)self, full, (const char *const *)av, nav);
         break;
     }
     case SYS_insmod_path: {
@@ -2130,7 +2125,6 @@ static void syscall_dispatch_body(struct registers *r) {
         r->rax = (uint64_t)app_fsync((int)r->rdi);
         break;
     case SYS_sync:
-        app_sync();
         r->rax = 0;
         break;
     case SYS_signalfd:
@@ -2502,7 +2496,7 @@ static void syscall_dispatch_body(struct registers *r) {
         break;
     case SYS_getdents64:
         if (!ubuf(r->rdi, r->rsi)) { r->rax = (uint64_t)-1; break; }
-        r->rax = (uint64_t)app_getdents64((void *)r->rdi, (unsigned long)r->rsi, (int)r->rdx);
+        r->rax = (uint64_t)app_getdents64(r->rdi, (unsigned long)r->rsi, (int)r->rdx);
         break;
     case SYS_sigprocmask:
         r->rax = (uint64_t)app_sigprocmask((int)r->rdi, (uint64_t)r->rsi);
@@ -2524,8 +2518,7 @@ static void syscall_dispatch_body(struct registers *r) {
         if (!ustr(r->rdi) || !ustr(r->rsi) || (r->rdx && !ustr(r->rdx))) { r->rax = (uint64_t)-1; break; }
         uint32_t mask;
         if (app_pledge_parse((const char *)r->rsi, &mask) < 0) { r->rax = (uint64_t)-1; break; }
-        app_jail_next(mask, (const char *)r->rdx);
-        r->rax = (uint64_t)(int64_t)app_spawn_named((const char *)r->rdi);
+        r->rax = (uint64_t)(int64_t)app_spawn_jailed((const char *)r->rdi, mask, (const char *)r->rdx);
         break;
     }
     case SYS_exit:

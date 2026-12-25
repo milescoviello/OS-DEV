@@ -69,7 +69,7 @@ Linux program connects to the built-in Wayland compositor over a Unix socket and
 | Web pages, scripts, images | `crates/browser`, `crates/js`, `crates/image` | Ring 3, sandboxed |
 | Disks, partition tables, FAT32, ext2 and ISO 9660 | `crates/disk` | Kernel |
 | USB descriptors and disks | `crates/usb` | Kernel |
-| Programs | `elf.c` | Kernel |
+| Programs | `crates/elf` | Kernel |
 | ACPI tables from firmware | `crates/acpi` | Kernel |
 | System call arguments | `syscall.c`, `linuxabi.c` | Kernel |
 

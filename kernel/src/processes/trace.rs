@@ -4,7 +4,7 @@ use core::sync::atomic::{AtomicBool, Ordering::Relaxed};
 use capi::export;
 
 use super::{MOST, Process};
-use crate::bindings::{app_t, registers, task_uframe};
+use crate::bindings::{app_t, registers};
 use crate::lock::Lock;
 use crate::memory::PAGE;
 use crate::task::{self, Task};
@@ -192,7 +192,7 @@ fn exchange(id: c_int, address: u64, own: u64, len: u64, is_write: bool) -> Opti
 /// The process is stopped, so it does not use its registers.
 unsafe fn registers_of<'a>(process: Process) -> Option<&'a mut registers> {
     // SAFETY: passed on to the caller. A stopped process keeps its first task.
-    unsafe { task_uframe(process.main_task()).as_mut() }
+    unsafe { process.main_task().as_ref()?.uframe.as_mut() }
 }
 
 fn set_registers(process: Process, address: u64) -> Option<()> {
@@ -271,6 +271,13 @@ fn on_step(process: Process, registers: &mut registers) {
     }
 }
 
+pub fn step_was_taken(registers: &mut registers) {
+    match Process::current() {
+        Some(process) => on_step(process, registers),
+        None => registers.rflags &= !STEP,
+    }
+}
+
 pub fn steps(process: Process, out: &mut [u64]) -> usize {
     let trace = trace(process).lock();
     let len = trace.steps_taken.min(out.len());
@@ -340,12 +347,6 @@ export! {
         (trace.steps_taken, trace.steps_left) = (0, count);
         (*registers).rflags |= STEP;
         count as c_long
-    }
-    unsafe fn app_singlestep_trap(registers: *mut registers) {
-        match Process::current() {
-            Some(process) => on_step(process, &mut *registers),
-            None => (*registers).rflags &= !STEP,
-        }
     }
     unsafe fn app_seccomp_notify(
         program: *mut app_t, call: u64, a: u64, b: u64, c: u64, runs_call: *mut c_int,

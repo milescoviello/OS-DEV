@@ -1,15 +1,11 @@
-use core::ffi::{c_char, c_int};
-
 use super::memory::MEMORY;
 use super::overlay::{self, OVERLAY};
 use super::system::{self, SYSTEM};
 use super::{Error, FileSystem, Path, Result, services, snapshots};
-use crate::bindings::{app_current, app_cwd_load, app_cwd_save, app_t};
 use crate::lock::Lock;
+use crate::processes::{MOST as MOST_PROCESSES, Process};
 use crate::storage::boot_volume::BOOT;
 use crate::storage::mount;
-
-const LONGEST_BELOW: usize = 128;
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Root {
@@ -29,78 +25,22 @@ struct Directory {
     boot_cluster: u32,
 }
 
-static OF_KERNEL_TASKS: Lock<Directory> =
-    Lock::new(Directory { root: Root::Boot, below: Path::EMPTY, boot_cluster: 0 });
+static OF_KERNEL_TASKS: Lock<Directory> = Lock::new(Directory::START);
+static OF_PROCESSES: [Lock<Directory>; MOST_PROCESSES] = [const { Lock::new(Directory::START) }; MOST_PROCESSES];
 
-/// The C keeps this number with each program.
-impl Root {
-    const FIRST_MOUNT: c_int = 4;
-    const OVERLAY: c_int = 50;
-
-    fn from_number(number: c_int) -> Self {
-        match number {
-            1 => Self::Processes,
-            2 => Self::Devices,
-            3 => Self::Memory,
-            Self::OVERLAY => Self::Overlay,
-            number @ Self::FIRST_MOUNT.. => Self::Mount((number - Self::FIRST_MOUNT) as usize),
-            _ => Self::Boot,
-        }
-    }
-
-    fn number(self) -> c_int {
-        match self {
-            Self::Boot => 0,
-            Self::Processes => 1,
-            Self::Devices => 2,
-            Self::Memory => 3,
-            Self::Overlay => Self::OVERLAY,
-            Self::Mount(index) => Self::FIRST_MOUNT + index as c_int,
-        }
-    }
+fn directory_of(process: Option<Process>) -> &'static Lock<Directory> {
+    process.map_or(&OF_KERNEL_TASKS, |process| &OF_PROCESSES[process.slot()])
 }
 
 impl Directory {
-    fn of(program: *mut app_t) -> Self {
-        if program.is_null() {
-            return *OF_KERNEL_TASKS.lock();
-        }
-        let (mut root, mut below, mut boot_cluster) = (0, [0; LONGEST_BELOW], 0);
-        // SAFETY: the caller passes a program that stays, and `below` has the room that it says.
-        unsafe {
-            app_cwd_load(
-                program,
-                &raw mut root,
-                below.as_mut_ptr().cast::<c_char>(),
-                LONGEST_BELOW as c_int,
-                &raw mut boot_cluster,
-            );
-        }
-        let below = below.split(|&byte| byte == 0).next().unwrap_or_default();
-        Self { root: Root::from_number(root), below: Path::new(&[below]).unwrap_or(Path::EMPTY), boot_cluster }
-    }
-
-    fn save(&self, program: *mut app_t) -> Result<()> {
-        if self.below.bytes().len() >= LONGEST_BELOW {
-            return Err(Error::Failed);
-        }
-        if program.is_null() {
-            *OF_KERNEL_TASKS.lock() = *self;
-        } else {
-            // SAFETY: the caller passes a program that stays.
-            unsafe { app_cwd_save(program, self.root.number(), self.below.as_c().as_ptr(), self.boot_cluster) };
-        }
-        Ok(())
-    }
+    const START: Self = Self { root: Root::Boot, below: Path::EMPTY, boot_cluster: 0 };
 
     fn current() -> Self {
-        // SAFETY: only looks up the running program, which stays while it runs this.
-        Self::of(unsafe { app_current() })
+        *directory_of(Process::current()).lock()
     }
 
-    fn save_as_current(&self) -> Result<()> {
-        // SAFETY: as in `current`.
-        self.save(unsafe { app_current() })
+    fn save_as_current(&self) {
+        *directory_of(Process::current()).lock() = *self;
     }
 
     fn find(&self, name: &[u8]) -> Result<(&'static dyn FileSystem, Path)> {
@@ -163,12 +103,16 @@ fn enter_mount(index: usize, start: Path, rest: &[u8]) -> Result<()> {
     if !is_directory {
         return Err(Error::Failed);
     }
-    Directory { root: Root::Mount(index), below, ..Directory::current() }.save_as_current()
+    Directory { root: Root::Mount(index), below, ..Directory::current() }.save_as_current();
+    Ok(())
 }
 
 pub fn change(name: &Path) -> Result<()> {
     let current = Directory::current();
-    let go = |root| Directory { root, below: Path::EMPTY, ..current }.save_as_current();
+    let go = |root| {
+        Directory { root, below: Path::EMPTY, ..current }.save_as_current();
+        Ok(())
+    };
     match (name.bytes(), current.root) {
         (b"/proc", _) => return go(Root::Processes),
         (b"/dev", _) => return go(Root::Devices),
@@ -183,17 +127,24 @@ pub fn change(name: &Path) -> Result<()> {
         (relative, Root::Mount(index)) => return enter_mount(index, current.below, relative),
         _ => {}
     }
-    let boot_cluster = BOOT.directory(name).ok_or(Error::Failed);
-    Directory { root: Root::Boot, below: Path::EMPTY, boot_cluster: boot_cluster? }.save_as_current()
+    let boot_cluster = BOOT.directory(name).ok_or(Error::Failed)?;
+    Directory { root: Root::Boot, below: Path::EMPTY, boot_cluster }.save_as_current();
+    Ok(())
+}
+
+pub fn start(process: Process) {
+    *directory_of(Some(process)).lock() = Directory::START;
 }
 
 /// Only volumes that are mounted can be where a program starts.
-pub fn set_for(program: *mut app_t, path: &[u8]) -> Result<()> {
+pub fn set_for(process: Process, path: &[u8]) -> Result<()> {
     let (mount, rest) = path.strip_prefix(b"/").and_then(mount::by_name).ok_or(Error::Failed)?;
     let below = Path::EMPTY.normalized(rest)?;
-    Directory { root: Root::Mount(mount.index), below, boot_cluster: 0 }.save(program)
+    *directory_of(Some(process)).lock() = Directory { root: Root::Mount(mount.index), below, boot_cluster: 0 };
+    Ok(())
 }
 
-pub fn inherit(child: *mut app_t) {
-    _ = Directory::current().save(child);
+pub fn inherit(child: Process) {
+    let current = Directory::current();
+    *directory_of(Some(child)).lock() = current;
 }

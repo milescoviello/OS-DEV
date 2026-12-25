@@ -2,10 +2,11 @@ use core::ffi::c_int;
 
 use capi::export;
 
-use super::{current, own_window};
-use crate::bindings::{ECHO, ICANON, ISIG, TCIFLUSH, TCIOFLUSH, TCOFLUSH, app, app_pid_of, termios};
+use super::{own_window, window_of};
+use crate::bindings::{ECHO, ICANON, ISIG, TCIFLUSH, TCIOFLUSH, TCOFLUSH, termios};
 use crate::lock::Lock;
 use crate::log;
+use crate::processes::Process;
 
 const TURNS_RETURN_INTO_NEW_LINE: u32 = 0x100;
 const SIGNALS: u32 = 0x1;
@@ -64,8 +65,7 @@ fn report_change(before: &Settings, now: &Settings) {
         return;
     }
     let choose = |is_first: bool, first: &'static str, second: &'static str| if is_first { first } else { second };
-    // SAFETY: the running program stays while it runs.
-    let id = unsafe { app_pid_of(current()) };
+    let id = Process::current().map_or(0, Process::id);
     log!(
         "[tty] pid {id} set termios: {}, echo {}, signals {}, Return -> {}",
         choose(now.local & WHOLE_LINES != 0, "canonical", "RAW"),
@@ -75,12 +75,15 @@ fn report_change(before: &Settings, now: &Settings) {
     );
 }
 
+pub fn wants_signals(process: Process) -> bool {
+    window_of(process).settings.lock().wants_signals()
+}
+
 fn status(is_done: bool) -> c_int {
     if is_done { 0 } else { -1 }
 }
 
 export! {
-    fn app_tio_echo() -> c_int { own_window().is_none_or(|window| window.settings.lock().shows_typed()).into() }
     fn app_tcflush(which: c_int) -> c_int {
         let (which, Some(window)) = (which as u32, own_window()) else { return -1 };
         if matches!(which, TCIFLUSH | TCIOFLUSH) {
@@ -89,9 +92,6 @@ export! {
         status(matches!(which, TCIFLUSH | TCOFLUSH | TCIOFLUSH))
     }
     fn app_tcdrain() -> c_int { status(own_window().is_some()) }
-    fn window_wants_signals(program: *mut app) -> c_int {
-        super::window(program).is_none_or(|window| window.settings.lock().wants_signals()).into()
-    }
 }
 
 export! {

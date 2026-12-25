@@ -111,6 +111,12 @@ pub fn start(process: Process) {
     replace(process, Rights::ALL);
 }
 
+pub fn jail(process: Process, promises: u32, path: &[u8]) -> Option<()> {
+    let mut rights = rights(process).lock();
+    rights.promise(promises)?;
+    if path.is_empty() { Some(()) } else { rights.unveil(path, READ | WRITE) }
+}
+
 pub fn fork(child: Process, parent: Process) -> Option<()> {
     let copy = rights(parent).lock().copy()?;
     replace(child, copy);
@@ -154,14 +160,6 @@ export! {
 }
 
 export! {
-    unsafe fn rights_jail(program: *mut app, promises: u32, path: *const c_char) -> c_int {
-        let Some(process) = Process::of(program) else { return -1 };
-        let mut rights = rights(process).lock();
-        let path = text(path);
-        status(rights.promise(promises).and_then(|()| {
-            if path.is_empty() { Some(()) } else { rights.unveil(path, READ | WRITE) }
-        }))
-    }
     unsafe fn app_pledge_parse(names: *const c_char, out: *mut u32) -> c_int {
         status(parse_promises(text(names)).map(|promises| out.write(promises)))
     }

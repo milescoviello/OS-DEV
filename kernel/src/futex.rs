@@ -116,10 +116,6 @@ pub fn clear_and_wake(process: Process, address: u64) {
 }
 
 export! {
-    unsafe fn app_futex_forget(task: *mut core::ffi::c_void) { forget(task.cast()) }
-}
-
-export! {
     fn app_futex(address: u64, operation: c_int, value: c_int, most_ms: c_long) -> c_long {
         const WAIT: c_int = 0;
         const WAKE: c_int = 1;

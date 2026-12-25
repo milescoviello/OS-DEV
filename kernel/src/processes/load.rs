@@ -1,0 +1,179 @@
+use alloc::sync::Arc;
+use alloc::vec::Vec;
+
+use elf::{Image, LINKER_BASE, Segment};
+
+use super::stack::{self, Facts};
+use crate::files::{self, Path};
+use crate::mappings::image::{Fresh, Source};
+use crate::mappings::{EXECUTE, READ, STACK, WRITE};
+use crate::memory::PAGE;
+use crate::{log, random};
+
+const LARGEST_COPIED: u64 = 16 << 20;
+const HEADERS: u64 = 8192;
+
+pub struct Loaded {
+    pub memory: Fresh,
+    pub entry: u64,
+    pub stack: u64,
+}
+
+/// Programs that need a linker are read page by page as they run, so only their headers are here. The others are
+/// copied, because their file can change while they run.
+pub struct File {
+    path: Arc<Path>,
+    size: u64,
+    bytes: Vec<u8>,
+}
+
+pub fn copy(text: &[u8]) -> Option<Vec<u8>> {
+    let mut copy = Vec::new();
+    copy.try_reserve_exact(text.len()).ok()?;
+    copy.extend_from_slice(text);
+    Some(copy)
+}
+
+fn read(path: &[u8], most: u64) -> Option<Vec<u8>> {
+    let mut bytes = Vec::new();
+    bytes.try_reserve_exact(usize::try_from(most).ok()?).ok()?;
+    bytes.resize(most as usize, 0);
+    let len = files::read_at(path, 0, &mut bytes).ok()?;
+    bytes.truncate(len);
+    Some(bytes)
+}
+
+pub fn read_whole(path: &[u8]) -> Option<Vec<u8>> {
+    let (status, _) = files::status(path, true).ok()?;
+    if status.size <= LARGEST_COPIED { read(path, status.size) } else { None }
+}
+
+pub fn stored(bytes: &[u8]) -> &[u8] {
+    let len = Image::parse(bytes, bytes.len() as u64).map_or(0, |image| image.stored_size());
+    &bytes[..len as usize]
+}
+
+impl File {
+    pub fn open(path: &[u8]) -> Option<Self> {
+        let (status, _) = files::status(path, true).ok()?;
+        let bytes = read(path, status.size.min(HEADERS))?;
+        let mut file = Self { path: Arc::new(Path::new(&[path]).ok()?), size: status.size, bytes };
+        if file.image()?.interpreter().is_none() {
+            file.bytes = read_whole(path)?;
+        }
+        Some(file)
+    }
+
+    pub fn stored(&self) -> &[u8] {
+        stored(&self.bytes)
+    }
+
+    fn image(&self) -> Option<Image<'_>> {
+        Image::parse(&self.bytes, self.size).ok()
+    }
+}
+
+fn access_of(segment: &Segment) -> u8 {
+    let bits = [(elf::READ, READ), (elf::WRITE, WRITE), (elf::EXECUTE, EXECUTE)];
+    let access = bits.iter().filter(|(bit, _)| segment.access & bit != 0).fold(0, |access, (_, own)| access | own);
+    if access == 0 { READ } else { access }
+}
+
+fn copy_in(memory: &mut Fresh, image: &Image, bytes: &[u8], base: u64) -> Option<()> {
+    for segment in image.segments(base) {
+        let segment = segment.ok()?;
+        let (access, pages) = (access_of(&segment), segment.pages_with_data());
+        let zeros = pages.end..segment.pages().end;
+        memory.add_pages(pages, access)?;
+        memory.add_zeros(zeros, access)?;
+        let start = usize::try_from(segment.offset).ok()?;
+        memory.write(segment.address, bytes.get(start..start.checked_add(segment.size_in_file as usize)?)?)?;
+    }
+    for relocation in image.relocations(base) {
+        // What points outside of the program is damaged, and the program finds that out by itself.
+        _ = memory.write(relocation.address, &relocation.value.to_le_bytes());
+    }
+    Some(())
+}
+
+fn map_in(memory: &mut Fresh, file: &File, base: u64) -> Option<()> {
+    for segment in file.image()?.segments(base) {
+        let segment = segment.ok()?;
+        let (access, pages) = (access_of(&segment), segment.pages_with_data());
+        let before = segment.address % PAGE;
+        if before != segment.offset % PAGE {
+            return None;
+        }
+        memory.add_zeros(pages.end..segment.pages().end, access)?;
+        if !pages.is_empty() {
+            let (offset, filled) = (segment.offset - before, before + segment.size_in_file);
+            memory.add_file(pages, access, &Source { path: &file.path, offset, filled })?;
+        }
+    }
+    Some(())
+}
+
+fn add_stack(memory: &mut Fresh, content: &[u8]) -> Option<u64> {
+    const READY: u64 = 64 * PAGE;
+    let start = STACK.end.checked_sub(content.len() as u64)?;
+    let ready = (start & !(PAGE - 1)).min(STACK.end - READY);
+    (ready > STACK.start).then_some(())?;
+    memory.add_pages(ready..STACK.end, READ | WRITE)?;
+    memory.add_zeros(STACK.start..ready, READ | WRITE)?;
+    memory.write(start, content)?;
+    Some(start)
+}
+
+pub fn native(bytes: &[u8]) -> Option<Loaded> {
+    let image = Image::parse(bytes, bytes.len() as u64).ok()?;
+    let mut memory = Fresh::new()?;
+    copy_in(&mut memory, &image, bytes, image.usual_base())?;
+    let stack = add_stack(&mut memory, &[])?;
+    memory.add_time_page()?;
+    Some(Loaded { memory, entry: image.entry(image.usual_base()), stack })
+}
+
+fn find_linker(program: &[u8], linker: &[u8]) -> Option<File> {
+    let path = Path::new(&[b"/disk2", linker]).ok()?;
+    let found = File::open(path.bytes());
+    if found.is_none() {
+        log!(
+            "[linuxabi] {} needs interpreter {}, which is missing",
+            program.escape_ascii(),
+            path.bytes().escape_ascii()
+        );
+    }
+    found
+}
+
+pub fn linux(file: &File, arguments: &[&[u8]], variables: &[&[u8]]) -> Option<Loaded> {
+    let image = file.image()?;
+    let own_base = image.usual_base();
+    let own_entry = image.entry(own_base);
+    let mut memory = Fresh::new()?;
+    let (entry, base) = match image.interpreter() {
+        Some(linker) => {
+            let linker = find_linker(file.path.bytes(), linker)?;
+            map_in(&mut memory, file, own_base)?;
+            map_in(&mut memory, &linker, LINKER_BASE)?;
+            (linker.image()?.entry(LINKER_BASE), LINKER_BASE)
+        }
+        None => {
+            copy_in(&mut memory, &image, &file.bytes, own_base)?;
+            (own_entry, own_base)
+        }
+    };
+    let mut random = [0; 16];
+    random::fill(&mut random);
+    let facts = Facts {
+        headers: image.headers(own_base),
+        header_size: image.header_size(),
+        header_count: image.header_count(),
+        base,
+        entry: own_entry,
+        random,
+    };
+    let stack = add_stack(&mut memory, &stack::build(STACK.end, arguments, variables, &facts)?)?;
+    memory.add_time_page()?;
+    Some(Loaded { memory, entry, stack })
+}

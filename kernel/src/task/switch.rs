@@ -206,26 +206,10 @@ pub fn tick() {
     }
 }
 
-fn borrow_tables(root: u64) -> u64 {
+pub fn change_tables(root: u64) {
     let _interrupts = NoInterrupts::new();
-    // SAFETY: as in `with_current`.
-    let task = unsafe { this_cpu().current.load(Relaxed).as_mut() };
-    let before = task.map_or(0, |task| core::mem::replace(&mut task.cr3, root));
+    with_current((), |task| task.cr3 = root);
     use_tables(root);
-    before
-}
-
-fn return_tables(before: u64) {
-    let _interrupts = NoInterrupts::new();
-    // SAFETY: as in `with_current`.
-    let task = unsafe { this_cpu().current.load(Relaxed).as_mut() };
-    let root = task.map_or(KERNEL_ROOT.load(Relaxed), |task| {
-        task.cr3 = before;
-        root_of(task)
-    });
-    if root != 0 {
-        use_tables(root);
-    }
 }
 
 export! {
@@ -233,7 +217,4 @@ export! {
     fn schedule() { give_way() }
     fn task_yield() { give_way() }
     fn task_exit() { exit() }
-    fn task_finish_switch() { finish() }
-    fn task_cr3_borrow(root: u64) -> u64 { borrow_tables(root) }
-    fn task_cr3_return(before: u64) { return_tables(before) }
 }

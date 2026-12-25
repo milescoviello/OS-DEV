@@ -1,4 +1,3 @@
-use core::mem::MaybeUninit;
 use std::sync::{MutexGuard, PoisonError};
 
 use super::channels::Pipe;
@@ -12,14 +11,14 @@ use crate::bindings::{EPOLL_CTL_ADD, EPOLL_CTL_DEL, EPOLL_CTL_MOD, epoll_event};
 use crate::files::Path;
 use crate::ipc::socket;
 use crate::processes::limits::{self, Limit};
-use crate::task::{self, Task};
+use crate::processes::{self, tests::Running};
 
 const TO_READ: u32 = 1;
 const ONCE_PER_CHANGE: u32 = 1 << 31;
 const ONCE: u32 = 1 << 30;
 
 struct Machine {
-    task: &'static mut Task,
+    running: Running,
     first: Process,
     second: Process,
     _turn: MutexGuard<'static, ()>,
@@ -28,18 +27,10 @@ struct Machine {
 impl Machine {
     fn new() -> Self {
         let turn = crate::cpu::TEST_TURN.lock().unwrap_or_else(PoisonError::into_inner);
-        let [first, second] = [0, 1].map(|slot| {
-            let process = Process::of(crate::c_part::place(slot)).unwrap();
-            process.set(|program| (program.used, program.pid) = (1, 100 + slot as c_int));
-            process
-        });
-        // SAFETY: a task is plain data, and all zeroes is one that does nothing.
-        let task: Box<Task> = Box::new(unsafe { MaybeUninit::zeroed().assume_init() });
-        // Tests that take no turns look at the running task too, so it is never freed.
-        let task = Box::leak(task);
-        task.proc_ = first.as_ptr().cast();
-        task::set_current(task);
-        Self { task, first, second, _turn: turn }
+        let [first, second] = [100, 101].map(processes::tests::start);
+        let mut running = Running::new();
+        running.run_as(first);
+        Self { running, first, second, _turn: turn }
     }
 
     fn add(&self, kind: Kind) -> c_int {
@@ -51,7 +42,7 @@ impl Machine {
     }
 
     fn run_as(&mut self, process: Process) {
-        self.task.proc_ = process.as_ptr().cast();
+        self.running.run_as(process);
     }
 }
 
@@ -60,9 +51,8 @@ impl Drop for Machine {
         for process in [self.first, self.second] {
             close_all(process, |_| true);
             limits::start(process);
-            process.set(|program| program.used = 0);
+            processes::tests::end(process);
         }
-        task::set_current(core::ptr::null_mut());
     }
 }
 

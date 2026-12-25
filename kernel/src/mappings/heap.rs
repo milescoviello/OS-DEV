@@ -1,13 +1,17 @@
 use super::unmap::drop_pages;
 use super::*;
-use crate::bindings::app_oom_kill;
 use crate::memory::frames::Frame;
 use crate::memory::tables;
+use crate::processes::memory_use;
 
 pub const HEAP: Range<u64> = 0x4800_0000..0x5000_0000;
 
 pub fn end(process: Process) -> u64 {
-    process.get(|program| program.heap_end).max(HEAP.start)
+    process.heap_end().max(HEAP.start)
+}
+
+pub fn size(process: Process) -> u64 {
+    end(process) - HEAP.start
 }
 
 fn add_page(process: Process, page: u64) -> Option<()> {
@@ -28,11 +32,10 @@ pub fn grow(process: Process, more: i64) -> Option<u64> {
         drop_pages(process, old..new);
         drop(locked);
         log!("[app] pid {} asked for {more} more bytes, and no memory is free", process.id());
-        // SAFETY: ends a program that uses much memory, and nothing is locked here.
-        unsafe { app_oom_kill() };
+        memory_use::end_the_largest();
         return None;
     }
-    process.set(|program| program.heap_end = new);
+    process.set_heap_end(new);
     Some(old)
 }
 
@@ -41,7 +44,7 @@ pub fn shrink(process: Process, new_end: u64) {
     let Some(new) = new_end.max(HEAP.start).checked_next_multiple_of(PAGE) else { return };
     let old = end(process);
     if new < old {
-        process.set(|program| program.heap_end = new);
+        process.set_heap_end(new);
         drop_pages(process, new..old);
     }
 }

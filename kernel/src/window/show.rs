@@ -1,14 +1,12 @@
-use core::ffi::{CStr, c_char, c_int, c_ulong};
+use core::ffi::{c_char, c_int, c_ulong};
 use core::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering::Relaxed};
 
 use capi::export;
 use terminal::{Cell, MOST_COLUMNS, Terminal};
 
-use super::{Window, window};
-use crate::bindings::{
-    app, app_exe_str, app_is_gfx, app_pid_of, console_write_n, desktop_wallpaper_sample, fb_fill_rect, fb_glyph,
-    g_lx_out_log,
-};
+use super::{Window, window_of};
+use crate::bindings::{app, console_write_n, desktop_wallpaper_sample, fb_fill_rect, fb_glyph, g_lx_out_log};
+use crate::processes::{Process, has_picture, names};
 use crate::{log, timer};
 
 const COLORS: [u32; 16] = [
@@ -132,12 +130,10 @@ pub fn watch_for_full_screen(text: &[u8]) {
     SEEN.store(seen, Relaxed);
 }
 
-pub fn report_output(program: *mut app, is_announced: &AtomicBool, text: &[u8]) {
+pub fn report_output(process: Process, is_announced: &AtomicBool, text: &[u8]) {
     static IS_REPORTED: AtomicBool = AtomicBool::new(false);
-    // SAFETY: the caller's process is on the table, and its path is a C string.
-    let (id, path) = unsafe { (app_pid_of(program), CStr::from_ptr(app_exe_str(program)).to_bytes()) };
     if !is_announced.swap(true, Relaxed) {
-        log!("[app] a Linux child's stdout is going to the window of pid {id}");
+        log!("[app] a Linux child's stdout is going to the window of pid {}", process.id());
     }
     // SAFETY: a switch from the kernel's command line, and the text is as long as the size passed with it.
     unsafe {
@@ -145,7 +141,7 @@ pub fn report_output(program: *mut app, is_announced: &AtomicBool, text: &[u8]) 
             console_write_n(text.as_ptr().cast::<c_char>(), text.len() as c_ulong);
         }
     }
-    let is_claude = path.windows(6).any(|part| part == b"claude");
+    let is_claude = names(process).path.get().windows(6).any(|part| part == b"claude");
     if is_claude && !text.is_empty() && !IS_REPORTED.swap(true, Relaxed) {
         log!("[claude] FIRST OUTPUT at {} ms since boot ({} ms after launch)", timer::ms(), since_launch());
     }
@@ -153,19 +149,18 @@ pub fn report_output(program: *mut app, is_announced: &AtomicBool, text: &[u8]) 
 
 export! {
     fn app_render(program: *mut app, x: c_int, y: c_int, is_focused: c_int) {
-        let Some(window) = window(program) else { return };
+        let Some(process) = Process::of(program) else { return };
+        let window = window_of(process);
         let start = Place { x, y };
         let lines = window.look(|terminal| terminal.size().1);
         (0..lines).for_each(|row| window.show_row(Place { y: y + row as i32 * HEIGHT, ..start }, row));
         window.show_scroll_bar(start);
-        // SAFETY: the window manager's process is on the table.
-        if is_focused != 0 && unsafe { app_is_gfx(program) } == 0 {
+        if is_focused != 0 && !has_picture(process) {
             window.show_caret(start);
         }
     }
     fn app_shows_caret(program: *mut app) -> c_int {
-        // SAFETY: as above.
-        let has_picture = unsafe { app_is_gfx(program) } != 0;
-        (!has_picture && window(program).is_some_and(|window| !window.look(Terminal::hides_caret))).into()
+        let shows = |process| !has_picture(process) && !window_of(process).look(Terminal::hides_caret);
+        Process::of(program).is_some_and(shows).into()
     }
 }

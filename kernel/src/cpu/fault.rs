@@ -9,7 +9,8 @@ use super::interrupt::{self, is_from_ring_3};
 use super::{faulting_address, gdb, gfni, halt, local_apic, time_stamp};
 use crate::bindings::{self, registers};
 use crate::memory::{stacks, tables};
-use crate::{acpi, console, log, mappings, symbols, task, user};
+use crate::processes::{end_by_fault, trace};
+use crate::{acpi, console, log, mappings, signals, symbols, task, user};
 
 const DEBUG: usize = 1;
 const BREAKPOINT: usize = 3;
@@ -100,7 +101,7 @@ fn print_thread_pointer() {
     let (saved, switches) = unsafe {
         bindings::task_fs_base_live(&raw mut live, &raw mut cached, &raw mut cpu);
         bindings::task_fs_base_last(&raw mut writer, &raw mut write, &raw mut writes);
-        (bindings::task_fs_base(), bindings::task_nswitch_of(bindings::task_self()))
+        (bindings::task_fs_base(), task::current().as_ref().map_or(0, |task| task.nswitch))
     };
     log!("[fault]   the thread pointer is saved={saved:#x} live={live:#x} cached={cached:#x} core={cpu}");
     log!(
@@ -170,12 +171,7 @@ fn in_program(registers: &mut registers) {
     let before = unsafe { core::ptr::read(registers) };
     // SAFETY: only reads a counter.
     let uses_linux_calls = unsafe { bindings::lx_syscalls_made() } != 0;
-    // SAFETY: `registers` are the running program's, and the kernel returns to them.
-    let is_delivered = unsafe {
-        let signal = bindings::app_fault_signal(registers, address);
-        bindings::app_signal_deliver(registers, signal) != 0
-    };
-    if is_delivered {
+    if signals::deliver_for_fault(registers, address) {
         if REPORTS.try_update(Relaxed, Relaxed, |told| (told < MOST_REPORTS).then_some(told + 1)).is_err() {
             return;
         }
@@ -205,8 +201,7 @@ fn in_program(registers: &mut registers) {
         // SAFETY: `registers` are the running program's.
         unsafe { bindings::lx_user_backtrace(registers) };
     }
-    // SAFETY: ends the program, so nothing returns to `registers`.
-    unsafe { bindings::app_fault_current(registers) };
+    end_by_fault(registers);
 }
 
 fn in_kernel(registers: &registers) -> ! {
@@ -260,8 +255,7 @@ pub fn handle(registers: &mut registers) {
             registers.rflags &= !SINGLE_STEP;
             gdb::serve(registers);
         }
-        // SAFETY: `registers` are the running program's.
-        DEBUG if is_from_program => unsafe { bindings::app_singlestep_trap(registers) },
+        DEBUG if is_from_program => trace::step_was_taken(registers),
         _ if is_from_program => {
             task::enter_kernel();
             in_program(registers);

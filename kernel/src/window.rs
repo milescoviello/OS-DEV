@@ -13,15 +13,16 @@ use terminal::editor::{Editor, History};
 use terminal::keys::{self, Keys, PAGE_DOWN, PAGE_UP};
 use terminal::{Terminal, USUAL_SIZE};
 
-use crate::bindings::{app, app_current, app_slot_of, app_task};
+use crate::bindings::app;
 use crate::lock::{Lock, TaskLock, with_interrupts};
-use crate::{log, task};
+use crate::log;
+use crate::processes::{MOST, Process};
 use settings::Settings;
 
-const MOST: usize = 32;
 const LINES_PER_PAGE_KEY: usize = 4;
 
 pub use clipboard::{MOST as MOST_IN_CLIPBOARD, read as read_clipboard, write as write_clipboard};
+pub use settings::wants_signals;
 pub use show::watch_for_full_screen;
 
 struct Line {
@@ -48,18 +49,16 @@ struct Window {
 
 static WINDOWS: [Window; MOST] = [const { Window::new() }; MOST];
 
-fn window(program: *mut app) -> Option<&'static Window> {
-    // SAFETY: only compares the address with those of the process table.
-    WINDOWS.get(usize::try_from(unsafe { app_slot_of(program) }).ok()?)
+fn window_of(process: Process) -> &'static Window {
+    &WINDOWS[process.slot()]
 }
 
-fn current() -> *mut app {
-    // SAFETY: takes no arguments.
-    unsafe { app_current() }
+fn window(program: *mut app) -> Option<&'static Window> {
+    Process::of(program).map(window_of)
 }
 
 fn own_window() -> Option<&'static Window> {
-    window(current())
+    Process::current().map(window_of)
 }
 
 impl Window {
@@ -100,7 +99,7 @@ impl Window {
         self.is_out_of_memory.store(false, Relaxed);
     }
 
-    fn write(&self, program: *mut app, text: &[u8]) {
+    fn write(&self, process: Process, text: &[u8]) {
         show::watch_for_full_screen(text);
         let mut has_answered = false;
         let written = self.change(|terminal| {
@@ -114,7 +113,7 @@ impl Window {
             log!("[tty] no memory for the screen of a program, so what it writes is lost");
         }
         if has_answered {
-            wake(program);
+            process.wake();
         }
     }
 
@@ -153,13 +152,26 @@ impl Window {
     }
 }
 
-fn wake(program: *mut app) {
-    // SAFETY: a process keeps its first task until it is taken off the table, and only then loses its window.
-    unsafe {
-        let waiting = app_task(program).cast::<task::Task>();
-        if !waiting.is_null() {
-            task::wake(waiting);
-        }
+pub fn reset(process: Process) {
+    window_of(process).reset();
+}
+
+pub fn clear(process: Process) {
+    window_of(process).change(Terminal::clear);
+}
+
+pub fn take_change(process: Process) -> bool {
+    window_of(process).has_changed.swap(false, Relaxed)
+}
+
+pub fn take_color(process: Process, of: Process) {
+    let color = window_of(of).look(Terminal::color);
+    window_of(process).change(|terminal| terminal.set_color(color));
+}
+
+pub fn press(process: Process, key: u8) {
+    if window_of(process).press(key) {
+        process.wake();
     }
 }
 
@@ -188,9 +200,9 @@ export! {
         window(program).is_some_and(|window| window.look(Terminal::hides_caret)).into()
     }
     fn app_paste(program: *mut app) {
-        if let Some(window) = window(program) {
-            window.paste();
-            wake(program);
+        if let Some(process) = Process::of(program) {
+            window_of(process).paste();
+            process.wake();
         }
     }
     fn app_sel_begin(program: *mut app, row: c_int, column: c_int) {
@@ -213,40 +225,23 @@ export! {
     fn app_scroll_frac(program: *mut app, part: c_int, of: c_int) {
         if let Some(window) = window(program) { window.change_if(|terminal| terminal.look_at_part(part, of)); }
     }
-    fn window_reset(program: *mut app) {
-        if let Some(window) = window(program) { window.reset(); }
-    }
-    fn window_clear(program: *mut app) {
-        if let Some(window) = window(program) { window.change(Terminal::clear); }
-    }
-    fn window_take_change(program: *mut app) -> c_int {
-        window(program).is_some_and(|window| window.has_changed.swap(false, Relaxed)).into()
-    }
-    fn window_take_color(program: *mut app, of: *mut app) {
-        if let (Some(window), Some(of)) = (window(program), window(of)) {
-            let color = of.look(Terminal::color);
-            window.change(|terminal| terminal.set_color(color));
-        }
-    }
-    fn window_press(program: *mut app, key: c_char) {
-        if let Some(window) = window(program) && window.press(key.cast_unsigned()) {
-            wake(program);
-        }
-    }
 }
 
-pub fn write_to(program: *mut app, text: &[u8]) {
-    if let Some(window) = window(program) {
-        show::report_output(program, &window.is_announced, text);
-        window.write(program, text);
-    }
+pub fn write_to(process: Process, text: &[u8]) {
+    let window = window_of(process);
+    show::report_output(process, &window.is_announced, text);
+    window.write(process, text);
 }
 
 export! {
     unsafe fn app_sys_write(text: *const c_char, len: u32) {
-        if let Some(window) = own_window() { window.write(current(), bytes(text, len as c_int)); }
+        if let Some(process) = Process::current() {
+            window_of(process).write(process, bytes(text, len as c_int));
+        }
     }
     unsafe fn app_write_to(program: *mut app, text: *const c_char, len: u32) {
-        write_to(program, bytes(text, len as c_int))
+        if let Some(process) = Process::of(program) {
+            write_to(process, bytes(text, len as c_int));
+        }
     }
 }

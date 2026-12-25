@@ -3,7 +3,7 @@ use core::sync::atomic::{AtomicU32, AtomicU64, Ordering::*};
 use capi::export;
 
 use super::frames::{self, Frame};
-use super::tables::{ADDRESS, NO_EXECUTE, USER, map};
+use super::tables::{ADDRESS, NO_EXECUTE, USER, map, translate};
 use super::window;
 use crate::once::Once;
 use crate::timer::{self, clock_chip};
@@ -56,17 +56,19 @@ pub fn tick(ticks: u64) {
     clock.changes.fetch_add(1, Release);
 }
 
+pub fn map_into(space: u64) -> Option<()> {
+    let space = space & ADDRESS;
+    let Some(Some(frame)) = FRAME.done() else { return Some(()) };
+    translate(space, PROGRAM_ADDRESS).is_none().then_some(())?;
+    map(space, PROGRAM_ADDRESS, *frame, USER | NO_EXECUTE)?;
+    frames::share(*frame);
+    Some(())
+}
+
 export! {
     fn vdso_init() {
         FRAME.get(new_page);
         tick(timer::ticks());
-    }
-    fn vdso_map(space: u64) {
-        if let Some(Some(frame)) = FRAME.done()
-            && map(space & ADDRESS, PROGRAM_ADDRESS, *frame, USER | NO_EXECUTE).is_some()
-        {
-            frames::share(*frame);
-        }
     }
     fn vdso_set_realtime(seconds: u64) { set_time(seconds) }
     fn vdso_tick(ticks: u64) { tick(ticks) }

@@ -102,8 +102,4 @@ export! {
         load.write(stamp);
         cpu.write(core);
     }
-    unsafe fn task_copy_tls(to: *mut Task, from: *mut Task) {
-        (*to).fs_base = (*from).fs_base;
-        (*to).robust = (*from).robust;
-    }
 }

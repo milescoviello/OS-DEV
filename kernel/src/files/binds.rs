@@ -1,8 +1,8 @@
 use core::fmt::{self, Write};
 
 use super::{Error, Path, Result};
-use crate::bindings::{app_current, app_ns_id, app_set_ns_id};
 use crate::lock::Lock;
+use crate::processes::Process;
 
 const MOST_BINDS: usize = 8;
 const MOST_NAMESPACES: usize = 8;
@@ -24,8 +24,7 @@ static NAMESPACES: Lock<[Namespace; MOST_NAMESPACES]> =
     Lock::new([Namespace { binds: [None; MOST_BINDS], is_used: false }; MOST_NAMESPACES]);
 
 fn own_index() -> usize {
-    // SAFETY: only reads a number of the running program, or answers 0 without one.
-    let index = unsafe { app_ns_id(app_current()) };
+    let index = Process::current().map_or(0, Process::namespace);
     usize::try_from(index).ok().filter(|&index| index < MOST_NAMESPACES).unwrap_or(0)
 }
 
@@ -59,17 +58,12 @@ pub fn add(from: &[u8], to: &[u8]) -> Result<()> {
 }
 
 pub fn unshare() -> Result<()> {
-    // SAFETY: only looks up the running program.
-    let program = unsafe { app_current() };
-    if program.is_null() {
-        return Err(Error::Failed);
-    }
+    let process = Process::current().ok_or(Error::Failed)?;
     let own = own_index();
     let mut namespaces = NAMESPACES.lock();
     let new = (1..MOST_NAMESPACES).find(|&index| !namespaces[index].is_used).ok_or(Error::Failed)?;
     namespaces[new] = Namespace { is_used: true, ..namespaces[own] };
-    // SAFETY: the running program does not go away meanwhile.
-    unsafe { app_set_ns_id(program, new as i32) };
+    process.enter_namespace(new as i32);
     Ok(())
 }
 

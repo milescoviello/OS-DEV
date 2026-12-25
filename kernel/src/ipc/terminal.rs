@@ -5,9 +5,14 @@ use capi::export;
 use capi::memory::{slice, slice_mut};
 
 use super::ring::Ring;
-use crate::bindings::{app_killpg, app_sys_getpid};
+#[cfg(test)]
+use super::tests::send_to_group;
 use crate::descriptors::{FAILED, Step, wait_until_done};
 use crate::lock::Lock;
+use crate::processes::Process;
+use crate::signals::Signal;
+#[cfg(not(test))]
+use crate::signals::send_to_group;
 use crate::task::Task;
 use crate::wait::{Wait, Waiters};
 use crate::window::watch_for_full_screen;
@@ -150,9 +155,8 @@ enum Typed {
 }
 
 fn signal(group: c_int, number: c_int) {
-    if group > 0 {
-        // SAFETY: takes plain numbers, and no lock is held.
-        unsafe { app_killpg(group, number) };
+    if let Some(signal) = Signal::new(number).filter(|_| group > 0) {
+        send_to_group(group, signal);
     }
 }
 
@@ -179,8 +183,7 @@ pub fn forget(task: *mut Task) {
 }
 
 pub fn open() -> Option<c_int> {
-    // SAFETY: only reads which program runs this.
-    let owner = unsafe { app_sys_getpid() };
+    let owner = Process::current().map_or(0, Process::id);
     let mut all = ALL.lock();
     let slot = all.iter().position(Option::is_none)?;
     all[slot] = Some(Terminal::new(owner));

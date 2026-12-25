@@ -15,5 +15,4 @@ struct vdso_time {
 
 void     vdso_init(void);
 void     vdso_tick(uint64_t ticks);
-void     vdso_map(uint64_t cr3);
 void     vdso_set_realtime(uint64_t unix_sec);

@@ -1,8 +1,8 @@
 mod change;
 mod fault;
 mod fill;
-mod heap;
-mod image;
+pub mod heap;
+pub mod image;
 mod listing;
 mod map;
 mod programs;
@@ -22,12 +22,13 @@ use crate::memory::tables::{ADDRESS, HUGE_PAGE, NO_EXECUTE, USER, WRITABLE};
 use crate::memory::{PAGE, flush, frames};
 use crate::processes::limits::{self, Limit};
 use crate::processes::{MOST as MOST_PROCESSES, Process};
-use ranges::{Content, EXECUTE, Mapping, READ, Ranges, Refused, WRITE};
+use ranges::{Content, Mapping, Ranges, Refused};
+pub use ranges::{EXECUTE, READ, WRITE};
 
 pub use fault::{handle as handle_fault, read_other, write_other};
-pub use listing::{print_maps, print_pages, print_usage};
+pub use listing::{STACK, print_maps, print_pages, print_usage};
 pub use map::map_named;
-pub use report::describe;
+pub use report::{describe, place_of};
 pub use supply::forget;
 
 const AREA: Range<u64> = 0x1_0000_0000..0x2000_0000_0000;
@@ -35,7 +36,6 @@ const AREA: Range<u64> = 0x1_0000_0000..0x2000_0000_0000;
 /// The program's memory may not be touched while this is locked: the page fault that brings a page in locks it too.
 struct Space {
     ranges: Ranges,
-    before_exec: Option<Ranges>,
     first_choice: u64,
     locks_new: bool,
 }
@@ -43,7 +43,7 @@ struct Space {
 static SPACES: [TaskLock<Space>; MOST_PROCESSES] = [const { TaskLock::new(Space::EMPTY) }; MOST_PROCESSES];
 
 impl Space {
-    const EMPTY: Self = Self { ranges: Ranges::new(), before_exec: None, first_choice: AREA.start, locks_new: false };
+    const EMPTY: Self = Self { ranges: Ranges::new(), first_choice: AREA.start, locks_new: false };
 }
 
 pub fn has_mapping(process: Process, address: u64) -> bool {
@@ -73,7 +73,7 @@ fn each(process: Process) -> impl Iterator<Item = Mapping> {
 }
 
 fn root_of(process: Process) -> u64 {
-    process.get(|program| program.cr3) & ADDRESS
+    process.root() & ADDRESS
 }
 
 fn page_of(address: u64) -> u64 {
@@ -92,6 +92,10 @@ fn pages_around(start: u64, len: u64) -> Option<Range<u64>> {
 fn page_flags(access: u8) -> u64 {
     let flag = |is_set, flag| if is_set { flag } else { 0 };
     flag(access != 0, USER) | flag(access & WRITE != 0, WRITABLE) | flag(access & EXECUTE == 0, NO_EXECUTE)
+}
+
+pub fn for_each_range(process: Process, mut show: impl FnMut(Range<u64>)) {
+    space(process).ranges.all().iter().for_each(|mapping| show(mapping.start..mapping.end));
 }
 
 /// With one thread nobody else uses these pages. Otherwise a frame may only be given to someone else once no CPU

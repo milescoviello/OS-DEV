@@ -1,4 +1,4 @@
-use core::ffi::CStr;
+use crate::processes::Title;
 use core::fmt::{self, Write};
 
 use crate::symbols;
@@ -23,10 +23,10 @@ impl fmt::Display for Text<'_> {
     }
 }
 
-pub struct Task<'a> {
+pub struct Task {
     pub id: i32,
     pub state: i32,
-    pub title: Option<&'a CStr>,
+    pub title: Option<Title>,
     pub run_ms: u64,
     pub wait_ms: u64,
     pub switches: u64,
@@ -36,14 +36,14 @@ pub struct Task<'a> {
     pub waits_in: u64,
 }
 
-impl Task<'_> {
+impl Task {
     fn state(&self) -> &'static str {
         let names = ["ready", "run  ", "block", "dead ", "stop "];
         names[usize::try_from(self.state).ok().filter(|&state| state < names.len()).unwrap_or(READY as usize)]
     }
 
     fn title(&self) -> Text<'_> {
-        Text(self.title.map_or(b"(kernel)", CStr::to_bytes))
+        Text(self.title.as_deref().unwrap_or(b"(kernel)"))
     }
 }
 

@@ -1,14 +1,15 @@
-use core::ffi::{CStr, c_int};
+use core::ffi::c_int;
 use core::fmt::{self, Write};
+use core::sync::atomic::Ordering::Relaxed;
 
 use super::kernel::{Text, WaitsIn};
 use super::window::Window;
-use crate::bindings::*;
-use crate::mappings;
+use crate::bindings::{registers, vmm_wss_t};
 use crate::memory::space;
-use crate::processes::{self, limits, rights, trace as tracing};
-use crate::task::{self, account};
-use crate::trace;
+use crate::processes::{self, activity, limits, memory_use, names, rights, trace as tracing};
+use crate::signals::{self, CONTINUE, STOP};
+use crate::task::{self, Task, account};
+use crate::{descriptors, mappings, trace};
 
 const PAGE: u64 = 4096;
 const STATES: [&str; 5] = ["ready", "running", "blocked", "dead", "stopped"];
@@ -82,14 +83,7 @@ pub struct Process {
     id: c_int,
     state: usize,
     waits_in: u64,
-    program: *mut app_t,
-}
-
-/// # Safety
-/// `text` is null or a C string that stays while it is printed.
-unsafe fn shown<'a>(text: *const core::ffi::c_char) -> Text<'a> {
-    // SAFETY: passed on to the caller.
-    Text(if text.is_null() { b"" } else { unsafe { CStr::from_ptr(text) }.to_bytes() })
+    process: processes::Process,
 }
 
 pub struct Usage {
@@ -198,149 +192,121 @@ impl Process {
     pub fn find(id: c_int) -> Option<Self> {
         let found = account::of_program(id)?;
         let state = usize::try_from(found.state).ok().filter(|&state| state < STATES.len()).unwrap_or(0);
-        Some(Self { id, state, waits_in: found.wchan, program: found.proc_.cast() })
+        Some(Self { id, state, waits_in: found.wchan, process: processes::Process::of(found.proc_.cast())? })
     }
 
     pub fn is_running(&self) -> bool {
-        // SAFETY: only looks up the running program.
-        self.program == unsafe { app_current() }
+        Some(self.process) == processes::Process::current()
     }
 
     fn pages(&self) -> vmm_wss_t {
-        // SAFETY: the program stays while its task is there, which `find` saw.
-        space::working_set(unsafe { app_cr3(self.program) })
+        space::working_set(self.process.root())
     }
 
     fn usage(&self) -> Usage {
-        // SAFETY: as in `pages`.
-        Usage { resident: self.pages().resident, heap_bytes: unsafe { app_heap_bytes(self.program) } }
+        Usage { resident: self.pages().resident, heap_bytes: mappings::heap::size(self.process) }
     }
 
     fn status(&self, out: &mut Window) -> fmt::Result {
-        let program = self.program;
-        // SAFETY: as in `pages`.
-        let (title, heap, regions) =
-            unsafe { (shown(app_title(program)), app_heap_bytes(program), app_vma_count(program)) };
-        writeln!(out, "Name:\t{title}\nPid:\t{}\nState:\t{}", self.id, STATES[self.state])?;
+        let title = names(self.process).title.get();
+        writeln!(out, "Name:\t{}\nPid:\t{}\nState:\t{}", Text(&title), self.id, STATES[self.state])?;
+        let (heap, regions) = (mappings::heap::size(self.process), mappings::count(self.process));
         writeln!(out, "HeapKB:\t{}\nMmapRegions:\t{regions}", heap / 1024)?;
         write!(out, "Pledge:\t")?;
-        self.print_own(out, rights::print)?;
+        rights::print(self.process, out)?;
         writeln!(out)
     }
 
     fn statistics(&self, out: &mut Window) -> fmt::Result {
-        let program = self.program;
-        let (mut minor, mut major) = (0, 0);
-        // SAFETY: as in `pages`.
-        let (task, title, parent, group, session) = unsafe {
-            app_faults(program, &raw mut minor, &raw mut major);
-            let task = app_task(program).cast::<task::Task>().as_ref();
-            (task, shown(app_title(program)), app_ppid(program), app_pgid_of(program), app_sid_of(program))
+        let process = self.process;
+        let title = names(process).title.get();
+        let main = |tasks: &mut dyn Iterator<Item = &Task>| {
+            tasks.next().map_or((0, 0, 0), |task| (task.utime_ms, task.stime_ms, task.nice))
         };
-        let (user_ms, system_ms, nice) = task.map_or((0, 0, 0), |task| (task.utime_ms, task.stime_ms, task.nice));
-        let (id, state, faults, usage) = (self.id, self.state, [minor, major], self.usage());
-        let of = Statistics { id, title, state, parent, group, session, faults, user_ms, system_ms, nice, usage };
+        let (user_ms, system_ms, nice) = process.with_tasks(main);
+        let activity = activity(process);
+        let of = Statistics {
+            id: self.id,
+            title: Text(&title),
+            state: self.state,
+            parent: process.parent(),
+            group: process.group(),
+            session: process.session(),
+            faults: [&activity.minor_faults, &activity.major_faults].map(|count| count.load(Relaxed)),
+            user_ms,
+            system_ms,
+            nice,
+            usage: self.usage(),
+        };
         statistics(out, &of)
     }
 
     fn transfers(&self, out: &mut Window) -> fmt::Result {
-        let (mut read, mut written) = (0, 0);
-        // SAFETY: as in `pages`.
-        unsafe { app_io_counts(self.program, &raw mut read, &raw mut written) };
-        transfers(out, read, written)
+        let activity = activity(self.process);
+        transfers(out, activity.read.load(Relaxed), activity.written.load(Relaxed))
     }
 
     fn registers(&self, out: &mut Window) -> fmt::Result {
-        // SAFETY: as in `pages`. The frame is on the kernel stack of that task.
-        registers(out, unsafe {
-            app_task(self.program).cast::<task::Task>().as_ref().and_then(|task| task.uframe.as_ref())
-        })
+        // SAFETY: a process keeps its first task, and the frame is on the kernel stack of that task.
+        registers(out, unsafe { self.process.main_task().as_ref().and_then(|task| task.uframe.as_ref()) })
     }
 
     fn steps(&self, out: &mut Window) -> fmt::Result {
         let mut taken = [0; 64];
-        let count =
-            processes::Process::of(self.program.cast()).map_or(0, |process| tracing::steps(process, &mut taken));
+        let count = tracing::steps(self.process, &mut taken);
         steps(out, &taken[..count])
     }
 
     fn command(&self, out: &mut Window) -> fmt::Result {
-        // SAFETY: as in `pages`.
-        let (title, argument) = unsafe { (shown(app_title(self.program)), shown(app_arg(self.program))) };
-        let space = if argument.0.is_empty() { "" } else { " " };
-        writeln!(out, "{title}{space}{argument}")
-    }
-
-    fn print_with(
-        &self,
-        out: &mut Window,
-        format: unsafe extern "C" fn(*mut app_t, *mut i8, c_int) -> c_int,
-    ) -> fmt::Result {
-        // SAFETY: as in `pages`, and the window passes room of the size that it says.
-        out.add_from_c(|room, size| unsafe { format(self.program, room, size) })
-    }
-
-    fn print_own(&self, out: &mut Window, print: fn(processes::Process, &mut Window) -> fmt::Result) -> fmt::Result {
-        processes::Process::of(self.program.cast()).map_or(Ok(()), |process| print(process, out))
+        let names = names(self.process);
+        let (title, argument) = (names.title.get(), names.argument.get());
+        let space = if argument.is_empty() { "" } else { " " };
+        writeln!(out, "{}{space}{}", Text(&title), Text(&argument))
     }
 
     pub fn print(&self, file: &[u8], out: &mut Window) -> fmt::Result {
-        let program = self.program;
+        let process = self.process;
         match file {
             b"status" => self.status(out),
             b"stat" => self.statistics(out),
             b"io" => self.transfers(out),
             b"statm" => sizes(out, &self.usage()),
             b"wchan" => writeln!(out, "{}", WaitsIn(self.waits_in, "0")),
-            // SAFETY: as in `pages`.
-            b"cwd" => writeln!(out, "{}", unsafe { shown(app_cwd_str(program)) }),
-            // SAFETY: as in `pages`.
-            b"exe" => writeln!(out, "{}", unsafe { shown(app_exe_str(program)) }),
+            b"cwd" => writeln!(out, "{}", Text(&names(process).directory.get())),
+            b"exe" => writeln!(out, "{}", Text(&names(process).path.get())),
             b"root" => writeln!(out, "/"),
             b"mountinfo" => out.write_str(MOUNTS_WITH_NUMBERS),
             b"mounts" => out.write_str(MOUNTS),
             b"cgroup" => writeln!(out, "0::/"),
             b"wss" => working_set(out, self.id, &self.pages()),
-            // SAFETY: as in `pages`.
-            b"oom_score" => writeln!(out, "{}", unsafe { app_oom_score_of(program) }.max(0)),
-            // SAFETY: as in `pages`.
-            b"oom_score_adj" => writeln!(out, "{}", unsafe { app_oom_adj_get(program) }),
+            b"oom_score" => writeln!(out, "{}", memory_use::score(process).unwrap_or(0).max(0)),
+            b"oom_score_adj" => writeln!(out, "{}", memory_use::change(process)),
             b"strace" => trace::print_calls(self.id, out),
             b"regs" => self.registers(out),
             b"sstrace" => self.steps(out),
-            b"maps" => self.print_own(out, mappings::print_maps),
-            // SAFETY: as in `pages`.
-            b"comm" => writeln!(out, "{}", unsafe { shown(app_title(program)) }),
-            b"limits" => self.print_own(out, limits::print),
-            b"auxv" => self.print_with(out, app_format_auxv),
-            b"smaps" => self.print_own(out, mappings::print_usage),
-            b"pagemap" => self.print_own(out, mappings::print_pages),
-            b"fd" => self.print_with(out, app_format_fds),
+            b"maps" => mappings::print_maps(process, out),
+            b"comm" => writeln!(out, "{}", Text(&names(process).title.get())),
+            b"limits" => limits::print(process, out),
+            b"auxv" => out.add(&auxiliary_vector(process.entry())),
+            b"smaps" => mappings::print_usage(process, out),
+            b"pagemap" => mappings::print_pages(process, out),
+            b"fd" => descriptors::print_all(process, out),
             b"cmdline" => self.command(out),
             _ => {
                 let wanted = file.strip_prefix(b"mem/").unwrap_or_default();
-                // SAFETY: as in `pages`.
-                let root = unsafe { app_cr3(program) };
-                memory(out, wanted, |address| space::user_byte(root, address))
+                memory(out, wanted, |address| space::user_byte(process.root(), address))
             }
         }
     }
 
     pub fn control(&self, command: &[u8]) -> Option<()> {
-        let program = self.program;
-        // SAFETY: as in `pages`.
-        unsafe {
-            match command {
-                b"kill" => app_request_kill(program),
-                b"stop" => task_stop(app_task(program).cast()),
-                b"cont" => task_cont(app_task(program).cast()),
-                b"trace" | b"untrace" => {
-                    let process = processes::Process::of(program.cast())?;
-                    tracing::set_logged(process, command == b"trace");
-                }
-                b"clearref" => space::clear_accessed(app_cr3(program)),
-                _ => return None,
-            }
+        match command {
+            b"kill" => self.process.kill(),
+            b"stop" => signals::send(self.process, STOP),
+            b"cont" => signals::send(self.process, CONTINUE),
+            b"trace" | b"untrace" => tracing::set_logged(self.process, command == b"trace"),
+            b"clearref" => space::clear_accessed(self.process.root()),
+            _ => return None,
         }
         Some(())
     }
@@ -349,7 +315,15 @@ impl Process {
         let (sign, digits) = text.strip_prefix(b"-").map_or((1, text), |digits| (-1, digits));
         let digits = digits.iter().take_while(|byte| byte.is_ascii_digit());
         let value = digits.fold(0i32, |value, digit| value.saturating_mul(10).saturating_add(i32::from(digit - b'0')));
-        // SAFETY: as in `pages`.
-        unsafe { app_oom_adj_set(self.program, sign * value) };
+        memory_use::set_change(self.process, sign * value);
     }
+}
+
+fn auxiliary_vector(entry: u64) -> [u8; 144] {
+    const TICKS_PER_SECOND: u64 = 100;
+    let facts = [(6, PAGE), (9, entry), (17, TICKS_PER_SECOND), (11, 0), (12, 0), (13, 0), (14, 0), (23, 0), (0, 0)];
+    let mut bytes = [0; 144];
+    let words = facts.into_iter().flat_map(|(number, value): (u64, u64)| [number, value]);
+    bytes.as_chunks_mut().0.iter_mut().zip(words).for_each(|(place, word)| *place = word.to_le_bytes());
+    bytes
 }

@@ -64,13 +64,19 @@ pub fn print(out: &mut impl Write) -> fmt::Result {
     MEASURED.lock().print(out)
 }
 
+pub const PROGRAMS: usize = 1;
+
+pub fn extend(register: usize, data: &[u8], name: &[u8]) {
+    let hash = sha256(data);
+    MEASURED.lock().extend(register, hash, name);
+}
+
 export! {
     unsafe fn measure_extend(register: c_int, data: *const c_void, len: u64, name: *const c_char) {
         let register = usize::try_from(register).unwrap_or(REGISTERS);
         if register < REGISTERS && !data.is_null() {
-            let hash = sha256(slice(data.cast(), len as usize));
             let name = if name.is_null() { &[] } else { CStr::from_ptr(name).to_bytes() };
-            MEASURED.lock().extend(register, hash, name);
+            extend(register, slice(data.cast(), len as usize), name);
         }
     }
 }
