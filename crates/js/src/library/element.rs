@@ -5,7 +5,7 @@ use crate::host::{Content, Drawing, Element, Shape};
 use crate::library::{first_two, nth};
 use crate::machine::Machine;
 use crate::value::Value;
-use crate::{Eval, Host, Stop, names, number};
+use crate::{Eval, Host, Stop, names};
 
 const MAX_FOUND: usize = 256;
 

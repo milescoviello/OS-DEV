@@ -4,7 +4,7 @@ use crate::library::nth;
 use crate::machine::Machine;
 use crate::parser::push;
 use crate::value::Value;
-use crate::{Eval, Host, Stop, number};
+use crate::{Eval, Host, Stop};
 
 const HEX: &[u8] = b"0123456789ABCDEF";
 const UNRESERVED: &[u8] = b"-_.!~*'()";

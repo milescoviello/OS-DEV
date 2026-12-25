@@ -52,7 +52,7 @@ impl<H: Host> Machine<H> {
     }
 
     pub fn index(&mut self, value: Value, len: usize) -> Result<Option<usize>, Stop> {
-        let at = crate::number::to_int_or_zero(self.as_number(value)?);
+        let at = number::to_int_or_zero(self.as_number(value)?);
         let from_end = if at < 0 { len } else { 0 };
         Ok(from_end.checked_add_signed(at as isize).filter(|&at| at < len))
     }

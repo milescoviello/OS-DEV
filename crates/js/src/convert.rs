@@ -5,7 +5,7 @@ use crate::library::date;
 use crate::machine::Machine;
 use crate::parser::push;
 use crate::value::Value;
-use crate::{Eval, Host, MAX_DEPTH, Stop, names, number};
+use crate::{Eval, Host, MAX_DEPTH, Stop, names};
 
 impl<H: Host> Machine<H> {
     pub fn as_text(&mut self, value: Value) -> Result<Str, Stop> {

@@ -8,13 +8,12 @@ use alloc::string::String;
 
 use draw::Surface;
 use programs::faceplate::{AMBER, DARK_AMBER, DIM, Faceplate, LABEL};
+use programs::fixed_point::{ONE, parse, to_text};
 use ulib::keys::{BACK, Clicks, DELETE, ESCAPE};
 use ulib::{Canvas, canvas, poll_key, sleep_ms};
 
 const SIZE: [i32; 2] = [340, 250];
 const MOST_CHARACTERS: usize = 12;
-const PLACES: usize = 4;
-const ONE: i64 = 10_i64.pow(PLACES as u32);
 
 struct Kind {
     name: &'static str,
@@ -31,19 +30,6 @@ const KINDS: [Kind; 7] = [
     Kind { name: "Volume", units: &[("L", 10_000), ("mL", 10_000_000), ("gal", 2_642), ("cup", 42_268)] },
     Kind { name: "Time", units: &[("day", 10_000), ("hr", 240_000), ("min", 14_400_000), ("sec", 864_000_000)] },
 ];
-
-fn parse(text: &str) -> i64 {
-    let (whole, part) = text.split_once('.').unwrap_or((text, ""));
-    let digits = whole.bytes().chain(part.bytes().chain([b'0'; PLACES]).take(PLACES));
-    digits.fold(0, |number, digit| number * 10 + i64::from(digit - b'0'))
-}
-
-fn to_text(number: i64) -> String {
-    let (sign, number) = (if number < 0 { "-" } else { "" }, number.unsigned_abs());
-    let one = ONE.unsigned_abs();
-    let text = format!("{sign}{}.{:0PLACES$}", number / one, number % one);
-    text.trim_end_matches('0').trim_end_matches('.').into()
-}
 
 fn convert(kind: usize, from: usize, to: usize, number: i64) -> i64 {
     const FREEZING_F: i64 = 32 * ONE;

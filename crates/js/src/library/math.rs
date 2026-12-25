@@ -1,7 +1,7 @@
 use crate::library::{first_two, nth};
 use crate::machine::Machine;
 use crate::value::Value;
-use crate::{Eval, Host, Stop, number};
+use crate::{Eval, Host, Stop};
 
 pub fn log2(x: f64) -> f64 {
     number::ln(x) / core::f64::consts::LN_2

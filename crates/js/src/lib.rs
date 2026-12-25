@@ -17,7 +17,6 @@ mod library;
 mod machine;
 mod names;
 mod native;
-mod number;
 mod page;
 mod parser;
 mod property;

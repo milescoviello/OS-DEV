@@ -2,7 +2,7 @@ use alloc::vec::Vec;
 
 use crate::Stop;
 use crate::heap::{Heap, Str};
-use crate::number::{decimal, digit, integer};
+use number::{decimal, digit, integer};
 
 const KEYWORDS: [&[u8]; 33] = [
     b"var",

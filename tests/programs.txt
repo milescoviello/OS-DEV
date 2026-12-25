@@ -66,12 +66,12 @@ pacman keys=<up><down><left><right><up><down><left><right>pr slowest=400
 paint keys=+-=bcglors1-8 mouse slowest=200
 piano keys=a-kwetyuzx sessions=2
 pig keys=hhhhnr slowest=500 seconds=120
-plot keys=<up><down><left><right><space><tab><enter><back>x+-*/()^0-9:s arg=sin(x)*x slowest=250
+plot keys=<up><down><left><right><space><tab><enter><back>x+-*/()^0-9:s arg=sin(x)*x slowest=250 typed=:int<enter>:der<enter>:root<enter>:table<enter>:zoom 2<enter>:xr -3 4<enter>:yr -2 pi*2<enter>:deg<enter>:rad<enter><tab>:fit<enter>:save<enter>:reset<enter>;cos(x)*3;x^2/4-1/x<enter>:xr 0.5<enter>:xr 4 2<enter>:zoom 0<enter><back><back>2 :table<enter>:nothing<enter>:<back>abc<esc>
 pong keys=<up><down>swr
 raycast codes=484b4d501e1f20113939 slowest=250
 reversi keys=<up><down><left><right><space><enter><space>r slowest=120 seconds=120
 scene3d keys=+-<space>frt codes=484b4d501e1f2011392c13 seconds=15
-sheet keys=<up><down><left><right><enter><enter><back>=0-9A-D:+*() arg=table.csv file=table.csv:tests/play/table.csv slowest=200 sessions=6
+sheet keys=<up><down><left><right><enter><enter><back>=0-9A-D:+*() arg=table.csv file=table.csv:tests/play/table.csv slowest=200 sessions=6 typed=:w<enter>B2<enter>:B2<enter>:y<enter>:B8<enter>:p<enter>:u<enter>:u<enter>:fmt $<enter>:fd 3<enter>:fr 2<enter>=SUM(B1:B9)<enter>=AVERAGE( B1:B9 )/3<up>:fmt 2<enter>:fmt %<enter>:fmt x<enter>:chart<enter><esc>:chart B2:B5<enter> :chart zz<enter>:sort B1:B9<enter>:sortd B1:B9<enter>:sort B1:B9<enter>:sort<enter>:find 1<enter>:find<enter>:find nothing<enter>:q<enter>:w out.csv<enter>:w out.sht<enter><right><right>text, "quoted"<enter>:w out.csv<enter>:wq second.sht<enter>
 simon keys=1-4<space> slowest=700 seconds=120
 snake keys=<up><down><left><right>x slowest=900
 sokoban keys=<up><down><left><right><up><down><left><right><up><down><left><right>ur slowest=150

@@ -1,0 +1,572 @@
+value	r	1.5	0	x	3ff8000000000000
+value	r	1.5	0	x*x	4002000000000000
+value	r	1.5	0	2*x+1	4010000000000000
+value	r	1.5	0	x^2	4002000000000000
+value	r	1.5	0	-x	bff8000000000000
+value	r	1.5	0	(x+1)*(x-1)	3ff4000000000000
+value	r	1.5	0	1/x	3fe5555555555555
+value	r	1.5	0	x^2+2*x+1	4019000000000000
+value	r	1.5	0	1+2*3	401c000000000000
+value	r	1.5	0	(1+2)*3	4022000000000000
+value	r	1.5	0	2^3^2	4080000000000000
+value	r	1.5	0	10-4-3	4008000000000000
+value	r	1.5	0	-2^2	c010000000000000
+value	r	1.5	0	-3^2	c022000000000000
+value	r	1.5	0	2^-2	3fd0000000000000
+value	r	1.5	0	-x^2	c002000000000000
+value	r	1.5	0	7/2	400c000000000000
+value	r	1.5	0	10%3	3ff0000000000000
+value	r	1.5	0	2*-3	c018000000000000
+value	r	1.5	0	sin(x)	3fefeb7a9b2c6d8c
+value	r	1.5	0	cos(x)	3fb21bd54fc5f9fd
+value	r	1.5	0	tan(x)	402c33ed50b886f3
+value	r	1.5	0	atan(x)	3fef730bd281f69b
+value	r	1.5	0	exp(x)	4011ed3fe64fc541
+value	r	1.5	0	ln(x)	3fd9f323ecbf984d
+value	r	1.5	0	exp(ln(x))	3ff8000000000001
+value	r	1.5	0	log(x)	3fc68a288b60b7fe
+value	r	1.5	0	log2(x)	3fe2b803473f7ad2
+value	r	1.5	0	sqrt(x)	3ff3988e1409212e
+value	r	1.5	0	abs(x)	3ff8000000000000
+value	r	1.5	0	floor(x)	3ff0000000000000
+value	r	1.5	0	ceil(x)	4000000000000000
+value	r	1.5	0	round(x)	4000000000000000
+value	r	1.5	0	sign(x)	3ff0000000000000
+value	r	1.5	0	sinh(x)	400108c3aabd6a60
+value	r	1.5	0	cosh(x)	4002d1bc21e22022
+value	r	1.5	0	tanh(x)	3fecf6f9786df578
+value	r	1.5	0	cosh(x)^2-sinh(x)^2	3ff0000000000004
+value	r	1.5	0	cbrt(x)	3ff250bfe1b082f5
+value	r	1.5	0	log10(x)	3fc68a288b60b7fe
+value	r	1.5	0	trunc(x)	3ff0000000000000
+value	r	1.5	0	pi	400921fb54442d11
+value	r	1.5	0	2*pi	401921fb54442d11
+value	r	1.5	0	e	4005bf0a8b145774
+value	r	1.5	0	min(x, 3)	3ff8000000000000
+value	r	1.5	0	max(x, 0)	3ff8000000000000
+value	r	1.5	0	min(5, x*x)	4002000000000000
+value	r	1.5	0	hypot(3, 4)	4014000000000000
+value	r	1.5	0	hypot(x, 4)	40111687a8ae14a4
+value	r	1.5	0	max(min(x, 3), -3)	3ff8000000000000
+value	r	1.5	0	atan2(1, 1)	3fe921fb54442d18
+value	r	1.5	0	atan2(1, 0)	3ff921fb54442d11
+value	r	1.5	0	atan2(0, -1)	400921fb54442d11
+value	r	1.5	0	atan2(-1, 0)	bff921fb54442d11
+value	r	1.5	0	atan2(-1, -1)	c002d97c7f3321cb
+value	r	1.5	0	atan2(x, 1)	3fef730bd281f69b
+value	r	1.5	0	5*sin(x)	4013f32ca0fbc478
+value	r	1.5	0	2*x	4008000000000000
+value	r	1.5	0	5	4014000000000000
+value	r	1.5	0	5*x	401e000000000000
+value	r	1.5	0	x^3	400b000000000000
+value	r	1.5	0	x*x-4	bffc000000000000
+value	r	1.5	0	x-3	bff8000000000000
+value	r	1.5	0	x*x+1	400a000000000000
+value	r	1.5	0	x*x-2	3fd0000000000000
+value	r	1.5	0	(x-1)*(x-2)*(x-3)	3fd8000000000000
+value	r	1.5	0	sin(90)	3fec9b9ee41cb858
+value	r	1.5	0	sin(30)	bfef9df47f1c903b
+value	r	1.5	0	cos(180)	bfe32695bb1217ba
+value	r	1.5	0	tan(45)	3ff9ea9963e4212d
+value	r	1.5	0	asin(1)	3ff921fb54442d18
+value	r	1.5	0	atan(1)	3fe921fb54442d18
+value	r	1.5	0	sin(pi/2)	3ff0000000000001
+value	d	-6.1651	4.3430	PI + x	c00830249ea06179
+value	r	1.0170	8.4376	atan2(x%PI,atan(x))/ x* x % -x*2e	none
+value	d	-9.5989	2.3160	pi/2e ^ (x%x)	none
+slope	r	8.3468	0.0098	x	3ff0000000000074
+value	r	5.1621	6.8768	19.266	403344189374bc6a
+value	r	-7.9632	-3.5607	-log(x)	none
+value	d	1.7896	-1.5746	x /200072	3ee2c2312f8624df
+slope	d	-5.5582	0.0098	PI/foo	none
+value	r	9.4398	0.8196	cbrt(cos(527629))	3fdc1652072c4bd8
+value	r	7.1404	5.5049	x+x* x	404d10175607f46a
+slope	r	-8.2774	0.0098	x	3ff0000000000074
+value	r	1.1105	4.3209	x *x	3ff3bb3aabcd78c5
+slope	r	-1.6341	0.0098	2_e	none
+value	r	-6.4169	-9.5303	flor(round(foo))%x	none
+value	r	1.5815	5.9749	x	3ff94dd2f1a9fbe7
+value	r	9.0138	1.7294	.72%PI/ min(x, x)	3fb472da6cf50aff
+value	r	1.6930	-4.6565	X^ x	400381f910c94e13
+value	r	-6.5550	-2.7906	x	c01a3851eb851eb8
+value	d	-7.2504	2.4382	-min( 821155,x)	401d0068db8bac71
+value	d	-3.7317	-1.5341	x	c00dda858793dd98
+value	d	-9.2775	-0.9529	x	c0228e147ae147ae
+value	d	-0.2820	-5.7981	x	bfd20c49ba5e353f
+value	d	0.5136	3.3376	x^x/x	3ff61fda4272c8bd
+value	d	4.8453	2.9167	x	4013619652bd3c36
+value	d	-7.1723	-3.3694	x	c01cb06f69446738
+value	d	6.3150	4.9740	(x)+6.9E-2/ pi%PI	4019590cedc91405
+value	r	0.5520	1.3674	x	3fe1a9fbe76c8b44
+slope	d	-0.3186	0.0098	x/X	0000000000000000
+value	d	2.5004	-6.0219	x	400400d1b71758e2
+value	r	2.4656	-8.9879	P	none
+value	r	-1.2326	-0.8925	tanh(+x)^x/PI^x	none
+value	r	-6.6345	-9.4503	x /round(x)	3fee5442b4cf23fd
+value	r	-1.9378	-3.6429	x	bfff013a92a30553
+value	r	-3.0728	-7.5211	0.533	3fe10e5604189375
+value	r	-3.6591	-8.8656	x- x	0000000000000000
+value	r	-5.9862	9.4769	.2	3fc999999999999a
+value	r	8.3012	3.9386	min(exp(x),hypot( x,x))	40277ab5fa199ad0
+value	d	-1.0019	7.9379	7	401c000000000000
+value	r	-7.7578	-4.2500	sqrt(16.439)	401037cfcf4b5ea2
+slope	d	2.3084	0.0098	hypot(pi , 2e)	none
+slope	d	4.7064	0.0098	x /313818	3ecabb1615fbac9b
+value	r	-3.2959	-1.3834	x	c00a5e00d1b71759
+value	r	-9.2475	-0.6362	-PI /min(3.,x)	3fd5be0772a18b8b
+value	r	-1.1231	-5.8878	x	bff1f837b4a2339c
+value	r	-2.5302	-2.8140	max(e,x)	4005bf0a8b145774
+value	r	6.7107	2.0697	atan2(3.,x)	3fdae7c36626f1d3
+value	r	-5.0525	-7.2867	(x)+x	c02435c28f5c28f6
+value	r	0.4400	-1.7625	+x/3.*x	3fb08541ac2b2500
+integral	r	-3.7725	-1.0431	tunc(x)	none
+value	r	8.8761	-3.6521	(x)	4021c0902de00d1b
+value	r	-1.3344	-6.3644	acos3.)*x-((12.532))	none
+value	r	-8.7142	0.9207	2.538	40044dd2f1a9fbe7
+roots	r	-3.0926	4.9635	x	bbacba48b7eeca00
+slope	r	-2.5160	0.0098	x *x*2e	none
+value	d	2.0077	-3.5367	PI	400921fb54442d11
+value	d	-2.6677	-5.7070	x*e^x%2e	none
+roots	r	-2.7203	4.4217	max(x%.17 ,x)	bb98cb77a5f14000
+value	r	2.8082	4.9131	x* x ++x- x	401f8b403d31e4a8
+integral	r	6.5297	7.8882	|x	none
+value	r	-5.4682	1.4615	floor((hypot( x, x)))	401c000000000000
+value	d	-3.7030	7.2020	X	c00d9fbe76c8b439
+value	r	-2.2169	0.0128	+7/3^x/max( x,2e)	none
+value	r	6.7193	4.9610	0*hypot(foo,x)	none
+value	d	1.3434	-5.0033	X	3ff57e90ff972474
+value	d	1.0563	-2.6857	x -x	0000000000000000
+slope	d	-6.6565	0.0098	x	3ff0000000000074
+value	r	-8.6784	-4.4729	foo	none
+value	r	-4.7062	5.6047	ln(x)	none
+value	r	-3.4646	5.2470	x+x	c01bb780346dc5d6
+value	d	-2.5524	7.4065	x	c0046b50b0f27bb3
+value	r	4.0193	-9.9604	max(6.6E-1, foo)-X ^pi+(foo)	none
+value	d	8.7111	4.4258	5	4014000000000000
+value	r	-7.7067	3.3292	x-x	0000000000000000
+value	d	-4.6928	5.2384		none
+value	r	9.9867	-7.5579	(9.041%x)	402214fdf3b645a1
+value	d	-9.5931	-9.5395	x	c0232faacd9e83e4
+value	r	-3.1112	-4.0732	PI	400921fb54442d11
+value	d	-3.5422	-0.3762	cosh( x)+3./x	4030705f9491f4ae
+value	d	-2.2913	-3.6160	+x-pi	c015bb4836376321
+value	r	2.8422	4.5548	hypot(.50,x)	40071635db130056
+value	r	0.9860	-7.4270	+x+ abs( e)	400da25e82e3308a
+value	r	-3.3378	-3.9351	log10(.70-x)	3fe36589c990eee5
+value	r	6.5629	0.5185	x-+x +PI	400921fb54442d11
+value	r	1.1202	-9.5994	x^ 5.E-1	3ff0ef2f9b7e52bd
+value	r	0.7088	-9.7938	log10(min(x, X))	bfc3220a02f23026
+value	r	-6.4989	5.9041	pi	400921fb54442d11
+value	r	7.5396	9.5942	pi	400921fb54442d11
+value	d	5.9145	9.9797	PI	400921fb54442d11
+value	r	4.8770	2.3995	acos(x^x)	none
+value	r	-1.2993	4.0272	pi	400921fb54442d11
+value	r	-4.0808	-8.5268	(x)+x% x	c01052bd3c361134
+roots	r	-6.1625	5.7093	PI+(0)	
+value	r	-4.7617	9.8280	8.859	4021b7ced916872c
+value	r	8.2479	2.7318	x ^x	41813ad034fdfba4
+value	d	-5.9656	-9.2951	(PI)	400921fb54442d11
+value	d	2.6893	-8.7597	.41	3fda3d70a3d70a3e
+value	d	7.2438	6.3718	(x)	401cf9a6b50b0f28
+value	r	-8.8418	8.4187	x	c021af0068db8bac
+value	r	-7.5364	-6.3922	x	c01e25460aa64c30
+value	r	-1.4134	3.4066	+-x	3ff69d495182a993
+value	r	4.9706	6.2980	X	4013e1e4f765fd8b
+slope	r	1.4869	0.0098	x*x %+I	none
+value	r	7.4155	-4.7302	x^x-x	4145a0c15b6a3c54
+value	d	-3.7632	-2.8652	0	0000000000000000
+value	r	5.3832	3.4518	x	4015886594af4f0e
+value	r	-6.6225	9.5475	x%atan2(x,x)^x^7.1E-1	none
+value	r	5.6078	-7.8206	x	40166e631f8a0903
+value	d	-6.3394	-6.3193	x	c0195b8bac710cb3
+value	r	-7.1630	-5.4904	x	c01ca6e978d4fdf4
+value	d	-5.2727	-1.8855	floor( pi)+log( x)	none
+value	d	6.0123	-2.8171	floor( min(x-x ,x))	0000000000000000
+value	r	-6.4090	-7.6104	x	c019a2d0e5604189
+roots	r	-8.6505	5.6460	sqrt(X)	
+value	d	-8.4313	6.4648	+(.67 ^ x)- x /PI	403ff40a3022da62
+value	r	4.2228	7.3261	acos(x)	none
+value	d	-4.0337	4.7456	x	c010228240b78034
+value	d	-0.4331	0.3968	(e)	4005bf0a8b145774
+value	r	-8.0928	-8.5254	max(x+ x,(0.7E-6) /0.381)	3ebed3041a80a4fe
+value	r	-2.5416	-3.3424	ceil(1.6E-6)	3ff0000000000000
+value	r	-8.0158	-8.6772	x+PI	c0137f3035eb04ea
+integral	d	-6.5813	-5.9652	e	3ffacbb5492c0fd8
+value	r	7.1713	4.1396	x+-3.	4010af694467381d
+value	d	-0.0468	-6.3531	x^x	none
+value	d	-3.6973	9.7238	3.	4008000000000000
+value	r	-4.5279	3.1642	max(2e,ln(x))*-x	none
+value	r	5.3140	-5.1961	min(pi,x)	400921fb54442d11
+value	d	1.8696	2.0320	(e)	4005bf0a8b145774
+value	r	-8.0995	-1.1061	(+(86402))	40f5182000000000
+value	r	0.0442	-6.3291	x-x^PI /pi	3fa69f10e01d7c90
+value	d	-6.4892	-7.4143	min(x,472914)	c019f4f0d844d014
+integral	r	4.6601	8.2863	abs(x %x)	0000000000000000
+roots	r	-5.3579	1.2652	3.2E-3^ln(x+x)	
+slope	r	-0.6476	0.0098	abs(asin(x))	bff4ffef711af9b2
+slope	d	-0.0392	0.0098	3	0000000000000000
+value	d	-8.4624	8.6030	X *(pi)	c03a95ddab9ebf3d
+value	r	-0.8801	-6.8936	(x%e)	bfec29c779a6b50b
+roots	d	-0.0792	0.9097	min(atan2( sign( PI) ,+x),x+PI)* x ^ x	
+value	r	-8.0229	9.6219	x	c0200bb98c7e2824
+integral	r	2.8338	3.9892	trunc(x +x)	401d0543dfe20bb0
+value	r	-4.8187	3.9196	x+ 2e	none
+value	r	-8.5556	2.6966	cbrt( (0))	0000000000000000
+roots	d	-4.5060	0.3003	7.5E-3	
+value	r	-0.9494	-2.4925	atan2(3.,trunc(.69))	3ff921fb54442d11
+value	r	0.9848	6.8203	sign(hypot( x,x)*6e4)	3ff0000000000000
+value	r	9.8022	-7.9574	12.527	40290dd2f1a9fbe7
+slope	r	-7.6772	0.0098	X %x%x	0000000000000000
+value	d	-9.4778	-6.0393	(x%x)	0000000000000000
+value	r	-7.5002	9.0789	hypot( +x+x-e,log2(+x))	none
+value	r	-5.5619	-4.1668	(max(x,18.417))	40326ac083126e98
+value	d	-8.4150	-2.1834	snh(X/8e5)	none
+value	d	0.7393	1.6227	atan2(x, e)	402e6e0778125a76
+value	r	-0.9004	4.5401	x-x% x	bfecd013a92a3055
+value	r	-7.0053	8.6344	sign( x)	bff0000000000000
+value	r	2.3421	-7.6391	e+x%pi^x	40143dd4bbea0468
+slope	r	0.8602	0.0098	ln((3.))	0000000000000000
+value	r	-5.4436	9.6195	x-x *11.058	404b6038a639bb0c
+value	d	-6.7461	2.8713	0	0000000000000000
+value	r	0.8579	-0.4738	acos(PI/(x)	none
+value	r	-2.8724	1.4478	186203	4106bad800000000
+value	r	3.0999	-7.1043	cbrt(x)	3ff7544ff2c59325
+integral	r	5.0508	8.1088	asin(sinh(x)+x/x)	none
+value	d	-8.1808	-2.9856	(x)^+8e3/e/atan2(x,e)-(-x)	none
+value	d	-2.0904	-1.2595	x- 3.	c0145c91d14e3bcd
+value	r	-0.2150	3.2622	x	bfcb851eb851eb85
+value	d	-3.5831	9.0913	+round(0)%18.346 8e4/PI	none
+value	r	-3.9719	3.8519	x	c00fc67381d7dbf5
+integral	r	-6.5467	-1.7037	x-(813098)	c14e0b1ecbd1ea49
+value	d	9.9739	7.6306	(!x)^-foo	none
+slope	d	-1.8030	0.0098	3e0	0000000000000000
+value	r	0.2161	2.7258	x%x *x	0000000000000000
+value	r	7.4924	-3.4479	sqrt(x /-x)	none
+value	d	6.2692	6.6669	17!.370-x	none
+value	r	-8.7387	-3.7898	_x	none
+slope	r	5.4211	0.0098	x	3ff0000000000074
+integral	d	5.8956	8.4069	x/6e5	3eff62b0ed24de68
+value	r	6.7475	-0.9730	2e	none
+value	r	2.9246	-5.3660	x	40076594af4f0d84
+value	r	-9.5705	2.1964	log2(x^x)	none
+value	r	2.9388	-5.2044	(x+2e)	none
+value	r	-9.2385	1.1236	+(x)-+floor(x)	3fe85e353f7ced90
+value	d	2.1471	6.6642	x	40012d42c3c9eecc
+value	r	-4.2602	-8.8920	ceil( +.61)	3ff0000000000000
+value	d	-5.4415	-6.1605	abs(x^e)	none
+value	r	0.2639	8.9009	pi	400921fb54442d11
+value	r	-0.5522	-1.5529	cos(+X)	3feb3e71a4487758
+value	r	-5.4586	4.5634	x/x-x	4019d59b3d07c84b
+slope	r	6.9817	0.0098	atan2( x,x*x)-x+	none
+value	r	1.2683	-8.4772	x/ x	3ff0000000000000
+slope	r	3.1000	0.0098	cbrt( x)	3fc41189a66a05cd
+value	r	9.3106	7.0246	sqrt(x)+x	4028b94e925e94c9
+value	d	8.8164	8.2419	x	4021a1ff2e48e8a7
+value	r	-9.5084	-9.6433	((x)*X /x)	c023044d013a92a3
+value	r	8.6356	0.9489	floor(x)	4020000000000000
+value	r	-4.3012	3.9364	X	c011346dc5d63886
+value	r	5.1685	7.7656	x-PI	4000371b32e6d4fb
+roots	d	-5.7591	6.0906	x$ ^ x	
+value	r	-5.3936	-3.5962	x	c015930be0ded289
+value	r	9.8222	-5.7408	(2e)	none
+value	r	-6.5197	-1.3378	x	c01a142c3c9eecc0
+value	r	-8.8934	-5.8662	atan(x)	bff7575789834bc7
+value	d	-2.2190	-3.2153	atan2(x,x)	c060dffffffffffe
+value	r	-2.0486	-5.8192	hypot(6.9E-4,x)	40006388752d54cc
+value	r	-0.3082	6.5750	3.	4008000000000000
+value	d	2.7303	-0.0615	(x)	4005d7a786c22681
+value	d	9.0710	7.7112	floor(-x- pi)	c02a000000000000
+value	d	-8.7831	-2.8588	x	c02190f27bb2fec5
+slope	d	1.2813	0.0098	 .24	0000000000000000
+value	d	2.9089	-9.3425	min(x,x + X) /(x) ^x	3fc0ac224d02f2fc
+slope	r	6.0991	0.0098	892213	0000000000000000
+value	r	-3.9237	6.0332	max(x, max(17.723 ,x))	4031b916872b020c
+value	r	0.2765	-9.0264	10.576	402526e978d4fdf4
+integral	r	-1.9213	7.9867	X+x	404e0c492d707b88
+value	r	8.2966	5.4922	x	402097dbf487fcb9
+value	r	-3.1522	-6.9812	asin(x %X)	0000000000000000
+value	r	-2.7569	-4.8247	+floor9(max(x ,4))	none
+value	d	-6.7260	-9.2574	atn2( x,x)	none
+value	d	-9.2134	-3.5580	foo	none
+integral	d	-2.8463	9.0191	+x	40424f89120cf2d8
+value	r	-4.7226	-4.0309	(4%x)	4010000000000000
+value	r	8.4168	-3.1382	sin( x)	3feb106c198017ba
+value	d	8.5093	-3.2833	ln(6e5)	402a9bffa9e7ee5b
+roots	r	-1.4546	1.9866	x	bb8f575276ae8c00
+roots	d	-0.8839	8.5659	min(x ,x)+ exp(pi)	
+value	r	7.4196	4.6287	x^ pi	4080f3cff417f492
+value	d	-7.2818	0.1715	x	c01d20902de00d1b
+value	r	-9.4802	-5.9918	x	c022f5dcc63f1412
+value	r	5.9448	-2.4837	+x	4017c779a6b50b0f
+value	r	9.6845	8.2834	(x	none
+value	r	-2.2234	6.9444	x	c001c985f06f6944
+value	r	-2.7651	5.3697	ln(x+x)^2e5^x	none
+value	r	0.1143	-1.4136	log10(x)/PI	bfd33077940cd05c
+value	r	-2.0404	8.0479	x	c00052bd3c361134
+value	r	4.4865	-3.4964	x-PI	3ff584bd90cfb642
+value	r	-5.1086	-6.3870	+x	c0146f34d6a161e5
+roots	d	-0.6205	6.1501	cos(x)	
+value	r	4.8753	-6.5506		none
+value	r	-6.2265	5.2055		none
+value	r	5.0617	-8.9624	6e0	4018000000000000
+value	r	-5.0614	4.2567	(.30) *3.-x	4017d8793dd97f63
+slope	r	-6.7551	0.0098	hypot(foo, x) / x	none
+value	r	-7.7746	-0.0142	x	c01f1930be0ded29
+value	d	4.0547	8.5978	x	4010380346dc5d64
+value	r	0.2572	6.8864	(tanh(x))	3fd01b705d1a4e1d
+roots	r	-1.7431	9.5373	x	3b91985e4581b200
+value	r	0.9230	-4.8708	x%x^598146-8.639^x- +.57	none
+roots	d	-3.6737	-3.1965	x%X%x	c00d63bcd35a8588 c00d62c87fcb923b c00d61d42c3c9eed c00d60dfd8adaba0 c00d5feb851eb852 c00d5ef7318fc505 c00d5e02de00d1b8 c00d5d0e8a71de6a c00d5c1a36e2eb1d c00d5b25e353f7cf c00d5a318fc50482 c00d593d3c361134 c00d5848e8a71de7 c00d575495182a9a c00d56604189374c c00d556bedfa43ff
+value	r	6.9009	9.0318	cbrt( x) +0-x*+foo	none
+value	r	2.9045	4.6278	(e)--atan2(x- x,x)	4005bf0a8b145774
+value	r	3.0829	6.6463	log(x)	3fdf4b1c868ce19c
+slope	r	9.5196	0.0098	(hypot5e4 , x)-x)	none
+slope	r	-6.3357	0.0098	x	3ff0000000000074
+value	r	5.9698	4.4009	(x	none
+value	d	-2.9046	3.2346	11.112^sqrt(x)	none
+value	r	-1.1709	9.0528	x^+x	none
+value	d	5.4158	-2.5658	x*x/x+x*x	40415f9386b007f0
+value	r	-5.5473	3.4307	x	c016306f69446738
+value	r	-3.3858	0.9398	-+e	c005bf0a8b145774
+value	d	7.8808	-9.7648	(x)^(x)	4166302b75a44e4a
+slope	r	2.9233	0.0098	x^x/x %x	40273e98a1723111
+value	r	-1.9442	-0.3608	x	bfff1b71758e2196
+roots	r	0.2831	2.7778	foo +5.515-x	
+value	d	8.4790	1.7075	asin(pi)^x	none
+slope	d	8.6959	0.0098	PAI	none
+slope	r	-7.1299	0.0098	x	3ff0000000000074
+value	r	4.3861	-8.5426	atan(foo-(.59))	none
+value	r	0.9908	6.7808	-x^x*x	bfef6aa4f8d5cdb3
+value	d	3.4097	7.5816	x	400b4710cb295e9e
+roots	d	-2.1111	8.5368	((x))	bba53ae97ce07000
+slope	d	-4.9613	0.0098	-6	0000000000000000
+value	r	-8.9089	-9.0256	x	c021d15b573eab36
+value	r	-0.6220	-6.3276	(x)	bfe3e76c8b439581
+value	d	9.8601	2.1545	X	4023b85f06f69446
+value	r	8.3419	4.4970	trunc(x)	4020000000000000
+value	r	7.6116	-1.8671	atan2(x-sign(6e3) ,x*+x+ hypot(4,(x)))	3fb95b02ffafb711
+value	r	8.3355	7.4454	5e4	40e86a0000000000
+slope	r	-8.3390	0.0098	-x^x/x*(x ^214898)	none
+value	r	-9.4434	-9.7330	e/x+x	c02376666356b8f4
+value	r	3.9424	8.1265	e	4005bf0a8b145774
+value	r	-8.8865	-6.1092	pi	400921fb54442d11
+value	r	-0.6159	1.1835	x	bfe3b573eab367a1
+value	r	5.2039	-6.4728	x* x	403b14a093b3d17e
+value	r	5.7893	9.3924	x	4017283e425aee63
+value	r	-8.5659	-9.6164	+x	c02121bda5119ce0
+integral	d	-7.3639	-2.7481	sinh(x)	c088693598a52825
+value	d	9.5348	7.3610	acos(x%X)^+foo	none
+value	d	8.1615	-3.7777	foo	none
+value	r	-5.7172	0.9182	pi/x	bfe1957dd0d10a3c
+value	r	0.1115	-8.4061	x	3fbc8b4395810625
+slope	r	-1.9822	0.0098	PI	0000000000000000
+value	r	-5.7351	-1.1387	x	c016f0be0ded288d
+value	r	-3.7969	3.3254	atan2( PI,atan(x))	3fff77caf5fe9a20
+value	r	-2.4685	3.7999	atan(4.278^x)	3f9c4fe2e51a9cca
+value	d	0.7217	-4.7622	x	3fe7182a9930be0e
+value	r	-6.8916	9.8549	5e1	4049000000000000
+roots	r	-1.2742	6.1715	x	3b5f49d0340e2000
+value	r	3.4036	1.2504	x	400b3a92a3055326
+value	r	-4.0710	7.3850	x-x*275802	413121e1def9db23
+value	r	-9.3179	-1.7254	max(x+ x* pi, 8.979^e^ ./x)	none
+value	r	1.2505	-3.1451	x	3ff4020c49ba5e35
+value	d	-7.9136	2.2202	e	4005bf0a8b145774
+value	r	-7.6235	-1.7871	(+e)	4005bf0a8b145774
+value	r	7.8060	-8.2218	foo	none
+value	r	-1.8296	9.1043	PI^x	3fbf8663d866eca5
+value	r	-5.1734	6.7783	x%pi	c000412435c4d5cd
+value	d	-5.6670	-5.8795	2e+ X/(x)	none
+value	d	3.6925	9.1340	9e4+x	40f5f93b147ae148
+value	r	-1.8542	-3.7266	exp(+log2(246581)) *x+PI/e% x/x	c19a92d620bce5fc
+value	d	3.7953	7.7920	2e^foo	none
+value	d	3.5135	-6.0562	-x+ round(foo)^x^x%(x)	none
+value	d	-4.5542	6.1326	,x	none
+value	r	6.2094	-3.0664	PI^x%.20	3f7a7d1df4e00000
+value	r	-7.4906	0.8712	foo	none
+value	r	7.8290	8.7351	+x*e	4035480bb1a483cb
+value	r	2.3111	-2.8226	(x)	40027d21ff2e48e9
+value	r	-0.1502	6.5632	978	408e900000000000
+value	r	-4.6358	8.6850	e	4005bf0a8b145774
+value	d	0.7670	4.5293	+PI	400921fb54442d11
+value	r	6.7160	6.9555	-5e4+floor(PI)/(e)	c0e869dcaefeaebd
+value	d	7.7082	6.4733	+552804	4120dec800000000
+value	d	-9.3524	3.1019	x	c022b46dc5d63886
+value	r	-4.1028	-9.8410	2.8E-5	3efd5c31593e5fb7
+value	r	-4.1295	8.7746	-x^ x /x+0	none
+integral	r	-9.0732	-8.3481	x	c01943adb42dc487
+value	d	5.3716	7.1697	x	40157c84b5dcc63f
+value	r	-3.3729	5.1626	e*x	c0225644af80a258
+value	d	-5.5334	-3.2488	min( 3.0E-0 ,x)	c01622339c0ebee0
+value	d	4.1352	-1.8734	PI/min(.39,4e3)	40201c58e73f6517
+value	d	-5.4681	-7.7497	PI	400921fb54442d11
+value	d	1.6974	2.0191	x%x	0000000000000000
+value	r	-2.5516	-7.6877	cosh(x)	4019cfa6a8d27207
+value	d	-0.9528	-9.0479	x	bfee7d566cf41f21
+value	d	0.4717	-1.2207	atan2(exp( PI) ^-foo, 4+ x)	none
+value	r	-9.9507	-1.0715	(x)	c023e6c226809d49
+value	d	1.8554	-6.5149		none
+value	r	2.5332	6.1158	x^(x)	4025112fe4fd21af
+value	r	-3.0124	-3.4619	x	c00819652bd3c361
+value	d	-6.9541	-1.4543	(-x)+x*x	404ba82444986060
+value	r	5.0420	-5.5398	min(x -x,x%x)-x+ x^0	c0102b020c49ba5e
+value	d	-5.2243	-6.7241	x -pi^max(atan2(cbrt(.36),pi-foo), (x))	none
+value	r	0.6874	-3.9381	-X	bfe5ff2e48e8a71e
+value	r	5.9622	-9.5065	1e	none
+value	r	0.3336	4.5440	-x	bfd559b3d07c84b6
+value	r	-4.2475	9.9902	(hypot(PI,x))	401521dde58a7084
+value	d	-9.1657	1.6352	x*x	405500a4c3f9ea66
+value	d	-7.6798	-0.8071	x	c01eb81d7dbf4880
+value	r	-1.4297	-2.6225	tan(x)	c01c293a75e676ce
+value	d	2.2612	-7.6847	x	400216f0068db8bb
+value	r	-6.6371	-7.8722	P,I	none
+value	r	-5.3809	4.8439	x/ 5e1	bfbb8cda6e75ff60
+value	d	2.4335	7.0846	x	400377ced916872b
+value	d	3.9891	-6.4123	x	400fe9ad42c3c9ef
+integral	d	2.8305	4.0386	3.4E-0^0%x=^x	none
+value	r	4.4155	0.4731	X-x	0000000000000000
+value	r	-2.6609	8.7064	x	c0054985f06f6944
+slope	r	-5.9925	0.0098	x	3ff0000000000074
+value	d	-6.9565	6.0008	hypot(x,3.)+PI* 0/0 %PI	none
+value	r	0.8771	1.9335	939075 + round( .90)	412ca88800000000
+value	d	4.2896	9.2311	x	4011288ce703afb8
+value	r	-3.1332	1.4183	sinh(x)	c026e759e4594b8b
+integral	d	-4.0957	4.6291	(hypot(x-x,(x)))	40331a0659d3a192
+value	r	9.5910	2.3041	max( atan2(x *x,.91 +x) ,min(hypot( x,x),x))	40232e978d4fdf3b
+value	d	5.4168	-2.2679	-34536	c0e0dd0000000000
+slope	r	5.8654	0.0098	min( x,x*x)	3ff0000000000074
+value	d	6.4849	4.1837	x	4019f089a0275254
+value	r	-7.4711	-0.6501	x % x	0000000000000000
+slope	d	-1.6034	0.0098	+pi-x ^ 8.1E-6	none
+value	r	8.9646	-1.4092	x	4021ede00d1b7176
+value	d	-7.8273	-9.1079	x+foo	none
+value	d	5.6745	-6.5723	x	4016b2b020c49ba6
+value	r	-4.3297	-9.2209	-2e1	c034000000000000
+value	r	0.9776	-2.3617	x% min(-.45,sqrt(x))	3fb3dd97f62b6ae8
+value	r	-3.5280	1.7541	0.843	3feaf9db22d0e561
+value	r	-8.3177	8.0189	-log10( x)	none
+value	d	8.5551	6.2428	x	40211c36113404ea
+value	r	3.2341	8.2292	+x	4009df6fd21ff2e5
+value	r	-5.0968	4.9388	floor(+9e5)	412b774000000000
+integral	d	-8.6014	-7.0540	x	c02839a479f25f53
+value	d	-0.0530	8.4883	xfoo	none
+slope	r	3.9358	0.0098	sin( x)	bfe66d4646ad9662
+value	d	7.9636	1.3131	(min(x^821595,tan( x)))	3fc1e803e92edc66
+value	r	-4.3056	6.8554	e/X	bfe433e84efa72ec
+slope	d	9.6973	0.0098	cosh(x%foo*x)	none
+value	d	-9.8427	-4.0612	822267	412917f600000000
+value	r	6.3166	-5.4239	sqrt(x) %x	40041b3502b2c420
+slope	d	9.6890	0.0098		none
+value	d	9.0108	-4.8396	x-x	0000000000000000
+value	d	-0.9572	8.9285	-9e3	c0c1940000000000
+integral	r	0.0732	5.6234	x	402f9e055cb63960
+value	r	4.5529	9.8112	(9)	4022000000000000
+value	d	3.3750	0.0202	X-foo	none
+slope	r	-7.1011	0.0098	Ax	none
+value	r	4.2733	-9.6808	hxypot((x),x ^x)	none
+value	r	1.0094	-3.8483	-x	bff026809d495183
+value	d	7.3770	-5.7541	(atan2(6e0,x/x))	40542269501d1437
+value	r	-9.1497	5.3928	sin(exp( 2e)%x%PI^x)	none
+value	d	-6.6178	-8.1126	x	c01a78a0902de00d
+value	d	5.5171	-3.8565	-+x	c0161182a9930be1
+value	d	5.5239	-8.5403	+-x^x *x	c0f0fb473eaf8990
+value	r	7.4461	4.7130	pi% foo*x% 0/pi	none
+value	r	-9.3268	6.2061	P	none
+value	r	-6.9604	-0.1032		none
+value	r	-3.7967	4.6600	x	c00e5fa43fe5c91d
+value	d	-3.9993	3.1386	(x)/ x*-x	400ffe90ff972474
+value	d	5.7896	-8.3136	x/x	3ff0000000000000
+value	r	-3.7131	3.6245	x	c00db46dc5d63886
+value	d	-8.5788	5.2512	x	c0212858793dd97f
+value	r	-3.5097	-3.5338	x^x+hypot(9e1, x)	none
+value	r	-7.1247	1.1016	x	c01c7fb15b573eab
+value	r	6.2837	-9.0001	pi	400921fb54442d11
+value	d	-8.0964	4.2560	PI	400921fb54442d11
+value	r	-4.0399	-4.2907	X	c01028db8bac710d
+value	r	9.7427	8.3274	-trunc(12)	c028000000000000
+value	r	6.7222	8.7069	.20	3fc999999999999a
+value	r	8.2189	7.1175	trunc(pi) -pi ^ x	c0c7cdccd38a0ea9
+value	r	-9.5209	-0.9862	x	c0230ab367a0f909
+value	d	6.0430	-3.4852	(x	none
+roots	r	-0.4020	9.9547	x %x	bfd9ba5e353f7cee bfd914a92a305533 bfd86ef41f212d78 bfd7c93f141205bc bfd7238a0902de01 bfd67dd4fdf3b646 bfd5d81ff2e48e8b bfd5326ae7d566d0 bfd48cb5dcc63f14 bfd3e700d1b71759 bfd3414bc6a7ef9e bfd29b96bb98c7e3 bfd1f5e1b089a028 bfd1502ca57a786c bfd0aa779a6b50b2 bfd004c28f5c28f6
+value	r	-0.0545	-6.9554	(max(1.789,11) * e)	403de6ae7f3bf840
+value	d	-9.8606	4.6895	x %x / atan(x)	8000000000000000
+value	r	3.1183	4.1648	e	4005bf0a8b145774
+value	r	1.9032	-5.6576	x	3ffe7381d7dbf488
+value	d	6.6836	2.4022	X	401abc01a36e2eb2
+value	r	-8.2200	-8.7166	(log10())	none
+value	r	-1.5749	-9.5386	asin(x)+foo-4.0E-6*x	none
+value	d	5.5538	8.3556	x	4016371758e21965
+value	r	6.7952	4.5195	e+X	402306e71718a4d0
+value	r	3.5684	-1.4402	1+ex	none
+value	r	-6.6510	6.5586	x% x^ .9+x	none
+value	r	9.5698	7.3104	round(Ax)+x	none
+value	d	-7.5393	9.3258	(x)	c01e283e425aee63
+value	r	-6.2405	-4.8335	x%709831	c018f645a1cac083
+integral	d	-3.5912	8.8773	log2(e)	4031fcfd803d675c
+value	d	1.6844	-3.3209	348265	411541a400000000
+value	r	7.8180	-1.7384	PI	400921fb54442d11
+integral	r	1.0740	5.3835	foo%x	none
+value	r	-3.4495	-6.1681	x	c00b989374bc6a7f
+value	d	-2.8665	9.3049	x	c006ee978d4fdf3b
+value	r	-4.4041	9.4519		none
+value	d	6.1876	0.2278	2e%x	none
+value	r	1.2752	-2.1793	e	4005bf0a8b145774
+value	r	-8.4494	-1.8154	-PI	c00921fb54442d11
+value	r	-2.7876	-0.0625	pi^foo+cbrt( x)	none
+value	r	-0.2838	5.4944	.7E1-2	4014000000000001
+value	r	2.9097	8.3221	-x	c0074710cb295e9e
+value	d	2.0779	8.5561	x	40009f8a0902de01
+roots	r	3.9899	8.7904	X	
+value	d	-8.8561	-7.6811	-x-x*x +x/ x -x/pi	c0507058d9d2de30
+value	r	8.3475	-8.4622	hypot( x /-x,foo+x)	none
+slope	r	-9.9033	0.0098	atan2( 9e1,x)*trunc(x)	3fb94b32a5a13d59
+value	r	8.4957	0.0198	x	4020fdcc63f14120
+slope	r	-1.8884	0.0098	(x)/asin(PI)%x -foo	none
+value	r	6.7502	-0.0038		none
+value	r	7.7843	0.1391	+3e5+x*(x)	41125072619d4474
+roots	r	5.8542	8.5104	6e0	
+value	r	5.4206	9.7144	foo	none
+value	r	9.2838	-6.2588	cosh(+x$)	none
+value	d	7.8153	-8.0885	ln(x *  +foo)	none
+value	r	-3.2068	9.7097	e	4005bf0a8b145774
+value	r	3.2497	1.3100	x ^+x +atan(min(x,x))	4047aab58b5847c6
+roots	r	-5.4504	-1.4590	-x x	
+value	d	-3.3198	-6.5486	x	c00a8ef34d6a161e
+value	d	-1.0782	2.2587	x %x	0000000000000000
+value	r	-7.2625	-9.1555	-+3%x%x	c008000000000000
+value	d	-9.9979	-6.3919	x- x +-e	c005bf0a8b145774
+value	r	9.0688	-5.4098	3e5^X	4a400923a8e46117
+roots	r	-7.0201	-0.5651	(X)	
+value	d	0.0482	-7.2087	foo+x	none
+value	r	-7.7934	-2.2473	x ^e	none
+value	r	-8.2201	3.2074	x + (11)	40063d3c36113404
+roots	r	-8.4638	-0.1372	x	
+value	d	4.6599	9.9852		none
+value	r	-7.9033	-5.1318	x	c01f9cfaacd9e83e
+value	d	-7.5793	6.0845	3.+PI/x	4004af1c8159bc77
+value	r	-8.7456	9.3171	+max(x ,x) -(x)	0000000000000000
+integral	r	3.0420	3.8196	0	0000000000000000
+value	r	-9.4441	-2.4231	x/ 0+(x)/-x/pi	none
+value	d	4.4475	-8.1600	min(-x *atan2( foo,2e),x)	none
+value	d	9.9463	-2.7777	x	4023e4816f0068dc
+value	r	0.0375	3.1052	atan2(x,(1e5))	3e992a737110e308
+value	r	-0.8049	4.9574	x	bfe9c1bda5119ce0
+value	r	-0.1853	-1.6573	(x)	bfc7b7e90ff97247
+value	r	8.6023	-8.1661	(x^x)	419a21d48c006012
+value	r	6.1753	8.4086	x	4018b381d7dbf488
+value	r	6.9653	-5.5317	x	401bdc779a6b50b1
+value	d	9.3747	-9.4006	((log10(atan2(x,0))))	3fff4493cb27eaff
+slope	r	-9.5124	0.0098	x	3ff0000000000074
+value	r	6.1753	-8.0298	(x)	4018b381d7dbf488
+roots	r	1.5550	4.3049	x	
+value	r	-7.1308	7.7399	x	c01c85f06f694467
+value	r	-6.5007	3.3258	x	c01a00b780346dc6
+value	r	3.0925	-4.3413	x+ -6e3	c0b76ce851eb851f
+value	r	-3.0718	6.9403	x*x ^x% x	none
+value	r	0.5945	-3.0151	log10(x)*x	bfc12fa6e159fdf8
+value	r	-0.6463	4.5182	x	bfe4ae7d566cf41f
+value	r	2.1402	8.6294	exp(x)	402100951e6bdd7d
+value	r	-7.7324	2.2783	x/0.7E-1	c05b9d9f7390d2a6
+value	r	5.6208	-8.3592	x*x	403f97e8947e7cb3
+value	r	4.2209	-0.9206	tan(hypot( -X, log10( X)))	4000c1de8b10316b
+value	r	-3.0649	-7.3299	x / X	3ff0000000000000

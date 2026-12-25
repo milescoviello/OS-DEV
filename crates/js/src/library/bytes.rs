@@ -6,7 +6,7 @@ use crate::machine::Machine;
 use crate::native::Native;
 use crate::parser::push;
 use crate::value::Value;
-use crate::{Eval, Host, Stop, names, number};
+use crate::{Eval, Host, Stop, names};
 
 const MAX_LENGTH: f64 = (1 << 24) as f64;
 

@@ -6,7 +6,7 @@ use crate::machine::Machine;
 use crate::names;
 use crate::native::Native;
 use crate::value::Value;
-use crate::{Host, Stop, number};
+use crate::{Host, Stop};
 
 type Natives = &'static [(&'static str, Native)];
 type Numbers = &'static [(&'static str, f64)];

@@ -6,7 +6,7 @@ use alloc::vec::Vec;
 use crate::ast::{Accessor, Assign, Ast, Function, FunctionId, Key, List, Node, NodeId};
 use crate::heap::{Heap, Str};
 use crate::lexer::{Kind, Lexer, Token};
-use crate::{MAX_DEPTH, Stop, number};
+use crate::{MAX_DEPTH, Stop};
 
 const MAX_PARAMETERS: usize = 32;
 
