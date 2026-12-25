@@ -178,11 +178,12 @@ pub fn send_to(number: c_int, to: Place, data: &[u8]) -> Result<usize, Errno> {
 }
 
 fn receive(a: &Arguments) -> Result<usize, Errno> {
-    let out = a.output(1, length(a, 2)?)?;
+    const DO_NOT_WAIT: u64 = 0x40;
+    let (out, waits) = (a.output(1, length(a, 2)?)?, !a.flag(3, DO_NOT_WAIT));
     if !matches!(sort(a.int(0)), Some(Sort::Socket(State::Datagrams { .. }))) {
-        return Ok(transfer::read(a.int(0), out)?);
+        return Ok(if waits { transfer::read(a.int(0), out)? } else { transfer::read_now(a.int(0), out)? });
     }
-    let (len, from) = own::receive_from(a.int(0), out).ok_or(EAGAIN)?.map_err(|_| EAGAIN)?;
+    let (len, from) = own::receive_from(a.int(0), out, waits).ok_or(EAGAIN)?.map_err(|_| EAGAIN)?;
     let room = if a.has(4) { a.read::<c_int>(5).unwrap_or(0) } else { 0 };
     if room >= INTERNET_SIZE as c_int {
         a.write(4, internet_address(from))?;

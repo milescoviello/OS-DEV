@@ -117,8 +117,8 @@ pub fn send_memory_file(end: c_int, name: &[u8], data: &[u8]) -> Option<()> {
     socket::send_file(end, Open::new(Kind::Memory(file), true))
 }
 
-pub fn receive_from(number: c_int, out: &mut [u8]) -> Option<Result<(usize, Place), Refusal>> {
-    Some(receive_datagram(number, true)?.map(|datagram| {
+pub fn receive_from(number: c_int, out: &mut [u8], waits: bool) -> Option<Result<(usize, Place), Refusal>> {
+    Some(receive_datagram(number, waits)?.map(|datagram| {
         let len = datagram.data.len().min(out.len());
         out[..len].copy_from_slice(&datagram.data[..len]);
         (len, (datagram.from, datagram.from_port))

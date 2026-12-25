@@ -14,12 +14,12 @@ use crate::processes::{enter_directory, names};
 const NO_FOLLOW: u64 = 0x100;
 const EMPTY_NAME: u64 = 0x1000;
 
-const WRITE_ONLY: u64 = 0o1;
-const READ_AND_WRITE: u64 = 0o2;
+pub const WRITE_ONLY: u64 = 0o1;
+pub const READ_AND_WRITE: u64 = 0o2;
 const CREATE: u64 = 0o100;
 const ONLY_NEW: u64 = 0o200;
 const TRUNCATE: u64 = 0o1000;
-const APPEND: u64 = 0o2000;
+pub const APPEND: u64 = 0o2000;
 pub const DO_NOT_WAIT: u64 = 0o4000;
 const DIRECTORY: u64 = 0o200_000;
 const REFUSE_LINKS: u64 = 0o400_000;
@@ -173,7 +173,7 @@ fn target_in_proc(a: &Arguments, name: &[u8]) -> Result<Path, Errno> {
     }
 }
 
-fn read_link(a: &Arguments, name_at: usize) -> Result<usize, Errno> {
+fn read_link(a: &Arguments, directory: c_int, name_at: usize) -> Result<usize, Errno> {
     let (process, name) = (a.process()?, a.text(name_at)?);
     let is_in_sys = name.starts_with(b"/sys/");
     let mut target = [0; Path::MOST];
@@ -182,7 +182,7 @@ fn read_link(a: &Arguments, name_at: usize) -> Result<usize, Errno> {
         link = target_in_proc(a, &name)?;
         link.bytes()
     } else {
-        let path = paths::translate(process, &name)?;
+        let path = paths::translate_at(process, directory, &name)?;
         let missing = |_| if is_in_sys || status(&path, false).is_ok() { EINVAL } else { ENOENT };
         let len = files::read_link(path.bytes(), &mut target).map_err(missing)?;
         &target[..len.min(Path::MOST)]
@@ -215,7 +215,8 @@ fn open_again(a: &Arguments, name: &[u8], flags: u64) -> Option<Result<c_int, Er
 fn own_flags(flags: u64) -> c_int {
     use abi::{O_APPEND, O_CREAT, O_TRUNC, O_WRONLY};
     let pairs = [(WRITE_ONLY | READ_AND_WRITE, O_WRONLY), (CREATE, O_CREAT), (TRUNCATE, O_TRUNC), (APPEND, O_APPEND)];
-    pairs.iter().filter(|(linux, _)| flags & linux != 0).fold(0, |all, (_, own)| all | *own as c_int)
+    let own = pairs.iter().filter(|(linux, _)| flags & linux != 0).fold(0, |all, (_, own)| all | *own as c_int);
+    if flags & (WRITE_ONLY | READ_AND_WRITE) == WRITE_ONLY { own | open_files::NOT_TO_READ } else { own }
 }
 
 fn open_path(path: &Path, flags: u64) -> Result<c_int, Errno> {
@@ -285,7 +286,7 @@ calls! {
     link 86 |a| => add_name(&a.path(0)?, &a.path(1)?)?;
     unlink 87 |a| => unlink(a)?;
     symlink 88 |a| => make_link(a, &a.path(1)?)?;
-    readlink 89 |a| => read_link(a, 0)?;
+    readlink 89 |a| => read_link(a, FROM_CURRENT_DIRECTORY, 0)?;
     chmod 90 |_a| => ();
     fchmod 91 |_a| => ();
     fchown 93 |a| => { open_files::sort(a.int(0)).ok_or(EBADF)?; };
@@ -299,7 +300,7 @@ calls! {
     unlinkat 263 |a| => unlink_at(a)?;
     linkat 265 |a| => add_name(&a.path_at(0, 1)?, &a.path_at(2, 3)?)?;
     symlinkat 266 |a| => make_link(a, &a.path_at(1, 2)?)?;
-    readlinkat 267 |a| => read_link(a, 1)?;
+    readlinkat 267 |a| => read_link(a, a.int(0), 1)?;
     fchmodat 268 |_a| => ();
     faccessat 269 |a| => { status(&a.path_at(0, 1)?, true)?; };
     utimensat 280 |a| => change_times(a)?;

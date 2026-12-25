@@ -83,6 +83,24 @@ fn change_stack(a: &Arguments) -> Result<(), Errno> {
     a.write_if_wanted(1, Stack { start, flags, unused: 0, size })
 }
 
+pub fn with_mask<T>(
+    a: &mut Arguments,
+    mask_at: usize,
+    wait: impl FnOnce(&Arguments) -> Result<T, Errno>,
+) -> Result<T, Errno> {
+    if !a.has(mask_at) {
+        return wait(a);
+    }
+    let before = settings::change_mask(SET, own_mask(a.read::<u64>(mask_at)?));
+    let result = wait(a);
+    if matches!(result, Err(EINTR)) {
+        signals::deliver_then_mask(a.registers(), before);
+    } else {
+        settings::change_mask(SET, before);
+    }
+    result
+}
+
 fn wait_with_mask(a: &mut Arguments) -> Result<(), Errno> {
     let mask = a.read::<u64>(0)?;
     signals::wait_with_mask(a.registers(), own_mask(mask));

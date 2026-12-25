@@ -2,10 +2,11 @@ use core::ffi::c_int;
 use core::sync::atomic::{AtomicBool, AtomicI32, AtomicU64, Ordering::Relaxed};
 
 use super::errors::*;
+use super::signals::with_mask;
 use super::time::{Time, ms_of, ms_rounded_up, now_ms};
 use super::{Arguments, calls};
 use crate::descriptors::{listing, programs as open_files};
-use crate::{futex, log, task, timer, user};
+use crate::{futex, log, signals, task, timer, user};
 use abi::epoll_event;
 
 const FOREVER: i64 = -1;
@@ -55,18 +56,21 @@ fn nap(looks: u32) {
     }
 }
 
-fn look_until<T>(most_ms: i64, mut look: impl FnMut() -> Option<T>, report: impl Fn()) -> Option<T> {
+fn look_until<T>(most_ms: i64, mut look: impl FnMut() -> Option<T>, report: impl Fn()) -> Result<Option<T>, Errno> {
     const LONG_MS: i64 = 3000;
     let start = timer::ms();
     let mut looks = 0;
     let mut is_reported = !LOGS_POLLS.load(Relaxed);
     loop {
         if let Some(found) = look() {
-            return Some(found);
+            return Ok(Some(found));
         }
         let waited = (timer::ms() - start).cast_signed();
         if most_ms >= 0 && waited >= most_ms {
-            return None;
+            return Ok(None);
+        }
+        if signals::is_any_deliverable() {
+            return Err(EINTR);
         }
         if waited > LONG_MS && !is_reported {
             is_reported = true;
@@ -104,7 +108,7 @@ fn poll(a: &Arguments, most_ms: i64) -> Result<usize, Errno> {
             listing::report_one(c_int::from_le_bytes([*n0, *n1, *n2, *n3]));
         }
     };
-    Ok(look_until(most_ms, look, report).unwrap_or(0))
+    Ok(look_until(most_ms, look, report)?.unwrap_or(0))
 }
 
 fn timeout(a: &Arguments, at: usize) -> Result<i64, Errno> {
@@ -127,7 +131,7 @@ fn wait_for_events(a: &Arguments, most_ms: i64) -> Result<usize, Errno> {
     a.output(1, most * SIZE)?;
     let mut events = [epoll_event { events: 0, data: 0 }; MOST];
     let look = || Some(open_files::epoll_events(a.int(0), &mut events[..most])).filter(|&count| count != 0);
-    let found = look_until(most_ms, look, || listing::report_one(a.int(0))).unwrap_or(0);
+    let found = look_until(most_ms, look, || listing::report_one(a.int(0)))?.unwrap_or(0);
     let count = usize::try_from(found).map_err(|_| EBADF)?;
     for (address, event) in (a.word(1)..).step_by(SIZE).zip(&events[..count]) {
         write_event(address, event);
@@ -183,10 +187,10 @@ calls! {
     futex 202 |a| => use_futex(a)?;
     epoll_wait 232 waits |a| => wait_for_events(a, a.signed(3))?;
     epoll_ctl 233 |a| => change_epoll(a)?;
-    ppoll 271 waits |a| => poll(a, timeout(a, 2)?)?;
-    epoll_pwait 281 waits |a| => wait_for_events(a, a.signed(3))?;
+    ppoll 271 waits |a| => with_mask(a, 3, |a| poll(a, timeout(a, 2)?))?;
+    epoll_pwait 281 waits |a| => with_mask(a, 4, |a| wait_for_events(a, a.signed(3)))?;
     epoll_create1 291 |a| => new_epoll(a)?;
-    epoll_pwait2 441 waits |a| => wait_for_events(a, timeout(a, 3)?)?;
+    epoll_pwait2 441 waits |a| => with_mask(a, 4, |a| wait_for_events(a, timeout(a, 3)?))?;
 }
 
 pub fn log_naps() {

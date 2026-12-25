@@ -3,7 +3,7 @@ use std::sync::{MutexGuard, PoisonError};
 use super::channels::Pipe;
 use super::epoll::Epoll;
 use super::event::Event;
-use super::file::{RegularFile, Seek};
+use super::file::{Access, RegularFile, Seek};
 use super::kinds::Kind;
 use super::sockets::{Socket, State};
 use super::*;
@@ -88,7 +88,8 @@ fn a_new_descriptor_gets_the_lowest_free_number() {
 #[test]
 fn copies_share_the_file_and_its_place() {
     let machine = Machine::new();
-    let file = RegularFile::new(Path::new(&[b"/a"]).unwrap(), 0, true, false);
+    let file =
+        RegularFile::new(Path::new(&[b"/a"]).unwrap(), 0, Access { may_read: true, may_write: true, appends: false });
     let number = machine.add(Kind::File(file));
     let copy = duplicate(machine.first, number, 9, false).unwrap();
     let event = machine.event();

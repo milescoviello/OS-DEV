@@ -1,7 +1,7 @@
 use core::ffi::c_int;
 
 use super::errors::*;
-use super::files::{CLOSE_AT_EXEC, DO_NOT_WAIT};
+use super::files::{APPEND, CLOSE_AT_EXEC, DO_NOT_WAIT, READ_AND_WRITE, WRITE_ONLY};
 use super::{Arguments, calls};
 use crate::descriptors::handles;
 use crate::descriptors::programs::{self as open_files, Sort, State, set_ends_at_exec, set_waits, sort};
@@ -93,8 +93,15 @@ fn read_parts(a: &Arguments, offset: Option<i64>) -> Result<usize, Errno> {
     })
 }
 
-fn write_parts(a: &Arguments) -> Result<usize, Errno> {
-    move_parts(a, |start, len, _| write(a, a.int(0), user::slice(start, len).ok_or(EFAULT)?))
+fn write_parts(a: &Arguments, offset: Option<i64>) -> Result<usize, Errno> {
+    let number = a.int(0);
+    move_parts(a, |start, len, done| {
+        let data = user::slice(start, len).ok_or(EFAULT)?;
+        match offset.filter(|&offset| offset >= 0) {
+            Some(offset) => write_at(number, data, offset.saturating_add(done as i64)),
+            None => write(a, number, data),
+        }
+    })
 }
 
 fn read_at(a: &Arguments) -> Result<usize, Errno> {
@@ -109,9 +116,7 @@ fn read_at(a: &Arguments) -> Result<usize, Errno> {
     }
 }
 
-fn write_at(a: &Arguments) -> Result<usize, Errno> {
-    let data = a.input(1, length(a, 2)?)?;
-    let (number, offset) = (a.int(0), a.signed(3));
+fn write_at(number: c_int, data: &[u8], offset: i64) -> Result<usize, Errno> {
     match sort(number).ok_or(EBADF)? {
         Sort::File => open_files::write_at(number, data, offset).map(|len| len as usize).ok_or(EIO),
         Sort::Memory => {
@@ -188,15 +193,26 @@ fn lock_range(a: &Arguments, only_asks: bool, waits: bool) -> Result<(), Errno> 
     a.write(2, flock { l_whence: 0, ..found })
 }
 
+fn flags(number: c_int) -> Result<c_int, Errno> {
+    let access = open_files::access(number).ok_or(EBADF)?;
+    let how = match (access.may_read, access.may_write) {
+        (_, false) => 0,
+        (false, true) => WRITE_ONLY,
+        (true, true) => READ_AND_WRITE,
+    };
+    let appends = if access.appends { APPEND } else { 0 };
+    let does_not_wait = if open_files::waits(number) { 0 } else { DO_NOT_WAIT };
+    Ok((how | appends | does_not_wait) as c_int)
+}
+
 fn control(a: &Arguments) -> Result<c_int, Errno> {
     const FLAGS: c_int = 3;
     const SET_FLAGS: c_int = 4;
     const ADD_SEALS: c_int = 1033;
     const SEALS: c_int = 1034;
-    const READ_AND_WRITE: c_int = 2;
     let (number, command) = (a.int(0), a.int(1));
     match command {
-        FLAGS => Ok(READ_AND_WRITE | if open_files::waits(number) { 0 } else { DO_NOT_WAIT as c_int }),
+        FLAGS => flags(number),
         SET_FLAGS => {
             set_waits(number, !a.flag(2, DO_NOT_WAIT));
             Ok(0)
@@ -267,9 +283,9 @@ calls! {
     close 3 |a| => close(a)?;
     lseek 8 |a| => open_files::seek(a.int(0), a.signed(1), a.int(2)).ok_or_else(|| missing(a.int(0), ESPIPE))?;
     pread64 17 |a| => read_at(a)?;
-    pwrite64 18 |a| => write_at(a)?;
+    pwrite64 18 |a| => write_at(a.int(0), a.input(1, length(a, 2)?)?, a.signed(3))?;
     readv 19 |a| => read_parts(a, None)?;
-    writev 20 |a| => write_parts(a)?;
+    writev 20 |a| => write_parts(a, None)?;
     pipe 22 |a| => open_pipe(a, 0)?;
     dup 32 |a| => open_files::control(a.int(0), DUPLICATE, 0).ok_or(EBADF)?;
     dup2 33 |a| => open_files::dup2(a.int(0), a.int(1)).ok_or(EBADF)?;
@@ -290,10 +306,10 @@ calls! {
     pipe2 293 |a| => open_pipe(a, a.word(1))?;
     inotify_init1 294 |a| => new_watches(a)?;
     preadv 295 |a| => read_parts(a, Some(a.signed(3)))?;
-    pwritev 296 |a| => write_parts(a)?;
+    pwritev 296 |a| => write_parts(a, Some(a.signed(3)))?;
     memfd_create 319 |a| => new_memory_file(a)?;
     preadv2 327 |a| => read_parts(a, Some(a.signed(3)))?;
-    pwritev2 328 |a| => write_parts(a)?;
+    pwritev2 328 |a| => write_parts(a, Some(a.signed(3)))?;
     pidfd_open 434 |a| => open_files::open_process(a.int(0)).ok_or(ESRCH)?;
     close_range 436 |a| => open_files::close_range(a.word(0) as u32, a.word(1) as u32, a.int(2)).ok_or(EINVAL)?;
 }

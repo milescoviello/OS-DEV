@@ -100,10 +100,21 @@ fn raise(process: Process, signal: Signal) -> Outcome {
     act_by_default(process, signal, Some(process) == Process::current())
 }
 
+fn in_group(group: c_int) -> impl Iterator<Item = Process> {
+    Process::alive().filter(move |process| !process.is_zombie() && process.group() == group)
+}
+
+fn others() -> impl Iterator<Item = Process> {
+    const FIRST_PROCESS: c_int = 1;
+    let own = Process::current();
+    Process::alive()
+        .filter(move |&process| !process.is_zombie() && Some(process) != own && process.id() != FIRST_PROCESS)
+}
+
 fn raise_in_group(group: c_int, signal: Signal) -> Option<Outcome> {
     let own = Process::current();
     let mut has_any = false;
-    for process in Process::alive().filter(|process| !process.is_zombie() && process.group() == group) {
+    for process in in_group(group) {
         has_any = true;
         if Some(process) != own {
             raise(process, signal);
@@ -114,12 +125,10 @@ fn raise_in_group(group: c_int, signal: Signal) -> Option<Outcome> {
 }
 
 fn raise_everywhere(signal: Signal) -> Option<Outcome> {
-    const FIRST_PROCESS: c_int = 1;
-    let own = Process::current();
-    let others = Process::alive()
-        .filter(|&process| !process.is_zombie() && Some(process) != own && process.id() != FIRST_PROCESS)
-        .map(|process| raise(process, signal));
-    (others.count() > 0).then_some(Outcome::Done)
+    others().fold(None, |_, process| {
+        raise(process, signal);
+        Some(Outcome::Done)
+    })
 }
 
 fn raise_for_task(process: Process, id: c_int, signal: Signal) -> Option<Outcome> {
@@ -196,6 +205,23 @@ pub fn raise_for(id: c_int, signal: Signal) -> Option<Outcome> {
         -1 => raise_everywhere(signal),
         _ => raise_in_group(id.wrapping_neg(), signal),
     }
+}
+
+pub fn is_anyone(id: c_int) -> bool {
+    match id {
+        1.. => Process::find(id).is_some(),
+        0 => true,
+        -1 => others().next().is_some(),
+        _ => in_group(id.wrapping_neg()).next().is_some(),
+    }
+}
+
+pub fn is_thread(process: c_int, thread: c_int) -> bool {
+    let is_it = |process: Process| {
+        process.with_tasks(|tasks| tasks.filter(|task| task.id == thread && task.state != DEAD).count() > 0)
+            || process.id() == thread
+    };
+    Process::find_or_current(process.max(0)).is_some_and(is_it)
 }
 
 pub fn raise_for_thread(process: c_int, thread: c_int, signal: Signal) -> Option<Outcome> {

@@ -63,7 +63,8 @@ impl Epoll {
         let Some(open) = open else {
             return Err(if operation as u32 == EPOLL_CTL_DEL { NOT_WATCHED } else { BAD_DESCRIPTOR });
         };
-        let new = Item { number, open: Arc::downgrade(&open), events, data, reported_at: None, reported: 0, is_done: false };
+        let new =
+            Item { number, open: Arc::downgrade(&open), events, data, reported_at: None, reported: 0, is_done: false };
         let mut items = self.0.lock();
         let place = items.iter().position(|item| item.is_for(number, &open));
         match (operation as u32, place) {

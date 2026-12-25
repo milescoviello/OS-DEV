@@ -56,7 +56,7 @@ fn receive_from(a: &Arguments) -> Option<i64> {
     if a.has(3) {
         a.can_write::<Place>(3)?;
     }
-    match sockets::receive_from(a.int(0), out)? {
+    match sockets::receive_from(a.int(0), out, true)? {
         Ok((len, from)) => {
             a.write_if_wanted(3, packed(from))?;
             Some(len as i64)

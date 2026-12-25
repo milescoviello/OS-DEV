@@ -27,6 +27,10 @@ impl Pipe {
         Self { index, is_write_end }
     }
 
+    pub fn is_write_end(&self) -> bool {
+        self.is_write_end
+    }
+
     pub fn end_to(&self, writes: bool) -> Option<usize> {
         (self.is_write_end == writes).then_some(self.index)
     }
