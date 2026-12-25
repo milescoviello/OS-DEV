@@ -89,7 +89,8 @@ pub fn forget(task: *mut Task) {
     }
 }
 
-/// All of the changes happen together, or none does.
+/// Not inlined, because `/proc/sched` names the function that a task waits in.
+#[inline(never)]
 pub fn change_set(id: c_int, changes: &[sembuf]) -> c_int {
     if changes.is_empty() || changes.len() > SEMAPHORES_EACH {
         return -1;

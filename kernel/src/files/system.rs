@@ -185,6 +185,13 @@ fn print_clipboard(out: &mut Window) -> fmt::Result {
     out.add(&text[..len])
 }
 
+fn read_newest_log(out: &mut [u8]) -> usize {
+    let newest = console::recent(out.len().saturating_sub(1));
+    let len = out.iter_mut().zip(newest).map(|(place, byte)| *place = byte).count();
+    out[len..].iter_mut().take(1).for_each(|end| *end = 0);
+    len
+}
+
 fn read_device(name: &[u8], offset: u64, out: &mut [u8]) -> Option<usize> {
     let most = out.len().min(MOST_FROM_A_DEVICE);
     match name {
@@ -198,7 +205,7 @@ fn read_device(name: &[u8], offset: u64, out: &mut [u8]) -> Option<usize> {
             Some(most)
         }
         b"clipboard" => Some(Window::fill(offset, out, print_clipboard)),
-        b"kmsg" => Some(Window::fill(offset, out, print_log)),
+        b"kmsg" => Some(read_newest_log(out)),
         _ => None,
     }
 }
@@ -276,6 +283,10 @@ impl FileSystem for System {
             Node::Directory | Node::Link(_) => None,
         };
         len.ok_or(Error::Failed)
+    }
+
+    fn read_once(&self, path: &Path, out: &mut [u8]) -> Result<usize> {
+        if path.bytes() == b"/proc/kmsg" { Ok(read_newest_log(out)) } else { self.read(path, 0, out) }
     }
 
     fn status(&self, path: &Path, _: bool) -> Result<Status> {
