@@ -1,26 +1,3 @@
-/* lxpollout -- does poll() tell the truth about whether a send will block?
- *
- * THE BUG THIS EXISTS FOR (M2202). app_fd_ready answered POLLOUT
- * unconditionally for every AF_UNIX endpoint, with the comment "the ring
- * drains quickly; a blocked send is brief". The measurement disagrees: every
- * Firefox boot in this tree logs
- *
- *   SPINNING: pid 165 tid 87 has had EAGAIN from sendmsg(fd 58) 1000 times in
- *   a row -- ... TX_queued=16383 tx_room=0 peer_reader_waiting=0 nonblock=1
- *
- * A thread asks poll whether it can write, is told yes, writes, is refused
- * with EAGAIN, and goes straight back to poll. A thousand times in a row. On
- * one core that spinner starves the peer whose read is the only thing that can
- * drain the ring it is waiting on, so the lie is not merely wasteful -- it
- * removes the mechanism that would have made it untrue.
- *
- * Every assertion here is about the CONTRACT, not about a size: fill the
- * socket until the kernel itself says EAGAIN, and then ask poll. A kernel that
- * answers POLLOUT there has promised something it just refused.
- *
- * Nothing in here can hang: the socket is non-blocking throughout, and every
- * poll has a timeout.
- */
 #define _GNU_SOURCE
 #include <stdio.h>
 #include <string.h>
@@ -29,7 +6,9 @@
 #include <fcntl.h>
 #include <poll.h>
 #include <stdlib.h>
+#include <sys/epoll.h>
 #include <sys/socket.h>
+#include <netinet/in.h>
 
 static int fails;
 static void ck(int ok, const char *what)
@@ -39,12 +18,63 @@ static void ck(int ok, const char *what)
     fflush(stdout);
 }
 
-/* POLLOUT on `fd`, right now. */
 static int writable(int fd)
 {
     struct pollfd p = { .fd = fd, .events = POLLOUT, .revents = 0 };
     int r = poll(&p, 1, 0);
     return r > 0 && (p.revents & POLLOUT);
+}
+
+static int error_of(int fd)
+{
+    int error = -1;
+    socklen_t len = sizeof error;
+    getsockopt(fd, SOL_SOCKET, SO_ERROR, &error, &len);
+    return error;
+}
+
+static int epoll_events(int list, int ms)
+{
+    struct epoll_event event = { 0 };
+    return epoll_wait(list, &event, 1, ms) == 1 ? (int)event.events : 0;
+}
+
+static void connect_without_waiting(void)
+{
+    struct sockaddr_in to = { .sin_family = AF_INET, .sin_addr.s_addr = htonl(INADDR_LOOPBACK) };
+    socklen_t len = sizeof to;
+    int server = socket(AF_INET, SOCK_STREAM, 0);
+    int client = socket(AF_INET, SOCK_STREAM | SOCK_NONBLOCK, 0);
+    int list = epoll_create1(0);
+    struct epoll_event event = { .events = EPOLLIN | EPOLLOUT | EPOLLET };
+    char room[8];
+
+    bind(server, (struct sockaddr *)&to, sizeof to);
+    listen(server, 1);
+    getsockname(server, (struct sockaddr *)&to, &len);
+    ck(connect(client, (struct sockaddr *)&to, sizeof to) < 0 && errno == EINPROGRESS, "a connection starts in the background");
+    epoll_ctl(list, EPOLL_CTL_ADD, client, &event);
+    struct pollfd request = { .fd = server, .events = POLLIN };
+    ck(poll(&request, 1, 5000) == 1, "the server sees the request");
+    int other = accept(server, NULL, NULL);
+    ck(epoll_events(list, 5000) & EPOLLOUT, "epoll reports the connection");
+    ck(error_of(client) == 0, "it has no error");
+    ck(connect(client, (struct sockaddr *)&to, sizeof to) == 0 || errno == EISCONN, "a second connect finds it made");
+    ck(write(client, "a", 1) == 1 && read(other, room, sizeof room) == 1, "it carries data");
+    ck(write(other, "b", 1) == 1 && epoll_events(list, 5000) & EPOLLIN, "epoll reports the first data on a socket that stays writable");
+    close(other); close(client); close(server);
+
+    int refused = socket(AF_INET, SOCK_STREAM | SOCK_NONBLOCK, 0);
+    int result = connect(refused, (struct sockaddr *)&to, sizeof to);
+    int error = errno;
+    if (result < 0 && error == EINPROGRESS) {
+        struct pollfd end = { .fd = refused, .events = POLLOUT };
+        poll(&end, 1, 1000);
+        error = error_of(refused);
+    }
+    ck(result < 0 && error == ECONNREFUSED, "a free port refuses");
+    ck(error_of(refused) == 0, "the error is reported once");
+    close(refused); close(list);
 }
 
 int main(void)
@@ -57,13 +87,8 @@ int main(void)
     fcntl(sv[0], F_SETFL, O_NONBLOCK);
     fcntl(sv[1], F_SETFL, O_NONBLOCK);
 
-    /* 1. An empty socket is writable, and poll had better say so -- an
-     *    unconditional NO would be just as wrong as an unconditional YES, and
-     *    it is the failure this fix could plausibly introduce. */
     ck(writable(sv[0]), "an empty socket polls writable");
 
-    /* 2. Fill it until the kernel refuses. The buffer size is deliberately not
-     *    asserted: what matters is that the refusal and poll's answer agree. */
     static char blob[4096];
     memset(blob, 'x', sizeof blob);
     long total = 0;
@@ -79,22 +104,9 @@ int main(void)
     fflush(stdout);
     ck(refused, "a non-blocking write on a full socket returns EAGAIN");
 
-    /* 3. THE ASSERTION. The kernel has just refused a write. If poll now says
-     *    POLLOUT, it is promising exactly what was refused, and a caller that
-     *    believes it spins. */
     ck(!writable(sv[0]), "a FULL socket does NOT poll writable");
 
-    /* 4. And it has to come back. A predicate that is merely always-false
-     *    would pass assertion 3 and break every event loop in the system, so
-     *    drain the peer and require poll to notice.
-     *
-     *    DRAIN IT COMPLETELY, and the reason is the host. The first cut read
-     *    64 KiB of the 176 KiB Linux had accepted and asserted writability --
-     *    and LINUX SAID NO, because its test is a WATERMARK (free space
-     *    against a fraction of the send buffer, counted with skb overhead, not
-     *    payload), not "is there a free byte". An assertion that fails on the
-     *    kernel whose behaviour it is copying is an assertion about nothing.
-     *    Empty is the one state every implementation agrees about. */
+    /* Linux wants a good part of the room free, not one byte, so the peer takes everything. */
     char sink[8192];
     long drained = 0;
     for (;;) {
@@ -107,13 +119,9 @@ int main(void)
     ck(drained > 0, "the peer could read what was queued");
     ck(writable(sv[0]), "after the peer drained it, the socket polls writable again");
 
-    /* 5. A DEAD PEER IS WRITABLE, because the write does not block -- it fails
-     *    with EPIPE. A poller waiting for room on a socket whose peer has gone
-     *    must be woken, or it waits for ever. */
     int sv2[2];
     if (socketpair(AF_UNIX, SOCK_STREAM, 0, sv2) == 0) {
         fcntl(sv2[0], F_SETFL, O_NONBLOCK);
-        /* Fill it first, so "writable" cannot come from having room. */
         for (int i = 0; i < 100000; i++) {
             ssize_t n = write(sv2[0], blob, sizeof blob);
             if (n < 0) break;
@@ -122,6 +130,8 @@ int main(void)
         ck(writable(sv2[0]), "a full socket whose peer is CLOSED polls writable (the send errors, it does not block)");
         close(sv2[0]);
     }
+
+    connect_without_waiting();
 
     close(sv[0]); close(sv[1]);
     printf("LXPOLLOUT: %d failure(s)\n", fails);

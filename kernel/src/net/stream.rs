@@ -2,7 +2,8 @@ use net::Address;
 use net::tcp::{End, Read};
 
 use super::neighbours::route_to;
-use super::{ABANDONED_MS, Entry, Network, Wire, copy, wait, with, zeroed};
+use super::{ABANDONED_MS, Entry, Network, Wire, copy, server, wait, with, zeroed};
+use crate::descriptors::is_listened_on;
 
 const CONNECT_MS: u64 = 6000;
 const NO_PROGRESS_MS: u64 = 20_000;
@@ -23,6 +24,16 @@ impl Network {
     fn entry(&mut self, stream: Stream) -> Option<(&mut Entry, &mut Wire)> {
         let entry = self.connections.iter_mut().find(|entry| entry.id == stream.0)?;
         Some((entry, &mut self.wire))
+    }
+
+    fn answer(&mut self, stream: Stream) -> Option<Result<(), Failure>> {
+        let Some((Entry { connection, .. }, _)) = self.entry(stream) else { return Some(Err(Failure::Refused)) };
+        match connection.end() {
+            _ if connection.is_asking() => None,
+            None => Some(Ok(())),
+            Some(End::Refused | End::Reset) => Some(Err(Failure::Refused)),
+            Some(End::Finished | End::TimedOut) => Some(Err(Failure::TimedOut)),
+        }
     }
 
     fn write(&mut self, stream: Stream, data: &[u8], now: u64) -> Option<usize> {
@@ -50,28 +61,41 @@ pub fn has_request(port: u16) -> bool {
 }
 
 impl Stream {
-    pub fn connect(to: Address, port: u16) -> Result<Self, Failure> {
+    pub fn start(to: Address, port: u16) -> Result<Self, Failure> {
         let route = route_to(to).ok_or(Failure::Unreachable)?;
-        let stream = with(|network, now| network.ask_for_connection(route, port, now)).map(Self);
-        let stream = stream.ok_or(Failure::NoRoom)?;
-        let answer = wait(CONNECT_MS, |network, _| {
-            let Some((Entry { connection, .. }, _)) = network.entry(stream) else { return Some(Some(End::Reset)) };
-            (!connection.is_asking()).then(|| connection.end())
-        });
-        let failure = match answer {
-            Some(None) => {
-                with(|network, _| {
-                    if let Some((entry, _)) = network.entry(stream) {
-                        entry.ends_at = None
-                    }
-                });
-                return Ok(stream);
+        let is_inside = with(|network, _| network.wire.route_inside(to).is_some());
+        if is_inside && !is_listened_on(port) && !server::is_expected_back(port) {
+            return Err(Failure::Refused);
+        }
+        with(|network, now| network.ask_for_connection(route, port, now)).map(Self).ok_or(Failure::NoRoom)
+    }
+
+    pub fn keep(self) {
+        with(|network, _| {
+            if let Some((entry, _)) = network.entry(self) {
+                entry.ends_at = None;
             }
-            Some(Some(End::Refused | End::Reset)) => Failure::Refused,
-            _ => Failure::TimedOut,
-        };
-        stream.close();
-        Err(failure)
+        });
+    }
+
+    pub fn answer(self) -> Option<Result<(), Failure>> {
+        with(|network, _| network.answer(self))
+    }
+
+    pub fn wait_for_answer(self) -> Result<(), Failure> {
+        wait(CONNECT_MS, |network, _| network.answer(self)).unwrap_or(Err(Failure::TimedOut))
+    }
+
+    pub fn connect(to: Address, port: u16) -> Result<Self, Failure> {
+        let stream = Self::start(to, port)?;
+        match stream.wait_for_answer() {
+            Ok(()) => stream.keep(),
+            Err(failure) => {
+                stream.close();
+                return Err(failure);
+            }
+        }
+        Ok(stream)
     }
 
     pub fn accept(port: u16, most_ms: u64) -> Option<Self> {
@@ -129,7 +153,9 @@ impl Stream {
     }
 
     pub fn is_writable(self) -> bool {
-        self.ask(true, |entry| entry.connection.room_to_write() > 0 || !entry.connection.is_open())
+        self.ask(true, |Entry { connection, .. }| {
+            connection.room_to_write() > 0 || !connection.is_open() && !connection.is_asking()
+        })
     }
 
     pub fn own_port(self) -> u16 {

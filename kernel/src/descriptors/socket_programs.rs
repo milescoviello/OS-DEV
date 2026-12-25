@@ -11,7 +11,9 @@ use super::*;
 use crate::ipc::socket;
 use crate::memory_files;
 use crate::net::datagrams::Datagram;
+use crate::net::stream::Stream;
 use crate::net::{server, sockets};
+use abi::{EBADF, EISCONN, ENOBUFS, ENOTSOCK, EOPNOTSUPP};
 
 const DOES_NOT_WAIT: c_int = 0x800;
 const ENDS_AT_EXEC: c_int = 0x8_0000;
@@ -53,7 +55,8 @@ pub fn open(family: c_int, kind: c_int) -> c_int {
 pub fn accept(number: c_int) -> Result<c_int, Refusal> {
     const MOST_MS: u64 = 10;
     let port = on_socket(number, Socket::server_port).flatten().ok_or(Refusal::Failed)?;
-    let stream = server::accept(port, MOST_MS).ok_or(Refusal::TryAgain)?;
+    server::announce(port);
+    let stream = Stream::accept(port, MOST_MS).ok_or(Refusal::TryAgain)?;
     add_own(Kind::Socket(Socket::new(State::Accepted { stream, port })), true, false).ok_or(Refusal::Failed)
 }
 
@@ -63,11 +66,13 @@ pub fn accept_local(number: c_int) -> Result<c_int, Refusal> {
     add_own(Kind::Socket(socket), true, false).ok_or(Refusal::Failed)
 }
 
-pub fn connect(number: c_int, to: (Address, u16)) -> Option<()> {
-    match on_socket(number, Socket::state)? {
-        State::Datagrams { .. } => on_socket(number, |socket| socket.set_peer(to))?,
-        State::Stream { socket, .. } => sockets::connect(socket, to.0, to.1),
-        _ => None,
+pub fn connect(number: c_int, to: (Address, u16)) -> Result<(), u32> {
+    let wait = own(number).ok_or(EBADF)?.wait();
+    match on_socket(number, Socket::state).ok_or(ENOTSOCK)? {
+        State::Datagrams { .. } => on_socket(number, |socket| socket.set_peer(to)).flatten().ok_or(ENOBUFS),
+        State::Stream { socket, .. } => sockets::connect(socket, to.0, to.1, wait),
+        State::Accepted { .. } => Err(EISCONN),
+        _ => Err(EOPNOTSUPP),
     }
 }
 

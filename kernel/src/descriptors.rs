@@ -29,7 +29,7 @@ use kinds::Kind;
 pub use kinds::{FAILED, Outcome, Refusal, Step};
 pub use listing::{count_streams, print_all, report};
 pub use programs::{code, end, end_at_exec, fork, process_of, start};
-pub use sockets::note_local_ready;
+pub use sockets::{is_listened_on, note_local_ready};
 pub use transfer::wait_until_done;
 
 pub const MOST: usize = 1024;
