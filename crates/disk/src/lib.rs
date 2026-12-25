@@ -5,6 +5,8 @@ extern crate alloc;
 
 pub mod cache;
 pub mod fat;
+pub mod iso;
+pub mod journal;
 pub mod partition;
 pub mod raid;
 #[cfg(test)]
@@ -21,6 +23,16 @@ pub trait Disk {
         let mut sector = [0; SECTOR];
         self.read(at, &mut sector)?;
         Some(sector)
+    }
+}
+
+impl<D: Disk> Disk for &D {
+    fn read(&self, first: u64, out: &mut [u8]) -> Option<()> {
+        (*self).read(first, out)
+    }
+
+    fn write(&self, first: u64, data: &[u8]) -> Option<()> {
+        (*self).write(first, data)
     }
 }
 
