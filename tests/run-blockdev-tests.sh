@@ -6,6 +6,7 @@ QEMU=${QEMU:-qemu-system-x86_64}
 KERNEL=build/kernel32.elf
 DISK=build/fat.img
 IMG=build/blockdev_test.img
+BLANK=build/blockdev_blank.img
 LOG=$(mktemp /tmp/osdev_blockdev.XXXXXX.log)
 EXP=$(mktemp /tmp/osdev_blockdev_exp.XXXXXX)
 QPID=""
@@ -148,9 +149,12 @@ with open(sys.argv[2], "w") as f:
     f.write("SUBDIR/  (dir)\n")
 PY
 
-echo "booting kernel headless under QEMU with a virtio-blk FAT32 second disk (COM1 capture)..."
+truncate -s 1M "$BLANK"
+
+echo "booting with a blank IDE disk and a virtio-blk disk with a FAT32 volume..."
 timeout -s KILL 300 "$QEMU" -snapshot -no-reboot -no-shutdown -m 256M -kernel "$KERNEL" \
     -drive file="$DISK",format=raw,if=ide \
+    -drive file="$BLANK",format=raw,if=ide \
     -drive id=vd1,file="$IMG",format=raw,if=none \
     -device virtio-blk-pci,drive=vd1,disable-modern=on,disable-legacy=off \
     -netdev user,id=net0 -device e1000,netdev=net0 \
@@ -183,6 +187,9 @@ require "blockdev browse:"                      "blockdev browse summary printed
 while read -r line; do
     require "$line"                            "blockdev listing matches host ($line)"
 done < "$EXP"
+
+require "[mount] blockdev 1 (ata1) has no volume at LBA 0" "the blank disk is not mounted"
+require "[mount] disk2 = blockdev 2 (virtio-blk) at LBA 0, fstype fat" "the volume after it gets the next number"
 
 require "mounted FAT32 volume"                 "bare FAT32 still mounted on the boot disk (boot path intact)"
 require "launching the desktop environment"    "reached desktop launch (no fault on the blockdev path)"
