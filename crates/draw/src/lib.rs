@@ -127,6 +127,45 @@ impl<'a> Surface<'a> {
         }
     }
 
+    /// Bresenham's line. `start` is the first error, which decides between two pixels that are equally near.
+    fn walk(&mut self, [mut x, mut y]: [i32; 2], end: [i32; 2], start: i32, scale: i32, color: u32) {
+        let (across, down) = ((end[0] - x).abs(), (end[1] - y).abs());
+        let (step_x, step_y) = (if end[0] < x { -1 } else { 1 }, if end[1] < y { -1 } else { 1 });
+        let (least, most) = if scale == 1 { (-across, down) } else { (-down, across) };
+        let mut error = start;
+        loop {
+            self.set_pixel(x, y, color);
+            if [x, y] == end {
+                return;
+            }
+            let before = error * scale;
+            if before > least {
+                error -= down;
+                x += step_x;
+            }
+            if before < most {
+                error += across;
+                y += step_y;
+            }
+        }
+    }
+
+    pub fn thin_line(&mut self, from: [i32; 2], to: [i32; 2], color: u32) {
+        let (across, down) = ((to[0] - from[0]).abs(), (to[1] - from[1]).abs());
+        self.walk(from, to, if across > down { across } else { -down } / 2, 1, color);
+    }
+
+    pub fn thin_line_with_late_steps(&mut self, from: [i32; 2], to: [i32; 2], color: u32) {
+        let (across, down) = ((to[0] - from[0]).abs(), (to[1] - from[1]).abs());
+        self.walk(from, to, across - down, 2, color);
+    }
+
+    pub fn disc(&mut self, [x, y]: [i32; 2], radius: i32, color: u32) {
+        let area = Rect::new(x - radius, y - radius, 2 * radius + 1, 2 * radius + 1);
+        let from_middle = |place: usize| place as i32 - radius;
+        self.paint(area, |x, y| (from_middle(x).pow(2) + from_middle(y).pow(2) <= radius.pow(2)).then_some(color));
+    }
+
     pub fn paint(&mut self, area: Rect, mut color: impl FnMut(usize, usize) -> Option<u32>) {
         let shown = area.and(self.visible);
         if shown.is_empty() {

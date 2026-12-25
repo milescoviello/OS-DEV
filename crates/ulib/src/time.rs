@@ -9,6 +9,13 @@ pub fn sleep_ms(ms: u32) {
     ask(SYS_sleep, [ms.into()]);
 }
 
+pub fn sleep_until_frame_ends(start_ms: u64, frame_ms: u64) {
+    let used = uptime_ms() - start_ms;
+    if used < frame_ms {
+        sleep_ms((frame_ms - used) as u32);
+    }
+}
+
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct Date {
     pub year: i32,
@@ -30,11 +37,15 @@ fn numbers(text: &[u8]) -> impl Iterator<Item = i32> {
         .map(move |text| text.iter().map(digit).fold(0, |number, digit| number * 10 + digit))
 }
 
+pub fn text(room: &mut [u8; 24]) -> &[u8] {
+    // SAFETY: the kernel writes at most `room.len()` bytes there.
+    let len = unsafe { call(SYS_time, [0, room.as_mut_ptr().addr() as u64, room.len() as u64, 0, 0, 0]) };
+    &room[..usize::try_from(len).unwrap_or(0)]
+}
+
 pub fn now() -> (Date, Time) {
-    let mut text = [0u8; 24];
-    // SAFETY: the kernel writes at most `text.len()` bytes there.
-    let len = unsafe { call(SYS_time, [0, text.as_mut_ptr().addr() as u64, text.len() as u64, 0, 0, 0]) };
-    let mut numbers = numbers(&text[..usize::try_from(len).unwrap_or(0)]);
+    let mut room = [0; 24];
+    let mut numbers = numbers(text(&mut room));
     let mut next = || numbers.next().unwrap_or(0);
     (Date { year: next(), month: next(), day: next() }, Time { hour: next(), minute: next(), second: next() })
 }

@@ -17,11 +17,30 @@ pub fn poll_key() -> Option<u8> {
     u8::try_from(ask(SYS_pollkey, [])).ok()
 }
 
+pub fn wants_another_game() -> bool {
+    const LOOK_AGAIN_MS: u32 = 50;
+    loop {
+        if let Some(key) = poll_key() {
+            return key != b'q';
+        }
+        crate::sleep_ms(LOOK_AGAIN_MS);
+    }
+}
+
+pub fn wait_for_key() -> u8 {
+    const LOOK_AGAIN_MS: u32 = 20;
+    loop {
+        if let Some(key) = poll_key() {
+            return key;
+        }
+        crate::sleep_ms(LOOK_AGAIN_MS);
+    }
+}
+
 pub fn pressed() -> impl Iterator<Item = u8> {
     core::iter::from_fn(poll_key)
 }
 
-/// The keys as the keyboard numbers them. Letters are where a US keyboard has them.
 pub mod place {
     pub const ESCAPE: u8 = 0x01;
     pub const W: u8 = 0x11;
@@ -42,7 +61,6 @@ pub struct KeyEvent {
     pub is_down: bool,
 }
 
-/// While it exists, the window's keys arrive as presses and releases.
 pub struct RawKeys(());
 
 impl RawKeys {

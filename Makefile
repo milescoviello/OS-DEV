@@ -71,7 +71,7 @@ CARGO_OUT := $(BUILD)/cargo
 CARGO_BUILD = $(CARGO) --locked --offline --quiet
 KERNEL_RS := $(CARGO_OUT)/x86_64-unknown-none/release/libkernel.a
 PROGRAMS_OUT := $(CARGO_OUT)/x86_64-unknown-linux-gnu/release
-RUST_PROGRAMS := badcalls gfxdemo
+RUST_PROGRAMS := adv asteroids badcalls battleship bj breakout c4 checkers chess columns demoscene dotsbox fifteen flappy freecell frogger g2048 gems gfire gfxdemo gomoku halflife hangman lander life lights mancala mandel mastermind matrix maze memory mines missile pacman pig pong raycast reversi scene3d simon snake sokoban solitaire spaceinv spider sudoku terrain tetris tron ttt vpoker wordle yahtzee
 
 .PHONY: FORCE
 PROGRAM_RS := $(PROGRAMS_OUT)/libprogram_c.a
@@ -744,13 +744,6 @@ $(BUILD)/gb.elf: $(GB_OBJS) $(BUILD)/user_ulib.o $(PROGRAM_RS) user/user.ld
 	$(LD) --gc-sections --strip-debug -T user/user.ld -o $@ $(GB_OBJS) $(BUILD)/user_ulib.o $(PROGRAM_RS)
 	@echo "Built $@ (Game Boy)"
 
-$(BUILD)/raycast.elf: user/raycast.c $(BUILD)/user_ulib.o $(PROGRAM_RS) user/user.ld Makefile
-	@mkdir -p $(BUILD)
-	$(CC) -ffreestanding -nostdlib -fno-pic -fno-pie -mno-red-zone -std=gnu11 -O2 -w \
-	      -msse2 -mfpmath=sse -Ikernel/include -c user/raycast.c -o $(BUILD)/raycast_app.o
-	$(LD) --gc-sections --strip-debug -T user/user.ld -o $@ $(BUILD)/raycast_app.o $(BUILD)/user_ulib.o $(PROGRAM_RS)
-	@echo "Built $@ (Raycaster)"
-
 $(BUILD)/jsrun.elf: user/jsrun.c $(PROGRAM_RS) $(BUILD)/user_ulib.o user/user.ld Makefile
 	@mkdir -p $(BUILD)
 	$(IMGDEC_CC) -Wall -c user/jsrun.c -o $(BUILD)/jsrun_app.o
@@ -795,41 +788,6 @@ $(BUILD)/httpget.elf: user/httpget.c $(PROGRAM_RS) $(BUILD)/user_ulib.o user/use
 	$(HTTPGET_CC) -Wall -c user/httpget.c -o $(BUILD)/httpget_app.o
 	$(LD) --gc-sections --strip-debug -T user/user.ld -o $@ $(BUILD)/httpget_app.o $(BUILD)/user_ulib.o $(PROGRAM_RS)
 	@echo "Built $@ (ring-3 TLS 1.3 client)"
-
-$(BUILD)/scene3d.elf: user/scene3d.c $(BUILD)/user_ulib.o $(PROGRAM_RS) user/user.ld Makefile
-	@mkdir -p $(BUILD)
-	$(CC) -ffreestanding -nostdlib -fno-pic -fno-pie -mno-red-zone -std=gnu11 -O2 -w \
-	      -msse2 -mfpmath=sse -Ikernel/include -c user/scene3d.c -o $(BUILD)/scene3d_app.o
-	$(LD) --gc-sections --strip-debug -T user/user.ld -o $@ $(BUILD)/scene3d_app.o $(BUILD)/user_ulib.o $(PROGRAM_RS)
-	@echo "Built $@ (3D Engine)"
-
-$(BUILD)/terrain.elf: user/terrain.c $(BUILD)/user_ulib.o $(PROGRAM_RS) user/user.ld Makefile
-	@mkdir -p $(BUILD)
-	$(CC) -ffreestanding -nostdlib -fno-pic -fno-pie -mno-red-zone -std=gnu11 -O2 -w \
-	      -msse2 -mfpmath=sse -Ikernel/include -c user/terrain.c -o $(BUILD)/terrain_app.o
-	$(LD) --gc-sections --strip-debug -T user/user.ld -o $@ $(BUILD)/terrain_app.o $(BUILD)/user_ulib.o $(PROGRAM_RS)
-	@echo "Built $@ (Terrain)"
-
-$(BUILD)/asteroids.elf: user/asteroids.c $(BUILD)/user_ulib.o $(PROGRAM_RS) user/user.ld Makefile
-	@mkdir -p $(BUILD)
-	$(CC) -ffreestanding -nostdlib -fno-pic -fno-pie -mno-red-zone -std=gnu11 -O2 -w \
-	      -msse2 -mfpmath=sse -Ikernel/include -c user/asteroids.c -o $(BUILD)/asteroids_app.o
-	$(LD) --gc-sections --strip-debug -T user/user.ld -o $@ $(BUILD)/asteroids_app.o $(BUILD)/user_ulib.o $(PROGRAM_RS)
-	@echo "Built $@ (Asteroids)"
-
-$(BUILD)/lander.elf: user/lander.c $(BUILD)/user_ulib.o $(PROGRAM_RS) user/user.ld Makefile
-	@mkdir -p $(BUILD)
-	$(CC) -ffreestanding -nostdlib -fno-pic -fno-pie -mno-red-zone -std=gnu11 -O2 -w \
-	      -msse2 -mfpmath=sse -Ikernel/include -c user/lander.c -o $(BUILD)/lander_app.o
-	$(LD) --gc-sections --strip-debug -T user/user.ld -o $@ $(BUILD)/lander_app.o $(BUILD)/user_ulib.o $(PROGRAM_RS)
-	@echo "Built $@ (Lunar Lander)"
-
-$(BUILD)/missile.elf: user/missile.c $(BUILD)/user_ulib.o $(PROGRAM_RS) user/user.ld Makefile
-	@mkdir -p $(BUILD)
-	$(CC) -ffreestanding -nostdlib -fno-pic -fno-pie -mno-red-zone -std=gnu11 -O2 -w \
-	      -msse2 -mfpmath=sse -Ikernel/include -c user/missile.c -o $(BUILD)/missile_app.o
-	$(LD) --gc-sections --strip-debug -T user/user.ld -o $@ $(BUILD)/missile_app.o $(BUILD)/user_ulib.o $(PROGRAM_RS)
-	@echo "Built $@ (Missile Command)"
 
 $(BUILD)/calc.elf: user/calc.c user/calceval.h user/dmath.h $(BUILD)/user_ulib.o $(PROGRAM_RS) user/user.ld Makefile
 	@mkdir -p $(BUILD)
