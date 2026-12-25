@@ -7,7 +7,7 @@ use testkit::{Fold, Recording, Rng, hex};
 
 type Part = fn(&mut Rng, &mut Fold);
 
-const VECTORS: &str = include_str!("../../../tests/crypto/sigvectors.h");
+const VECTORS: &str = include_str!("signatures.txt");
 
 fn fill(rng: &mut Rng, len: usize) -> Vec<u8> {
     (0..len).map(|_| rng.byte()).collect()

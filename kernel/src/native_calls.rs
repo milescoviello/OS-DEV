@@ -16,7 +16,7 @@ mod window;
 
 use core::fmt::{self, Write};
 
-use crate::bindings::registers;
+use crate::cpu::Registers;
 use crate::lock::with_interrupts;
 use crate::memory::flush;
 use crate::processes::rights::{self, Verdict};
@@ -43,7 +43,7 @@ macro_rules! calls {
     (@can_wait waits) => { true };
     ($($number:ident $needs:ident $($can_wait:ident)? |$a:ident| => $run:expr;)*) => {
         pub const CALLS: &[super::Call] = &[$(super::Call {
-            number: crate::bindings::$number as usize,
+            number: abi::$number as usize,
             name: super::without_prefix(stringify!($number)),
             needs: crate::processes::rights::$needs,
             can_wait: super::calls!(@can_wait $($can_wait)?),
@@ -130,7 +130,7 @@ fn answer_of_others(process: Process, number: u64, [a, b, c]: [u64; 3]) -> Optio
     }
 }
 
-fn dispatch(registers: &mut registers) {
+fn dispatch(registers: &mut Registers) {
     flush::pay();
     let process = Process::current();
     let (number, first_three) = (registers.rax, [registers.rdi, registers.rsi, registers.rdx]);
@@ -153,7 +153,7 @@ fn dispatch(registers: &mut registers) {
     deliver::deliver_pending(registers);
 }
 
-pub fn handle(registers: &mut registers) {
+pub fn handle(registers: &mut Registers) {
     task::enter_kernel();
     dispatch(registers);
     task::leave_kernel();

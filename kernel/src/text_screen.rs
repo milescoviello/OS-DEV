@@ -1,7 +1,13 @@
 use core::sync::atomic::{AtomicU8, AtomicUsize, Ordering::Relaxed};
 
-use crate::bindings::vga_color;
 use crate::port::Port;
+
+#[derive(Clone, Copy)]
+pub enum Colour {
+    Black = 0,
+    LightGrey = 7,
+    LightCyan = 11,
+}
 
 const COLUMNS: usize = 80;
 const ROWS: usize = 25;
@@ -102,8 +108,8 @@ pub fn put(byte: u8) {
     show_cursor();
 }
 
-pub fn set_colour(foreground: vga_color, background: vga_color) {
-    SCREEN.colour.store((background << 4 | foreground) as u8, Relaxed);
+pub fn set_colour(foreground: Colour, background: Colour) {
+    SCREEN.colour.store((background as u8) << 4 | foreground as u8, Relaxed);
 }
 
 #[cfg(test)]

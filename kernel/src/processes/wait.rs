@@ -2,12 +2,12 @@ use core::ffi::c_int;
 use core::sync::atomic::Ordering::*;
 
 use super::{MOST, Process, Stage, end};
-use crate::bindings::siginfo;
 use crate::descriptors;
 use crate::lock::{Lock, with_interrupts};
 use crate::signals::{self, CHILD};
 use crate::task::{self, Task};
 use crate::wait::Waiters;
+use abi::siginfo;
 
 /// Also held while a process becomes a zombie and while one is taken off the table, so that only one parent gets it.
 static WAITING: Lock<[Waiters; MOST]> = Lock::new([const { Waiters::new() }; MOST]);

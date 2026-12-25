@@ -30,7 +30,7 @@ SEC = 512
 def fat32_volume(part_sectors):
     """Build a minimal but valid FAT32 filesystem (bytes) of `part_sectors`
     sectors with one file, HELLO.TXT, in the root directory. Mirrors the layout
-    tools/mkfatfs.c and the kernel reader expect."""
+    crates/mkfatfs and the kernel reader expect."""
     reserved = 32
     num_fats = 2
     spc = 1

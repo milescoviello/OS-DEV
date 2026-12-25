@@ -3,7 +3,7 @@ use core::ops::Range;
 
 use super::Process;
 use super::limits::{self, Limit};
-use crate::bindings::registers;
+use crate::cpu::Registers;
 use crate::mappings::{self, STACK, heap::HEAP};
 use crate::memory::{PAGE, tables, window};
 use crate::{files, log};
@@ -43,7 +43,7 @@ impl Image {
         self.numbers([offset, address, 0, stored, size, align].map(u64::to_le_bytes));
     }
 
-    fn note(&mut self, registers: &registers) {
+    fn note(&mut self, registers: &Registers) {
         const STATUS: u32 = 1;
         let r = registers;
         let values: [u64; REGISTERS - 6] = [
@@ -78,7 +78,7 @@ fn size(regions: &[Region]) -> u64 {
     data_start(regions) + regions.iter().map(|region| region.end - region.start).sum::<u64>()
 }
 
-fn build(regions: &[Region], registers: &registers, root: u64) -> Option<Vec<u8>> {
+fn build(regions: &[Region], registers: &Registers, root: u64) -> Option<Vec<u8>> {
     const LOADED: u32 = 1;
     const NOTES: u32 = 4;
     const READ_AND_WRITE: u32 = 6;
@@ -98,7 +98,7 @@ fn build(regions: &[Region], registers: &registers, root: u64) -> Option<Vec<u8>
     Some(image.0)
 }
 
-pub fn write(process: Process, registers: &registers) -> Option<()> {
+pub fn write(process: Process, registers: &Registers) -> Option<()> {
     let stack = registers.rsp & !(PAGE - 1);
     let stack = STACK.contains(&stack).then_some(stack..STACK.end);
     let heap = Some(HEAP.start..process.heap_end()).filter(|heap| !heap.is_empty());

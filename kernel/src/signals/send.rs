@@ -3,8 +3,8 @@ use core::fmt::Write;
 use core::ptr::null_mut;
 
 use super::*;
-use crate::bindings::task_state_t_TASK_DEAD;
 use crate::processes::{Process, trace};
+use crate::task::DEAD;
 use crate::text::Text;
 use crate::{log, task};
 
@@ -112,7 +112,7 @@ fn raise_everywhere(signal: Signal) -> Option<Outcome> {
 fn raise_for_task(process: Process, id: c_int, signal: Signal) -> Option<Outcome> {
     let action = action_of(process, signal);
     let is_own = process.with_tasks(|tasks| {
-        let mut matching = tasks.filter(|task| task.id == id && task.state != task_state_t_TASK_DEAD);
+        let mut matching = tasks.filter(|task| task.id == id && task.state != DEAD);
         let found = matching.next()?;
         let task = core::ptr::from_ref(found).cast_mut();
         if action.is_handled() {

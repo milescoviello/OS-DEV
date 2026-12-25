@@ -4,12 +4,23 @@ use core::fmt::{self, Write};
 use core::hint::spin_loop;
 use core::sync::atomic::{AtomicU32, Ordering::*};
 
-use crate::bindings::pci_device_t;
 use crate::lock::Lock;
 use crate::log;
 use crate::once::Once;
 use crate::port::Port;
 use crate::task::{self, new::Plan};
+
+#[derive(Clone, Copy, Debug)]
+pub struct Found {
+    pub bus: u8,
+    pub slot: u8,
+    pub func: u8,
+    pub vendor_id: u16,
+    pub device_id: u16,
+    pub class_id: u8,
+    pub subclass: u8,
+    pub prog_if: u8,
+}
 
 const ENABLE: u32 = 1 << 31;
 const NO_DEVICE: u16 = 0xFFFF;
@@ -32,17 +43,8 @@ const HAS_CAPABILITIES: u16 = 1 << 4;
 const MANY_FUNCTIONS: u32 = 1 << 23;
 const MAX_CAPABILITIES: usize = 48;
 
-const ABSENT: pci_device_t = pci_device_t {
-    bus: 0,
-    slot: 0,
-    func: 0,
-    vendor_id: 0,
-    device_id: 0,
-    class_id: 0,
-    subclass: 0,
-    prog_if: 0,
-    valid: 0,
-};
+const ABSENT: Found =
+    Found { bus: 0, slot: 0, func: 0, vendor_id: 0, device_id: 0, class_id: 0, subclass: 0, prog_if: 0 };
 
 struct Config {
     address: Port<u32>,
@@ -173,12 +175,12 @@ impl Device {
     }
 }
 
-struct Found {
-    devices: [pci_device_t; MAX_FOUND],
+struct All {
+    devices: [Found; MAX_FOUND],
     count: usize,
 }
 
-impl Found {
+impl All {
     fn scan() -> Self {
         let mut found = Self { devices: [ABSENT; MAX_FOUND], count: 0 };
         for bus in 0..=u8::MAX {
@@ -202,7 +204,7 @@ impl Found {
         }
         let [_, prog_if, subclass, class_id] = device.read(CLASS).to_le_bytes();
         if let Some(entry) = self.devices.get_mut(self.count) {
-            *entry = pci_device_t {
+            *entry = Found {
                 bus,
                 slot,
                 func: function,
@@ -211,7 +213,6 @@ impl Found {
                 class_id,
                 subclass,
                 prog_if,
-                valid: 1,
             };
             self.count += 1;
         }
@@ -219,9 +220,9 @@ impl Found {
     }
 }
 
-pub fn found() -> &'static [pci_device_t] {
-    static FOUND: Once<Found> = Once::new();
-    let found = FOUND.get(Found::scan);
+pub fn found() -> &'static [Found] {
+    static ALL: Once<All> = Once::new();
+    let found = ALL.get(All::scan);
     &found.devices[..found.count]
 }
 
@@ -233,7 +234,7 @@ pub fn find(vendor: u16, id: u16) -> Option<Device> {
     found().iter().find(|found| (found.vendor_id, found.device_id) == (vendor, id)).map(of)
 }
 
-pub fn of(device: &pci_device_t) -> Device {
+pub fn of(device: &Found) -> Device {
     Device::new(device.bus, device.slot, device.func)
 }
 

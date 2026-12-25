@@ -4,7 +4,7 @@ use core::sync::atomic::{AtomicBool, AtomicI32, AtomicU32, AtomicU64, Ordering::
 
 use super::interrupt::{self, is_from_ring_3};
 use super::{faulting_address, gdb, gfni, halt, local_apic, time_stamp};
-use crate::bindings::registers;
+use crate::cpu::Registers;
 use crate::linux_calls::backtrace;
 use crate::linux_calls::record::{self, Of};
 use crate::memory::{stacks, tables};
@@ -69,7 +69,7 @@ const NAMES: [&str; 32] = [
     "Reserved",
 ];
 
-fn print_registers(r: &registers) {
+fn print_registers(r: &Registers) {
     log!("  rax={:016x} rbx={:016x} rcx={:016x}", r.rax, r.rbx, r.rcx);
     log!("  rdx={:016x} rsi={:016x} rdi={:016x}", r.rdx, r.rsi, r.rdi);
     log!("  rbp={:016x} rsp={:016x} rip={:016x}", r.rbp, r.rsp, r.rip);
@@ -99,7 +99,7 @@ fn print_thread_pointer() {
     );
 }
 
-fn print_code(registers: &registers, address: u64) {
+fn print_code(registers: &Registers, address: u64) {
     let is_mapped = |at: u64| tables::entry(at) & tables::PRESENT != 0;
     let mut code = [0; 16];
     let end = registers.rip.wrapping_add(code.len() as u64 - 1);
@@ -129,7 +129,7 @@ fn print_system_calls(page_fault: Option<u64>) {
     }
 }
 
-fn repair_page(registers: &registers, address: u64) -> bool {
+fn repair_page(registers: &Registers, address: u64) -> bool {
     let start = time_stamp();
     let is_repaired = mappings::handle_fault(address, registers.err_code);
     FAULT_CYCLES.fetch_add(time_stamp() - start, Relaxed);
@@ -145,7 +145,7 @@ fn describe(address: u64, page_fault: Option<u64>) {
     }
 }
 
-fn in_program(registers: &mut registers) {
+fn in_program(registers: &mut Registers) {
     let vector = registers.int_no as usize;
     let page_fault = (vector == PAGE_FAULT).then(faulting_address);
     let address = page_fault.unwrap_or(0);
@@ -190,7 +190,7 @@ fn in_program(registers: &mut registers) {
     end_by_fault(registers);
 }
 
-fn in_kernel(registers: &registers) -> ! {
+fn in_kernel(registers: &Registers) -> ! {
     let vector = registers.int_no as usize;
     let (name, error) = (NAMES[vector], registers.err_code);
     interrupt::disable();
@@ -232,7 +232,7 @@ fn in_kernel(registers: &registers) -> ! {
     halt()
 }
 
-pub fn handle(registers: &mut registers) {
+pub fn handle(registers: &mut Registers) {
     let is_from_program = is_from_ring_3(registers);
     match registers.int_no as usize {
         BREAKPOINT if gdb::is_armed() => gdb::serve(registers),

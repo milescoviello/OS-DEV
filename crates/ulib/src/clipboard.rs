@@ -1,5 +1,5 @@
-use crate::bindings::{SYS_clip_get, SYS_clip_set};
 use crate::calls::call;
+use abi::{SYS_clip_get, SYS_clip_set};
 
 pub fn paste(out: &mut [u8]) -> &mut [u8] {
     // SAFETY: the kernel writes at most `out.len()` bytes there.

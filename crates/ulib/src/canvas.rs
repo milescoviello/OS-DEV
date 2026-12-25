@@ -2,8 +2,8 @@ use alloc::vec::Vec;
 
 use draw::Surface;
 
-use crate::bindings::{SYS_gfx_blit, SYS_gfx_init};
 use crate::calls::{ask, call};
+use abi::{SYS_gfx_blit, SYS_gfx_init};
 
 #[derive(Debug)]
 pub enum Error {

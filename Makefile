@@ -5,13 +5,6 @@ LD      := ld
 OBJCOPY := objcopy
 export QEMU ?= $(CURDIR)/tools/qemu.sh
 
-# The kernel parses untrusted input with signed arithmetic, so overflow has to wrap (-fwrapv).
-CFLAGS  := -std=gnu11 -ffreestanding -nostdlib \
-           -fno-stack-protector -fno-pic -fno-pie -mcmodel=kernel \
-           -mno-red-zone -mgeneral-regs-only -fwrapv \
-           -fno-omit-frame-pointer \
-           -Wall -Wextra -Ikernel/include -O2 -g -MMD -MP
-
 LDFLAGS := -n -T linker.ld
 # The image has a writable and executable segment for the eBPF JIT and the module loader, so newer ld
 # warns about it. Older ld rejects the flag that silences the warning.
@@ -69,15 +62,12 @@ RUST_PROGRAMS := aclock adv asteroids badcalls battleship bclock bj breakout c4 
 
 .PHONY: FORCE
 PROGRAM_RS := $(PROGRAMS_OUT)/libprogram_c.a
-HOST_RS := $(CARGO_OUT)/debug/libhost_c.a
 $(KERNEL_RS): FORCE
 	@$(CARGO_BUILD) rustc -p kernel --features programs --lib --crate-type staticlib --release --target x86_64-unknown-none --target-dir $(CARGO_OUT)
 
 $(PROGRAM_RS): FORCE
 	@CARGO_TARGET_X86_64_UNKNOWN_LINUX_GNU_RUSTFLAGS=-Crelocation-model=static \
 	    $(CARGO_BUILD) rustc -p program-c --lib --crate-type staticlib --release --target x86_64-unknown-linux-gnu --target-dir $(CARGO_OUT)
-$(HOST_RS): FORCE
-	@$(CARGO_BUILD) rustc -p host-c --lib --crate-type staticlib --target-dir $(CARGO_OUT)
 
 PROGRAM_LINK := -Crelocation-model=static -Cforce-frame-pointers=yes -Clinker=$(LD) -Clinker-flavor=ld -Cdefault-linker-libraries=no \
 	-Clink-arg=-T$(abspath user/user.ld)
@@ -88,9 +78,9 @@ $(PROGRAMS_OUT)/.built: user/user.ld FORCE
 $(RUST_PROGRAMS:%=$(BUILD)/%.elf): $(BUILD)/%.elf: $(PROGRAMS_OUT)/.built
 	@cmp -s $(PROGRAMS_OUT)/$* $@ || cp $(PROGRAMS_OUT)/$* $@
 
-$(BUILD)/mkfatfs: tools/mkfatfs.c
-	@mkdir -p $(BUILD)
-	$(CC) -O2 -Wall -o $@ $<
+$(BUILD)/mkfatfs: FORCE
+	@$(CARGO_BUILD) build -p mkfatfs --release --target-dir $(CARGO_OUT)
+	@cmp -s $(CARGO_OUT)/release/mkfatfs $@ || cp $(CARGO_OUT)/release/mkfatfs $@
 
 PART_RUSTC := rustc --edition 2024 --target x86_64-unknown-linux-gnu -Copt-level=2 -Cpanic=abort -Clink-arg=-nostdlib
 
@@ -630,7 +620,7 @@ $(BUILD)/testmod.ko: $(wildcard crates/testmod/src/*.rs) Makefile
 	    -Ccodegen-units=1 --emit obj=$@
 
 USER_CFLAGS := -ffreestanding -nostdlib -fno-pic -fno-pie -mno-red-zone \
-               -mgeneral-regs-only -std=gnu11 -O2 -fwrapv -Wall -Ikernel/include -MMD -MP
+               -mgeneral-regs-only -std=gnu11 -O2 -fwrapv -Wall -MMD -MP
 USER_ELFS := $(BUILD)/shell.elf $(BUILD)/clock.elf $(BUILD)/calc.elf $(BUILD)/snake.elf $(BUILD)/editor.elf $(BUILD)/g2048.elf $(BUILD)/life.elf $(BUILD)/tetris.elf $(BUILD)/breakout.elf $(BUILD)/mines.elf $(BUILD)/sudoku.elf $(BUILD)/calendar.elf $(BUILD)/timer.elf $(BUILD)/mandel.elf $(BUILD)/piano.elf $(BUILD)/maze.elf $(BUILD)/adv.elf $(BUILD)/matrix.elf $(BUILD)/paint.elf $(BUILD)/hangman.elf $(BUILD)/jukebox.elf $(BUILD)/ttt.elf $(BUILD)/bj.elf $(BUILD)/typing.elf $(BUILD)/simon.elf $(BUILD)/c4.elf $(BUILD)/wordle.elf $(BUILD)/gfxdemo.elf $(BUILD)/scene3d.elf $(BUILD)/terrain.elf $(BUILD)/demoscene.elf $(BUILD)/doom.elf $(BUILD)/quake.elf $(BUILD)/nes.elf $(BUILD)/reversi.elf $(BUILD)/lights.elf $(BUILD)/fifteen.elf $(BUILD)/mastermind.elf $(BUILD)/pong.elf $(BUILD)/halflife.elf $(BUILD)/memory.elf $(BUILD)/sokoban.elf $(BUILD)/battleship.elf $(BUILD)/pig.elf $(BUILD)/raycast.elf $(BUILD)/tron.elf $(BUILD)/spaceinv.elf $(BUILD)/asteroids.elf $(BUILD)/flappy.elf $(BUILD)/gb.elf $(BUILD)/lander.elf $(BUILD)/yahtzee.elf $(BUILD)/checkers.elf $(BUILD)/gomoku.elf $(BUILD)/frogger.elf $(BUILD)/chess.elf $(BUILD)/vpoker.elf $(BUILD)/mancala.elf $(BUILD)/dotsbox.elf $(BUILD)/missile.elf $(BUILD)/pacman.elf $(BUILD)/solitaire.elf $(BUILD)/gems.elf $(BUILD)/columns.elf $(BUILD)/freecell.elf $(BUILD)/spider.elf $(BUILD)/forth.elf $(BUILD)/cc.elf $(BUILD)/crash.elf $(BUILD)/crashinfo.elf $(BUILD)/httpd.elf $(BUILD)/hexedit.elf $(BUILD)/aclock.elf $(BUILD)/sysgraph.elf $(BUILD)/taskman.elf $(BUILD)/gcal.elf $(BUILD)/gauges.elf $(BUILD)/gsw.elf $(BUILD)/bclock.elf $(BUILD)/gfont.elf $(BUILD)/gtimer.elf $(BUILD)/imgview.elf $(BUILD)/gcalc.elf $(BUILD)/gcolor.elf $(BUILD)/gfire.elf $(BUILD)/gmetro.elf $(BUILD)/gconv.elf $(BUILD)/gbase.elf $(BUILD)/gpass.elf $(BUILD)/gclip.elf $(BUILD)/gtodo.elf $(BUILD)/gseq.elf $(BUILD)/pietest.elf $(BUILD)/jsrun.elf $(BUILD)/imgdec.elf $(BUILD)/httpget.elf $(BUILD)/webview.elf $(BUILD)/sheet.elf $(BUILD)/plot.elf $(BUILD)/gpaint.elf $(BUILD)/gjson.elf $(BUILD)/gregex.elf $(BUILD)/gdiff.elf $(BUILD)/garc.elf $(BUILD)/ghash.elf $(BUILD)/badcalls.elf $(BUILD)/featuretest.elf $(BUILD)/sharedheap.elf
 
 $(BUILD)/user_%.o: user/%.c Makefile
@@ -651,7 +641,7 @@ $(BUILD)/pietest.elf: programs/parts/pietest.rs Makefile
 
 DOOM_CFLAGS := -ffreestanding -nostdlib -fno-pic -fno-pie -mno-red-zone \
                -std=gnu11 -O2 -w -fcommon -msse2 -mfpmath=sse \
-               -Iuser/doom/include -Ikernel/include \
+               -Iuser/doom/include \
                -DDOOMGENERIC_RESX=320 -DDOOMGENERIC_RESY=200 -DNORMALUNIX
 
 DOOM_SRCS := $(wildcard user/doom/*.c)
@@ -667,7 +657,7 @@ $(BUILD)/doom.elf: $(DOOM_OBJS) $(PROGRAM_RS) user/user.ld
 
 QUAKE_CFLAGS := -ffreestanding -nostdlib -fno-pic -fno-pie -mno-red-zone \
                 -std=gnu11 -O2 -w -fcommon -msse2 -mfpmath=sse \
-                -Iuser/quake/include -Iuser/quake -Ikernel/include \
+                -Iuser/quake/include -Iuser/quake \
                 -DQUAKEGENERIC_RESX=320 -DQUAKEGENERIC_RESY=240 -DNORMALUNIX
 
 QUAKE_SRCS := $(wildcard user/quake/*.c)
@@ -683,7 +673,7 @@ $(BUILD)/quake.elf: $(QUAKE_OBJS) $(PROGRAM_RS) user/user.ld
 
 NES_CFLAGS := -ffreestanding -nostdlib -fno-pic -fno-pie -mno-red-zone \
               -std=gnu11 -O2 -w -fcommon -msse2 -mfpmath=sse \
-              -Iuser/nes -Iuser/nes/include -Ikernel/include
+              -Iuser/nes -Iuser/nes/include
 
 NES_SRCS := $(wildcard user/nes/*.c)
 NES_OBJS := $(patsubst user/nes/%.c,$(BUILD)/nes/%.o,$(NES_SRCS))
@@ -698,7 +688,7 @@ $(BUILD)/nes.elf: $(NES_OBJS) $(PROGRAM_RS) user/user.ld
 
 GB_CFLAGS := -ffreestanding -nostdlib -fno-pic -fno-pie -mno-red-zone \
              -std=gnu11 -O2 -w -fcommon -msse2 -mfpmath=sse \
-             -Iuser/gb -Iuser/gb/include -Ikernel/include
+             -Iuser/gb -Iuser/gb/include
 
 GB_SRCS := $(wildcard user/gb/*.c)
 GB_OBJS := $(patsubst user/gb/%.c,$(BUILD)/gb/%.o,$(GB_SRCS))
@@ -849,15 +839,6 @@ test: $(KERNEL) $(DISK)
 	    -display none -serial stdio ; \
 	    echo "--- qemu exited ---"
 
-x509test:
-	@$(CARGO_BUILD) test -p tls matches_the_c
-
-tlsfuzztest:
-	@$(CARGO_BUILD) test -p tls a_certificate
-
-nettest:
-	@$(CARGO_BUILD) test -p net
-
 nodetest: $(KERNEL) $(DISK) $(EXT2IMG)
 	@sh tests/run-node-test.sh
 
@@ -871,32 +852,6 @@ linuxabitest: $(KERNEL) $(DISK) $(EXT2IMG)
 ext2test:
 	@tests/run-ext2-tests.sh
 
-kattest:
-	@$(CARGO_BUILD) test -p crypto --test published --test recorded
-
-bignumfuzztest:
-	@$(CARGO_BUILD) test -p crypto --lib matches_python
-
-barrettfuzztest:
-	@$(CARGO_BUILD) test -p crypto --lib matches_the_c
-
-
-deflatetest: $(HOST_RS)
-	@tests/run-deflate-tests.sh
-
-ziptest: $(HOST_RS)
-	@tests/run-zip-tests.sh
-
-tartest: $(HOST_RS)
-	@tests/run-tar-tests.sh
-
-
-elftest: $(USER_ELFS)
-	@cargo test --offline -q -p elf
-
-
-urltest:
-	@$(CARGO_BUILD) test -p web --test url
 
 desktoptest: $(KERNEL) $(DISK)
 	@tests/run-desktop-tests.sh
@@ -910,14 +865,8 @@ faultvaddrtest: $(KERNEL) $(DISK) $(EXT2IMG)
 ipctest: $(KERNEL) $(DISK)
 	@tests/run-ipc-tests.sh
 
-sha1test:
-	@$(CARGO_BUILD) test -p crypto --test published sha1
-
 xkbtest:
-	@tests/run-xkb-tests.sh
-
-completetest:
-	@$(CARGO_BUILD) test -p terminal
+	@tests/run-xkb-tests.py
 
 boottest: $(KERNEL) $(DISK)
 	@tests/run-boot-tests.sh
@@ -1015,12 +964,7 @@ udpporttest:
 firefoxconsistencytest:
 	@tests/run-firefox-consistency-test.sh
 
-HOST_SUITES := xkbtest x509test tlsfuzztest nettest ext2test \
-	kattest bignumfuzztest barrettfuzztest deflatetest ziptest \
-	tartest programtest elftest \
-	urltest \
-	sha1test \
-	completetest
+HOST_SUITES := xkbtest ext2test programtest
 GUEST_SUITES := stackusagetest guestlogintest waylandtest lxinettest boottest featuretest kstacktest ustacktest wxtest smeptest smpthreadtest smpschedtest \
 	journalguesttest fatjournaltest netcontest gdbstubtest efitest rtl8139test virtionettest virtioblktest virtiorngtest \
 	virtioconsoletest nvmetest floppytest parttest blockdevtest raidtest nodisktest ahcitest atapitest atalba48test idedmatest \

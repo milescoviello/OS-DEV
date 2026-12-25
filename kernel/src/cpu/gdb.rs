@@ -2,7 +2,7 @@ use core::fmt::{self, Write};
 use core::sync::atomic::{AtomicBool, Ordering::Relaxed};
 
 use super::segments::KERNEL_DATA;
-use crate::bindings::registers;
+use crate::cpu::Registers;
 use crate::lock::Lock;
 use crate::port::Port;
 
@@ -125,7 +125,7 @@ fn write_byte(address: u64, value: u8) -> Option<()> {
     is_readable(address).then(|| unsafe { at.write_volatile(value) })
 }
 
-fn reply(command: &[u8], out: &mut Text, registers: &registers, read: impl Fn(u64) -> Option<u8>) {
+fn reply(command: &[u8], out: &mut Text, registers: &Registers, read: impl Fn(u64) -> Option<u8>) {
     out.set("");
     match command {
         [b'?', ..] => out.set("S05"),
@@ -148,7 +148,7 @@ fn reply(command: &[u8], out: &mut Text, registers: &registers, read: impl Fn(u6
     }
 }
 
-fn put_registers(r: &registers, out: &mut Text) {
+fn put_registers(r: &Registers, out: &mut Text) {
     for value in [
         r.rax, r.rbx, r.rcx, r.rdx, r.rsi, r.rdi, r.rbp, r.rsp, r.r8, r.r9, r.r10, r.r11, r.r12, r.r13, r.r14, r.r15,
         r.rip,
@@ -159,7 +159,7 @@ fn put_registers(r: &registers, out: &mut Text) {
     [r.rflags, r.cs, r.ss, data, data, 0, 0].iter().for_each(|&value| out.put_low_first(value, 4));
 }
 
-fn set_registers(text: &[u8], r: &mut registers) {
+fn set_registers(text: &[u8], r: &mut Registers) {
     let mut bytes = bytes(text).map_while(|byte| byte);
     let mut next = |len| (0..len).fold(0, |value, at| value | u64::from(bytes.next().unwrap_or(0)) << (8 * at));
     for register in [
@@ -256,7 +256,7 @@ static STUB: Lock<Stub> = Lock::new(Stub {
 });
 
 impl Stub {
-    fn serve(&mut self, registers: &mut registers) {
+    fn serve(&mut self, registers: &mut Registers) {
         if !self.is_started {
             Serial::start();
             self.is_started = true;
@@ -308,7 +308,7 @@ pub fn is_armed() -> bool {
     IS_ARMED.load(Relaxed)
 }
 
-pub fn serve(registers: &mut registers) {
+pub fn serve(registers: &mut Registers) {
     STUB.lock().serve(registers);
 }
 
@@ -320,7 +320,7 @@ pub fn arm() {
 mod tests {
     use super::*;
 
-    fn answer(command: &[u8], registers: &registers) -> String {
+    fn answer(command: &[u8], registers: &Registers) -> String {
         let mut out = Text::EMPTY;
         reply(command, &mut out, registers, |address| (address < 0x1010).then_some(address as u8));
         String::from_utf8(out.as_bytes().to_vec()).expect("text")
@@ -329,8 +329,8 @@ mod tests {
     #[test]
     fn registers_come_back_as_they_were_sent() {
         // SAFETY: the structure is plain numbers.
-        let empty = || unsafe { core::mem::zeroed::<registers>() };
-        let sent = registers { rax: 0x0123_4567_89AB_CDEF, rsp: 7, r15: !0, rip: 0x4000, rflags: 0x246, ..empty() };
+        let empty = || unsafe { core::mem::zeroed::<Registers>() };
+        let sent = Registers { rax: 0x0123_4567_89AB_CDEF, rsp: 7, r15: !0, rip: 0x4000, rflags: 0x246, ..empty() };
         let text = answer(b"g", &sent);
         assert_eq!((text.len(), &text[..16]), (2 * (17 * 8 + 7 * 4), "efcdab8967452301"));
         let mut received = empty();

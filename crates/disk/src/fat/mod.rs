@@ -1,5 +1,6 @@
 #[cfg(test)]
 mod change_tests;
+pub mod format;
 #[cfg(test)]
 mod tests;
 mod write;
@@ -142,7 +143,6 @@ impl<D: Disk> Volume<D> {
         self.root
     }
 
-    /// The first sector after the volume.
     pub fn end(&self) -> u64 {
         self.end
     }

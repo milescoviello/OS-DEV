@@ -2,8 +2,8 @@ use core::ptr::with_exposed_provenance;
 use core::sync::atomic::Ordering::{Acquire, Relaxed};
 use core::sync::atomic::{AtomicU32, AtomicU64, fence};
 
-use crate::bindings::{SYS_sleep, SYS_time, SYS_uptime_ms};
 use crate::calls::{ask, call};
+use abi::{SYS_sleep, SYS_time, SYS_uptime_ms};
 
 pub fn uptime_ms() -> u64 {
     ask(SYS_uptime_ms, []).cast_unsigned()

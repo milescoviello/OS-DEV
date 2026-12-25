@@ -1,8 +1,8 @@
 use core::cell::UnsafeCell;
 use core::sync::atomic::{AtomicU32, Ordering::*};
 
-use crate::bindings::SYS_futex;
 use crate::calls::call;
+use abi::SYS_futex;
 
 const FREE: u32 = 0;
 const TAKEN: u32 = 1;

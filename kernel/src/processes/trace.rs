@@ -2,7 +2,7 @@ use core::ffi::{c_int, c_long};
 use core::sync::atomic::{AtomicBool, Ordering::Relaxed};
 
 use super::{MOST, Process};
-use crate::bindings::registers;
+use crate::cpu::Registers;
 use crate::lock::Lock;
 use crate::memory::PAGE;
 use crate::task::{self, Task};
@@ -195,7 +195,7 @@ fn exchange(id: c_int, address: u64, own: u64, len: u64, is_write: bool) -> Opti
 
 /// # Safety
 /// The process is stopped, so it does not use its registers.
-unsafe fn registers_of<'a>(process: Process) -> Option<&'a mut registers> {
+unsafe fn registers_of<'a>(process: Process) -> Option<&'a mut Registers> {
     // SAFETY: passed on to the caller. A stopped process keeps its first task.
     unsafe { process.main_task().as_ref()?.uframe.as_mut() }
 }
@@ -203,14 +203,14 @@ unsafe fn registers_of<'a>(process: Process) -> Option<&'a mut registers> {
 fn set_registers(process: Process, address: u64) -> Option<()> {
     const CHANGEABLE: u64 = 0x0CD5;
     const ALWAYS_SET: u64 = 0x202;
-    let mut words = [0; size_of::<registers>() / 8];
+    let mut words = [0; size_of::<Registers>() / 8];
     user::read_words(address, &mut words).then_some(())?;
     // SAFETY: the registers are plain numbers.
-    let new = unsafe { core::mem::transmute::<[u64; size_of::<registers>() / 8], registers>(words) };
+    let new = unsafe { core::mem::transmute::<[u64; size_of::<Registers>() / 8], Registers>(words) };
     // SAFETY: the caller checked that it is stopped.
     let now = unsafe { registers_of(process) }?;
     let rflags = new.rflags & CHANGEABLE | ALWAYS_SET;
-    *now = registers { cs: now.cs, ss: now.ss, int_no: now.int_no, err_code: now.err_code, rflags, ..new };
+    *now = Registers { cs: now.cs, ss: now.ss, int_no: now.int_no, err_code: now.err_code, rflags, ..new };
     Some(())
 }
 
@@ -218,7 +218,7 @@ fn get_registers(process: Process, address: u64) -> Option<()> {
     // SAFETY: the caller checked that it is stopped.
     let now = unsafe { registers_of(process) }?;
     // SAFETY: the registers are plain numbers, and stay while the process is stopped.
-    let words = unsafe { &*core::ptr::from_mut(now).cast::<[u64; size_of::<registers>() / 8]>() };
+    let words = unsafe { &*core::ptr::from_mut(now).cast::<[u64; size_of::<Registers>() / 8]>() };
     user::write_words(address, words).then_some(())
 }
 
@@ -257,7 +257,7 @@ fn control(process: Process, request: c_long, address: u64, data: u64) -> Option
     }
 }
 
-fn on_step(process: Process, registers: &mut registers) {
+fn on_step(process: Process, registers: &mut Registers) {
     let stops = {
         let mut trace = trace(process).lock();
         let stops = trace.is_traced && core::mem::take(&mut trace.stops_after_step);
@@ -276,7 +276,7 @@ fn on_step(process: Process, registers: &mut registers) {
     }
 }
 
-pub fn step_was_taken(registers: &mut registers) {
+pub fn step_was_taken(registers: &mut Registers) {
     match Process::current() {
         Some(process) => on_step(process, registers),
         None => registers.rflags &= !STEP,
@@ -315,7 +315,7 @@ pub fn wait_for_call(id: c_int) -> Option<Option<Call>> {
     Some(watch(process, |trace| trace.call.filter(|_| trace.answer.is_none())))
 }
 
-pub fn start_steps(process: Process, registers: &mut registers, count: c_int) -> c_int {
+pub fn start_steps(process: Process, registers: &mut Registers, count: c_int) -> c_int {
     let count = (count.max(1) as usize).min(MOST_STEPS);
     let mut trace = trace(process).lock();
     (trace.steps_taken, trace.steps_left) = (0, count);

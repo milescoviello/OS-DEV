@@ -1,8 +1,8 @@
 use alloc::vec::Vec;
 
-use crate::bindings::*;
 use crate::calls::{ask, call};
 use crate::files::with_name;
+use abi::*;
 
 pub struct Socket(u64);
 

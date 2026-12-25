@@ -3,6 +3,7 @@ pub mod float_state;
 pub mod lock_test;
 pub mod new;
 mod queue;
+mod record;
 mod sleep;
 mod stop;
 mod switch;
@@ -18,6 +19,7 @@ use core::sync::atomic::{AtomicBool, AtomicI32, AtomicPtr, AtomicU64, Ordering::
 pub use account::{count_tick, sample_load, watch_stack};
 pub use float_state::use_whole as use_whole_float_state;
 pub use new::adopt_this_cpu;
+pub use record::Task;
 #[cfg(test)]
 pub use sleep::WouldWait;
 pub use sleep::{do_not_wait, forget_wake, sleep_ms, sleep_until_woken, wait as block, wake, wake_sleepers};
@@ -25,22 +27,16 @@ pub use stop::{enter_kernel, free_gone, is_gone, leave_kernel, pause, report, re
 pub use switch::{change_tables, exit, give_way, give_way_to_all, reschedule, tick};
 pub use thread_pointer::{REPAIRS, repair as repair_thread_pointer};
 
-use crate::bindings::{
-    task_state_t, task_state_t_TASK_BLOCKED, task_state_t_TASK_DEAD, task_state_t_TASK_READY,
-    task_state_t_TASK_RUNNING, task_state_t_TASK_STOPPED, task_t,
-};
 use crate::cpu::{self, MOST_CPUS};
 use crate::lock::NoInterrupts;
 use crate::processes::Copied;
 use crate::timer;
 
-pub type Task = task_t;
-
-const READY: task_state_t = task_state_t_TASK_READY;
-const RUNNING: task_state_t = task_state_t_TASK_RUNNING;
-const BLOCKED: task_state_t = task_state_t_TASK_BLOCKED;
-const DEAD: task_state_t = task_state_t_TASK_DEAD;
-const STOPPED: task_state_t = task_state_t_TASK_STOPPED;
+const READY: u32 = 0;
+const RUNNING: u32 = 1;
+pub const BLOCKED: u32 = 2;
+pub const DEAD: u32 = 3;
+const STOPPED: u32 = 4;
 
 const NORMAL: c_int = 0;
 const FIRST_IN_FIRST_OUT: c_int = 1;

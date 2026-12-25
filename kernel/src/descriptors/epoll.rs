@@ -6,11 +6,12 @@ use core::sync::atomic::Ordering::Relaxed;
 
 use super::kinds::{File, Kind};
 use super::{Open, count};
-use crate::bindings::{EPOLL_CTL_ADD, EPOLL_CTL_DEL, EPOLL_CTL_MOD, epoll_event, task_state_t_TASK_BLOCKED};
 use crate::linux_calls::waiting;
 use crate::lock::TaskLock;
 use crate::processes::Process;
+use crate::task::BLOCKED;
 use crate::task::{self, Task};
+use abi::{EPOLL_CTL_ADD, EPOLL_CTL_DEL, EPOLL_CTL_MOD, epoll_event};
 
 const MOST: usize = 256;
 const ONCE_PER_CHANGE: u32 = 1 << 31;
@@ -121,7 +122,7 @@ impl File for Epoll {
 
 fn naps_until_ready(task: *mut Task) -> bool {
     // SAFETY: a task stays in its process until it is freed.
-    unsafe { task.as_ref() }.is_some_and(|task| task.state == task_state_t_TASK_BLOCKED && waiting::naps(task.id))
+    unsafe { task.as_ref() }.is_some_and(|task| task.state == BLOCKED && waiting::naps(task.id))
 }
 
 pub fn wake_pollers(process: Process) {

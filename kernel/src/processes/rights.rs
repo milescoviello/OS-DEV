@@ -2,8 +2,9 @@ use alloc::vec::Vec;
 use core::fmt::{self, Write};
 
 use super::{MOST, Process};
-use crate::bindings::{bpf_ctx, bpf_insn};
 use crate::bpf;
+use crate::bpf::Instruction;
+use crate::bpf::Packet;
 use crate::files::Path;
 use crate::lock::Lock;
 
@@ -37,7 +38,7 @@ struct Rights {
     promises: Option<u32>,
     visible: Option<Vec<Visible>>,
     is_final: bool,
-    filter: Vec<bpf_insn>,
+    filter: Vec<Instruction>,
 }
 
 static RIGHTS: [Lock<Rights>; MOST] = [const { Lock::new(Rights::ALL) }; MOST];
@@ -169,7 +170,7 @@ pub enum Verdict {
 pub fn filter(process: Process, [call, a, b, c]: [u64; 4]) -> Verdict {
     const REFUSED: i64 = 0;
     const ENDS: i64 = 2;
-    let context = bpf_ctx { dir: call as u32, proto: a as u32, sport: b as u32, dport: c as u32, len: 0 };
+    let context = Packet { dir: call as u32, proto: a as u32, sport: b as u32, dport: c as u32, len: 0 };
     let rights = rights(process).lock();
     match if rights.filter.is_empty() { None } else { Some(bpf::run(&rights.filter, &context)) } {
         Some(REFUSED) => Verdict::Refused,

@@ -1,9 +1,7 @@
 use alloc::vec::Vec;
 
-use crate::bindings::{
-    SYS_list, SYS_readfile, SYS_savebmp, SYS_sha256, SYS_sha512, SYS_untar, SYS_unzip, SYS_writefile,
-};
 use crate::calls::call;
+use abi::{SYS_list, SYS_readfile, SYS_savebmp, SYS_sha256, SYS_sha512, SYS_untar, SYS_unzip, SYS_writefile};
 
 const LONGEST_NAME: usize = 255;
 

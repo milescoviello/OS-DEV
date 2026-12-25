@@ -4,7 +4,7 @@ use core::ptr::null_mut;
 use core::sync::atomic::Ordering::*;
 
 use super::{Process, TASKS_STAY};
-use crate::bindings::registers;
+use crate::cpu::Registers;
 use crate::lock::{TaskLock, with_interrupts};
 use crate::task::new::{Plan, create, free};
 use crate::task::{self, Task};
@@ -21,12 +21,12 @@ const MOST_HELD: usize = 8;
 static ADDING: TaskLock<()> = TaskLock::new(());
 
 unsafe extern "C" {
-    fn iret_to_user(registers: *mut registers) -> !;
+    fn iret_to_user(registers: *mut Registers) -> !;
 }
 
 unsafe extern "C" fn enter_program(start: *mut c_void) {
     // SAFETY: `add_task` passes a box, and only to this task.
-    let mut start = *unsafe { Box::from_raw(start.cast::<registers>()) };
+    let mut start = *unsafe { Box::from_raw(start.cast::<Registers>()) };
     // SAFETY: these are the registers of a program, which its system call checked.
     unsafe { iret_to_user(&raw mut start) }
 }
@@ -65,8 +65,8 @@ fn find_free_place(process: Process) -> Option<usize> {
 }
 
 /// The task waits for `resume`.
-pub fn add_task(process: Process, start: registers) -> Option<&'static mut Task> {
-    let start = Box::into_raw(Box::new(registers { rflags: start.rflags | INTERRUPTS_ON, ..start }));
+pub fn add_task(process: Process, start: Registers) -> Option<&'static mut Task> {
+    let start = Box::into_raw(Box::new(Registers { rflags: start.rflags | INTERRUPTS_ON, ..start }));
     let plan = Plan {
         root: process.root(),
         program: process.as_ptr().cast(),
@@ -84,7 +84,7 @@ pub fn add_task(process: Process, start: registers) -> Option<&'static mut Task>
 }
 
 /// `prepare` changes the thread before it runs.
-fn start(process: Process, start: registers, prepare: impl FnOnce(&mut Task)) -> Option<c_int> {
+fn start(process: Process, start: Registers, prepare: impl FnOnce(&mut Task)) -> Option<c_int> {
     let _turn = ADDING.lock();
     if process.has_ended() || running().stop_pending != 0 {
         return None;
@@ -93,7 +93,7 @@ fn start(process: Process, start: registers, prepare: impl FnOnce(&mut Task)) ->
         log!("[app] pid {} has no place for another thread", process.id());
         return None;
     };
-    let new = add_task(process, registers { rax: 0, ..start })?;
+    let new = add_task(process, Registers { rax: 0, ..start })?;
     prepare(new);
     let id = new.id;
     set_place(process, place, new);
@@ -207,9 +207,9 @@ fn join(process: Process, id: c_int) -> Option<()> {
     }
 }
 
-pub fn start_native(process: Process, caller: &registers, function: u64, stack: u64, argument: u64) -> Option<c_int> {
+pub fn start_native(process: Process, caller: &Registers, function: u64, stack: u64, argument: u64) -> Option<c_int> {
     (function != 0 && stack != 0).then_some(())?;
-    start(process, registers { rip: function, rsp: stack, rdi: argument, ..*caller }, |_| {})
+    start(process, Registers { rip: function, rsp: stack, rdi: argument, ..*caller }, |_| {})
 }
 
 pub fn join_own(id: c_int) -> c_long {
@@ -233,13 +233,13 @@ pub struct NewThread {
     pub thread_pointer: u64,
 }
 
-pub fn start_linux(process: Process, caller: &registers, new: &NewThread) -> Option<c_int> {
+pub fn start_linux(process: Process, caller: &Registers, new: &NewThread) -> Option<c_int> {
     const SET_THREAD_POINTER: u64 = 0x8_0000;
     const TELL_PARENT: u64 = 0x10_0000;
     const CLEAR_AT_EXIT: u64 = 0x20_0000;
     const TELL_CHILD: u64 = 0x100_0000;
     let has = |flag| new.flags & flag != 0;
-    start(process, registers { rsp: new.stack, ..*caller }, |task| {
+    start(process, Registers { rsp: new.stack, ..*caller }, |task| {
         task.fs_base = if has(SET_THREAD_POINTER) { new.thread_pointer } else { running().fs_base };
         task.clear_child_tid = if has(CLEAR_AT_EXIT) { new.id_for_child } else { 0 };
         for (flag, address) in [(TELL_CHILD, new.id_for_child), (TELL_PARENT, new.id_for_parent)] {

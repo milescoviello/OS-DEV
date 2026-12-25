@@ -2,14 +2,15 @@ use alloc::vec::Vec;
 use core::ffi::c_int;
 
 use super::{Arguments, calls};
-use crate::bindings::{rlimit, ru_timeval, rusage, siginfo, task_info_t, tms};
 use crate::files::Path;
 use crate::processes::{
     Process, activity, embedded, exec, fork, limits, names, rights, run_linux, start, start_from_file, threads, trace,
     wait,
 };
+use crate::task::account::Info;
 use crate::task::{self, account, thread_pointer};
 use crate::timer;
+use abi::{rlimit, ru_timeval, rusage, siginfo, tms};
 
 const OWN: u64 = 0;
 
@@ -60,7 +61,7 @@ fn wait_for_details(a: &Arguments) -> Option<()> {
 
 fn kill(a: &Arguments) -> Option<()> {
     const DEAD: c_int = 3;
-    let is_wanted = |found: &task_info_t| found.state != DEAD;
+    let is_wanted = |found: &Info| found.state != DEAD;
     let found = account::of_program(a.int(0)).filter(is_wanted)?;
     Process::of(found.proc_.cast())?.kill();
     Some(())

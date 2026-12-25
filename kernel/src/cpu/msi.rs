@@ -1,7 +1,7 @@
 use core::sync::atomic::{AtomicUsize, Ordering::Relaxed};
 
 use super::interrupt::{FIRST_MESSAGE, MESSAGES, install_message};
-use crate::bindings::irq_handler_fn;
+use crate::cpu::interrupt::Handler;
 use crate::pci::Device;
 use crate::shared::Shared;
 
@@ -18,14 +18,14 @@ const NOT_MASKED: u32 = 0;
 
 static USED: AtomicUsize = AtomicUsize::new(0);
 
-fn new_vector(handler: irq_handler_fn) -> Option<usize> {
+fn new_vector(handler: Handler) -> Option<usize> {
     let next = |used| (used < MESSAGES).then_some(used + 1);
     let vector = FIRST_MESSAGE + USED.try_update(Relaxed, Relaxed, next).ok()?;
     install_message(vector, handler);
     Some(vector)
 }
 
-pub fn connect(device: Device, index: u32, handler: irq_handler_fn) -> Option<usize> {
+pub fn connect(device: Device, index: u32, handler: Handler) -> Option<usize> {
     let capability = device.capability(MSI_X)?;
     let control = device.read_u16(capability + CONTROL);
     if index > u32::from(control & 0x7FF) {

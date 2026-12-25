@@ -1,11 +1,26 @@
 use alloc::vec::Vec;
+use core::ffi::{c_int, c_void};
 use core::sync::atomic::AtomicBool;
 
 use super::queue::{QUEUE, ring};
 use super::*;
-use crate::bindings::task_info_t;
+
 use crate::lock::Lock;
 use crate::log;
+
+#[derive(Clone, Copy, Debug)]
+pub struct Info {
+    pub id: c_int,
+    pub state: c_int,
+    pub proc_: *mut c_void,
+    pub run_ms: u64,
+    pub nswitch: u64,
+    pub rq_wait_ms: u64,
+    pub wchan: u64,
+    pub nice: c_int,
+    pub policy: c_int,
+    pub rt_priority: c_int,
+}
 
 const LOAD_FRACTION: u32 = 11;
 const LOAD_PERIOD_MS: u64 = 5000;
@@ -107,9 +122,9 @@ pub fn halt_until_interrupt() {
     IS_HALTED.store(false, Relaxed);
 }
 
-pub fn describe(task: &Task, now: u64) -> task_info_t {
+pub fn describe(task: &Task, now: u64) -> Info {
     let since = if task.state == RUNNING { now.saturating_sub(task.last_in) } else { 0 };
-    task_info_t {
+    Info {
         id: task.id,
         state: task.state as c_int,
         proc_: task.proc_,
@@ -168,7 +183,7 @@ pub fn all_idle_ms() -> u64 {
     CPUS.iter().map(idle_ms).sum::<u64>() + HALTED_MS.load(Relaxed)
 }
 
-fn with_all<T>(look: impl FnOnce(&mut dyn Iterator<Item = task_info_t>) -> T) -> Option<T> {
+fn with_all<T>(look: impl FnOnce(&mut dyn Iterator<Item = Info>) -> T) -> Option<T> {
     let running = current();
     if running.is_null() {
         return None;
@@ -179,12 +194,12 @@ fn with_all<T>(look: impl FnOnce(&mut dyn Iterator<Item = task_info_t>) -> T) ->
     Some(unsafe { look(&mut ring(running).map(|task| describe(&*task, now))) })
 }
 
-pub fn of_program(id: c_int) -> Option<task_info_t> {
-    let is_wanted = |task: &task_info_t| task.id == id && !task.proc_.is_null();
+pub fn of_program(id: c_int) -> Option<Info> {
+    let is_wanted = |task: &Info| task.id == id && !task.proc_.is_null();
     with_all(|tasks| tasks.fold(None, |found, task| found.or(Some(task).filter(is_wanted))))?
 }
 
-pub fn snapshot() -> Option<Vec<task_info_t>> {
+pub fn snapshot() -> Option<Vec<Info>> {
     const SPARE: usize = 16;
     let mut all = Vec::new();
     all.try_reserve_exact(count(|_| true) + SPARE).ok()?;

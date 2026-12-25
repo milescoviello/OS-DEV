@@ -21,7 +21,7 @@ pub mod waiting;
 use core::arch::x86_64::_rdtsc;
 use core::sync::atomic::{AtomicU64, Ordering::Relaxed};
 
-use crate::bindings::registers;
+use crate::cpu::Registers;
 use crate::lock::with_interrupts;
 use crate::memory::flush;
 use crate::native_calls::Answer;
@@ -107,7 +107,7 @@ fn report_missing(number: usize) {
     }
 }
 
-fn run(registers: &mut registers) -> u64 {
+fn run(registers: &mut Registers) -> u64 {
     let number = registers.rax as usize;
     let Some(call) = TABLE.get(number).and_then(Option::as_ref) else {
         report_missing(number);
@@ -117,7 +117,7 @@ fn run(registers: &mut registers) -> u64 {
     if call.can_wait { with_interrupts(|| (call.run)(arguments)) } else { (call.run)(arguments) }
 }
 
-fn dispatch(registers: &mut registers) {
+fn dispatch(registers: &mut Registers) {
     let Some(process) = Process::current() else { return };
     flush::pay();
     count_linux_call(process, registers.rax as usize);
@@ -131,7 +131,7 @@ fn dispatch(registers: &mut registers) {
     deliver::deliver_pending(registers);
 }
 
-extern "C" fn handle(registers: &mut registers) {
+extern "C" fn handle(registers: &mut Registers) {
     task::enter_kernel();
     dispatch(registers);
     task::leave_kernel();

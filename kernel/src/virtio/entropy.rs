@@ -3,7 +3,7 @@ use core::sync::atomic::{AtomicU32, Ordering::Relaxed};
 
 use super::ring::Part;
 use super::{Device, Queue, READY};
-use crate::bindings::registers;
+use crate::cpu::Registers;
 use crate::cpu::msi;
 use crate::lock::Lock;
 use crate::log;
@@ -23,7 +23,7 @@ struct Source {
 static SOURCE: Lock<Option<Source>> = Lock::new(None);
 static SIGNALS: AtomicU32 = AtomicU32::new(0);
 
-unsafe extern "C" fn count_signal(_: *mut registers) {
+unsafe extern "C" fn count_signal(_: *mut Registers) {
     SIGNALS.fetch_add(1, Relaxed);
 }
 

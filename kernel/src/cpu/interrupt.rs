@@ -2,11 +2,13 @@ use core::arch::asm;
 use core::sync::atomic::{AtomicPtr, AtomicU8, AtomicU32, AtomicU64, Ordering::*};
 
 use super::{MOST_CPUS, fault, io_apic, local_apic, pic, this, vectors};
-use crate::bindings::{irq_handler_fn, registers};
+use crate::cpu::Registers;
 use crate::lock::NoInterrupts;
 use crate::memory::flush;
 use crate::signals::{self, timers};
 use crate::{acpi, native_calls, task, timer};
+
+pub type Handler = Option<unsafe extern "C" fn(registers: *mut Registers)>;
 
 pub const SYSTEM_CALL: usize = 0x80;
 pub const WAKE: usize = 0x40;
@@ -33,7 +35,7 @@ impl Source {
         Self { handler: AtomicPtr::new(core::ptr::null_mut()), count: AtomicU64::new(0) }
     }
 
-    fn install(&self, handler: irq_handler_fn) {
+    fn install(&self, handler: Handler) {
         let handler = handler.map_or(core::ptr::null_mut(), |handler| handler as *mut ());
         self.handler.store(handler, Release);
     }
@@ -42,9 +44,9 @@ impl Source {
         self.count.fetch_add(1, Relaxed);
     }
 
-    fn handle(&self, registers: &mut registers) {
-        // SAFETY: `install` stored an `irq_handler_fn`, whose `None` is a null pointer.
-        let handler = unsafe { core::mem::transmute::<*mut (), irq_handler_fn>(self.handler.load(Acquire)) };
+    fn handle(&self, registers: &mut Registers) {
+        // SAFETY: `install` stored an `Handler`, whose `None` is a null pointer.
+        let handler = unsafe { core::mem::transmute::<*mut (), Handler>(self.handler.load(Acquire)) };
         if let Some(handler) = handler {
             // SAFETY: a driver installed it for this interrupt.
             unsafe { handler(registers) };
@@ -63,11 +65,11 @@ pub fn used_vectors() -> impl Iterator<Item = usize> {
         .chain(FIRST_MESSAGE..FIRST_MESSAGE + MESSAGES)
 }
 
-pub fn is_from_ring_3(registers: &registers) -> bool {
+pub fn is_from_ring_3(registers: &Registers) -> bool {
     registers.cs & 3 == 3
 }
 
-pub fn install_line(line: u8, handler: irq_handler_fn) {
+pub fn install_line(line: u8, handler: Handler) {
     if let Some(source) = LINE_SOURCES.get(usize::from(line)) {
         source.install(handler);
         pic::unmask(line);
@@ -78,7 +80,7 @@ fn message_source(vector: usize) -> Option<&'static Source> {
     MESSAGE_SOURCES.get(vector.checked_sub(FIRST_MESSAGE)?)
 }
 
-pub fn install_message(vector: usize, handler: irq_handler_fn) {
+pub fn install_message(vector: usize, handler: Handler) {
     if let Some(source) = message_source(vector) {
         source.install(handler);
     }
@@ -93,7 +95,7 @@ pub fn is_on_io_apic(line: u8) -> bool {
 }
 
 /// The interrupt is acknowledged before the scheduler runs, because another task may continue here for a long time.
-fn cpu_tick(registers: &mut registers) {
+fn cpu_tick(registers: &mut Registers) {
     local_apic::acknowledge();
     task::wake_sleepers();
     let ticks = &CPU_TICKS[this()];
@@ -108,7 +110,7 @@ fn cpu_tick(registers: &mut registers) {
     signals::deliver_pending(registers);
 }
 
-fn line_interrupt(line: u8, registers: &mut registers) {
+fn line_interrupt(line: u8, registers: &mut Registers) {
     let source = &LINE_SOURCES[usize::from(line)];
     source.count();
     if is_on_io_apic(line) {
@@ -120,7 +122,7 @@ fn line_interrupt(line: u8, registers: &mut registers) {
     signals::deliver_pending(registers);
 }
 
-pub unsafe extern "C" fn dispatch(registers: &mut registers) {
+pub unsafe extern "C" fn dispatch(registers: &mut Registers) {
     let vector = registers.int_no as usize;
     // SAFETY: each call is the C handler for this vector, and `registers` are what the interrupt returns to.
     unsafe {
@@ -197,7 +199,7 @@ pub fn count_of_line(line: usize) -> u64 {
     LINE_SOURCES[line].count.load(Relaxed)
 }
 
-pub fn irq_install_handler(line: u8, handler: irq_handler_fn) {
+pub fn irq_install_handler(line: u8, handler: Handler) {
     install_line(line, handler)
 }
 

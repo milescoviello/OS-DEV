@@ -1,11 +1,11 @@
 use core::ffi::c_int;
 
 use super::{Arguments, calls};
-use crate::bindings::{mq_attr, sembuf};
 use crate::descriptors::{socket_programs, wait_until_done};
 use crate::ipc::{queue, semaphore, shared_memory, socket, system_v};
 use crate::mappings::programs as mappings;
 use crate::wait::Wait;
+use abi::{mq_attr, sembuf};
 
 const KIND: usize = 8;
 const LONGEST_MESSAGE: usize = 192;

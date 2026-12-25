@@ -13,9 +13,6 @@ concurrency:
   group: ${{ github.workflow }}-${{ github.ref }}
   cancel-in-progress: true
 
-env:
-  BINDGEN_VERSION: 0.72.1
-
 jobs:
   host-tests:
     runs-on: ubuntu-latest
@@ -23,11 +20,8 @@ jobs:
       - uses: actions/checkout@v4
       - uses: actions/cache@v4
         with:
-          path: |
-            ~/.cargo/bin/bindgen
-            target
-          key: check-${{ env.BINDGEN_VERSION }}-${{ hashFiles('rust-toolchain.toml', 'Cargo.lock') }}
-      - run: command -v bindgen || cargo install bindgen-cli --version "$BINDGEN_VERSION" --locked
+          path: target
+          key: check-${{ hashFiles('rust-toolchain.toml', 'Cargo.lock') }}
       - run: ./check.sh --no-guest
 
   boot-tests:

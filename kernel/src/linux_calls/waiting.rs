@@ -4,9 +4,9 @@ use core::sync::atomic::{AtomicBool, AtomicI32, AtomicU64, Ordering::Relaxed};
 use super::errors::*;
 use super::time::{Time, ms_of, ms_rounded_up, now_ms};
 use super::{Arguments, calls};
-use crate::bindings::epoll_event;
 use crate::descriptors::{listing, programs as open_files};
 use crate::{futex, log, task, timer, user};
+use abi::epoll_event;
 
 const FOREVER: i64 = -1;
 const NAPPERS: usize = 64;

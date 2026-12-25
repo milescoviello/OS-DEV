@@ -8,9 +8,9 @@ use super::socket::unix_shutdown;
 use super::system_v::*;
 use super::tests::{read_from_socket, send_to_socket};
 use super::{queue, semaphore, socket, system_v, terminal, watch};
-use crate::bindings::sembuf;
 use crate::descriptors::programs::read_terminal;
 use crate::lock::Lock;
+use abi::sembuf;
 
 fn turn() -> MutexGuard<'static, ()> {
     crate::cpu::TEST_TURN.lock().unwrap_or_else(PoisonError::into_inner)

@@ -2,13 +2,13 @@ use alloc::vec::Vec;
 use core::ffi::c_int;
 use core::fmt::{self, Write};
 
-use crate::bindings::{
-    epoll_event, fiemap_extent, flock, mq_attr, registers, rlimit, rusage, sembuf, siginfo, statvfs, statx, termios,
-    tms, utsname,
-};
+use crate::cpu::Registers;
 use crate::files::Path;
 use crate::processes::{Process, rights};
 use crate::user;
+use abi::{
+    epoll_event, fiemap_extent, flock, mq_attr, rlimit, rusage, sembuf, siginfo, statvfs, statx, termios, tms, utsname,
+};
 
 const LONGEST_TEXT: usize = 1 << 16;
 
@@ -98,7 +98,7 @@ pub fn write_plain<T: Plain>(address: u64, value: T) -> Option<()> {
 }
 
 pub struct Arguments<'a> {
-    pub registers: &'a mut registers,
+    pub registers: &'a mut Registers,
     pub process: Option<Process>,
 }
 
@@ -117,12 +117,12 @@ impl Write for Printed {
 }
 
 impl<'a> Arguments<'a> {
-    pub fn new(registers: &'a mut registers, process: Option<Process>) -> Self {
+    pub fn new(registers: &'a mut Registers, process: Option<Process>) -> Self {
         Self { registers, process }
     }
 
     pub fn word(&self, at: usize) -> u64 {
-        let registers { rdi, rsi, rdx, r10, r8, r9, .. } = *self.registers;
+        let Registers { rdi, rsi, rdx, r10, r8, r9, .. } = *self.registers;
         [rdi, rsi, rdx, r10, r8, r9][at]
     }
 

@@ -8,9 +8,28 @@ use core::sync::atomic::{AtomicU64, Ordering::Relaxed};
 
 pub use selftest::run as test;
 
-use crate::bindings::{bpf_ctx, bpf_insn};
 use crate::executable::Area;
 use crate::lock::Lock;
+
+#[repr(C)]
+#[derive(Clone, Copy, Debug)]
+pub struct Instruction {
+    pub op: u8,
+    pub a: u8,
+    pub b: u8,
+    pub _pad: u8,
+    pub imm: i32,
+}
+
+#[repr(C)]
+#[derive(Clone, Copy, Debug)]
+pub struct Packet {
+    pub dir: u32,
+    pub proto: u32,
+    pub sport: u32,
+    pub dport: u32,
+    pub len: u32,
+}
 
 const LOAD_NUMBER: u8 = 1;
 const LOAD_FIELD: u8 = 2;
@@ -41,10 +60,10 @@ static TRACE_CODE: Area<CODE_SIZE> = Area::new();
 static FILTER: Lock<Program> = Lock::new(Program::new(&FILTER_CODE));
 static TRACE: Lock<Program> = Lock::new(Program::new(&TRACE_CODE));
 
-type Native = unsafe extern "C" fn(*const bpf_ctx) -> i64;
+type Native = unsafe extern "C" fn(*const Packet) -> i64;
 
 struct Program {
-    code: [bpf_insn; LONGEST],
+    code: [Instruction; LONGEST],
     len: usize,
     native: Option<Native>,
     area: &'static Area<CODE_SIZE>,
@@ -52,8 +71,8 @@ struct Program {
     drops: u64,
 }
 
-pub fn is_valid(code: &[bpf_insn]) -> bool {
-    let is_valid_at = |(at, step): (usize, &bpf_insn)| {
+pub fn is_valid(code: &[Instruction]) -> bool {
+    let is_valid_at = |(at, step): (usize, &Instruction)| {
         let has_register = usize::from(step.a) < REGISTERS;
         has_register
             && match step.op {
@@ -70,7 +89,7 @@ pub fn is_valid(code: &[bpf_insn]) -> bool {
 }
 
 /// Jumps only go forward, so a valid program ends.
-fn interpret(code: &[bpf_insn], context: &bpf_ctx) -> i64 {
+fn interpret(code: &[Instruction], context: &Packet) -> i64 {
     let mut registers = [0i64; REGISTERS];
     let mut at = 0;
     while let Some(step) = code.get(at) {
@@ -97,7 +116,7 @@ fn interpret(code: &[bpf_insn], context: &bpf_ctx) -> i64 {
     PASS
 }
 
-fn field(context: &bpf_ctx, number: i32) -> u32 {
+fn field(context: &Packet, number: i32) -> u32 {
     match number {
         0 => context.dir,
         1 => context.proto,
@@ -109,15 +128,15 @@ fn field(context: &bpf_ctx, number: i32) -> u32 {
 
 impl Program {
     const fn new(area: &'static Area<CODE_SIZE>) -> Self {
-        let empty = bpf_insn { op: 0, a: 0, b: 0, _pad: 0, imm: 0 };
+        let empty = Instruction { op: 0, a: 0, b: 0, _pad: 0, imm: 0 };
         Self { code: [empty; LONGEST], len: 0, native: None, area, runs: 0, drops: 0 }
     }
 
-    fn code(&self) -> &[bpf_insn] {
+    fn code(&self) -> &[Instruction] {
         &self.code[..self.len]
     }
 
-    fn load(&mut self, code: &[bpf_insn]) -> bool {
+    fn load(&mut self, code: &[Instruction]) -> bool {
         if !code.is_empty() && !is_valid(code) {
             return false;
         }
@@ -141,13 +160,13 @@ impl Program {
             [1, 6, 0, 65535, 9000],
         ];
         SAMPLES.into_iter().all(|[dir, proto, sport, dport, len]| {
-            let context = bpf_ctx { dir, proto, sport, dport, len };
+            let context = Packet { dir, proto, sport, dport, len };
             // SAFETY: the code was compiled from a valid program, which only reads its context and counts.
             unsafe { native(&raw const context) == interpret(self.code(), &context) }
         })
     }
 
-    fn run(&mut self, context: &bpf_ctx) -> i64 {
+    fn run(&mut self, context: &Packet) -> i64 {
         if self.len == 0 {
             return PASS;
         }
@@ -164,21 +183,21 @@ impl Program {
 
 /// # Safety
 /// `code` points to `size` bytes.
-unsafe fn steps<'a>(code: *const c_void, size: c_ulong) -> Option<&'a [bpf_insn]> {
+unsafe fn steps<'a>(code: *const c_void, size: c_ulong) -> Option<&'a [Instruction]> {
     let size = size as usize;
-    let is_whole = size.is_multiple_of(size_of::<bpf_insn>()) && code.cast::<bpf_insn>().is_aligned();
+    let is_whole = size.is_multiple_of(size_of::<Instruction>()) && code.cast::<Instruction>().is_aligned();
     // SAFETY: passed on to the caller, and every bit pattern is an instruction.
-    is_whole.then(|| unsafe { slice_of(code.cast(), size / size_of::<bpf_insn>()) })
+    is_whole.then(|| unsafe { slice_of(code.cast(), size / size_of::<Instruction>()) })
 }
 
 /// # Safety
 /// `start` points to `len` instructions, or `len` is zero.
-unsafe fn slice_of<'a>(start: *const bpf_insn, len: usize) -> &'a [bpf_insn] {
+unsafe fn slice_of<'a>(start: *const Instruction, len: usize) -> &'a [Instruction] {
     // SAFETY: passed on to the caller.
     if len == 0 { &[] } else { unsafe { core::slice::from_raw_parts(start, len) } }
 }
 
-fn load_trace(code: &[bpf_insn]) -> bool {
+fn load_trace(code: &[Instruction]) -> bool {
     let is_loaded = TRACE.lock().load(code);
     if is_loaded {
         COUNTS.iter().for_each(|count| count.store(0, Relaxed));
@@ -192,16 +211,16 @@ pub fn load(code: &[u8]) -> bool {
     code.is_some_and(|code| FILTER.lock().load(code))
 }
 
-pub fn run(code: &[bpf_insn], context: &bpf_ctx) -> i64 {
+pub fn run(code: &[Instruction], context: &Packet) -> i64 {
     interpret(code, context)
 }
 
-pub fn copy(code: &[u8]) -> Option<Vec<bpf_insn>> {
-    let (parts, rest) = code.as_chunks::<{ size_of::<bpf_insn>() }>();
+pub fn copy(code: &[u8]) -> Option<Vec<Instruction>> {
+    let (parts, rest) = code.as_chunks::<{ size_of::<Instruction>() }>();
     let mut copy = Vec::new();
     (rest.is_empty() && copy.try_reserve_exact(parts.len()).is_ok()).then_some(())?;
     // SAFETY: an instruction is plain numbers of this size.
-    copy.extend(parts.iter().map(|part| unsafe { part.as_ptr().cast::<bpf_insn>().read_unaligned() }));
+    copy.extend(parts.iter().map(|part| unsafe { part.as_ptr().cast::<Instruction>().read_unaligned() }));
     Some(copy)
 }
 
@@ -213,7 +232,7 @@ pub fn load_trace_of(code: &[u8]) -> bool {
 pub fn trace_call(call: u64, [a, b, c]: [u64; 3]) {
     let mut trace = TRACE.lock();
     if trace.len > 0 {
-        trace.run(&bpf_ctx { dir: call as u32, proto: a as u32, sport: b as u32, dport: c as u32, len: 0 });
+        trace.run(&Packet { dir: call as u32, proto: a as u32, sport: b as u32, dport: c as u32, len: 0 });
     }
 }
 
@@ -225,7 +244,7 @@ pub fn has_filter() -> bool {
     FILTER.lock().len > 0
 }
 
-pub fn filter(context: &bpf_ctx) -> bool {
+pub fn filter(context: &Packet) -> bool {
     FILTER.lock().run(context) != DROP
 }
 
@@ -277,7 +296,7 @@ mod tests {
                     let a = rng.below(limit) as u8;
                     let b = rng.below(8) as u8;
                     let imm = if op == LOAD_FIELD { rng.below(5) as i32 } else { rng.below(200) as i32 - 50 };
-                    code.push(bpf_insn { op, a, b, _pad: 0, imm });
+                    code.push(Instruction { op, a, b, _pad: 0, imm });
                 }
                 fold.number(i64::from(is_valid(&code)));
                 if !is_valid(&code) {
@@ -286,7 +305,7 @@ mod tests {
                 valid += 1;
                 for _ in 0..4 {
                     let [dir, proto, sport, dport, len] = [2, 18, 100, 100, 1500].map(|limit| rng.below(limit) as u32);
-                    fold.number(interpret(&code, &bpf_ctx { dir, proto, sport, dport, len }));
+                    fold.number(interpret(&code, &Packet { dir, proto, sport, dport, len }));
                 }
                 fold.bytes(&compile::compile(&code, 0).expect("room"));
             }

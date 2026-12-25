@@ -4,7 +4,7 @@ use core::sync::atomic::{AtomicU64, Ordering::Relaxed};
 
 use super::interrupt::{self, dispatch};
 use super::segments::{KERNEL_CODE, TablePointer, USER_DATA};
-use crate::bindings::registers;
+use crate::cpu::Registers;
 
 const VECTORS: usize = 256;
 const STUB_SIZE: usize = 16;
@@ -37,7 +37,7 @@ unsafe extern "C" {
     static vector_stubs: [[u8; STUB_SIZE]; VECTORS];
 }
 
-const _: () = assert!(offset_of!(registers, int_no) == 15 * 8 && size_of::<registers>() == 22 * 8);
+const _: () = assert!(offset_of!(Registers, int_no) == 15 * 8 && size_of::<Registers>() == 22 * 8);
 
 #[unsafe(naked)]
 unsafe extern "C" fn enter() {
@@ -93,7 +93,7 @@ unsafe extern "C" fn resume() {
 /// `registers` describe a program that may run, and the caller's stack is not needed again.
 #[unsafe(naked)]
 #[unsafe(no_mangle)]
-unsafe extern "C" fn iret_to_user(registers: *mut registers) -> ! {
+unsafe extern "C" fn iret_to_user(registers: *mut Registers) -> ! {
     naked_asm!(
         "cli",
         "mov eax, {user_data}",

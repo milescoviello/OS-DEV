@@ -5,13 +5,13 @@ use net::tcp::Read;
 
 use super::own_address;
 use super::stream::{Failure, Stream};
-use crate::bindings::{
-    ECONNREFUSED, ENETUNREACH, ENOBUFS, ETIMEDOUT, IPPROTO_TCP, SO_ERROR, SO_KEEPALIVE, SO_RCVTIMEO, SO_REUSEADDR,
-    SOL_SOCKET, TCP_NODELAY,
-};
 use crate::descriptors::{Outcome, Refusal};
 use crate::lock::Lock;
 use crate::wait::Wait;
+use abi::{
+    ECONNREFUSED, ENETUNREACH, ENOBUFS, ETIMEDOUT, IPPROTO_TCP, SO_ERROR, SO_KEEPALIVE, SO_RCVTIMEO, SO_REUSEADDR,
+    SOL_SOCKET, TCP_NODELAY,
+};
 
 const MOST: usize = 64;
 const USUAL_WAIT_MS: c_int = 3000;

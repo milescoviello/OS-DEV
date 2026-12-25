@@ -3,8 +3,8 @@ use core::mem::take;
 use draw::Surface;
 
 use super::controller::{CONTROLLER, Source};
-use crate::bindings::registers;
 use crate::cpu;
+use crate::cpu::Registers;
 use crate::display;
 use crate::lock::Lock;
 
@@ -159,7 +159,7 @@ pub fn start() {
     cpu::move_isa_line_to_io_apic(LINE);
 }
 
-unsafe extern "C" fn receive(_: *mut registers) {
+unsafe extern "C" fn receive(_: *mut Registers) {
     let byte = CONTROLLER.lock().byte_from(Source::Mouse);
     if let Some(byte) = byte {
         MOUSE.lock().receive(byte, screen());

@@ -3,18 +3,18 @@ use core::sync::atomic::Ordering::*;
 
 use super::load::{self, File, Loaded};
 use super::{MOST, Process, embedded, names, screen, threads};
-use crate::bindings::registers;
+use crate::cpu::Registers;
 use crate::lock::{Lock, with_interrupts};
 use crate::memory::space;
 use crate::{descriptors, signals, task, window};
 
-pub fn first_registers(loaded: &Loaded) -> registers {
+pub fn first_registers(loaded: &Loaded) -> Registers {
     const CODE: u64 = 0x1B;
     const DATA: u64 = 0x23;
     const FLAGS: u64 = 0x202;
     // SAFETY: the registers are plain numbers.
-    let zeros = unsafe { core::mem::zeroed::<registers>() };
-    registers { rip: loaded.entry, rsp: loaded.stack, rflags: FLAGS, cs: CODE, ss: DATA, ..zeros }
+    let zeros = unsafe { core::mem::zeroed::<Registers>() };
+    Registers { rip: loaded.entry, rsp: loaded.stack, rflags: FLAGS, cs: CODE, ss: DATA, ..zeros }
 }
 
 /// Not on the stack, because another thread can end this one while it waits for the others.
@@ -36,7 +36,7 @@ fn end_others(process: Process) {
 }
 
 /// The new program is complete, so nothing can fail once the old one is gone.
-fn replace(process: Process, loaded: Loaded, caller: &mut registers) -> Option<()> {
+fn replace(process: Process, loaded: Loaded, caller: &mut Registers) -> Option<()> {
     *NEXT[process.slot()].lock() = Some(loaded);
     end_others(process);
     let loaded = NEXT[process.slot()].lock().take()?;
@@ -55,7 +55,7 @@ fn replace(process: Process, loaded: Loaded, caller: &mut registers) -> Option<(
     Some(())
 }
 
-pub fn native(process: Process, name: &[u8], argument: &[u8], caller: &mut registers) -> Option<()> {
+pub fn native(process: Process, name: &[u8], argument: &[u8], caller: &mut Registers) -> Option<()> {
     let program = embedded::find(name)?;
     replace(process, load::native(program.image())?, caller)?;
     names(process).change(program.title(), name, argument);
@@ -68,7 +68,7 @@ pub fn linux(
     path: &[u8],
     arguments: Vec<Vec<u8>>,
     variables: Vec<Vec<u8>>,
-    caller: &mut registers,
+    caller: &mut Registers,
 ) -> Option<()> {
     let loaded = load::linux(&File::open(path)?, &slices(&arguments)?, &slices(&variables)?)?;
     drop((arguments, variables));

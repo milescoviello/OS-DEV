@@ -5,7 +5,7 @@ pub mod pit;
 use core::hint::spin_loop;
 use core::sync::atomic::{AtomicU64, Ordering::*};
 
-use crate::bindings::registers;
+use crate::cpu::Registers;
 use crate::cpu::{is_from_ring_3, time_stamp};
 use crate::memory::{flush, time_page};
 use crate::port::Port;
@@ -30,7 +30,7 @@ static LAST_TICK_STAMP: AtomicU64 = AtomicU64::new(0);
 static CYCLES_PER_TICK: AtomicU64 = AtomicU64::new(0);
 static LATEST: AtomicU64 = AtomicU64::new(0);
 
-unsafe extern "C" fn tick(registers: *mut registers) {
+unsafe extern "C" fn tick(registers: *mut Registers) {
     let ticks = TICKS.fetch_add(1, Relaxed) + 1;
     LAST_TICK_STAMP.store(time_stamp(), Relaxed);
     flush::pay();

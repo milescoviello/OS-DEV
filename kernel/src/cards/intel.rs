@@ -1,8 +1,8 @@
 use core::sync::atomic::{AtomicU64, Ordering::*, fence};
 
 use super::{Address, Card};
-use crate::bindings::registers;
 use crate::cpu;
+use crate::cpu::Registers;
 use crate::log;
 use crate::net;
 use crate::once::Once;
@@ -161,7 +161,7 @@ pub fn counts() -> Option<(u64, u64, u64)> {
 }
 
 /// Reading the cause also ends the interrupt.
-unsafe extern "C" fn has_received(_: *mut registers) {
+unsafe extern "C" fn has_received(_: *mut Registers) {
     if CARD.done().is_some_and(|card| card.read::<u32>(INTERRUPT_CAUSE) != 0) {
         INTERRUPTS.fetch_add(1, Relaxed);
         net::wake_waiting();

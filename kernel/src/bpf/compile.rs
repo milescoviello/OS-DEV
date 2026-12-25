@@ -4,7 +4,7 @@ use super::{
     ADD, AND, CODE_SIZE, COUNT, COUNTS, JUMP_IF_EQUAL, JUMP_IF_NOT, LOAD_FIELD, LOAD_NUMBER, Native, OR, RETURN,
     SUBTRACT,
 };
-use crate::bindings::bpf_insn;
+use crate::bpf::Instruction;
 use crate::executable::Area;
 
 const LONGEST_STEP: usize = 24;
@@ -36,7 +36,7 @@ impl Code {
         self.put(&[&[0x48, 0x89, 0x45, place(register)]]);
     }
 
-    fn step(&mut self, step: &bpf_insn, counts: u64) {
+    fn step(&mut self, step: &Instruction, counts: u64) {
         match step.op {
             LOAD_NUMBER => self.put(&[&[0x48, 0xC7, 0x45, place(step.a)], &step.imm.to_le_bytes()]),
             LOAD_FIELD => {
@@ -76,7 +76,7 @@ impl Code {
     }
 }
 
-pub fn compile(steps: &[bpf_insn], counts: u64) -> Option<Vec<u8>> {
+pub fn compile(steps: &[Instruction], counts: u64) -> Option<Vec<u8>> {
     let mut code = Code(Vec::new());
     code.0.try_reserve_exact(START.len() + 32 + (steps.len() + 1) * LONGEST_STEP).ok()?;
     code.put(&[START]);
@@ -100,7 +100,7 @@ pub fn compile(steps: &[bpf_insn], counts: u64) -> Option<Vec<u8>> {
 
 /// # Safety
 /// Nothing runs the area's code meanwhile, or later through a pointer from before.
-pub unsafe fn into_area(steps: &[bpf_insn], area: &Area<CODE_SIZE>) -> Option<Native> {
+pub unsafe fn into_area(steps: &[Instruction], area: &Area<CODE_SIZE>) -> Option<Native> {
     if steps.is_empty() {
         return None;
     }

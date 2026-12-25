@@ -4,12 +4,12 @@ use core::fmt::{self, Write};
 use alloc::vec::Vec;
 
 use super::{Name, shared_memory};
-use crate::bindings::sembuf;
 use crate::lock::Lock;
 use crate::mappings;
 use crate::processes::Process;
 use crate::task::Task;
 use crate::wait::{Waiters, wait};
+use abi::sembuf;
 
 const PRIVATE: c_int = 0;
 const CREATE: c_int = 0x200;

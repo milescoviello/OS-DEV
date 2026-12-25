@@ -9,12 +9,12 @@ pub use super::kinds::NoCount;
 use super::kinds::{Kind, Outcome};
 pub use super::sockets::State;
 use super::*;
-use crate::bindings::epoll_event;
 use crate::files::{self, Path};
 use crate::ipc::{named_pipe, terminal};
 use crate::render_node::{self, Node};
 use crate::signals::Signal;
 use crate::{memory_files, signals};
+use abi::epoll_event;
 
 const O_WRONLY: c_int = 1;
 const O_APPEND: c_int = 2;

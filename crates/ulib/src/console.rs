@@ -1,7 +1,7 @@
 use core::fmt::{self, Arguments, Write};
 
-use crate::bindings::{SYS_caret, SYS_clear, SYS_read, SYS_setcolor, SYS_write};
 use crate::calls::{ask, call};
+use abi::{SYS_caret, SYS_clear, SYS_read, SYS_setcolor, SYS_write};
 
 const SCREEN: u64 = 1;
 const KEYBOARD: u64 = 0;

@@ -3,7 +3,6 @@ use core::sync::atomic::{AtomicBool, Ordering::Relaxed};
 
 use net::filter::{Direction, Filter, Packet};
 
-use crate::bindings::bpf_ctx;
 use crate::bpf;
 use crate::lock::Lock;
 
@@ -17,7 +16,7 @@ pub fn allows(direction: Direction, frame: &[u8]) -> bool {
     }
     let Some(packet) = Packet::of(frame) else { return true };
     if has_program {
-        return bpf::filter(&bpf_ctx {
+        return bpf::filter(&bpf::Packet {
             dir: u32::from(direction == Direction::Out),
             proto: packet.protocol.into(),
             sport: packet.from_port.into(),

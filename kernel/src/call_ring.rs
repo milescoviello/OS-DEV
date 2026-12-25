@@ -1,12 +1,12 @@
 use core::ffi::c_long;
 use core::mem::offset_of;
 
-use crate::bindings::{io_cqe, io_ring, io_sqe};
 use crate::descriptors::{code, transfer};
 use crate::files::{self, Path};
 use crate::net::programs::ping_gateway;
 use crate::processes::{Process, rights};
 use crate::{cpu, random, task, timer, user};
+use abi::{io_cqe, io_ring, io_sqe};
 
 const ENTRIES: u32 = 16;
 const STOPS_CHAIN: u32 = 1 << 0;

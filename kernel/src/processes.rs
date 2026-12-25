@@ -21,11 +21,10 @@ pub mod trace;
 pub mod wait;
 pub mod waiting_windows;
 
-use core::ffi::c_int;
+use core::ffi::{c_int, c_void};
 use core::ptr::null_mut;
 use core::sync::atomic::{AtomicBool, AtomicI32, AtomicPtr, AtomicU8, AtomicU64, Ordering::*};
 
-use crate::bindings::app;
 use crate::files::directory;
 use crate::lock::Lock;
 use crate::signals;
@@ -72,7 +71,7 @@ struct Place {
     root: AtomicU64,
     heap_end: AtomicU64,
     entry: AtomicU64,
-    shown_in: AtomicPtr<app>,
+    shown_in: AtomicPtr<c_void>,
 }
 
 static PLACES: [Place; MOST] = [const { Place::EMPTY }; MOST];
@@ -134,12 +133,12 @@ impl Place {
 }
 
 impl Process {
-    pub fn of(program: *mut app) -> Option<Self> {
+    pub fn of(program: *mut c_void) -> Option<Self> {
         let offset = program.addr().checked_sub(PLACES.as_ptr().addr())?;
         PLACES.get(offset / size_of::<Place>()).filter(|_| offset.is_multiple_of(size_of::<Place>())).map(Self)
     }
 
-    pub fn as_ptr(self) -> *mut app {
+    pub fn as_ptr(self) -> *mut c_void {
         core::ptr::from_ref(self.0).cast_mut().cast()
     }
 
@@ -358,7 +357,7 @@ impl Process {
     }
 }
 
-fn pointer(process: Option<Process>) -> *mut app {
+fn pointer(process: Option<Process>) -> *mut c_void {
     process.map_or(null_mut(), Process::as_ptr)
 }
 

@@ -2,13 +2,9 @@
 #![cfg_attr(test, allow(dead_code, unused_imports, reason = "tests leave out what only runs on the machine itself"))]
 
 extern crate alloc;
-extern crate capi;
 
 mod acpi;
 mod audio;
-#[allow(dead_code, non_camel_case_types, non_snake_case, non_upper_case_globals)]
-#[rustfmt::skip]
-mod bindings;
 mod blobs;
 mod bpf;
 mod call_ring;

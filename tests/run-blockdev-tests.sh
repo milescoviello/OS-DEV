@@ -31,7 +31,7 @@ def build_fat32(total_sectors, files, subdirs):
     `files`   = list of (NAME83(11 bytes), content bytes).
     `subdirs` = list of NAME83(11 bytes) (empty dirs, just "." / "..").
     Clusters are laid out: 2 = root dir, then one cluster per file/subdir in order.
-    Mirrors tools/mkfatfs.c and the kernel reader's expectations (spc=1)."""
+    Mirrors crates/mkfatfs and the kernel reader's expectations (spc=1)."""
     reserved = 32
     num_fats = 2
     spc = 1

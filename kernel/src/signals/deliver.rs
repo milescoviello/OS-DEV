@@ -3,7 +3,7 @@ use core::sync::atomic::{AtomicU32, Ordering::*};
 
 use super::settings::change_mask;
 use super::{NEVER_BLOCKED, Signal, action_of, linux, own_task, pending, pending_of, with};
-use crate::bindings::registers;
+use crate::cpu::Registers;
 use crate::cpu::is_from_ring_3;
 use crate::mappings;
 use crate::memory::heap;
@@ -16,17 +16,17 @@ const WANTS_DETAILS: u32 = 1 << 2;
 pub const USES_OTHER_STACK: u32 = 1 << 27;
 const BAD_ACCESS: Signal = Signal(11);
 
-fn bytes_of(registers: &registers) -> &[u8] {
+fn bytes_of(registers: &Registers) -> &[u8] {
     // SAFETY: the structure is plain numbers without gaps.
-    unsafe { core::slice::from_raw_parts((&raw const *registers).cast(), size_of::<registers>()) }
+    unsafe { core::slice::from_raw_parts((&raw const *registers).cast(), size_of::<Registers>()) }
 }
 
-fn saved_registers(task: &mut Task) -> Option<&mut registers> {
+fn saved_registers(task: &mut Task) -> Option<&mut Registers> {
     if task.sig_saved.is_null() {
-        task.sig_saved = heap::allocate(size_of::<registers>()).cast::<c_void>();
+        task.sig_saved = heap::allocate(size_of::<Registers>()).cast::<c_void>();
     }
     // SAFETY: the task owns this memory until it is freed, and its size is that of the registers.
-    unsafe { task.sig_saved.cast::<registers>().as_mut() }
+    unsafe { task.sig_saved.cast::<Registers>().as_mut() }
 }
 
 /// A handler that leaves with `longjmp` never says that it is done. Its stack pointer shows it.
@@ -53,7 +53,7 @@ fn forget_lost_handler(task: &mut Task, stack: u64, signal: Signal) -> bool {
     true
 }
 
-fn enter_native(process: Process, task: &mut Task, now: &mut registers, signal: Signal) -> Option<()> {
+fn enter_native(process: Process, task: &mut Task, now: &mut Registers, signal: Signal) -> Option<()> {
     if task.sig_in != 0 && !forget_lost_handler(task, now.rsp, signal) {
         return None;
     }
@@ -67,7 +67,7 @@ fn enter_native(process: Process, task: &mut Task, now: &mut registers, signal: 
     let mut stack = top.wrapping_sub(RED_ZONE) & !15;
     let mut details = None;
     if action.flags & WANTS_DETAILS != 0 {
-        let context = stack.wrapping_sub(size_of::<registers>() as u64) & !15;
+        let context = stack.wrapping_sub(size_of::<Registers>() as u64) & !15;
         let info = context.wrapping_sub(32);
         let fault = with(process, |signals| signals.fault);
         let (address, code) = fault.unwrap_or((0, task.sig_q_code));
@@ -83,7 +83,7 @@ fn enter_native(process: Process, task: &mut Task, now: &mut registers, signal: 
     if !user::write_words(entry, &[restorer]) {
         return None;
     }
-    *saved_registers(task)? = registers { ..*now };
+    *saved_registers(task)? = Registers { ..*now };
     (task.sig_uctx, task.sig_in, task.sig_entry_rsp) = (details.map_or(0, |(_, context)| context), 1, entry);
     (now.rsp, now.rip, now.rdi) = (entry, action.handler, signal.0.into());
     if let Some((info, context)) = details {
@@ -92,7 +92,7 @@ fn enter_native(process: Process, task: &mut Task, now: &mut registers, signal: 
     Some(())
 }
 
-fn enter_handler(process: Process, task: &mut Task, now: &mut registers, signal: Signal) -> bool {
+fn enter_handler(process: Process, task: &mut Task, now: &mut Registers, signal: Signal) -> bool {
     if process.is_linux() {
         linux::enter(process, task, now, signal).is_some()
     } else {
@@ -105,7 +105,7 @@ fn forget(process: Process, task: &Task, signal: Signal) {
     pending_of(task).fetch_and(!signal.bit(), AcqRel);
 }
 
-fn deliver_next(process: Process, task: &mut Task, now: &mut registers) -> bool {
+fn deliver_next(process: Process, task: &mut Task, now: &mut Registers) -> bool {
     let waiting = pending(process).load(Acquire) | pending_of(task).load(Acquire);
     if waiting == 0 || !is_from_ring_3(now) {
         return false;
@@ -137,7 +137,7 @@ fn deliver_next(process: Process, task: &mut Task, now: &mut registers) -> bool 
     false
 }
 
-fn die_if_killed(process: Process, now: &registers) {
+fn die_if_killed(process: Process, now: &Registers) {
     if process.is_killed() && is_from_ring_3(now) {
         end_if_killed();
     }
@@ -149,7 +149,7 @@ pub fn is_any_deliverable() -> bool {
     Signal::all().any(|signal| signal.is_in(waiting) && action_of(process, signal).is_handled())
 }
 
-fn suspend(now: &mut registers, mask: u64) -> Option<()> {
+fn suspend(now: &mut Registers, mask: u64) -> Option<()> {
     const INTERRUPTED: u64 = -4i64 as u64;
     let (process, task) = (Process::current()?, own_task()?);
     let before = change_mask(2, mask);
@@ -175,20 +175,20 @@ fn suspend(now: &mut registers, mask: u64) -> Option<()> {
     Some(())
 }
 
-pub fn leave_handler(now: &mut registers) -> Option<()> {
+pub fn leave_handler(now: &mut Registers) -> Option<()> {
     let (process, task) = (Process::current()?, own_task()?);
     if process.is_linux() {
         linux::leave(task, now);
         return Some(());
     }
     if task.sig_in != 0 && !task.sig_saved.is_null() {
-        *now = registers { ..*saved_registers(task)? };
+        *now = Registers { ..*saved_registers(task)? };
         (task.sig_uctx, task.sig_in) = (0, 0);
     }
     Some(())
 }
 
-fn signal_of_fault(now: &registers, page_address: u64) -> Option<Signal> {
+fn signal_of_fault(now: &Registers, page_address: u64) -> Option<Signal> {
     const PAGE_FAULT: u64 = 14;
     const WAS_MAPPED: u64 = 1;
     const NOT_MAPPED: i32 = 1;
@@ -220,24 +220,24 @@ fn signal_of_fault(now: &registers, page_address: u64) -> Option<Signal> {
     Signal::new(signal)
 }
 
-pub fn deliver_pending(now: &mut registers) -> bool {
+pub fn deliver_pending(now: &mut Registers) -> bool {
     let (Some(process), Some(task)) = (Process::current(), own_task()) else { return false };
     die_if_killed(process, now);
     deliver_next(process, task, now)
 }
 
 /// Always answers -1, because only a signal ends the wait.
-pub fn wait_with_mask(now: &mut registers, mask: u64) -> i64 {
+pub fn wait_with_mask(now: &mut Registers, mask: u64) -> i64 {
     end_if_killed();
     suspend(now, mask & !NEVER_BLOCKED);
     -1
 }
 
-pub fn wait_for_one(now: &mut registers) -> i64 {
+pub fn wait_for_one(now: &mut Registers) -> i64 {
     wait_with_mask(now, own_task().map_or(0, |task| task.sig_blocked))
 }
 
-pub fn deliver_for_fault(now: &mut registers, page_address: u64) -> bool {
+pub fn deliver_for_fault(now: &mut Registers, page_address: u64) -> bool {
     let signal = signal_of_fault(now, page_address).unwrap_or(BAD_ACCESS);
     let (Some(process), Some(task)) = (Process::current(), own_task()) else { return false };
     enter_handler(process, task, now, signal)

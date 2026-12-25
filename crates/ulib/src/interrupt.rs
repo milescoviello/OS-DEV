@@ -1,8 +1,8 @@
 use core::arch::naked_asm;
 use core::sync::atomic::{AtomicBool, Ordering::Relaxed};
 
-use crate::bindings::{SYS_signal, SYS_sigreturn};
 use crate::calls::call;
+use abi::{SYS_signal, SYS_sigreturn};
 
 static IS_PENDING: AtomicBool = AtomicBool::new(false);
 

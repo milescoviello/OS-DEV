@@ -1,6 +1,6 @@
-use crate::bindings::{SYS_audiostop, SYS_beep, SYS_pcm, SYS_playbg};
 use crate::calls::{ask, call};
 use crate::files::with_name;
+use abi::{SYS_audiostop, SYS_beep, SYS_pcm, SYS_playbg};
 
 pub fn beep(hertz: u32, ms: u32) {
     ask(SYS_beep, [hertz.into(), ms.into()]);

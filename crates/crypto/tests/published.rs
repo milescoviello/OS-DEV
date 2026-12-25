@@ -7,7 +7,7 @@ use testkit::hex;
 
 type Verify<'a> = dyn Fn(&[u8]) -> Result<(), crypto::Invalid> + 'a;
 
-const SIGNATURES: &str = include_str!("../../../tests/crypto/sigvectors.h");
+const SIGNATURES: &str = include_str!("signatures.txt");
 
 fn signature_vector(name: &str) -> Vec<u8> {
     let define = SIGNATURES.split("#define ").find(|define| define.split_whitespace().next() == Some(name)).unwrap();

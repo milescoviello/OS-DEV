@@ -2,7 +2,7 @@ use core::mem::take;
 
 use super::controller::{CONTROLLER, Source};
 use super::key;
-use crate::bindings::registers;
+use crate::cpu::Registers;
 use crate::cpu::install_line;
 use crate::lock::Lock;
 
@@ -93,7 +93,7 @@ impl Keyboard {
 
 static KEYBOARD: Lock<Keyboard> = Lock::new(Keyboard { has_prefix: false, has_shift: false, has_control: false });
 
-unsafe extern "C" fn receive(_: *mut registers) {
+unsafe extern "C" fn receive(_: *mut Registers) {
     let byte = CONTROLLER.lock().byte_from(Source::Keyboard);
     let stroke = byte.and_then(|byte| KEYBOARD.lock().receive(byte));
     if let Some(stroke) = stroke {
