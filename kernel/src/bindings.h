@@ -19,7 +19,6 @@
 #include "fat32.h"
 #include "fb.h"
 #include "fbcon.h"
-#include "fifo.h"
 #include "flock.h"
 #include "floppy.h"
 #include "fpu.h"
@@ -27,7 +26,6 @@
 #include "gdt.h"
 #include "hpet.h"
 #include "inflate.h"
-#include "inotify.h"
 #include "interrupts.h"
 #include "ioapic.h"
 #include "iouring.h"
@@ -47,7 +45,6 @@
 #include "partition.h"
 #include "pci.h"
 #include "pic.h"
-#include "pipe.h"
 #include "pmm.h"
 #include "pty.h"
 #include "random.h"
@@ -81,3 +78,4 @@
 #include "xhci.h"
 void cpu_harden_ap(void);
 void app_note_unix_peer_ready(int peer_ep);
+#include "drm.h"

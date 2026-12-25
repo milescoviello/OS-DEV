@@ -530,17 +530,14 @@ static void wl_flush(struct wl_client *c) {
     wl_out_give(fl);
 }
 static void wl_flush_locked(struct wl_client *c) {
-    int sent_any = 0;
     while (c->outlen > 0) {
         long n = unix_send_ex(c->ep, c->out, (unsigned long)c->outlen, 1);
         if (n <= 0) break;
-        sent_any = 1;
         c->sent += (unsigned long)n;
         if (n >= c->outlen) { c->outlen = 0; break; }
         for (int i = 0; i + (int)n < c->outlen; i++) c->out[i] = c->out[i + (int)n];
         c->outlen -= (int)n;
     }
-    if (sent_any) app_unix_peer_ready(c->ep ^ 1);
 }
 
 static int put_string(uint8_t *b, int p, const char *s) {
@@ -1691,12 +1688,9 @@ int wl_page_probe(uint32_t want) {
                 sampled ? tally[i].n * 100 / sampled : 0,
                 (tally[i].c & 0x00ffffffu) == (want & 0x00ffffffu) ? "   <-- the page background" : "");
     if (uncovered) kprintf("[page]   %d sample(s) were not covered by any layer at all\n", uncovered);
-    {   extern unsigned long g_memfd_grown;
-        kprintf("[page]   shm: %lu commit(s) blitted the client's OWN frame, %lu did not; "
+    {   kprintf("[page]   shm: %lu commit(s) blitted the client's OWN frame, %lu did not; "
                 "%lu memfd page(s) added by growth (a grow never moves an object)\n",
-                g_wl_shm_ok, g_wl_shm_mismatch, g_memfd_grown); }
-    {   extern unsigned long app_memfd_share_audit(int verbose);
-        app_memfd_share_audit(1); }
+                g_wl_shm_ok, g_wl_shm_mismatch, memory_files_grown()); }
     int pct = sampled ? hit * 100 / sampled : 0;
     if (pct >= 50) {
         {   static int said;

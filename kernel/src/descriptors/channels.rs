@@ -1,0 +1,172 @@
+use core::ffi::c_int;
+use core::fmt::{self, Write};
+
+use super::epoll;
+use super::kinds::{Caller, FAILED, File, Kind, NoCount, Refusal, Step};
+use crate::ipc::{pipe, terminal, watch};
+use crate::processes::Process;
+use crate::signals::{self, BROKEN_PIPE};
+
+pub struct Pipe {
+    index: usize,
+    is_write_end: bool,
+}
+
+pub struct Terminal(c_int);
+
+pub struct Watches(usize);
+
+impl Pipe {
+    pub fn pair() -> Option<[Self; 2]> {
+        let index = pipe::new(false)?;
+        Some([false, true].map(|is_write_end| Self { index, is_write_end }))
+    }
+
+    pub fn open(index: usize, is_write_end: bool) -> Self {
+        pipe::open_end(index, is_write_end);
+        Self { index, is_write_end }
+    }
+
+    pub fn end_to(&self, writes: bool) -> Option<usize> {
+        (self.is_write_end == writes).then_some(self.index)
+    }
+}
+
+impl Drop for Pipe {
+    fn drop(&mut self) {
+        pipe::close_end(self.index, self.is_write_end);
+    }
+}
+
+impl File for Pipe {
+    fn read(&self, by: Caller, out: &mut [u8]) -> Step {
+        self.end_to(false).map_or(FAILED, |index| pipe::read(index, out, by.wait))
+    }
+
+    fn write(&self, by: Caller, data: &[u8]) -> Step {
+        let Some(index) = self.end_to(true) else { return FAILED };
+        let step = pipe::write(index, data, by.wait);
+        match step {
+            Step::Done(Err(_)) => signals::send(by.process, BROKEN_PIPE),
+            Step::Done(Ok(1..)) | Step::Blocked { moved: 1.. } => {
+                epoll::note_other_side_ready(
+                    |kind| matches!(kind, Kind::Pipe(other) if other.end_to(false) == Some(index)),
+                );
+            }
+            _ => {}
+        }
+        step
+    }
+
+    fn can_read(&self, _: Process) -> bool {
+        !self.is_write_end && pipe::can_read(self.index)
+    }
+
+    fn can_write(&self, _: Process) -> bool {
+        self.is_write_end && pipe::can_write(self.index)
+    }
+
+    fn unread(&self, _: Process) -> Result<usize, NoCount> {
+        pipe::unread(self.index).ok_or(NoCount::NotKept)
+    }
+
+    fn print(&self, out: &mut dyn Write) -> fmt::Result {
+        write!(out, "{} end of ", if self.is_write_end { "write" } else { "read" })?;
+        pipe::print(self.index, out)
+    }
+}
+
+impl Terminal {
+    pub fn open() -> Option<Self> {
+        let number = terminal::open()?;
+        terminal::give_away(number);
+        Some(Self(number))
+    }
+
+    pub fn open_program_side(terminal: usize) -> Option<Self> {
+        terminal::open_program_side(terminal).map(Self)
+    }
+
+    pub fn number(&self) -> c_int {
+        self.0
+    }
+}
+
+impl Drop for Terminal {
+    fn drop(&mut self) {
+        terminal::close(self.0);
+    }
+}
+
+impl File for Terminal {
+    fn read(&self, by: Caller, out: &mut [u8]) -> Step {
+        terminal::read(self.0, out, by.wait)
+    }
+
+    fn write(&self, _: Caller, data: &[u8]) -> Step {
+        let written = terminal::write(self.0, data);
+        if written.is_some_and(|len| len > 0) {
+            epoll::note_other_side_ready(|kind| matches!(kind, Kind::Terminal(other) if other.0 == self.0 ^ 1));
+        }
+        Step::Done(written.ok_or(Refusal::Failed))
+    }
+
+    fn can_read(&self, _: Process) -> bool {
+        terminal::can_read(self.0)
+    }
+
+    fn can_write(&self, _: Process) -> bool {
+        terminal::can_write(self.0)
+    }
+
+    fn unread(&self, _: Process) -> Result<usize, NoCount> {
+        terminal::unread(self.0).ok_or(NoCount::NotKept)
+    }
+
+    fn print(&self, out: &mut dyn Write) -> fmt::Result {
+        let side = if self.0 & 1 == 0 { "window" } else { "program" };
+        write!(out, "terminal {} {side} side", self.0 / 2)
+    }
+}
+
+impl Watches {
+    pub fn new() -> Option<Self> {
+        watch::new().map(Self)
+    }
+
+    pub fn add(&self, path: &[u8], mask: u32) -> Option<c_int> {
+        watch::add(self.0, path, mask)
+    }
+
+    pub fn remove(&self, id: c_int) -> Option<()> {
+        watch::remove(self.0, id)
+    }
+}
+
+impl Drop for Watches {
+    fn drop(&mut self) {
+        watch::end(self.0);
+    }
+}
+
+impl File for Watches {
+    fn read(&self, _: Caller, out: &mut [u8]) -> Step {
+        const LOOK_AGAIN_MS: u64 = 10;
+        match watch::read(self.0, out) {
+            Some(0) => Step::LookAgain { after_ms: LOOK_AGAIN_MS },
+            len => Step::Done(len.ok_or(Refusal::Failed)),
+        }
+    }
+
+    fn can_read(&self, _: Process) -> bool {
+        watch::unread(self.0).is_some_and(|unread| unread > 0)
+    }
+
+    fn unread(&self, _: Process) -> Result<usize, NoCount> {
+        watch::unread(self.0).ok_or(NoCount::NotKept)
+    }
+
+    fn print(&self, out: &mut dyn Write) -> fmt::Result {
+        write!(out, "watches {} unread={:?}", self.0, watch::unread(self.0))
+    }
+}

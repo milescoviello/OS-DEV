@@ -40,10 +40,6 @@ impl Waiters {
         !self.0.contains(&null_mut())
     }
 
-    pub fn has_any(&self) -> bool {
-        self.0.iter().any(|task| !task.is_null())
-    }
-
     pub fn leave(&mut self) {
         self.forget(task::current());
     }

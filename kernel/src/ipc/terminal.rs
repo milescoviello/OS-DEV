@@ -2,13 +2,14 @@ use core::ffi::{c_int, c_long, c_ulong, c_void};
 use core::sync::atomic::{AtomicBool, AtomicU64, Ordering::Relaxed};
 
 use capi::export;
-use capi::memory::slice;
+use capi::memory::{slice, slice_mut};
 
 use super::ring::Ring;
 use crate::bindings::{app_killpg, app_sys_getpid};
+use crate::descriptors::{FAILED, Step, wait_until_done};
 use crate::lock::Lock;
 use crate::task::Task;
-use crate::wait::{Waiters, wait};
+use crate::wait::{Wait, Waiters};
 use crate::window::watch_for_full_screen;
 use crate::{log, timer};
 
@@ -177,7 +178,7 @@ pub fn forget(task: *mut Task) {
     }
 }
 
-fn open() -> Option<c_int> {
+pub fn open() -> Option<c_int> {
     // SAFETY: only reads which program runs this.
     let owner = unsafe { app_sys_getpid() };
     let mut all = ALL.lock();
@@ -186,20 +187,18 @@ fn open() -> Option<c_int> {
     Some(slot as c_int * 2)
 }
 
-fn write(number: c_int, bytes: &[u8]) -> c_long {
+pub fn write(number: c_int, bytes: &[u8]) -> Option<usize> {
     report_first_output(bytes);
     if is_program_side(number) {
-        return with(number, -1, |terminal, _| {
+        return with(number, None, |terminal, _| {
             let len = terminal.output.put(bytes);
             if len > 0 {
                 terminal.window_readers.wake();
             }
-            len as c_long
+            Some(len)
         });
     }
-    if !with(number, false, |_, _| true) {
-        return -1;
-    }
+    with(number, None, |_, _| Some(()))?;
     let lost = LOST.load(Relaxed);
     let mut done = 0;
     for &byte in bytes {
@@ -211,7 +210,7 @@ fn write(number: c_int, bytes: &[u8]) -> c_long {
         done += 1;
     }
     report_loss(LOST.load(Relaxed) - lost);
-    done
+    Some(done)
 }
 
 fn report_loss(lost: u64) {
@@ -242,12 +241,8 @@ fn report_first_output(bytes: &[u8]) {
     }
 }
 
-/// # Safety
-/// `out` has room for `most` bytes.
-unsafe fn read(number: c_int, out: *mut u8, most: usize) -> c_long {
-    wait(&ALL, |all| {
-        let Some(terminal) = all.get_mut(slot(number)).and_then(Option::as_mut) else { return Some(-1) };
-        let is_program = is_program_side(number);
+pub fn read(number: c_int, out: &mut [u8], wait: Wait) -> Step {
+    with(number, FAILED, |terminal, is_program| {
         let has_peer = if is_program { terminal.is_window_open } else { terminal.is_program_open };
         let (ring, readers) = if is_program {
             (&mut terminal.input, &mut terminal.readers)
@@ -256,18 +251,17 @@ unsafe fn read(number: c_int, out: *mut u8, most: usize) -> c_long {
         };
         readers.leave();
         if !ring.is_empty() {
-            // SAFETY: passed on to the caller.
-            return Some(unsafe { ring.take(out, most) } as c_long);
+            return Step::Done(Ok(ring.take(out)));
         }
         if is_program && core::mem::take(&mut terminal.is_at_end) || !has_peer {
-            return Some(0);
+            return Step::Done(Ok(0));
         }
-        readers.join();
-        None
+        readers.join_if(wait);
+        Step::Blocked { moved: 0 }
     })
 }
 
-fn close(number: c_int) -> bool {
+pub fn close(number: c_int) -> bool {
     let mut all = ALL.lock();
     let Some(entry) = all.get_mut(slot(number)) else { return false };
     let Some(terminal) = entry else { return false };
@@ -306,6 +300,49 @@ fn control(number: c_int, command: c_int, value: c_int) -> c_int {
     result
 }
 
+pub fn open_program_side(terminal: usize) -> Option<c_int> {
+    let number = c_int::try_from(terminal.checked_mul(2)?).ok()? + 1;
+    with(number, None, |terminal, _| {
+        terminal.is_window_open.then(|| {
+            terminal.program_ends += 1;
+            terminal.is_program_open = true;
+            number
+        })
+    })
+}
+
+/// Otherwise the terminal would end with the program that opened it, while others still use it.
+pub fn give_away(number: c_int) {
+    with(number, (), |terminal, _| {
+        terminal.owner = 0;
+        terminal.program_ends = 0;
+    });
+}
+
+pub fn can_read(number: c_int) -> bool {
+    with(number, false, |terminal, is_program| {
+        if is_program {
+            !terminal.input.is_empty() || terminal.is_at_end || !terminal.is_window_open
+        } else {
+            !terminal.output.is_empty() || !terminal.is_program_open
+        }
+    })
+}
+
+pub fn can_write(number: c_int) -> bool {
+    with(number, true, |terminal, is_program| match (is_program, terminal.does(EDITS_LINES)) {
+        (true, _) => terminal.output.room() > 0,
+        (false, false) => terminal.input.room() > 0,
+        (false, true) => terminal.line_len < ROOM,
+    })
+}
+
+pub fn unread(number: c_int) -> Option<usize> {
+    with(number, None, |terminal, is_program| {
+        Some(if is_program { terminal.input.len() } else { terminal.output.len() })
+    })
+}
+
 fn close_all_of(owner: c_int) {
     for slot in 0..TERMINALS as c_int {
         let is_own = with(slot * 2, false, |terminal, _| {
@@ -325,59 +362,16 @@ fn close_all_of(owner: c_int) {
 export! {
     fn pty_open() -> c_int { open().unwrap_or(-1) }
     fn pty_close(number: c_int) -> c_int { if close(number) { 0 } else { -1 } }
-    fn pty_ref(number: c_int) -> c_int {
-        with(number, -1, |terminal, is_program| {
-            if is_program {
-                terminal.program_ends += 1;
-                terminal.is_program_open = true;
-            } else {
-                terminal.window_ends += 1;
-            }
-            0
-        })
-    }
-    fn pty_disown(number: c_int) {
-        with(number, (), |terminal, _| {
-            terminal.owner = 0;
-            terminal.program_ends = 0;
-        });
-    }
     fn pty_ctl(number: c_int, command: c_int, value: c_int) -> c_int { control(number, command, value) }
-    fn pty_ready(number: c_int) -> c_int {
-        with(number, false, |terminal, is_program| {
-            if is_program {
-                !terminal.input.is_empty() || terminal.is_at_end || !terminal.is_window_open
-            } else {
-                !terminal.output.is_empty() || !terminal.is_program_open
-            }
-        })
-        .into()
-    }
-    fn pty_writable(number: c_int) -> c_int {
-        with(number, true, |terminal, is_program| match (is_program, terminal.does(EDITS_LINES)) {
-            (true, _) => terminal.output.room() > 0,
-            (false, false) => terminal.input.room() > 0,
-            (false, true) => terminal.line_len < ROOM,
-        })
-        .into()
-    }
-    fn pty_lost_bytes() -> c_ulong { LOST.load(Relaxed) }
-    fn pty_nread(number: c_int) -> c_long {
-        with(number, -1, |terminal, is_program| {
-            (if is_program { terminal.input.len() } else { terminal.output.len() }) as c_long
-        })
-    }
-    fn pty_pts_valid(terminal: c_int) -> c_int {
-        (terminal >= 0 && with(terminal.saturating_mul(2), false, |terminal, _| terminal.is_window_open)).into()
-    }
     fn pty_release_pid(owner: c_int) { close_all_of(owner) }
 }
 
 export! {
     unsafe fn pty_read(number: c_int, out: *mut c_void, most: c_ulong) -> c_long {
-        read(number, out.cast(), most as usize)
+        let out = slice_mut(out.cast(), most as usize);
+        wait_until_done(|| read(number, out, Wait::Join)).map_or(-1, |len| len as c_long)
     }
     unsafe fn pty_write(number: c_int, bytes: *const c_void, len: c_ulong) -> c_long {
-        write(number, slice(bytes.cast(), len as usize))
+        write(number, slice(bytes.cast(), len as usize)).map_or(-1, |len| len as c_long)
     }
 }

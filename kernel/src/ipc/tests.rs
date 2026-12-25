@@ -7,17 +7,16 @@ use testkit::{Fold, Recording, Rng};
 
 use super::board::{COUNTERS, FLAGS, MAILBOXES};
 use super::file_lock::*;
-use super::named_pipe::*;
-use super::pipe::*;
 use super::queue::*;
 use super::semaphore::*;
 use super::socket::*;
 use super::system_v::*;
 use super::terminal::*;
-use super::watch::*;
-use super::{board, file_lock, queue, socket, system_v};
+use super::{board, file_lock, named_pipe, pipe, queue, socket, system_v, terminal, watch};
 use crate::bindings::sembuf;
+use crate::descriptors::Step;
 use crate::task::{self, WouldWait};
+use crate::wait::Wait;
 
 static PROGRAM: AtomicI32 = AtomicI32::new(0);
 static CALLS: Mutex<Vec<c_int>> = Mutex::new(Vec::new());
@@ -43,16 +42,6 @@ extern "C" fn app_sys_getpid() -> c_int {
 extern "C" fn app_killpg(group: c_int, signal: c_int) -> c_int {
     note(&[group, signal]);
     0
-}
-
-#[unsafe(no_mangle)]
-extern "C" fn app_note_unix_peer_ready(end: c_int) {
-    note(&[end]);
-}
-
-#[unsafe(no_mangle)]
-extern "C" fn app_scm_drop_conn(connection: c_int) {
-    note(&[connection]);
 }
 
 struct Machine {
@@ -87,6 +76,11 @@ impl Machine {
         }
     }
 
+    fn read_step(&mut self, len: usize, wait: Wait, read: impl FnOnce(&mut [u8]) -> Step) {
+        let step = read(&mut self.out[..len]);
+        self.read(code(step, wait));
+    }
+
     /// # Safety
     /// Each buffer passed on is as large as the size passed with it.
     unsafe fn step(&mut self) {
@@ -105,24 +99,27 @@ impl Machine {
         let program = app_current_pid();
         let (data, out) = (self.data.as_mut_ptr(), self.out.as_mut_ptr());
         let (size, count) = (len as u64, len as c_int);
+        let (index, other) = (a as usize, b as usize);
+        let wait = if nb != 0 { Wait::GiveUp } else { Wait::Join };
         // SAFETY: passed on to the caller. The names are C strings.
         unsafe {
             match kind {
-                0 => self.result(pipe_new()),
-                1 => pipe_open_end(a, nb),
-                2 => pipe_close_end(a, nb),
-                3 | 4 => self.result(pipe_write_ex(a, data.cast(), size, nb)),
-                5 | 6 => self.read(pipe_read(a, out.cast(), size)),
-                7 => self.result(if nb != 0 { pipe_splice(a, b, size) } else { pipe_tee(a, b, size) }),
-                8 => {
-                    let mut s = [0; 4];
-                    let [read, write, queued, writer] = s.each_mut();
-                    pipe_state(a, read, write, queued, writer);
-                    self.numbers(&s, 4);
-                    self.result(pipe_readable(a));
-                    self.result(pipe_writable(a));
+                0 => self.result(or_failed(pipe::new(false))),
+                1 => pipe::open_end(index, nb != 0),
+                2 => pipe::close_end(index, nb != 0),
+                3 | 4 => {
+                    let step = pipe::write(index, &self.data[..len], wait);
+                    self.result(code(step, wait));
                 }
-                9 => self.result(if nb != 0 { fifo_make(path) } else { fifo_pipe(path) }),
+                5 | 6 => self.read_step(len, Wait::Join, |out| pipe::read(index, out, Wait::Join)),
+                7 => self.result(or_failed(pipe::move_bytes(index, other, len, nb != 0))),
+                8 => {
+                    self.result(or_failed(pipe::unread(index)));
+                    self.result(pipe::can_read(index));
+                    self.result(pipe::can_write(index));
+                }
+                9 if nb != 0 => self.result(status(named_pipe::make(name))),
+                9 => self.result(or_failed(named_pipe::find(name))),
                 10 => self.result(unix_listen(path)),
                 11 => self.result(unix_connect(path)),
                 12 => self.result(if nb != 0 { unix_accept(b) } else { unix_accept_nb(b) }),
@@ -135,14 +132,13 @@ impl Machine {
                 }
                 14 | 15 => self.result(unix_send_ex(a, data.cast(), size, nb)),
                 16 | 17 => self.read(unix_recv(a, out.cast(), size)),
-                18 => self.result(if which == 0 { unix_ref(a) } else { unix_close(a) }),
+                18 if which != 0 => self.result(unix_close(a)),
                 19 => self.result(unix_shutdown(a, which)),
                 20 => {
-                    self.result(unix_readable(a));
-                    self.result(unix_writable(a));
-                    self.result(unix_nread(a));
-                    self.result(unix_txroom(a));
-                    self.result(unix_txqueued(a));
+                    self.result(socket::can_read(a));
+                    self.result(socket::can_write(a));
+                    self.result(or_failed(socket::unread(a)));
+                    self.result(or_failed(socket::room_to_write(a)));
                     self.result(unix_peer_pid(a));
                     self.result(unix_pending(b));
                 }
@@ -163,17 +159,15 @@ impl Machine {
                     self.result(pty_ctl(a, command, value));
                 }
                 28 => match (which, nb) {
-                    (0, _) => pty_disown(a),
-                    (1, _) => self.result(pty_ref(a)),
+                    (0, _) => terminal::give_away(a),
+                    (1, _) => self.result(status(terminal::open_program_side(other).map(|_| ()))),
                     (_, 0) => pty_release_pid(program),
                     _ => self.result(pty_close(a)),
                 },
                 29 => {
-                    self.result(pty_ready(a));
-                    self.result(pty_writable(a));
-                    self.result(pty_nread(a));
-                    self.result(pty_pts_valid(b));
-                    self.result(pty_lost_bytes() as i64);
+                    self.result(terminal::can_read(a));
+                    self.result(terminal::can_write(a));
+                    self.result(or_failed(terminal::unread(a)));
                 }
                 30 => {
                     if nb != 0 {
@@ -273,16 +267,23 @@ impl Machine {
                 }
                 38 => {
                     match (which, nb) {
-                        (0, 0) => self.result(inotify_add(a, path, len as u32)),
-                        (0, _) => self.result(inotify_new()),
-                        (1, _) => self.result(inotify_rm(a, b)),
-                        (2, _) => inotify_feed(b"wdmrlx"[(a + 1) as usize].cast_signed(), c"/run/a/file".as_ptr()),
-                        (_, 0) if len % 3 != 0 => inotify_ref(a),
-                        (_, 0) => inotify_free(a),
-                        _ => self.read(inotify_read(a, out.cast(), size)),
+                        (0, 0) => {
+                            let id = watch::add(index, name, len as u32);
+                            self.result(id.unwrap_or(-1));
+                        }
+                        (0, _) => self.result(or_failed(watch::new())),
+                        (1, _) => self.result(status(watch::remove(index, b))),
+                        (2, _) => watch::note(b"wdmrlx"[(a + 1) as usize], b"/run/a/file"),
+                        (_, 0) if len % 3 == 0 => watch::end(index),
+                        (_, 0) => {}
+                        _ => {
+                            let read = watch::read(index, &mut self.out[..len]);
+                            self.read(or_failed(read));
+                        }
                     }
-                    self.result(inotify_ready(a));
-                    self.result(inotify_nread(a));
+                    let waiting = watch::unread(index);
+                    self.result(waiting.is_some_and(|len| len > 0));
+                    self.result(or_failed(waiting));
                 }
                 39 => {
                     let (mut s, mut at): ([c_int; 2], [c_long; 2]) = ([0; 2], [0; 2]);
@@ -307,6 +308,25 @@ impl Machine {
 }
 
 type Print = fn(&mut String) -> core::fmt::Result;
+
+fn code(step: Step, wait: Wait) -> i64 {
+    const TRY_AGAIN: i64 = -11;
+    match step {
+        Step::Done(outcome) => outcome.map_or(-1, |len| len as i64),
+        Step::Blocked { moved } if wait == Wait::GiveUp => {
+            if moved > 0 {
+                moved as i64
+            } else {
+                TRY_AGAIN
+            }
+        }
+        _ => std::panic::panic_any(WouldWait),
+    }
+}
+
+fn status(done: Option<()>) -> i64 {
+    done.map_or(-1, |()| 0)
+}
 
 fn or_failed(len: Option<usize>) -> i64 {
     len.map_or(-1, |len| len as i64)
@@ -364,8 +384,10 @@ fn give_everything_back() {
     for number in 0..MOST {
         for _ in 0..MOST_REFERENCES {
             unix_close(number);
-            inotify_free(number);
+            pipe::close_end(number as usize, false);
+            pipe::close_end(number as usize, true);
         }
+        watch::end(number as usize);
         unix_unlisten(number);
         sysv_semctl(number, 0, REMOVE, 0);
         sysv_msgctl(number, REMOVE);

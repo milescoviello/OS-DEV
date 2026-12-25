@@ -1,6 +1,6 @@
 mod check;
 mod console;
-mod datagrams;
+pub mod datagrams;
 pub mod files;
 pub mod filter;
 mod http;
@@ -8,9 +8,9 @@ mod lease;
 mod names;
 mod neighbours;
 mod programs;
-mod server;
-mod sockets;
-mod stream;
+pub mod server;
+pub mod sockets;
+pub mod stream;
 #[cfg(test)]
 mod tests;
 mod transfer;
@@ -365,6 +365,10 @@ impl fmt::Display for ShownMac {
         let [a, b, c, d, e, f] = self.0;
         write!(out, "{a:02x}:{b:02x}:{c:02x}:{d:02x}:{e:02x}:{f:02x}")
     }
+}
+
+pub fn own_address() -> net::Address {
+    settings(|settings| settings.own)
 }
 
 fn settings<T>(read: impl FnOnce(&Settings) -> T) -> T {

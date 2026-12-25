@@ -1,0 +1,241 @@
+use alloc::vec::Vec;
+use core::ffi::{CStr, c_int, c_long};
+use core::fmt::{self, Write};
+use core::sync::atomic::{AtomicI64, Ordering::Relaxed};
+
+use super::kinds::{Caller, FAILED, File, NoCount, Refusal, Step};
+use crate::files::{self, Error, Path, Status};
+use crate::processes::Process;
+use crate::signals::{self, FILE_TOO_LARGE};
+use crate::{log, memory_files};
+
+const LARGEST_REWRITTEN: u64 = 1 << 20;
+
+const FROM_HERE: c_int = 1;
+const FROM_THE_END: c_int = 2;
+const TO_DATA: c_int = 3;
+const TO_HOLE: c_int = 4;
+
+struct Position(AtomicI64);
+
+pub struct RegularFile {
+    path: Path,
+    at: Position,
+    may_write: bool,
+    appends: bool,
+}
+
+pub struct MemoryFile {
+    file: memory_files::File,
+    at: Position,
+}
+
+pub trait Seek {
+    fn position(&self) -> &AtomicI64;
+    fn size(&self) -> Option<u64>;
+    fn find(&self, from: u64, wants_hole: bool) -> Option<u64>;
+
+    fn seek(&self, offset: i64, from: c_int) -> Option<i64> {
+        let to = match from {
+            TO_DATA | TO_HOLE => self.find(u64::try_from(offset).ok()?, from == TO_HOLE)?.cast_signed(),
+            FROM_HERE => self.position().load(Relaxed).checked_add(offset)?,
+            FROM_THE_END => self.size()?.checked_add_signed(offset)?.cast_signed(),
+            _ => offset,
+        };
+        (to >= 0).then(|| self.position().store(to, Relaxed))?;
+        Some(to)
+    }
+
+    fn unread_after_position(&self) -> Option<usize> {
+        let at = u64::try_from(self.position().load(Relaxed)).ok()?;
+        Some(self.size()?.saturating_sub(at) as usize)
+    }
+}
+
+impl Position {
+    fn at(&self) -> Option<u64> {
+        u64::try_from(self.0.load(Relaxed)).ok()
+    }
+
+    fn go_to(&self, at: u64) {
+        self.0.store(at.cast_signed(), Relaxed);
+    }
+}
+
+impl RegularFile {
+    pub fn new(path: Path, at: u64, may_write: bool, appends: bool) -> Self {
+        Self { path, at: Position(AtomicI64::new(at.cast_signed())), may_write, appends }
+    }
+
+    pub fn path(&self) -> &CStr {
+        self.path.as_c()
+    }
+
+    fn status(&self) -> Option<Status> {
+        files::status(self.path.bytes(), true).ok().map(|(status, _)| status)
+    }
+
+    pub fn read_at(&self, at: u64, out: &mut [u8]) -> Option<usize> {
+        files::read_at(self.path.bytes(), at, out).ok()
+    }
+
+    /// For the file systems that only write whole files.
+    fn rewrite(&self, at: u64, data: &[u8]) -> Option<usize> {
+        let end = at.checked_add(data.len() as u64).filter(|&end| end <= LARGEST_REWRITTEN)?;
+        let size = self.size().unwrap_or(0).max(end) as usize;
+        let mut whole = Vec::new();
+        whole.try_reserve_exact(size).ok()?;
+        whole.resize(size, 0);
+        let len = self.read_at(0, &mut whole).unwrap_or(0);
+        whole[len..].fill(0);
+        whole[at as usize..end as usize].copy_from_slice(data);
+        files::write(self.path.bytes(), &whole).ok()?;
+        Some(data.len())
+    }
+
+    pub fn write_at(&self, process: Process, at: u64, data: &[u8]) -> Option<usize> {
+        let limit = process.get(|program| program.rlim_fsize);
+        if !self.may_write {
+            return None;
+        }
+        if limit != 0 && at.saturating_add(data.len() as u64) > limit {
+            signals::send(process, FILE_TOO_LARGE);
+            return None;
+        }
+        match files::write_at(self.path.bytes(), at, data) {
+            Err(Error::Unsupported) => self.rewrite(at, data),
+            written => written.ok(),
+        }
+    }
+
+    pub fn resize(&self, size: u64) -> Option<()> {
+        files::resize(self.path.bytes(), size).ok()
+    }
+
+    fn read_here(&self, out: &mut [u8]) -> Result<usize, Refusal> {
+        let at = self.at.at().ok_or(Refusal::Failed)?;
+        if self.status().is_some_and(|status| status.is_directory()) {
+            return Err(Refusal::IsDirectory);
+        }
+        let Some(len) = self.read_at(at, out) else {
+            log!("[app] reading {} bytes at {at} of an open file failed: {:?}", out.len(), self.path());
+            return Err(Refusal::Failed);
+        };
+        self.at.go_to(at + len as u64);
+        Ok(len)
+    }
+
+    fn write_here(&self, process: Process, data: &[u8]) -> Option<usize> {
+        let end = if self.appends { self.size() } else { None };
+        let at = end.or_else(|| self.at.at())?;
+        let len = self.write_at(process, at, data)?;
+        self.at.go_to(at + len as u64);
+        Some(len)
+    }
+}
+
+impl Seek for RegularFile {
+    fn position(&self) -> &AtomicI64 {
+        &self.at.0
+    }
+
+    fn size(&self) -> Option<u64> {
+        self.status().map(|status| status.size)
+    }
+
+    fn find(&self, from: u64, wants_hole: bool) -> Option<u64> {
+        files::seek(self.path.bytes(), from, wants_hole)
+    }
+}
+
+impl File for RegularFile {
+    fn read(&self, _: Caller, out: &mut [u8]) -> Step {
+        Step::Done(self.read_here(out))
+    }
+
+    fn write(&self, by: Caller, data: &[u8]) -> Step {
+        Step::Done(self.write_here(by.process, data).ok_or(Refusal::Failed))
+    }
+
+    fn can_read(&self, _: Process) -> bool {
+        true
+    }
+
+    fn can_write(&self, _: Process) -> bool {
+        true
+    }
+
+    fn unread(&self, _: Process) -> Result<usize, NoCount> {
+        let is_directory = self.status().is_none_or(|status| status.is_directory());
+        self.unread_after_position().filter(|_| !is_directory).ok_or(NoCount::NotKept)
+    }
+
+    fn print(&self, out: &mut dyn Write) -> fmt::Result {
+        write!(out, "file {} @{}", self.path().to_bytes().escape_ascii(), self.at.0.load(Relaxed))
+    }
+}
+
+impl MemoryFile {
+    pub fn new(file: memory_files::File) -> Self {
+        Self { file, at: Position(AtomicI64::new(0)) }
+    }
+
+    pub fn file(&self) -> memory_files::File {
+        self.file
+    }
+}
+
+impl Drop for MemoryFile {
+    fn drop(&mut self) {
+        self.file.release();
+    }
+}
+
+impl Seek for MemoryFile {
+    fn position(&self) -> &AtomicI64 {
+        &self.at.0
+    }
+
+    fn size(&self) -> Option<u64> {
+        Some(self.file.info().size)
+    }
+
+    fn find(&self, from: u64, wants_hole: bool) -> Option<u64> {
+        let size = self.file.info().size;
+        (from < size).then_some(if wants_hole { size } else { from })
+    }
+}
+
+impl File for MemoryFile {
+    fn read(&self, _: Caller, out: &mut [u8]) -> Step {
+        let Some(at) = self.at.at() else { return FAILED };
+        let len = self.file.read(at, out);
+        self.at.go_to(at + len as u64);
+        Step::Done(Ok(len))
+    }
+
+    fn write(&self, _: Caller, data: &[u8]) -> Step {
+        let Some(at) = self.at.at().filter(|&at| self.file.write(at, data).is_some()) else { return FAILED };
+        self.at.go_to(at + data.len() as u64);
+        Step::Done(Ok(data.len()))
+    }
+
+    fn is_polled(&self) -> bool {
+        false
+    }
+
+    fn unread(&self, _: Process) -> Result<usize, NoCount> {
+        self.unread_after_position().ok_or(NoCount::NotKept)
+    }
+
+    fn print(&self, out: &mut dyn Write) -> fmt::Result {
+        write!(out, "memory file {} @{}", self.file.index(), self.at.0.load(Relaxed))
+    }
+}
+
+pub fn set_times(path: &[u8], read: c_long, modified: c_long) -> Option<()> {
+    const NOW: c_long = -1;
+    let now = c_long::from(crate::timer::clock_chip::seconds());
+    let [read, modified] = [read, modified].map(|time| if time == NOW { now } else { time });
+    files::set_times(path, u32::try_from(read).ok(), u32::try_from(modified).ok()).ok()
+}

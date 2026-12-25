@@ -6,10 +6,13 @@ use super::board::{self, Board, Counter};
 use super::file_lock::*;
 use super::queue::*;
 use super::semaphore::*;
-use super::socket::*;
+use super::socket::{
+    unix_accept, unix_close, unix_connect, unix_listen, unix_recv, unix_send, unix_shutdown, unix_socketpair,
+    unix_unlisten,
+};
 use super::system_v::*;
-use super::terminal::*;
-use super::watch::*;
+use super::terminal::{pty_close, pty_ctl, pty_open, pty_read, pty_write};
+use super::{terminal, watch};
 use crate::bindings::sembuf;
 use crate::lock::Lock;
 
@@ -71,18 +74,15 @@ fn locks_exclude_and_end_with_their_owner() {
 #[test]
 fn a_watch_sees_only_its_own_path() {
     let _turn = turn();
-    // SAFETY: the names are C strings, and each buffer has the size passed with it.
-    unsafe {
-        let watcher = inotify_new();
-        let watch = inotify_add(watcher, c"/rules.watch".as_ptr(), u32::MAX);
-        inotify_feed(b'w'.cast_signed(), c"/another/path".as_ptr());
-        assert_eq!(inotify_ready(watcher), 0);
-        inotify_feed(b'w'.cast_signed(), c"/rules.watch".as_ptr());
-        assert_eq!(inotify_ready(watcher), 1);
-        assert!(!received(|out, room| inotify_read(watcher, out.cast(), room)).is_empty());
-        assert_eq!([inotify_ready(watcher), inotify_rm(watcher, watch)], [0, 0]);
-        inotify_free(watcher);
-    }
+    let mut out = [0; 64];
+    let watcher = watch::new().unwrap();
+    let id = watch::add(watcher, b"/rules.watch", u32::MAX).unwrap();
+    watch::note(b'w', b"/another/path");
+    assert_eq!(watch::unread(watcher), Some(0));
+    watch::note(b'w', b"/rules.watch");
+    assert_eq!(watch::read(watcher, &mut out), Some(48));
+    assert_eq!((watch::unread(watcher), watch::remove(watcher, id)), (Some(0), Some(())));
+    watch::end(watcher);
 }
 
 #[test]
@@ -109,7 +109,8 @@ fn a_terminal_passes_what_the_master_writes() {
         assert_eq!(pty_write(master, c"AB".as_ptr().cast(), 2), 2);
         assert_eq!(received(|out, room| pty_read(slave, out.cast(), room)), b"AB");
     }
-    assert_eq!([pty_ready(slave), pty_close(master), pty_close(slave)], [0, 0, 0]);
+    assert!(!terminal::can_read(slave));
+    assert_eq!([pty_close(master), pty_close(slave)], [0, 0]);
 }
 
 fn send(end: c_int, bytes: &[u8]) -> i64 {

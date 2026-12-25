@@ -68,6 +68,10 @@ impl Process {
         self.get(|program| program.exited) != 0
     }
 
+    pub fn is_ending(self) -> bool {
+        self.has_ended() || self.get(|program| program.kill) != 0
+    }
+
     pub fn is_zombie(self) -> bool {
         self.get(|program| program.zombie) != 0
     }

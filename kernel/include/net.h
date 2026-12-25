@@ -43,37 +43,12 @@ int  net_tcp_serve(uint16_t port, const uint8_t *resp, int resp_len,
                    uint8_t *reqbuf, int reqmax, uint64_t timeout_ticks);
 int  net_tcp_accept(uint16_t port, uint8_t *reqbuf, int reqmax, uint64_t timeout_ticks);
 int  net_tcp_respond(const uint8_t *resp, int resp_len);
-int  net_tcp_accept_open(uint16_t port, uint64_t timeout_ticks);
-long net_tcp_accept_recv(uint8_t *out, int max, uint64_t timeout_ticks);
-int  net_tcp_accept_send(const uint8_t *data, int len);
-void net_tcp_accept_close(void);
-int  net_tcp_accept_ready(uint16_t port);
-int  net_tcp_accept_readable(void);
 
 int  net_udp_send(const uint8_t dstip[4], uint16_t dport, uint16_t sport, const void *payload, int plen);
 int  net_udp_recv(uint16_t sport, void *buf, int max, uint8_t srcip[4], uint16_t *srcport, int timeout_ms);
-int  net_udp_readable(uint16_t sport);
-long net_udp_nread(uint16_t sport);
 int  net_raw_send(const void *frame, int len);
 int  net_raw_recv(void *buf, int max, int timeout_ms);
 
-#define NET_SOCK_EAGAIN (-11)
-
-int  net_tcp_sock_open(void);
-int  net_tcp_sock_readable(int idx);
-long net_tcp_sock_nread(int idx);
-int  net_tcp_sock_bufbytes(void);
-int  net_tcp_sock_writable(int idx);
-int  net_tcp_sock_set_nonblock(int idx, int on);
-int  net_tcp_sock_connect(int idx, const uint8_t ip[4], uint16_t port);
-long net_tcp_sock_send(int idx, const void *buf, int len);
-long net_tcp_sock_recv(int idx, void *buf, int max);
-void net_tcp_sock_ref(int idx);
-void net_tcp_sock_close(int idx);
-int  net_tcp_sock_setopt(int idx, int level, int optname, int val);
-int  net_tcp_sock_getopt(int idx, int level, int optname, int *val);
-int  net_tcp_sock_getname(int idx, uint8_t out[6]);
-int  net_tcp_sock_getpeer(int idx, uint8_t out[6]);
 
 int  cookie_header_for(const char *host, const char *path, int secure, char *out, int max);
 int  cookie_harvest_from(const char *host, const char *path, const char *resp, int len);

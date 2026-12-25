@@ -1,0 +1,229 @@
+mod channels;
+mod epoll;
+mod event;
+mod file;
+mod handles;
+mod kinds;
+mod listing;
+mod options;
+mod programs;
+mod socket_programs;
+mod sockets;
+#[cfg(test)]
+mod tests;
+mod transfer;
+
+use alloc::sync::Arc;
+use alloc::vec::Vec;
+use core::ffi::c_int;
+use core::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, Ordering::Relaxed};
+
+use crate::lock::Lock;
+use crate::log;
+use crate::processes::{MOST as MOST_PROCESSES, Process};
+use crate::wait::Wait;
+pub use event::forget;
+use kinds::Kind;
+pub use kinds::{FAILED, Outcome, Refusal, Step};
+pub use sockets::note_local_ready;
+pub use transfer::wait_until_done;
+
+const MOST: usize = 1024;
+/// The first three are the console, unless a program puts something else there.
+const FIRST_NEW: usize = 3;
+
+/// What `dup`, `fork` and passing a descriptor to another process share.
+pub struct Open {
+    id: u64,
+    kind: Kind,
+    waits: AtomicBool,
+    /// Moves when there is something new to report to those that ask only for changes.
+    changes: AtomicU32,
+}
+
+#[derive(Clone)]
+struct Descriptor {
+    open: Arc<Open>,
+    ends_at_exec: bool,
+}
+
+struct Table(Vec<Option<Descriptor>>);
+
+static TABLES: [Lock<Table>; MOST_PROCESSES] = [const { Lock::new(Table(Vec::new())) }; MOST_PROCESSES];
+
+impl Open {
+    fn new(kind: Kind, waits: bool) -> Arc<Self> {
+        static NEXT: AtomicU64 = AtomicU64::new(1);
+        Arc::new(Self {
+            id: NEXT.fetch_add(1, Relaxed),
+            kind,
+            waits: AtomicBool::new(waits),
+            changes: AtomicU32::new(0),
+        })
+    }
+
+    fn waits(&self) -> bool {
+        self.waits.load(Relaxed)
+    }
+
+    fn wait(&self) -> Wait {
+        if self.waits() { Wait::Join } else { Wait::GiveUp }
+    }
+
+    fn note_change(&self) {
+        self.changes.fetch_add(1, Relaxed);
+    }
+
+    fn ready(&self, process: Process, wanted: u32) -> u32 {
+        const TO_READ: u32 = 1;
+        const TO_WRITE: u32 = 4;
+        const NOT_POLLED: u32 = 0x20;
+        let file = self.kind.file();
+        if !file.is_polled() {
+            return NOT_POLLED;
+        }
+        let can_read = wanted & TO_READ != 0 && file.can_read(process);
+        let can_write = wanted & TO_WRITE != 0 && file.can_write(process);
+        [(TO_READ, can_read), (TO_WRITE, can_write)].iter().filter(|(_, is_so)| *is_so).map(|(bit, _)| bit).sum()
+    }
+}
+
+impl Table {
+    fn get(&self, number: usize) -> Option<&Descriptor> {
+        self.0.get(number)?.as_ref()
+    }
+
+    fn used_from(&self, start: usize) -> impl Iterator<Item = (usize, &Descriptor)> {
+        self.0.iter().enumerate().skip(start).filter_map(|(number, place)| Some((number, place.as_ref()?)))
+    }
+
+    fn make_room(&mut self, number: usize) -> Option<()> {
+        if number >= MOST {
+            return None;
+        }
+        let missing = (number + 1).saturating_sub(self.0.len());
+        self.0.try_reserve(missing).ok()?;
+        self.0.resize_with(self.0.len() + missing, || None);
+        Some(())
+    }
+
+    fn has_room_for(&self, count: usize, process: Process) -> bool {
+        let limit = process.get(|program| program.rlim_nofile);
+        limit == 0 || (self.used_from(FIRST_NEW).count() + count) as u64 <= limit
+    }
+
+    fn add(&mut self, process: Process, start: usize, descriptor: Descriptor) -> Result<c_int, Descriptor> {
+        let is_free = |&number: &usize| self.0.get(number).is_none_or(Option::is_none);
+        let number = (start..MOST).find(is_free);
+        match number.filter(|&number| self.has_room_for(1, process) && self.make_room(number).is_some()) {
+            Some(number) => {
+                self.0[number] = Some(descriptor);
+                Ok(number as c_int)
+            }
+            None => Err(descriptor),
+        }
+    }
+}
+
+fn table(process: Process) -> &'static Lock<Table> {
+    &TABLES[process.slot()]
+}
+
+fn index(number: c_int) -> Option<usize> {
+    usize::try_from(number).ok().filter(|&number| number < MOST)
+}
+
+fn report_full(process: Process) {
+    static REPORTS: AtomicU32 = AtomicU32::new(0);
+    if REPORTS.fetch_add(1, Relaxed) < 4 {
+        log!("[fd] pid {} is out of descriptors: {} held", process.id(), table(process).lock().used_from(0).count());
+    }
+}
+
+/// Closing a file can sleep, so what leaves a table, or is refused by it as here, is dropped after the lock is free.
+fn add_from(process: Process, start: usize, open: Arc<Open>, ends_at_exec: bool) -> Option<c_int> {
+    let added = table(process).lock().add(process, start, Descriptor { open, ends_at_exec });
+    if added.is_err() {
+        report_full(process);
+    }
+    added.ok()
+}
+
+fn add(process: Process, open: Arc<Open>, ends_at_exec: bool) -> Option<c_int> {
+    add_from(process, FIRST_NEW, open, ends_at_exec)
+}
+
+fn add_pair(process: Process, kinds: [Kind; 2], waits: bool, ends_at_exec: bool) -> Option<[c_int; 2]> {
+    if !table(process).lock().has_room_for(2, process) {
+        report_full(process);
+        return None;
+    }
+    let [first, second] = kinds.map(|kind| Open::new(kind, waits));
+    let first = add(process, first, ends_at_exec)?;
+    let second = add(process, second, ends_at_exec);
+    if second.is_none() {
+        close(process, first);
+    }
+    Some([first, second?])
+}
+
+fn get(process: Process, number: c_int) -> Option<Arc<Open>> {
+    Some(table(process).lock().get(index(number)?)?.open.clone())
+}
+
+fn own(number: c_int) -> Option<Arc<Open>> {
+    get(Process::current()?, number)
+}
+
+fn change(process: Process, number: c_int, change: impl FnOnce(&mut Descriptor)) -> Option<()> {
+    table(process).lock().0.get_mut(index(number)?)?.as_mut().map(change)
+}
+
+fn close(process: Process, number: c_int) -> Option<()> {
+    let descriptor = table(process).lock().0.get_mut(index(number)?)?.take();
+    descriptor.map(drop)
+}
+
+fn duplicate(process: Process, from: c_int, to: usize, ends_at_exec: bool) -> Option<c_int> {
+    let open = get(process, from)?;
+    let before = {
+        let mut table = table(process).lock();
+        table.make_room(to)?;
+        table.0[to].replace(Descriptor { open, ends_at_exec })
+    };
+    drop(before);
+    Some(to as c_int)
+}
+
+fn close_all(process: Process, is_wanted: impl Fn(&Descriptor) -> bool) {
+    let take_next = || {
+        let mut table = table(process).lock();
+        table.0.iter_mut().find(|place| place.as_ref().is_some_and(&is_wanted))?.take()
+    };
+    while let Some(descriptor) = take_next() {
+        drop(descriptor);
+    }
+}
+
+fn copy_all(child: Process, parent: Process) -> Option<()> {
+    let mut copy = Vec::new();
+    copy.try_reserve_exact(table(parent).lock().0.len()).ok()?;
+    copy.extend(table(parent).lock().0.iter().take(copy.capacity()).cloned());
+    let before = core::mem::replace(&mut table(child).lock().0, copy);
+    drop(before);
+    Some(())
+}
+
+fn count(process: Process, is_wanted: impl Fn(&Arc<Open>) -> bool) -> usize {
+    table(process).lock().used_from(0).filter(|(_, descriptor)| is_wanted(&descriptor.open)).count()
+}
+
+fn all_open(process: Process, is_wanted: impl Fn(&Arc<Open>) -> bool) -> impl Iterator<Item = (c_int, Arc<Open>)> {
+    let mut start = 0;
+    core::iter::from_fn(move || {
+        let table = table(process).lock();
+        let (number, descriptor) = table.used_from(start).find(|(_, descriptor)| is_wanted(&descriptor.open))?;
+        start = number + 1;
+        Some((number as c_int, descriptor.open.clone()))
+    })
+}

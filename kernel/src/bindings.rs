@@ -18,21 +18,17 @@ unsafe extern "C" {
     pub fn signals_reset_task();
     pub fn signals_fork(child: *mut app_t, parent: *mut app_t);
     pub fn app_slot_of(a: *mut app_t) -> core::ffi::c_int;
-    pub fn app_is_killed(a: *mut app_t) -> core::ffi::c_int;
     pub static mut g_lx_keytrace: core::ffi::c_int;
     pub static mut g_lx_out_log: core::ffi::c_int;
     pub fn window_reset(a: *mut app_t);
     pub fn window_clear(a: *mut app_t);
     pub fn window_take_change(a: *mut app_t) -> core::ffi::c_int;
     pub fn window_take_color(a: *mut app_t, of: *mut app_t);
-    pub fn window_keys(a: *mut app_t) -> core::ffi::c_int;
     pub fn window_press(a: *mut app_t, key: core::ffi::c_char);
     pub fn window_wants_signals(a: *mut app_t) -> core::ffi::c_int;
-    pub fn window_read(
-        a: *mut app_t, buf: *mut core::ffi::c_void, max: core::ffi::c_ulong, waits: core::ffi::c_int,
-    ) -> core::ffi::c_long;
     pub fn app_write_to(dest: *mut app_t, buf: *const core::ffi::c_char, len: core::ffi::c_uint);
     pub fn app_fault_signal(r: *mut registers, cr2: u64) -> core::ffi::c_int;
+    pub fn app_open_console_alias() -> core::ffi::c_int;
     pub fn app_out_to_of(a: *mut app_t) -> *mut app_t;
     pub fn app_pid_of(a: *mut app_t) -> core::ffi::c_int;
     pub fn app_console_size(cols: *mut core::ffi::c_int, rows: *mut core::ffi::c_int) -> core::ffi::c_int;
@@ -44,6 +40,7 @@ unsafe extern "C" {
     pub fn app_format_smaps(a: *mut app_t, b: *mut core::ffi::c_char, max: core::ffi::c_int) -> core::ffi::c_int;
     pub fn app_format_pagemap(a: *mut app_t, b: *mut core::ffi::c_char, max: core::ffi::c_int) -> core::ffi::c_int;
     pub fn app_heap_bytes(a: *mut app_t) -> u64;
+    pub fn app_nfd_max() -> core::ffi::c_int;
     pub fn app_vma_count(a: *mut app_t) -> core::ffi::c_int;
     pub fn app_ppid(a: *mut app_t) -> core::ffi::c_int;
     pub fn app_io_counts(a: *mut app_t, rc: *mut u64, wc: *mut u64);
@@ -80,8 +77,83 @@ unsafe extern "C" {
     pub fn app_sys_getpid() -> core::ffi::c_int;
     pub fn app_cwd_str(a: *mut app_t) -> *const core::ffi::c_char;
     pub fn app_exe_str(a: *mut app_t) -> *const core::ffi::c_char;
-    pub fn app_scm_drop_conn(ci: core::ffi::c_int);
+    pub fn app_pipe2(out: *mut core::ffi::c_int, flags: core::ffi::c_int) -> core::ffi::c_int;
+    pub fn app_unix_send_fd(sockfd: core::ffi::c_int, fd: core::ffi::c_int) -> core::ffi::c_int;
+    pub fn app_unix_txroom(sockfd: core::ffi::c_int) -> core::ffi::c_int;
+    pub fn app_unix_recv_fd(sockfd: core::ffi::c_int) -> core::ffi::c_int;
+    pub fn app_scm_send(ep: core::ffi::c_int, fd: core::ffi::c_int) -> core::ffi::c_int;
+    pub fn app_scm_recv(ep: core::ffi::c_int) -> core::ffi::c_int;
+    pub fn app_scm_take_memfd_idx(
+        ep: core::ffi::c_int, base: *mut *mut core::ffi::c_void, size: *mut core::ffi::c_ulong,
+        idx: *mut core::ffi::c_int,
+    ) -> core::ffi::c_int;
+    pub fn memory_file_reserve(idx: core::ffi::c_int, size: core::ffi::c_ulong) -> core::ffi::c_int;
+    pub fn memory_file_frame(idx: core::ffi::c_int, off: core::ffi::c_ulong) -> u64;
+    pub fn memory_files_grown() -> core::ffi::c_ulong;
+    pub fn memory_files_start();
+    pub fn memory_files_selftest();
+    pub fn app_memfd_obj_info(
+        idx: core::ffi::c_int, base: *mut *mut core::ffi::c_void, size: *mut core::ffi::c_ulong,
+        cap: *mut core::ffi::c_ulong,
+    ) -> core::ffi::c_int;
+    pub fn app_memfd_obj_ref(idx: core::ffi::c_int);
+    pub fn app_memfd_obj_unref(idx: core::ffi::c_int);
+    pub fn app_sock_getopt(
+        fd: core::ffi::c_int, level: core::ffi::c_int, opt: core::ffi::c_int, out: *mut core::ffi::c_void,
+        max: core::ffi::c_int,
+    ) -> core::ffi::c_int;
+    pub fn app_sock_setopt(
+        fd: core::ffi::c_int, level: core::ffi::c_int, opt: core::ffi::c_int, in_: *const core::ffi::c_void,
+        len: core::ffi::c_int,
+    ) -> core::ffi::c_int;
+    pub fn app_unix_peek_fd(sockfd: core::ffi::c_int) -> core::ffi::c_int;
+    pub fn app_scm_capacity() -> core::ffi::c_int;
+    pub fn app_scm_give_kernel_memfd(
+        ep: core::ffi::c_int, name: *const core::ffi::c_char, data: *const core::ffi::c_void, len: core::ffi::c_ulong,
+    ) -> core::ffi::c_int;
+    pub fn app_eventfd_create(initval: core::ffi::c_uint, flags: core::ffi::c_int) -> core::ffi::c_int;
+    pub fn app_inotify_init() -> core::ffi::c_int;
+    pub fn app_inotify_add(
+        fd: core::ffi::c_int, path: *const core::ffi::c_char, mask: core::ffi::c_uint,
+    ) -> core::ffi::c_int;
+    pub fn app_inotify_rm(fd: core::ffi::c_int, wd: core::ffi::c_int) -> core::ffi::c_int;
+    pub fn app_socket(domain: core::ffi::c_int, type_: core::ffi::c_int) -> core::ffi::c_int;
+    pub fn app_unix_bind(fd: core::ffi::c_int, path: *const core::ffi::c_char) -> core::ffi::c_int;
+    pub fn app_unix_listen(fd: core::ffi::c_int) -> core::ffi::c_int;
+    pub fn app_unix_accept(fd: core::ffi::c_int) -> core::ffi::c_int;
+    pub fn app_unix_connect(fd: core::ffi::c_int, path: *const core::ffi::c_char) -> core::ffi::c_int;
+    pub fn app_unix_shutdown(fd: core::ffi::c_int, how: core::ffi::c_int) -> core::ffi::c_int;
+    pub fn app_unix_socketpair(out: *mut core::ffi::c_int) -> core::ffi::c_int;
+    pub fn app_sock_bind(fd: core::ffi::c_int, port: core::ffi::c_int) -> core::ffi::c_int;
+    pub fn app_sock_localaddr(
+        fd: core::ffi::c_int, ip: *mut core::ffi::c_uchar, port: *mut core::ffi::c_ushort,
+    ) -> core::ffi::c_int;
+    pub fn app_sock_peeraddr(
+        fd: core::ffi::c_int, ip: *mut core::ffi::c_uchar, port: *mut core::ffi::c_ushort,
+    ) -> core::ffi::c_int;
+    pub fn app_sendto(
+        fd: core::ffi::c_int, ip: *const core::ffi::c_uchar, port: core::ffi::c_int, buf: *const core::ffi::c_void,
+        len: core::ffi::c_int,
+    ) -> core::ffi::c_long;
+    pub fn app_recvfrom(
+        fd: core::ffi::c_int, buf: *mut core::ffi::c_void, max: core::ffi::c_int, srcip: *mut core::ffi::c_uchar,
+        srcport: *mut core::ffi::c_ushort,
+    ) -> core::ffi::c_long;
+    pub fn app_connect(fd: core::ffi::c_int, ip: *const core::ffi::c_uchar, port: core::ffi::c_int)
+    -> core::ffi::c_int;
+    pub fn app_setsockopt(
+        fd: core::ffi::c_int, level: core::ffi::c_int, optname: core::ffi::c_int, val: core::ffi::c_int,
+    ) -> core::ffi::c_int;
+    pub fn app_getsockopt(
+        fd: core::ffi::c_int, level: core::ffi::c_int, optname: core::ffi::c_int, val: *mut core::ffi::c_int,
+    ) -> core::ffi::c_int;
+    pub fn app_getsockname(fd: core::ffi::c_int, out: *mut core::ffi::c_uchar) -> core::ffi::c_int;
+    pub fn app_getpeername(fd: core::ffi::c_int, out: *mut core::ffi::c_uchar) -> core::ffi::c_int;
     pub fn app_shm_open(name: *const core::ffi::c_char, size: u64) -> u64;
+    pub fn app_shm_fd(
+        name: *const core::ffi::c_char, o_creat: core::ffi::c_int, o_excl: core::ffi::c_int,
+    ) -> core::ffi::c_int;
+    pub fn app_shm_unlink(name: *const core::ffi::c_char) -> core::ffi::c_int;
     pub fn app_fault_handle(cr2: u64, err: u64) -> core::ffi::c_int;
     pub fn app_format_limits(a: *mut app_t, b: *mut core::ffi::c_char, max: core::ffi::c_int) -> core::ffi::c_int;
     pub fn app_format_auxv(a: *mut app_t, b: *mut core::ffi::c_char, max: core::ffi::c_int) -> core::ffi::c_int;
@@ -132,16 +204,83 @@ unsafe extern "C" {
     pub fn app_termios_get(ifl: *mut u32, ofl: *mut u32, cfl: *mut u32, lfl: *mut u32, cc: *mut u8)
     -> core::ffi::c_int;
     pub fn app_termios_set(ifl: u32, ofl: u32, cfl: u32, lfl: u32, cc: *const u8) -> core::ffi::c_int;
+    pub fn app_fd_port(fd: core::ffi::c_int) -> core::ffi::c_long;
+    pub fn app_inet_bind(fd: core::ffi::c_int, port: u16) -> core::ffi::c_int;
+    pub fn app_inet_listen(fd: core::ffi::c_int, backlog: core::ffi::c_int) -> core::ffi::c_int;
+    pub fn app_inet_accept(fd: core::ffi::c_int) -> core::ffi::c_int;
     pub fn app_tio_echo() -> core::ffi::c_int;
+    pub static mut g_net_trace: core::ffi::c_int;
+    pub fn app_fd_nonblock(fd: core::ffi::c_int) -> core::ffi::c_int;
+    pub fn app_fd_set_nonblock(fd: core::ffi::c_int, on: core::ffi::c_int) -> core::ffi::c_int;
+    pub fn app_fd_obj(fd: core::ffi::c_int) -> core::ffi::c_int;
+    pub fn app_fd_type(fd: core::ffi::c_int) -> core::ffi::c_int;
+    pub fn app_memfd_size(fd: core::ffi::c_int) -> core::ffi::c_long;
     pub fn app_current_pid() -> core::ffi::c_int;
     pub fn app_describe_fault_addr(cr2: u64);
     pub fn app_describe_addr(addr: u64);
+    pub fn app_fd_set_cloexec(fd: core::ffi::c_int, on: core::ffi::c_int) -> core::ffi::c_int;
+    pub fn app_fd_nread(fd: core::ffi::c_int, out: *mut core::ffi::c_long) -> core::ffi::c_int;
     pub fn app_console_nread() -> core::ffi::c_long;
+    pub fn app_pread(
+        fd: core::ffi::c_int, buf: *mut core::ffi::c_void, max: core::ffi::c_ulong, off: core::ffi::c_long,
+    ) -> core::ffi::c_long;
+    pub fn app_pwrite(
+        fd: core::ffi::c_int, buf: *const core::ffi::c_void, len: core::ffi::c_ulong, off: core::ffi::c_long,
+    ) -> core::ffi::c_long;
+    pub fn app_fd_close(fd: core::ffi::c_int) -> core::ffi::c_int;
+    pub fn app_dup2(oldfd: core::ffi::c_int, newfd: core::ffi::c_int) -> core::ffi::c_int;
+    pub fn app_fd_is_redirected(a: *mut app_t, fd: core::ffi::c_int) -> core::ffi::c_int;
+    pub fn app_fd_ready(a: *mut app_t, fd: core::ffi::c_int, events: core::ffi::c_int) -> core::ffi::c_int;
+    pub fn app_splice(in_fd: core::ffi::c_int, out_fd: core::ffi::c_int, len: core::ffi::c_ulong) -> core::ffi::c_long;
+    pub fn app_tee(in_fd: core::ffi::c_int, out_fd: core::ffi::c_int, len: core::ffi::c_ulong) -> core::ffi::c_long;
+    pub fn app_memfd_create(name: *const core::ffi::c_char, flags: core::ffi::c_int) -> core::ffi::c_int;
+    pub fn app_memfd_seal(fd: core::ffi::c_int, add: core::ffi::c_uint) -> core::ffi::c_long;
+    pub fn app_ftruncate(fd: core::ffi::c_int, len: core::ffi::c_long) -> core::ffi::c_long;
+    pub fn app_fsync(fd: core::ffi::c_int) -> core::ffi::c_long;
+    pub fn app_timerfd_create() -> core::ffi::c_int;
+    pub fn app_timerfd_settime(
+        fd: core::ffi::c_int, delay_ms: core::ffi::c_long, interval_ms: core::ffi::c_long,
+    ) -> core::ffi::c_long;
+    pub fn app_timerfd_remaining_ms(fd: core::ffi::c_int) -> core::ffi::c_long;
+    pub fn app_timerfd_set_realtime(fd: core::ffi::c_int, on: core::ffi::c_int);
+    pub fn app_timerfd_is_realtime(fd: core::ffi::c_int) -> core::ffi::c_int;
+    pub fn app_timerfd_interval_ms(fd: core::ffi::c_int) -> core::ffi::c_long;
+    pub fn app_fcntl(fd: core::ffi::c_int, cmd: core::ffi::c_int, arg: core::ffi::c_long) -> core::ffi::c_long;
+    pub fn app_dup3(oldfd: core::ffi::c_int, newfd: core::ffi::c_int, flags: core::ffi::c_int) -> core::ffi::c_int;
+    pub fn app_close_range(lo: core::ffi::c_uint, hi: core::ffi::c_uint, flags: core::ffi::c_int) -> core::ffi::c_long;
+    pub fn app_sendfile(
+        out_fd: core::ffi::c_int, in_fd: core::ffi::c_int, off: *mut core::ffi::c_long, count: core::ffi::c_ulong,
+    ) -> core::ffi::c_long;
+    pub fn app_fd_is_open(fd: core::ffi::c_int) -> core::ffi::c_int;
+    pub fn app_pidfd_process(fd: core::ffi::c_int) -> core::ffi::c_int;
+    pub fn descriptors_report(pid: core::ffi::c_int, why: *const core::ffi::c_char);
+    pub fn descriptors_report_one(fd: core::ffi::c_int);
+    pub fn descriptor_path(fd: core::ffi::c_int, out: *mut core::ffi::c_char) -> *const core::ffi::c_char;
+    pub fn app_pidfd_open(pid: core::ffi::c_int) -> core::ffi::c_int;
+    pub fn app_pidfd_send_signal(pidfd: core::ffi::c_int, sig: core::ffi::c_int) -> core::ffi::c_int;
+    pub fn app_pidfd_getfd(pidfd: core::ffi::c_int, targetfd: core::ffi::c_int) -> core::ffi::c_int;
+    pub fn app_epoll_create() -> core::ffi::c_int;
+    pub fn app_epoll_ctl(
+        epfd: core::ffi::c_int, op: core::ffi::c_int, fd: core::ffi::c_int, events: core::ffi::c_uint,
+        data: core::ffi::c_ulong,
+    ) -> core::ffi::c_int;
+    pub fn app_epoll_check(
+        epfd: core::ffi::c_int, out: *mut epoll_event, maxevents: core::ffi::c_int,
+    ) -> core::ffi::c_int;
+    pub fn app_open(path: *const core::ffi::c_char, flags: core::ffi::c_int) -> core::ffi::c_int;
+    pub fn app_pts_number(fd: core::ffi::c_int) -> core::ffi::c_long;
     pub fn app_oom_kill() -> core::ffi::c_int;
     pub fn app_sigaltstack(ss_sp: u64, ss_size: u64) -> core::ffi::c_long;
     pub fn app_oom_score_of(a: *mut app_t) -> core::ffi::c_long;
     pub fn app_oom_adj_get(a: *mut app_t) -> core::ffi::c_int;
     pub fn app_oom_adj_set(a: *mut app_t, v: core::ffi::c_int);
+    pub fn app_lseek(fd: core::ffi::c_int, off: core::ffi::c_long, whence: core::ffi::c_int) -> core::ffi::c_long;
+    pub fn app_utimens(
+        path: *const core::ffi::c_char, atime: core::ffi::c_long, mtime: core::ffi::c_long,
+    ) -> core::ffi::c_long;
+    pub fn app_futimens(fd: core::ffi::c_int, atime: core::ffi::c_long, mtime: core::ffi::c_long) -> core::ffi::c_long;
+    pub fn app_mkfifo(path: *const core::ffi::c_char) -> core::ffi::c_int;
+    pub fn app_fifo_open(path: *const core::ffi::c_char, write: core::ffi::c_int) -> core::ffi::c_int;
     pub fn app_deliver_pending(r: *mut registers) -> core::ffi::c_int;
     pub fn app_set_alarm(ticks: u64);
     pub fn app_alarm_tick();
@@ -279,9 +418,6 @@ unsafe extern "C" {
         oldpath: *const core::ffi::c_char, newpath: *const core::ffi::c_char, flags: core::ffi::c_int,
     ) -> core::ffi::c_long;
     pub fn vfs_truncate(path: *const core::ffi::c_char, newlen: u64) -> core::ffi::c_long;
-    pub fn vfs_seek_data_hole(
-        path: *const core::ffi::c_char, off: core::ffi::c_long, find_hole: core::ffi::c_int,
-    ) -> core::ffi::c_long;
     pub fn vfs_utimes(
         path: *const core::ffi::c_char, atime: core::ffi::c_long, mtime: core::ffi::c_long,
     ) -> core::ffi::c_long;
@@ -320,6 +456,11 @@ unsafe extern "C" {
     pub fn vfs_drop_caches_for(abs: *const core::ffi::c_char);
     pub fn files_selftest();
     pub static mut apps: [app; 32usize];
+    pub fn descriptors_start(a: *mut app, is_linux: core::ffi::c_int);
+    pub fn descriptors_fork(child: *mut app, parent: *mut app) -> core::ffi::c_int;
+    pub fn descriptors_exec(a: *mut app);
+    pub fn descriptors_end(a: *mut app);
+    pub fn descriptors_streams(a: *mut app) -> core::ffi::c_int;
     pub fn ata_read(lba: u32, count: u8, buf: *mut core::ffi::c_void) -> core::ffi::c_int;
     pub fn ata_write(lba: u32, count: u8, buf: *const core::ffi::c_void) -> core::ffi::c_int;
     pub fn ata_cache_flush();
@@ -389,8 +530,6 @@ unsafe extern "C" {
     pub fn fb_fill_rect(x: core::ffi::c_int, y: core::ffi::c_int, w: core::ffi::c_int, h: core::ffi::c_int, color: u32);
     pub fn fb_glyph(x: core::ffi::c_int, y: core::ffi::c_int, c: core::ffi::c_char, fg: u32, bg: u32);
     pub fn fbcon_putc(c: core::ffi::c_char);
-    pub fn fifo_make(path: *const core::ffi::c_char) -> core::ffi::c_int;
-    pub fn fifo_pipe(path: *const core::ffi::c_char) -> core::ffi::c_int;
     pub fn flock_op(path: *const core::ffi::c_char, pid: core::ffi::c_int, op: core::ffi::c_int) -> core::ffi::c_int;
     pub fn flock_release_pid(pid: core::ffi::c_int);
     pub fn rlock_set(
@@ -419,17 +558,6 @@ unsafe extern "C" {
     pub fn gz_deflate(
         src: *const u8, len: core::ffi::c_int, out: *mut u8, outcap: core::ffi::c_int,
     ) -> core::ffi::c_int;
-    pub fn inotify_new() -> core::ffi::c_int;
-    pub fn inotify_add(idx: core::ffi::c_int, path: *const core::ffi::c_char, mask: u32) -> core::ffi::c_int;
-    pub fn inotify_rm(idx: core::ffi::c_int, wd: core::ffi::c_int) -> core::ffi::c_int;
-    pub fn inotify_ref(idx: core::ffi::c_int);
-    pub fn inotify_free(idx: core::ffi::c_int);
-    pub fn inotify_ready(idx: core::ffi::c_int) -> core::ffi::c_int;
-    pub fn inotify_nread(idx: core::ffi::c_int) -> core::ffi::c_long;
-    pub fn inotify_read(
-        idx: core::ffi::c_int, buf: *mut core::ffi::c_void, max: core::ffi::c_ulong,
-    ) -> core::ffi::c_long;
-    pub fn inotify_feed(op: core::ffi::c_char, path: *const core::ffi::c_char);
     pub fn ioapic_init();
     pub fn ioapic_present() -> core::ffi::c_int;
     pub fn io_uring_enter(ring_uptr: u64) -> core::ffi::c_long;
@@ -530,12 +658,6 @@ unsafe extern "C" {
     pub fn net_tcp_accept(port: u16, reqbuf: *mut u8, reqmax: core::ffi::c_int, timeout_ticks: u64)
     -> core::ffi::c_int;
     pub fn net_tcp_respond(resp: *const u8, resp_len: core::ffi::c_int) -> core::ffi::c_int;
-    pub fn net_tcp_accept_open(port: u16, timeout_ticks: u64) -> core::ffi::c_int;
-    pub fn net_tcp_accept_recv(out: *mut u8, max: core::ffi::c_int, timeout_ticks: u64) -> core::ffi::c_long;
-    pub fn net_tcp_accept_send(data: *const u8, len: core::ffi::c_int) -> core::ffi::c_int;
-    pub fn net_tcp_accept_close();
-    pub fn net_tcp_accept_ready(port: u16) -> core::ffi::c_int;
-    pub fn net_tcp_accept_readable() -> core::ffi::c_int;
     pub fn net_udp_send(
         dstip: *const u8, dport: u16, sport: u16, payload: *const core::ffi::c_void, plen: core::ffi::c_int,
     ) -> core::ffi::c_int;
@@ -543,35 +665,10 @@ unsafe extern "C" {
         sport: u16, buf: *mut core::ffi::c_void, max: core::ffi::c_int, srcip: *mut u8, srcport: *mut u16,
         timeout_ms: core::ffi::c_int,
     ) -> core::ffi::c_int;
-    pub fn net_udp_readable(sport: u16) -> core::ffi::c_int;
-    pub fn net_udp_nread(sport: u16) -> core::ffi::c_long;
     pub fn net_raw_send(frame: *const core::ffi::c_void, len: core::ffi::c_int) -> core::ffi::c_int;
     pub fn net_raw_recv(
         buf: *mut core::ffi::c_void, max: core::ffi::c_int, timeout_ms: core::ffi::c_int,
     ) -> core::ffi::c_int;
-    pub fn net_tcp_sock_open() -> core::ffi::c_int;
-    pub fn net_tcp_sock_readable(idx: core::ffi::c_int) -> core::ffi::c_int;
-    pub fn net_tcp_sock_nread(idx: core::ffi::c_int) -> core::ffi::c_long;
-    pub fn net_tcp_sock_bufbytes() -> core::ffi::c_int;
-    pub fn net_tcp_sock_writable(idx: core::ffi::c_int) -> core::ffi::c_int;
-    pub fn net_tcp_sock_set_nonblock(idx: core::ffi::c_int, on: core::ffi::c_int) -> core::ffi::c_int;
-    pub fn net_tcp_sock_connect(idx: core::ffi::c_int, ip: *const u8, port: u16) -> core::ffi::c_int;
-    pub fn net_tcp_sock_send(
-        idx: core::ffi::c_int, buf: *const core::ffi::c_void, len: core::ffi::c_int,
-    ) -> core::ffi::c_long;
-    pub fn net_tcp_sock_recv(
-        idx: core::ffi::c_int, buf: *mut core::ffi::c_void, max: core::ffi::c_int,
-    ) -> core::ffi::c_long;
-    pub fn net_tcp_sock_ref(idx: core::ffi::c_int);
-    pub fn net_tcp_sock_close(idx: core::ffi::c_int);
-    pub fn net_tcp_sock_setopt(
-        idx: core::ffi::c_int, level: core::ffi::c_int, optname: core::ffi::c_int, val: core::ffi::c_int,
-    ) -> core::ffi::c_int;
-    pub fn net_tcp_sock_getopt(
-        idx: core::ffi::c_int, level: core::ffi::c_int, optname: core::ffi::c_int, val: *mut core::ffi::c_int,
-    ) -> core::ffi::c_int;
-    pub fn net_tcp_sock_getname(idx: core::ffi::c_int, out: *mut u8) -> core::ffi::c_int;
-    pub fn net_tcp_sock_getpeer(idx: core::ffi::c_int, out: *mut u8) -> core::ffi::c_int;
     pub fn cookie_header_for(
         host: *const core::ffi::c_char, path: *const core::ffi::c_char, secure: core::ffi::c_int,
         out: *mut core::ffi::c_char, max: core::ffi::c_int,
@@ -604,24 +701,6 @@ unsafe extern "C" {
     pub fn pci_selftest();
     pub fn pic_mask(line: u8);
     pub fn pic_unmask(line: u8);
-    pub fn pipe_new() -> core::ffi::c_int;
-    pub fn pipe_read(idx: core::ffi::c_int, buf: *mut core::ffi::c_void, max: core::ffi::c_ulong) -> core::ffi::c_long;
-    pub fn pipe_write(
-        idx: core::ffi::c_int, buf: *const core::ffi::c_void, len: core::ffi::c_ulong,
-    ) -> core::ffi::c_long;
-    pub fn pipe_readable(idx: core::ffi::c_int) -> core::ffi::c_int;
-    pub fn pipe_state(
-        idx: core::ffi::c_int, r_open: *mut core::ffi::c_int, w_open: *mut core::ffi::c_int,
-        queued: *mut core::ffi::c_int, had_writer: *mut core::ffi::c_int,
-    );
-    pub fn pipe_write_ex(
-        idx: core::ffi::c_int, buf: *const core::ffi::c_void, len: core::ffi::c_ulong, nb: core::ffi::c_int,
-    ) -> core::ffi::c_long;
-    pub fn pipe_writable(idx: core::ffi::c_int) -> core::ffi::c_int;
-    pub fn pipe_splice(in_: core::ffi::c_int, out: core::ffi::c_int, max: core::ffi::c_ulong) -> core::ffi::c_long;
-    pub fn pipe_tee(in_: core::ffi::c_int, out: core::ffi::c_int, max: core::ffi::c_ulong) -> core::ffi::c_long;
-    pub fn pipe_open_end(idx: core::ffi::c_int, write_end: core::ffi::c_int);
-    pub fn pipe_close_end(idx: core::ffi::c_int, write_end: core::ffi::c_int);
     pub fn pmm_init(multiboot_info_phys: u64);
     pub fn pmm_alloc_frame() -> u64;
     pub fn pmm_free_frame(phys: u64);
@@ -637,14 +716,7 @@ unsafe extern "C" {
     pub fn pty_write(id: core::ffi::c_int, buf: *const core::ffi::c_void, len: core::ffi::c_ulong)
     -> core::ffi::c_long;
     pub fn pty_close(id: core::ffi::c_int) -> core::ffi::c_int;
-    pub fn pty_ref(id: core::ffi::c_int) -> core::ffi::c_int;
-    pub fn pty_disown(id: core::ffi::c_int);
     pub fn pty_ctl(id: core::ffi::c_int, cmd: core::ffi::c_int, arg: core::ffi::c_int) -> core::ffi::c_int;
-    pub fn pty_ready(id: core::ffi::c_int) -> core::ffi::c_int;
-    pub fn pty_writable(id: core::ffi::c_int) -> core::ffi::c_int;
-    pub fn pty_lost_bytes() -> core::ffi::c_ulong;
-    pub fn pty_nread(id: core::ffi::c_int) -> core::ffi::c_long;
-    pub fn pty_pts_valid(n: core::ffi::c_int) -> core::ffi::c_int;
     pub fn pty_release_pid(pid: core::ffi::c_int);
     pub fn random_init();
     pub fn random_bytes(buf: *mut core::ffi::c_void, len: usize) -> core::ffi::c_int;
@@ -735,19 +807,11 @@ unsafe extern "C" {
     pub fn unix_send(ep: core::ffi::c_int, buf: *const core::ffi::c_void, len: core::ffi::c_ulong)
     -> core::ffi::c_long;
     pub fn unix_recv(ep: core::ffi::c_int, buf: *mut core::ffi::c_void, max: core::ffi::c_ulong) -> core::ffi::c_long;
-    pub fn unix_ref(ep: core::ffi::c_int) -> core::ffi::c_int;
     pub fn unix_close(ep: core::ffi::c_int) -> core::ffi::c_int;
     pub fn unix_wait_any(eps: *const core::ffi::c_int, n: core::ffi::c_int) -> core::ffi::c_int;
     pub fn unix_socketpair(a: *mut core::ffi::c_int, b: *mut core::ffi::c_int) -> core::ffi::c_int;
-    pub fn unix_ep_conn(ep: core::ffi::c_int) -> core::ffi::c_int;
     pub fn unix_readable(ep: core::ffi::c_int) -> core::ffi::c_int;
-    pub fn unix_writable(ep: core::ffi::c_int) -> core::ffi::c_int;
-    pub fn unix_nread(ep: core::ffi::c_int) -> core::ffi::c_long;
-    pub fn unix_txqueued(ep: core::ffi::c_int) -> core::ffi::c_long;
-    pub fn unix_txroom(ep: core::ffi::c_int) -> core::ffi::c_int;
-    pub fn unix_peer_reader_waiting(ep: core::ffi::c_int) -> core::ffi::c_int;
     pub fn unix_peer_pid(ep: core::ffi::c_int) -> core::ffi::c_int;
-    pub fn unix_ring_bytes() -> core::ffi::c_int;
     pub fn unix_send_ex(
         ep: core::ffi::c_int, buf: *const core::ffi::c_void, len: core::ffi::c_ulong, nb: core::ffi::c_int,
     ) -> core::ffi::c_long;
@@ -807,5 +871,9 @@ unsafe extern "C" {
     pub fn xhci_init() -> core::ffi::c_int;
     pub fn xhci_selftest();
     pub fn cpu_harden_ap();
-    pub fn app_note_unix_peer_ready(peer_ep: core::ffi::c_int);
+    pub fn drm_is_node_path(path: *const core::ffi::c_char) -> core::ffi::c_int;
+    pub fn drm_open_node() -> core::ffi::c_int;
+    pub fn drm_close_node(id: core::ffi::c_int);
+    pub fn app_drm_prime_fd(bo_handle: u32) -> core::ffi::c_int;
+    pub fn app_drm_prime_handle_of(fd: core::ffi::c_int) -> core::ffi::c_int;
 }

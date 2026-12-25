@@ -237,6 +237,28 @@ pub fn write(name: &[u8], data: &[u8]) -> Result<usize> {
     change(name, b'w', |system, path| system.write(path, data))
 }
 
+pub fn write_at(name: &[u8], offset: u64, data: &[u8]) -> Result<usize> {
+    on(name, |system, path| system.write_at(path, offset, data))
+}
+
+pub fn resize(name: &[u8], size: u64) -> Result<()> {
+    change(name, b'w', |system, path| system.resize(path, size))
+}
+
+pub fn set_times(name: &[u8], read: Option<u32>, modified: Option<u32>) -> Result<()> {
+    change(name, b'w', |system, path| system.set_times(path, read, modified))
+}
+
+pub fn seek(name: &[u8], from: u64, to_hole: bool) -> Option<u64> {
+    match on(name, |system, path| system.seek(path, from, to_hole)) {
+        Err(Error::Unsupported) => {
+            let (status, _) = status(name, true).ok()?;
+            (from < status.size).then_some(if to_hole { status.size } else { from })
+        }
+        found => found.ok()?,
+    }
+}
+
 pub fn remove(name: &[u8]) -> Result<()> {
     change(name, b'd', |system, path| system.remove(path))
 }
@@ -297,7 +319,7 @@ export! {
     unsafe fn vfs_pwrite(name: *const c_char, data: *const c_void, size: c_ulong, offset: u64) -> c_long {
         const UNSUPPORTED: c_long = -2;
         let data = slice(data.cast(), size as usize);
-        match on(text(name), |system, path| system.write_at(path, offset, data)) {
+        match write_at(text(name), offset, data) {
             Err(Error::Unsupported) => UNSUPPORTED,
             result => len(result),
         }
@@ -325,21 +347,10 @@ export! {
     }
     unsafe fn vfs_rename_path(name: *const c_char, new: *const c_char) -> c_long { vfs_rename2(name, new, 0) }
     unsafe fn vfs_truncate(name: *const c_char, size: u64) -> c_long {
-        done(change(text(name), b'w', |system, path| system.resize(path, size)))
-    }
-    unsafe fn vfs_seek_data_hole(name: *const c_char, from: c_long, to_hole: c_int) -> c_long {
-        let (name, Ok(from), to_hole) = (text(name), u64::try_from(from), to_hole != 0) else { return -1 };
-        let found = match on(name, |system, path| system.seek(path, from, to_hole)) {
-            Err(Error::Unsupported) => status(name, true).map(|(status, _)| {
-                (from < status.size).then_some(if to_hole { status.size } else { from })
-            }),
-            found => found,
-        };
-        found.ok().flatten().map_or(-1, |found| found as c_long)
+        done(resize(text(name), size))
     }
     unsafe fn vfs_utimes(name: *const c_char, read: c_long, modified: c_long) -> c_long {
-        let (read, modified) = (unless_negative(read), unless_negative(modified));
-        done(change(text(name), b'w', |system, path| system.set_times(path, read, modified)))
+        done(set_times(text(name), unless_negative(read), unless_negative(modified)))
     }
     unsafe fn vfs_chmod(name: *const c_char, mode: u32) -> c_long {
         done(change(text(name), b'w', |system, path| system.set_permissions(path, mode as u16)))

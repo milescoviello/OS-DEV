@@ -3,7 +3,7 @@ use core::fmt::{self, Write};
 
 use capi::export;
 
-use crate::ipc::inotify_feed;
+use crate::ipc::watch;
 use crate::lock::Lock;
 
 const CALLS: usize = 128;
@@ -103,8 +103,7 @@ pub fn print_changes(out: &mut impl Write) -> fmt::Result {
 
 pub fn file_changed(operation: u8, path: &CStr) {
     FILES_CHANGED.lock().add(Change { operation, path: cut(path.to_bytes()) });
-    // SAFETY: the path is a C string.
-    unsafe { inotify_feed(operation.cast_signed(), path.as_ptr()) };
+    watch::note(operation, path.to_bytes());
 }
 
 export! {
