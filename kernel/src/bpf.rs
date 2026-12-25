@@ -191,6 +191,14 @@ pub fn load(code: &[u8]) -> bool {
     code.is_some_and(|code| FILTER.lock().load(code))
 }
 
+pub fn has_filter() -> bool {
+    FILTER.lock().len > 0
+}
+
+pub fn filter(context: &bpf_ctx) -> bool {
+    FILTER.lock().run(context) != DROP
+}
+
 pub fn print(out: &mut impl Write) -> fmt::Result {
     let (filter, trace) = (FILTER.lock(), TRACE.lock());
     match filter.len {
@@ -215,7 +223,6 @@ fn status(is_done: bool) -> c_long {
 
 export! {
     fn bpf_jit_selftest() { selftest::run() }
-    fn bpf_loaded() -> c_int { (FILTER.lock().len > 0).into() }
     fn bpf_trace_loaded() -> c_int { (TRACE.lock().len > 0).into() }
     fn bpf_map_get(at: c_uint) -> u64 { COUNTS[at as usize % COUNTERS].load(Relaxed) }
 }
@@ -225,7 +232,6 @@ export! {
         let is_valid = usize::try_from(len).is_ok_and(|len| len <= LONGEST && is_valid(slice_of(code, len)));
         if is_valid { 0 } else { -1 }
     }
-    unsafe fn bpf_run(context: *const bpf_ctx) -> c_long { FILTER.lock().run(&*context) }
     unsafe fn bpf_run_prog(code: *const bpf_insn, len: c_int, context: *const bpf_ctx) -> c_long {
         interpret(slice_of(code, usize::try_from(len).unwrap_or(0)), &*context)
     }

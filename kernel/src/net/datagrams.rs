@@ -1,0 +1,76 @@
+use alloc::vec::Vec;
+
+use net::Address;
+use net::wire::Frame;
+
+use super::neighbours::route_to;
+use super::{Network, copy, push_newest, random_number, wait, with};
+
+const MOST: usize = 256;
+const KEPT_MS: u64 = 5000;
+
+pub struct Datagram {
+    pub from: Address,
+    pub from_port: u16,
+    pub data: Vec<u8>,
+    to_port: u16,
+    at: u64,
+}
+
+impl Network {
+    pub fn keep_datagram(&mut self, from: Address, from_port: u16, to_port: u16, data: &[u8], now: u64) {
+        self.datagrams.retain(|datagram| now - datagram.at < KEPT_MS);
+        if let Some(data) = copy(data) {
+            push_newest(&mut self.datagrams, MOST, Datagram { from, from_port, data, to_port, at: now });
+        }
+    }
+
+    pub fn take_datagram(&mut self, port: u16) -> Option<Datagram> {
+        let place = self.datagrams.iter().position(|datagram| datagram.to_port == port)?;
+        self.datagrams.remove(place)
+    }
+}
+
+pub fn send(to: Address, to_port: u16, from_port: u16, data: &[u8]) -> Option<()> {
+    let route = route_to(to)?;
+    with(|network, _| {
+        let frame = Frame::udp(&route, network.wire.next_number(), from_port, to_port, data)?;
+        network.wire.send(to, &frame);
+        Some(())
+    })
+}
+
+pub fn receive(port: u16, most_ms: u64) -> Option<Datagram> {
+    wait(most_ms, |network, _| network.take_datagram(port))
+}
+
+pub fn next_len(port: u16) -> Option<usize> {
+    with(|network, _| network.datagrams.iter().find(|datagram| datagram.to_port == port).map(|next| next.data.len()))
+}
+
+pub fn unused_port() -> u16 {
+    const FIRST: u16 = 49_152;
+    FIRST + random_number() as u16 % (u16::MAX - FIRST)
+}
+
+pub fn ask<T>(
+    to: Address,
+    port: u16,
+    question: &[u8],
+    tries: u32,
+    each_ms: u64,
+    mut read: impl FnMut(&[u8]) -> Option<T>,
+) -> Option<T> {
+    let own_port = unused_port();
+    for _ in 0..tries {
+        send(to, port, own_port, question)?;
+        let answer = wait(each_ms, |network, _| {
+            let datagram = network.take_datagram(own_port)?;
+            read(&datagram.data).filter(|_| datagram.from == to && datagram.from_port == port)
+        });
+        if answer.is_some() {
+            return answer;
+        }
+    }
+    None
+}

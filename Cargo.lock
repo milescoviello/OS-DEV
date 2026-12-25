@@ -94,7 +94,9 @@ dependencies = [
  "codec",
  "crypto",
  "disk",
+ "net",
  "testkit",
+ "tls",
  "usb",
  "web",
 ]

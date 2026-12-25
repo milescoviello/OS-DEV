@@ -15,7 +15,6 @@
 #include "task.h"
 #include "timer.h"
 #include "tls.h"
-#include "url.h"
 #include "vfs.h"
 #include "wav.h"
 #include "zip.h"

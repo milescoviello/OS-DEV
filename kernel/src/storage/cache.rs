@@ -1,4 +1,3 @@
-use core::ffi::{c_char, c_int};
 use core::fmt::Write;
 use core::sync::atomic::{AtomicI32, Ordering::Relaxed};
 
@@ -10,7 +9,6 @@ use super::ata;
 use crate::lock::Lock;
 use crate::log;
 use crate::memory::frames;
-use crate::text::print_to;
 
 const SMALLEST: usize = 128;
 const SHARE_OF_FREE_MEMORY: u64 = 32;
@@ -101,8 +99,4 @@ fn self_test() {
 export! {
     fn bcache_init() { start() }
     fn bcache_selftest() { self_test() }
-}
-
-export! {
-    unsafe fn bcache_stats(out: *mut c_char, size: c_int) -> c_int { print_to(out, size, |out| print(out)) }
 }

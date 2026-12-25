@@ -47,14 +47,14 @@ unsafe extern "C" {
         host: *const core::ffi::c_char, path: *const core::ffi::c_char, out: *mut core::ffi::c_char,
         max: core::ffi::c_int,
     ) -> core::ffi::c_int;
+    pub fn http_post(
+        host: *const core::ffi::c_char, path: *const core::ffi::c_char, ctype: *const core::ffi::c_char,
+        body: *const core::ffi::c_char, bodylen: core::ffi::c_int, out: *mut core::ffi::c_char, max: core::ffi::c_int,
+    ) -> core::ffi::c_int;
     pub fn ws_open(url: *const core::ffi::c_char, status: *mut core::ffi::c_int) -> core::ffi::c_int;
     pub fn ws_exchange(
         id: core::ffi::c_int, sendbuf: *const core::ffi::c_char, sendtot: core::ffi::c_int,
         out: *mut core::ffi::c_char, outmax: core::ffi::c_int, nrecv: *mut core::ffi::c_int,
-    ) -> core::ffi::c_int;
-    pub fn http_post(
-        host: *const core::ffi::c_char, path: *const core::ffi::c_char, ctype: *const core::ffi::c_char,
-        body: *const core::ffi::c_char, bodylen: core::ffi::c_int, out: *mut core::ffi::c_char, max: core::ffi::c_int,
     ) -> core::ffi::c_int;
     pub fn tcp_connect(c: *mut tcp_conn, ip: *const u8, port: u16) -> core::ffi::c_int;
     pub fn tcp_write(c: *mut tcp_conn, data: *const u8, len: core::ffi::c_int) -> core::ffi::c_int;
@@ -102,11 +102,6 @@ unsafe extern "C" {
     pub fn tls_host_match() -> core::ffi::c_int;
     pub fn tls_leaf_cn() -> *const core::ffi::c_char;
     pub fn tls_leaf_expiry() -> *const core::ffi::c_char;
-    pub fn url_host_port(
-        hostport: *const core::ffi::c_char, host: *mut core::ffi::c_char, hostsz: core::ffi::c_int,
-        defport: core::ffi::c_int,
-    ) -> core::ffi::c_int;
-    pub fn url_request_path(path: *const core::ffi::c_char, out: *mut core::ffi::c_char, outsz: core::ffi::c_int);
     pub fn vfs_read(
         name: *const core::ffi::c_char, buf: *mut core::ffi::c_void, max: core::ffi::c_ulong,
     ) -> core::ffi::c_long;

@@ -1,6 +1,7 @@
 pub mod files;
 
 use core::ffi::c_int;
+use core::fmt::{self, Write};
 use core::hint::spin_loop;
 use core::ptr::null_mut;
 use core::sync::atomic::{AtomicU32, Ordering::*};
@@ -304,6 +305,15 @@ fn self_test() {
     }
 }
 
+pub fn print(out: &mut impl Write) -> fmt::Result {
+    found().iter().try_for_each(|device| {
+        let place = (device.bus, device.slot, device.func);
+        write!(out, "    {:02x}:{:02x}.{:x}  ", place.0, place.1, place.2)?;
+        let kind = (device.class_id, device.subclass);
+        writeln!(out, "{:04x}:{:04x}  class {:02x}:{:02x}", device.vendor_id, device.device_id, kind.0, kind.1)
+    })
+}
+
 export! {
     fn pci_read32(bus: u8, slot: u8, func: u8, off: u8) -> u32 { Device::new(bus, slot, func).read(off) }
     fn pci_read16(bus: u8, slot: u8, func: u8, off: u8) -> u16 { Device::new(bus, slot, func).read_part(off & !1) as u16 }
@@ -321,14 +331,7 @@ export! {
     fn pci_find_class(class_id: u8, subclass: u8, prog_if: u8) -> pci_device_t {
         first(|found| [found.class_id, found.subclass, found.prog_if] == [class_id, subclass, prog_if])
     }
-    fn pci_enumerate() {
-        for device in found() {
-            log!(
-                "    {:02x}:{:02x}.{:x}  {:04x}:{:04x}  class {:02x}:{:02x}", device.bus, device.slot, device.func,
-                device.vendor_id, device.device_id, device.class_id, device.subclass
-            );
-        }
-    }
+    fn pci_enumerate() { crate::console::print(format_args!("{}", fmt::from_fn(|out| print(out)))) }
     fn pci_selftest() { self_test() }
 }
 

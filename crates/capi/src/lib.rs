@@ -18,4 +18,3 @@ mod js;
 pub mod memory;
 #[cfg(feature = "tls")]
 mod tls;
-mod url;

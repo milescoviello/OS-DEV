@@ -598,7 +598,8 @@ static void draw_content(const window_t *w, int focused) {
         draw_text(bx, yb + 72, up, THEME_TEXT);
 
         draw_text(bx, yb + 98, "Network", THEME_CYAN);
-        const uint8_t *ip = net_ip(), *gw = net_gateway();
+        net_settings_t ns = net_settings();
+        const uint8_t *ip = ns.ip, *gw = ns.gateway;
         char net[64]; p = 0;
         const char *ih = "IP "; for (int i=0;ih[i];i++) net[p++]=ih[i];
         for (int k=0;k<4;k++){ p+=unum(ip[k],net+p); if(k<3)net[p++]='.'; }

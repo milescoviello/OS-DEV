@@ -25,6 +25,7 @@ mod lock;
 mod measure;
 mod memory;
 mod module;
+mod net;
 mod once;
 #[cfg(not(test))]
 mod panic;

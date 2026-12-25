@@ -820,18 +820,8 @@ static void syscall_dispatch_body(struct registers *r) {
         break;
     case SYS_tftp: {
         if (!ustr(r->rdi) || !ubuf(r->rsi, r->rdx)) { r->rax = (uint64_t)-1; break; }
-        const uint8_t *g = net_gateway();
-        char gw[16]; int n = 0;
-        for (int o = 0; o < 4; o++) {
-            if (o) gw[n++] = '.';
-            int v = g[o];
-            if (v >= 100) gw[n++] = (char)('0' + v / 100);
-            if (v >= 10)  gw[n++] = (char)('0' + (v / 10) % 10);
-            gw[n++] = (char)('0' + v % 10);
-        }
-        gw[n] = 0;
         __asm__ volatile("sti");
-        r->rax = (uint64_t)(int64_t)net_tftp_get(gw, (const char *)r->rdi, (void *)r->rsi, (uint32_t)r->rdx);
+        r->rax = (uint64_t)(int64_t)net_tftp_get((const char *)r->rdi, (void *)r->rsi, (uint32_t)r->rdx);
         break;
     }
     case SYS_apps:
@@ -842,7 +832,8 @@ static void syscall_dispatch_body(struct registers *r) {
         char *b = (char *)r->rdi; int max = (int)r->rsi;
         if (max < 128) { r->rax = (uint64_t)-1; break; }
         if (!ubuf(r->rdi, (uint64_t)max)) { r->rax = (uint64_t)-1; break; }
-        const uint8_t *ip = net_ip(), *gw = net_gateway(), *dns = net_dns(), *m = net_mac();
+        net_settings_t ns = net_settings();
+        const uint8_t *ip = ns.ip, *gw = ns.gateway, *dns = ns.dns, *m = ns.mac;
         static const char H[] = "0123456789abcdef";
         int n = 0;
         const char *labels[4] = { "IP    ", "MAC   ", "GW    ", "DNS   " };

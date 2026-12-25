@@ -71,7 +71,7 @@ impl Request<'_> {
     }
 }
 
-fn has_first_event(response: &[u8]) -> bool {
+pub fn has_first_event(response: &[u8]) -> bool {
     let body = (0..response.len()).find_map(|at| {
         let rest = &response[at..];
         rest.strip_prefix(b"\r\n\r\n").or_else(|| rest.strip_prefix(b"\n\n"))

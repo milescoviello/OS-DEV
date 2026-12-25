@@ -21,7 +21,7 @@ pub use float_state::use_whole as use_whole_float_state;
 pub use new::adopt_this_cpu;
 #[cfg(test)]
 pub use sleep::WouldWait;
-pub use sleep::{do_not_wait, sleep_ms, wait as block, wake, wake_sleepers};
+pub use sleep::{do_not_wait, forget_wake, sleep_ms, sleep_until_woken, wait as block, wake, wake_sleepers};
 pub use switch::{give_way, give_way_to_all, tick};
 
 use crate::bindings::{

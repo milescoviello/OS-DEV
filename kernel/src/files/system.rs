@@ -11,14 +11,14 @@ use process::Process;
 use window::Window;
 
 use super::{Entry, Error, FileSystem, Kind, Path, Result, Status, binds};
+use crate::bindings::syscall_histogram_format;
 use crate::bindings::{app_current, app_oom_kill, app_sigfd_read, app_sigfd_ready, app_title, clip_get, clip_set};
-use crate::bindings::{fw_control, fw_format, net_proc, syscall_histogram_format};
 use crate::cpu::{self, interrupt};
 use crate::ipc::{board, file_lock, queue, shared_memory, socket, system_v};
 use crate::memory::{frames, heap, swap};
 use crate::task::{account, new};
 use crate::timer::{self, clock_chip};
-use crate::{acpi, blobs, bpf, console, log, measure, module, parallel, profile, random, storage, symbols, trace};
+use crate::{acpi, blobs, bpf, console, log, measure, module, net, parallel, profile, random, storage, symbols, trace};
 
 const MOST_FROM_A_DEVICE: usize = 4096;
 const DEVICES: [&[u8]; 8] = [b"null", b"zero", b"random", b"urandom", b"full", b"clipboard", b"kmsg", b"tty"];
@@ -49,8 +49,7 @@ const FILES: [(&[u8], Print); 37] = [
     (b"kmsg", print_log),
     (b"sched", print_schedule),
     (b"kallsyms", |out| symbols::print_all(out)),
-    // SAFETY: the window passes room of the size that it says.
-    (b"net", |out| out.add_from_c(|room, size| unsafe { net_proc(room, size) })),
+    (b"net", |out| net::print(out)),
     (b"fsevents", |out| trace::print_changes(out)),
     (b"profile", |out| profile::print(out)),
     (b"ipc", |out| board::print_mailboxes(out)),
@@ -58,14 +57,13 @@ const FILES: [(&[u8], Print); 37] = [
     (b"bcache", |out| storage::cache::print(out)),
     (b"measure", |out| measure::print(out)),
     (b"cas", |out| blobs::print(out)),
-    // SAFETY: as above.
-    (b"fw", |out| out.add_from_c(|room, size| unsafe { fw_format(room, size) })),
+    (b"fw", |out| net::filter::print(out)),
     (b"notify", |out| board::print_flags(out)),
     (b"swaps", |out| swap::print(out)),
     (b"shm", |out| shared_memory::print(out)),
     (b"events", |out| board::print_counters(out)),
     (b"bpf", |out| bpf::print(out)),
-    // SAFETY: as above.
+    // SAFETY: the window passes room of the size that it says.
     (b"syscalls", |out| out.add_from_c(|room, size| unsafe { syscall_histogram_format(room, size) })),
 ];
 
@@ -227,9 +225,7 @@ fn write_kernel(name: &[u8], data: &[u8]) -> Option<()> {
         b"profile" => profile::control(first_word(data)),
         b"fw" => {
             let line = data.split(|&byte| matches!(byte, 0 | b'\n')).next().unwrap_or_default();
-            let line = Path::new(&[line]).ok()?;
-            // SAFETY: the line is a C string of that length.
-            unsafe { fw_control(line.as_c().as_ptr(), line.bytes().len() as i32) };
+            net::filter::control(line);
         }
         b"sysrq-trigger" => answer_key(data.first()),
         _ => {

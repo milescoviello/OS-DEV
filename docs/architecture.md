@@ -63,7 +63,7 @@ Linux program connects to the built-in Wayland compositor over a Unix socket and
 
 | Input from outside | Read by | Runs in |
 |---|---|---|
-| Network frames, DNS, DHCP | `net.c` | Kernel |
+| Network frames, TCP, DNS, DHCP, TFTP | `crates/net` | Kernel |
 | TLS records, certificates | `crates/tls` | Browser and `httpget`: ring 3. Shell downloads: kernel |
 | Web pages, scripts, images | `crates/browser`, `crates/js`, `crates/image` | Ring 3, sandboxed |
 | Disks, partition tables, FAT32, ext2 and ISO 9660 | `crates/disk` | Kernel |

@@ -8279,8 +8279,8 @@ int app_unix_socketpair(int *out) {
 int app_sock_localaddr(int fd, uint8_t ip[4], uint16_t *port) {
     struct app *a = cur(); if (!a) return -1;
     if (fd < 0 || fd >= APP_NFD || !a->fd[fd].used) return -1;
-    const uint8_t *me = net_ip();
-    for (int i = 0; i < 4; i++) ip[i] = me[i];
+    net_settings_t ns = net_settings();
+    for (int i = 0; i < 4; i++) ip[i] = ns.ip[i];
     if (a->fd[fd].type == 9) { *port = (uint16_t)a->fd[fd].off; return 0; }
     if (a->fd[fd].type == 10) {
         uint8_t na[6];

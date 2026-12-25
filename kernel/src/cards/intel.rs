@@ -4,6 +4,7 @@ use super::{Address, Card};
 use crate::bindings::registers;
 use crate::cpu;
 use crate::log;
+use crate::net;
 use crate::once::Once;
 use crate::pci;
 use crate::shared::{Buffer, Shared};
@@ -150,15 +151,20 @@ fn count_dropped(card: &Shared) {
     NO_BUFFER.fetch_add(card.read::<u32>(DROPPED_NO_BUFFER).into(), Relaxed);
 }
 
+pub fn has_interrupts() -> bool {
+    CARD.done().is_some()
+}
+
 pub fn counts() -> Option<(u64, u64, u64)> {
     count_dropped(CARD.done()?);
     Some((INTERRUPTS.load(Relaxed), NO_DESCRIPTOR.load(Relaxed), NO_BUFFER.load(Relaxed)))
 }
 
-/// The interrupt itself ends the sleep of whoever waits for a frame. Reading the cause tells the card that it was seen.
+/// Reading the cause also ends the interrupt.
 unsafe extern "C" fn has_received(_: *mut registers) {
     if CARD.done().is_some_and(|card| card.read::<u32>(INTERRUPT_CAUSE) != 0) {
         INTERRUPTS.fetch_add(1, Relaxed);
+        net::wake_waiting();
     }
 }
 

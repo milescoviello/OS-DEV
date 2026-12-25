@@ -44,9 +44,7 @@
 #include "virtio_gpu.h"
 #include "svga.h"
 #include "nic.h"
-#include "e1000.h"
 #include "net.h"
-#include "netcon.h"
 #include "fbcon.h"
 #include "fb.h"
 #include "string.h"
@@ -545,16 +543,6 @@ void kmain_budget(const char *when) {
                         "for) -- only the woken ones had work waiting\n",
                         g_poll_nap_woken, g_poll_nap_expired, g_poll_nap_late_ms); }
         }
-        {
-            extern uint64_t net_udpq_dwell_ms(void), net_udpq_slow(void), net_udpq_stale(void);
-            extern uint64_t net_rx_ring_dropped(void);
-            kprintf("[budget]   udp rx   worst %lu ms between a datagram landing in our queue and "
-                    "the guest taking it; %lu handed over late (>200 ms); %lu aged out with "
-                    "nobody left to take them; %lu frame(s) DIED in our software RX ring with no "
-                    "consumer draining it (the card dropped none of these -- we did)\n",
-                    (unsigned long)net_udpq_dwell_ms(), (unsigned long)net_udpq_slow(),
-                    (unsigned long)net_udpq_stale(), (unsigned long)net_rx_ring_dropped());
-        }
         {   extern unsigned long g_lx_dispatch_cycles;
             unsigned long n = lx_syscalls_made();
             kprintf("[budget]   syscalls %7lu Mcycles of THREAD-TIME inside the Linux dispatcher "
@@ -833,7 +821,8 @@ void kmain(uint64_t mb_info, uint64_t magic) {
     if (!g_netcon) {
         int nr = nic_init();
         int leased = (nr == 0) && (net_dhcp() == 0);
-        const uint8_t *bip = net_ip();
+        net_settings_t ns = net_settings();
+        const uint8_t *bip = ns.ip;
         kprintf("[net] %s up, IP = %u.%u.%u.%u (%s)\n",
                 nr == 0 ? nic_name() : "no NIC",
                 bip[0], bip[1], bip[2], bip[3],
@@ -974,8 +963,9 @@ void kmain(uint64_t mb_info, uint64_t magic) {
           vfs_write("/disk2/etc/machine-id", mid, ml);
           vfs_write("/disk2/var/lib/dbus/machine-id", mid, ml); }
         {
-            const uint8_t *ns = net_dns();
- if (ns && (ns[0] | ns[1] | ns[2] | ns[3])) {
+            net_settings_t settings = net_settings();
+            const uint8_t *ns = settings.dns;
+            if (ns[0] | ns[1] | ns[2] | ns[3]) {
                 char rc_buf[256]; int n = 0;
                 const char *pfx = "nameserver ";
                 for (int i = 0; pfx[i]; i++) rc_buf[n++] = pfx[i];
@@ -996,7 +986,7 @@ void kmain(uint64_t mb_info, uint64_t magic) {
                     kprintf("[lxabi] /etc/resolv.conf -> %d bytes, nameserver %u.%u.%u.%u (%s) "
                             "+ fallback 8.8.8.8, timeout:2 attempts:5\n", n,
                             ns[0], ns[1], ns[2], ns[3],
-                            net_have_lease() ? "from the DHCP lease"
+                            settings.is_leased ? "from the DHCP lease"
                                              : "the compiled-in SLIRP default -- NO DHCP LEASE, so this "
                                                "only resolves under QEMU user-mode networking");
                 else
