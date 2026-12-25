@@ -1,4 +1,5 @@
 #![cfg_attr(not(test), no_std)]
+#![cfg_attr(test, allow(dead_code, unused_imports, reason = "tests leave out what only runs on the machine itself"))]
 
 extern crate alloc;
 extern crate capi;
