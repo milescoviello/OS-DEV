@@ -1091,10 +1091,10 @@ desktoptest: $(KERNEL) $(DISK)
 bcachetest:
 	@tests/run-bcache-tests.sh
 
-ext2racetest: $(KERNEL) $(DISK)
+ext2racetest: $(KERNEL) $(DISK) $(EXT2IMG)
 	@tests/run-ext2-race-test.sh
 
-faultvaddrtest: $(KERNEL) $(DISK)
+faultvaddrtest: $(KERNEL) $(DISK) $(EXT2IMG)
 	@tests/run-fault-vaddr-test.sh
 
 ipctest: $(KERNEL) $(DISK)
