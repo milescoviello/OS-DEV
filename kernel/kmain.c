@@ -28,7 +28,6 @@
 #include "vfs.h"
 #include "partition.h"
 #include "blockdev.h"
-#include "ext2.h"
 #include "rtc.h"
 #include "dm.h"
 #include "ata.h"
@@ -222,9 +221,7 @@ static volatile int g_kstack_overflow_test;
 static volatile int g_ustack_overflow_test;
 static volatile int g_wx_test;
 static volatile int g_smep_test;
-static volatile int g_e2big_test;
 static volatile int g_lxmapcmp;
-static volatile int g_e2pcrace_test;
 static volatile int g_smpthread_test;
 static volatile int g_smpsched_test;
 static volatile int g_journal_test;
@@ -252,12 +249,7 @@ static volatile int g_ffwl;
 static volatile int g_ffshow;
 int g_fbres_w, g_fbres_h;
 static volatile int g_ffdata;
-static void ext2_cache_drop_hook(void *ctx, uint64_t lba, uint32_t n) {
-    blockdev_drop_cache((int)(intptr_t)ctx, lba, n);
-}
-static int ext2_raw_read_hook(void *ctx, uint64_t lba, uint32_t n, void *buf) {
-    return blockdev_read_raw((int)(intptr_t)ctx, lba, n, buf);
-}
+static volatile int g_readers;
 static volatile int g_wlmt;
 static volatile int g_ffnowr;
 static volatile int g_ffe10s;
@@ -571,13 +563,7 @@ void kmain_budget(const char *when) {
                     "across threads -- NOT a per-call cost)\n");
         }
     }
-    {   unsigned long ph = 0, pm = 0, pn = 0, pf2 = 0;
-        ext2_path_cache_stats(&ph, &pm, &pn, &pf2);
-        if (ph + pm + pn)
-            kprintf("[budget]   paths    %lu resolutions served from cache (%lu of them NEGATIVE -- "
-                    "a path known not to exist), %lu walked, %lu whole-cache flushes\n",
-                    ph + pn, pn, pm, pf2);
-    }
+    blockdev_mount_paths_report();
     kprintf("[budget]   console  %7lu Mcycles elapsed   %lu lines, %lu full-screen scrolls\n",
             con / 1000000, ln, sc);
     kprintf("[budget]   running under: %s\n", km_hypervisor());
@@ -636,15 +622,10 @@ void kmain(uint64_t mb_info, uint64_t magic) {
         if (cmdline_has(cl, "cowbatch")) { extern int g_cow_batch; g_cow_batch = 1;
             kprintf("[boot] cowbatch: M2102's batched COW free re-enabled -- this CORRUPTS the "
                     "guest on more than one core (M2106), for bisection only\n"); }
-        if (cmdline_has(cl, "e2big")) g_e2big_test = 1;
-        if (cmdline_has(cl, "e2pcwiden")) { extern int g_e2pc_widen; g_e2pc_widen = 1; }
-        if (cmdline_has(cl, "e2pcracy")) { extern int g_e2pc_racy; g_e2pc_racy = 1; }
         if (cmdline_has(cl, "lxmapcmp")) { g_lxabi_test = 1; g_lxmapcmp = 1; }
-        if (cmdline_has(cl, "e2pcrace")) g_e2pcrace_test = 1;
+        if (cmdline_has(cl, "readers")) g_readers = 1;
         if (cmdline_has(cl, "bcachesmall")) { extern int g_bcache_small; g_bcache_small = 1; }
         if (cmdline_has(cl, "faultvaddr")) { extern int g_fault_vaddr_test; g_fault_vaddr_test = 1; }
-        if (cmdline_has(cl, "nopathcache")) g_e2_path_cache = 0;
-        if (cmdline_has(cl, "noreadrun"))   g_e2_read_runs = 0;
         if (cmdline_has(cl, "diskbench")) g_diskbench = 1;
         if (cmdline_has(cl, "noflush")) { extern int g_ata_write_flush; g_ata_write_flush = 0; }
         if (cmdline_has(cl, "lxabitest"))  g_lxabi_test = 1;
@@ -1807,10 +1788,6 @@ void kmain(uint64_t mb_info, uint64_t magic) {
     usb_storage_init();
     usb_storage_selftest();
 
-    ext2_set_clock(rtc_unix);
-    ext2_set_cache_drop(ext2_cache_drop_hook);
-    ext2_set_raw_read(ext2_raw_read_hook);
-
     usb_kbd_init();
     usb_kbd_selftest();
 
@@ -1841,8 +1818,7 @@ void kmain(uint64_t mb_info, uint64_t magic) {
     { extern void app_memfd_start_reclaimer(void); app_memfd_start_reclaimer(); }
     { extern void vmm_hhdm_selftest(void); vmm_hhdm_selftest(); }
     { extern void app_fault_vaddr_selftest(void); app_fault_vaddr_selftest(); }
-    if (g_e2pcrace_test) { extern void ext2_path_cache_race_test(void); ext2_path_cache_race_test(); }
-    if (g_e2big_test) { extern void ext2_bigfile_race_test(void); ext2_bigfile_race_test(); }
+    if (g_readers) blockdev_readers_check();
     ipc_selftest();
     module_selftest();
     if (g_termtest) app_term_selftest();

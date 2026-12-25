@@ -51,6 +51,10 @@ impl Fold {
         (bytes.len() as u64).to_le_bytes().iter().chain(bytes).for_each(|&byte| self.byte(byte));
     }
 
+    pub fn value(&self) -> u64 {
+        self.0
+    }
+
     pub fn take_byte(&mut self) -> u8 {
         std::mem::take(self).0 as u8
     }

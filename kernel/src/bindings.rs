@@ -65,20 +65,20 @@ unsafe extern "C" {
     pub fn blockdev_count() -> core::ffi::c_int;
     pub fn blockdev_get(i: core::ffi::c_int) -> *mut blockdev_t;
     pub fn blockdev_read(i: core::ffi::c_int, lba: u64, count: u32, buf: *mut core::ffi::c_void) -> core::ffi::c_int;
-    pub fn blockdev_drop_cache(i: core::ffi::c_int, lba: u64, count: u32);
     pub fn blockdev_drop_mount_caches(midx: core::ffi::c_int);
     pub fn blockdev_write(i: core::ffi::c_int, lba: u64, count: u32, buf: *const core::ffi::c_void)
     -> core::ffi::c_int;
-    pub fn blockdev_read_raw(
-        i: core::ffi::c_int, lba: u64, count: u32, buf: *mut core::ffi::c_void,
-    ) -> core::ffi::c_int;
     pub fn blockdev_cache_format(out: *mut core::ffi::c_char, max: core::ffi::c_int) -> core::ffi::c_int;
     pub fn blockdev_fail_why() -> *const core::ffi::c_char;
     pub fn blockdev_fail_operands(dev: *mut core::ffi::c_int, lba: *mut u64, count: *mut u32, cap: *mut u64);
     pub fn blockdev_selftest();
+    pub fn blockdev_readers_check();
     pub fn blockdev_enumerate();
     pub fn blockdev_format(out: *mut core::ffi::c_char, max: core::ffi::c_int) -> core::ffi::c_int;
     pub fn blockdev_mount_count() -> core::ffi::c_int;
+    pub fn blockdev_mount_errors() -> core::ffi::c_ulong;
+    pub fn blockdev_mount_last_error() -> *const core::ffi::c_char;
+    pub fn blockdev_mount_paths_report();
     pub fn blockdev_mount_index(name: *const core::ffi::c_char) -> core::ffi::c_int;
     pub fn blockdev_mount_list(
         i: core::ffi::c_int, subpath: *const core::ffi::c_char, out: *mut fatvol_dirent, max: core::ffi::c_int,
@@ -202,118 +202,6 @@ unsafe extern "C" {
     ) -> core::ffi::c_long;
     pub fn eventfd_format(out: *mut core::ffi::c_char, max: core::ffi::c_int) -> core::ffi::c_int;
     pub fn eventfd_ready(name: *const core::ffi::c_char) -> core::ffi::c_int;
-    pub fn ext2_gdt_selftest(
-        read: blk_read_fn, ctx: *mut core::ffi::c_void, start: u64,
-        log: ::core::option::Option<unsafe extern "C" fn(arg1: *const core::ffi::c_char, ...)>,
-    );
-    pub fn ext2_probe(read: blk_read_fn, ctx: *mut core::ffi::c_void, start_lba: u64) -> core::ffi::c_int;
-    pub fn ext2_list_path(
-        read: blk_read_fn, ctx: *mut core::ffi::c_void, start_lba: u64, path: *const core::ffi::c_char,
-        out: *mut fatvol_dirent, max: core::ffi::c_int,
-    ) -> core::ffi::c_int;
-    pub fn ext2_pread(
-        read: blk_read_fn, ctx: *mut core::ffi::c_void, start_lba: u64, path: *const core::ffi::c_char,
-        buf: *mut core::ffi::c_void, max: core::ffi::c_ulong, offset: core::ffi::c_ulong,
-    ) -> core::ffi::c_long;
-    pub fn ext2_read_path(
-        read: blk_read_fn, ctx: *mut core::ffi::c_void, start_lba: u64, path: *const core::ffi::c_char,
-        buf: *mut core::ffi::c_void, max: core::ffi::c_ulong,
-    ) -> core::ffi::c_long;
-    pub fn ext2_isdir_path(
-        read: blk_read_fn, ctx: *mut core::ffi::c_void, start_lba: u64, path: *const core::ffi::c_char,
-    ) -> core::ffi::c_int;
-    pub fn ext2_stat_path(
-        read: blk_read_fn, ctx: *mut core::ffi::c_void, start_lba: u64, path: *const core::ffi::c_char,
-        out_size: *mut u32, out_isdir: *mut core::ffi::c_int, out_ino: *mut u32, out_mtime: *mut u32,
-        out_nlink: *mut u32, out_mode: *mut u32,
-    ) -> core::ffi::c_int;
-    pub fn ext2_write_path(
-        read: blk_read_fn, write: blk_write_fn, ctx: *mut core::ffi::c_void, start_lba: u64,
-        path: *const core::ffi::c_char, buf: *const core::ffi::c_void, len: core::ffi::c_ulong,
-    ) -> core::ffi::c_long;
-    pub fn ext2_pwrite_path(
-        read: blk_read_fn, write: blk_write_fn, ctx: *mut core::ffi::c_void, start_lba: u64,
-        path: *const core::ffi::c_char, off: u64, buf: *const core::ffi::c_void, len: core::ffi::c_ulong,
-    ) -> core::ffi::c_long;
-    pub fn ext2_unlink_path(
-        read: blk_read_fn, write: blk_write_fn, ctx: *mut core::ffi::c_void, start_lba: u64,
-        path: *const core::ffi::c_char,
-    ) -> core::ffi::c_long;
-    pub fn ext2_mkdir_path(
-        read: blk_read_fn, write: blk_write_fn, ctx: *mut core::ffi::c_void, start_lba: u64,
-        path: *const core::ffi::c_char,
-    ) -> core::ffi::c_long;
-    pub fn ext2_symlink_path(
-        read: blk_read_fn, write: blk_write_fn, ctx: *mut core::ffi::c_void, start_lba: u64,
-        path: *const core::ffi::c_char, target: *const core::ffi::c_char,
-    ) -> core::ffi::c_long;
-    pub fn ext2_readlink_path(
-        read: blk_read_fn, ctx: *mut core::ffi::c_void, start_lba: u64, path: *const core::ffi::c_char,
-        buf: *mut core::ffi::c_void, max: core::ffi::c_ulong,
-    ) -> core::ffi::c_long;
-    pub fn ext2_link_stat_path(
-        read: blk_read_fn, ctx: *mut core::ffi::c_void, start_lba: u64, path: *const core::ffi::c_char,
-        out_size: *mut u32, out_ino: *mut u32, out_mtime: *mut u32, out_nlink: *mut u32, out_mode: *mut u32,
-    ) -> core::ffi::c_int;
-    pub fn ext2_link_path(
-        read: blk_read_fn, write: blk_write_fn, ctx: *mut core::ffi::c_void, start_lba: u64,
-        oldpath: *const core::ffi::c_char, newpath: *const core::ffi::c_char,
-    ) -> core::ffi::c_long;
-    pub fn ext2_rename_path(
-        read: blk_read_fn, write: blk_write_fn, ctx: *mut core::ffi::c_void, start_lba: u64,
-        oldpath: *const core::ffi::c_char, newpath: *const core::ffi::c_char,
-    ) -> core::ffi::c_long;
-    pub fn ext2_rename2_path(
-        read: blk_read_fn, write: blk_write_fn, ctx: *mut core::ffi::c_void, start_lba: u64,
-        oldpath: *const core::ffi::c_char, newpath: *const core::ffi::c_char, flags: core::ffi::c_int,
-    ) -> core::ffi::c_long;
-    pub fn ext2_truncate_path(
-        read: blk_read_fn, write: blk_write_fn, ctx: *mut core::ffi::c_void, start_lba: u64,
-        path: *const core::ffi::c_char, newlen: u64,
-    ) -> core::ffi::c_long;
-    pub fn ext2_seek_data_hole(
-        read: blk_read_fn, ctx: *mut core::ffi::c_void, start_lba: u64, path: *const core::ffi::c_char,
-        off: core::ffi::c_long, find_hole: core::ffi::c_int,
-    ) -> core::ffi::c_long;
-    pub fn ext2_utimes_path(
-        read: blk_read_fn, write: blk_write_fn, ctx: *mut core::ffi::c_void, start_lba: u64,
-        path: *const core::ffi::c_char, atime: core::ffi::c_long, mtime: core::ffi::c_long,
-    ) -> core::ffi::c_long;
-    pub fn ext2_chmod_path(
-        read: blk_read_fn, write: blk_write_fn, ctx: *mut core::ffi::c_void, start_lba: u64,
-        path: *const core::ffi::c_char, mode: u32,
-    ) -> core::ffi::c_long;
-    pub fn ext2_chown_path(
-        read: blk_read_fn, write: blk_write_fn, ctx: *mut core::ffi::c_void, start_lba: u64,
-        path: *const core::ffi::c_char, uid: core::ffi::c_long, gid: core::ffi::c_long,
-    ) -> core::ffi::c_long;
-    pub fn ext2_fiemap(
-        read: blk_read_fn, ctx: *mut core::ffi::c_void, start_lba: u64, path: *const core::ffi::c_char,
-        out: *mut ext2_extent_t, max: core::ffi::c_int,
-    ) -> core::ffi::c_int;
-    pub fn ext2_punch_hole(
-        read: blk_read_fn, write: blk_write_fn, ctx: *mut core::ffi::c_void, start_lba: u64,
-        path: *const core::ffi::c_char, offset: u64, len: u64,
-    ) -> core::ffi::c_long;
-    pub fn ext2_setxattr(
-        read: blk_read_fn, write: blk_write_fn, ctx: *mut core::ffi::c_void, start_lba: u64,
-        path: *const core::ffi::c_char, name: *const core::ffi::c_char, value: *const core::ffi::c_void,
-        vlen: core::ffi::c_ulong,
-    ) -> core::ffi::c_long;
-    pub fn ext2_getxattr(
-        read: blk_read_fn, ctx: *mut core::ffi::c_void, start_lba: u64, path: *const core::ffi::c_char,
-        name: *const core::ffi::c_char, out: *mut core::ffi::c_void, max: core::ffi::c_ulong,
-    ) -> core::ffi::c_long;
-    pub fn ext2_listxattr(
-        read: blk_read_fn, ctx: *mut core::ffi::c_void, start_lba: u64, path: *const core::ffi::c_char,
-        out: *mut core::ffi::c_char, max: core::ffi::c_ulong,
-    ) -> core::ffi::c_long;
-    pub fn ext2_removexattr(
-        read: blk_read_fn, write: blk_write_fn, ctx: *mut core::ffi::c_void, start_lba: u64,
-        path: *const core::ffi::c_char, name: *const core::ffi::c_char,
-    ) -> core::ffi::c_long;
-    pub fn ext2_path_cache_flush();
-    pub fn ext2_path_cache_epoch() -> core::ffi::c_ulong;
     pub fn fanfs_read(
         name: *const core::ffi::c_char, buf: *mut core::ffi::c_void, max: core::ffi::c_ulong,
     ) -> core::ffi::c_long;

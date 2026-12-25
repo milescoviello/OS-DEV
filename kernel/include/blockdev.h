@@ -17,11 +17,9 @@ int blockdev_count(void);
 blockdev_t *blockdev_get(int i);
 
 int blockdev_read(int i, uint64_t lba, uint32_t count, void *buf);
-void blockdev_drop_cache(int i, uint64_t lba, uint32_t count);
 void blockdev_drop_mount_caches(int midx);
 
 int blockdev_write(int i, uint64_t lba, uint32_t count, const void *buf);
-int blockdev_read_raw(int i, uint64_t lba, uint32_t count, void *buf);
 
 int blockdev_cache_format(char *out, int max);
 
@@ -29,12 +27,16 @@ const char *blockdev_fail_why(void);
 void blockdev_fail_operands(int *dev, uint64_t *lba, uint32_t *count, uint64_t *cap);
 
 void blockdev_selftest(void);
+void blockdev_readers_check(void);
 
 void blockdev_enumerate(void);
 
 int blockdev_format(char *out, int max);
 
 int  blockdev_mount_count(void);
+unsigned long blockdev_mount_errors(void);
+const char *blockdev_mount_last_error(void);
+void blockdev_mount_paths_report(void);
 int  blockdev_mount_index(const char *name);
 int  blockdev_mount_list(int i, const char *subpath, fatvol_dirent *out, int max);
 long blockdev_mount_read(int i, const char *path, void *buf, unsigned long max);

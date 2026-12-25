@@ -6,22 +6,6 @@ pub struct app {
     _unused: [u8; 0],
 }
 pub type app_t = app;
-pub type blk_read_fn = ::core::option::Option<
-    unsafe extern "C" fn(
-        ctx: *mut core::ffi::c_void,
-        lba: u64,
-        count: u32,
-        buf: *mut core::ffi::c_void,
-    ) -> core::ffi::c_int,
->;
-pub type blk_write_fn = ::core::option::Option<
-    unsafe extern "C" fn(
-        ctx: *mut core::ffi::c_void,
-        lba: u64,
-        count: u32,
-        buf: *const core::ffi::c_void,
-    ) -> core::ffi::c_int,
->;
 #[repr(C)]
 #[derive(Debug, Copy, Clone)]
 pub struct fatvol_dirent {
