@@ -1,0 +1,18 @@
+#!/bin/sh
+set -e
+cd "$(dirname "$0")/.."
+TAG=${REFERENCE:-last-c}
+[ $# -gt 0 ] || { echo "usage: tests/record.sh PART..." >&2; exit 2; }
+git rev-parse -q --verify "$TAG^{commit}" >/dev/null || { echo "no $TAG tag here; fetch it first" >&2; exit 1; }
+
+dir=$(mktemp -d)
+trap 'rm -r "$dir"' EXIT
+git archive "$TAG" kernel user | tar -x -C "$dir"
+mkdir -p tests/recorded
+for part in "$@"; do
+    ${CC:-gcc} -w -std=gnu11 -O1 -fwrapv -fsanitize=address,undefined -fno-sanitize-recover=all \
+        -I"$dir/kernel" -I"$dir/kernel/include" -I"$dir/user" -Itests/record "tests/record/$part.c" -o "$dir/$part"
+    "$dir/$part" > "$dir/$part.txt"
+    cp "$dir/$part.txt" "tests/recorded/$part.txt"
+    echo "recorded $part: $(wc -l < "tests/recorded/$part.txt") lines from $TAG"
+done

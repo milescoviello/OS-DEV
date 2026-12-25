@@ -1,0 +1,22 @@
+[package]
+name = "capi"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[lib]
+doctest = false
+
+[features]
+tls = ["dep:tls"]
+cookies = []
+
+[dependencies]
+crypto = { path = "../crypto" }
+tls = { path = "../tls", optional = true }
+web = { path = "../web" }
+
+[lints]
+workspace = true

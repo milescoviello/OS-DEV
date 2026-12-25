@@ -6,9 +6,10 @@ lint() { cargo clippy --locked --quiet "$@" -- -D warnings; }
 
 cargo fmt --all --check
 lint -p kernel --target x86_64-unknown-none
-lint -p ulib -p programs
-lint --workspace --exclude ulib --exclude programs --tests
-cargo test --workspace --exclude ulib --exclude programs --locked --quiet
+programs=(ulib programs program-c)
+lint "${programs[@]/#/--package=}"
+lint --workspace "${programs[@]/#/--exclude=}" --tests
+cargo test --workspace "${programs[@]/#/--exclude=}" --locked --quiet
 tools/bindings.sh check
 
 if git grep -nIP '\b(192\.168|172\.(1[6-9]|2\d|3[01]))\.\d{1,3}\.\d{1,3}\b|\b10\.(?!0\.2\.)\d{1,3}\.\d{1,3}\.\d{1,3}\b' -- ':!user/doom' ':!user/quake'; then

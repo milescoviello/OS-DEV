@@ -17,10 +17,13 @@ undocumented_unsafe_blocks = "deny"
 
 [profile.dev]
 panic = "abort"
+opt-level = 1
 
 [profile.release]
 panic = "abort"
 codegen-units = 1
+lto = "fat"
+strip = "debuginfo"
 
 [profile.release.package.kernel]
 debug = "line-tables-only"

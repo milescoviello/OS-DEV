@@ -1,0 +1,11 @@
+#![cfg_attr(not(test), no_std)]
+#![expect(clippy::macro_metavars_in_unsafe, reason = "`export!` functions say unsafe where they are written")]
+
+#[allow(dead_code, non_camel_case_types, non_snake_case, non_upper_case_globals)]
+mod bindings;
+mod crypto;
+mod export;
+pub mod memory;
+#[cfg(feature = "tls")]
+mod tls;
+mod url;

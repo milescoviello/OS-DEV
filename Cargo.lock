@@ -3,8 +3,43 @@
 version = 4
 
 [[package]]
+name = "capi"
+version = "0.0.0"
+dependencies = [
+ "crypto",
+ "tls",
+ "web",
+]
+
+[[package]]
+name = "crypto"
+version = "0.0.0"
+dependencies = [
+ "testkit",
+]
+
+[[package]]
+name = "host-c"
+version = "0.0.0"
+dependencies = [
+ "capi",
+]
+
+[[package]]
 name = "kernel"
 version = "0.0.0"
+dependencies = [
+ "capi",
+ "crypto",
+]
+
+[[package]]
+name = "program-c"
+version = "0.0.0"
+dependencies = [
+ "capi",
+ "ulib",
+]
 
 [[package]]
 name = "programs"
@@ -14,5 +49,24 @@ dependencies = [
 ]
 
 [[package]]
+name = "testkit"
+version = "0.0.0"
+
+[[package]]
+name = "tls"
+version = "0.0.0"
+dependencies = [
+ "crypto",
+ "testkit",
+]
+
+[[package]]
 name = "ulib"
 version = "0.0.0"
+
+[[package]]
+name = "web"
+version = "0.0.0"
+dependencies = [
+ "testkit",
+]

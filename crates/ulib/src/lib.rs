@@ -5,6 +5,7 @@
 mod bindings;
 pub mod canvas;
 mod heap;
+mod runtime;
 mod start;
 
 extern crate alloc;

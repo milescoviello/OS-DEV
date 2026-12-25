@@ -17,7 +17,7 @@ check) dir=$(mktemp -d) ;;
 *) echo "usage: tools/bindings.sh [write|check]" >&2; exit 2 ;;
 esac
 status=0
-for crate in kernel crates/ulib; do
+for crate in kernel crates/capi crates/ulib; do
     committed=$crate/src/bindings.rs
     out=${dir:+$dir/$(basename "$crate").rs}
     generate "$crate" "${out:-$committed}" -Ikernel/include -Iuser
