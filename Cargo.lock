@@ -49,6 +49,13 @@ dependencies = [
 ]
 
 [[package]]
+name = "disk"
+version = "0.0.0"
+dependencies = [
+ "testkit",
+]
+
+[[package]]
 name = "font"
 version = "0.0.0"
 dependencies = [
@@ -86,7 +93,9 @@ dependencies = [
  "capi",
  "codec",
  "crypto",
+ "disk",
  "testkit",
+ "usb",
  "web",
 ]
 
@@ -110,6 +119,10 @@ name = "testkit"
 version = "0.0.0"
 
 [[package]]
+name = "testmod"
+version = "0.0.0"
+
+[[package]]
 name = "tls"
 version = "0.0.0"
 dependencies = [
@@ -119,6 +132,10 @@ dependencies = [
 
 [[package]]
 name = "ulib"
+version = "0.0.0"
+
+[[package]]
+name = "usb"
 version = "0.0.0"
 
 [[package]]

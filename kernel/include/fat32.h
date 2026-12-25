@@ -1,7 +1,9 @@
-/* fat32.h — read-only FAT32 driver. */
 #pragma once
+#include <stdint.h>
 
-/* Read the boot sector from the ATA disk, validate FAT32, and register with
- * the VFS. Returns 0 on success, -1 if no valid FAT32 volume was found. */
-int fat32_mount(void);
-int fat32_journal_selftest(void);   /* -append fatjournaltest: prove a live file create is crash-atomic (M1866) */
+int  fat32_mount(void);
+uint32_t fat32_get_cwd(void);
+void fat32_set_cwd(uint32_t cluster);
+
+void fat32_journal_selftest(void);
+void journal_selftest(void);

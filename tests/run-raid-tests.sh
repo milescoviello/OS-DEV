@@ -55,7 +55,7 @@ forbid() {
 forbid "panic"                       "kernel panic"
 forbid "page fault"                  "page fault"
 forbid "general protection"          "#GP fault"
-forbid "RAID-[015] FAILED"           "a RAID self-test property failed"
+forbid "\[dm\] .*FAILED"            "a RAID self-test property failed"
 
 if [ "$fail" -eq 0 ]; then
     echo "PASS: in-guest RAID-1/0/5 (device-mapper over 3 SATA disks, single-disk fault tolerated)"

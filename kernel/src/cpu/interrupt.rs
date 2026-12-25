@@ -76,13 +76,21 @@ pub fn install_line(line: u8, handler: irq_handler_fn) {
     }
 }
 
+fn message_source(vector: usize) -> Option<&'static Source> {
+    MESSAGE_SOURCES.get(vector.checked_sub(FIRST_MESSAGE)?)
+}
+
 pub fn install_message(vector: usize, handler: irq_handler_fn) {
-    if let Some(source) = vector.checked_sub(FIRST_MESSAGE).and_then(|index| MESSAGE_SOURCES.get(index)) {
+    if let Some(source) = message_source(vector) {
         source.install(handler);
     }
 }
 
-fn is_on_io_apic(line: u8) -> bool {
+pub fn message_count(vector: usize) -> u64 {
+    message_source(vector).map_or(0, |source| source.count.load(Relaxed))
+}
+
+pub fn is_on_io_apic(line: u8) -> bool {
     LINES_ON_IO_APIC.load(Relaxed) >> line & 1 != 0
 }
 
@@ -183,6 +191,14 @@ fn move_to_io_apic(line: u8, bus: Bus) {
     io_apic::route(input, (EXCEPTIONS + usize::from(line)) as u8, is_active_low, is_level);
 }
 
+pub fn move_isa_line_to_io_apic(line: u8) {
+    move_to_io_apic(line, Bus::Isa);
+}
+
+pub fn move_pci_line_to_io_apic(line: u8) {
+    move_to_io_apic(line, Bus::Pci);
+}
+
 export! {
     fn interrupts_init() {
         vectors::fill();
@@ -194,11 +210,5 @@ export! {
         usize::try_from(line).ok().and_then(|line| LINE_SOURCES.get(line)).map_or(0, |source| source.count.load(Relaxed))
     }
     fn irq_install_handler(line: u8, handler: irq_handler_fn) { install_line(line, handler) }
-    fn irq_route_ioapic(line: u8) { move_to_io_apic(line, Bus::Isa) }
-    fn irq_route_ioapic_pci(line: u8) { move_to_io_apic(line, Bus::Pci) }
-    fn irq_is_ioapic_routed(line: u8) -> c_int { (usize::from(line) < LINES && is_on_io_apic(line)).into() }
-    fn msi_irq_count(vector: u8) -> u64 {
-        let index = usize::from(vector).checked_sub(FIRST_MESSAGE);
-        index.and_then(|index| MESSAGE_SOURCES.get(index)).map_or(0, |source| source.count.load(Relaxed))
-    }
+    fn irq_route_ioapic(line: u8) { move_isa_line_to_io_apic(line) }
 }

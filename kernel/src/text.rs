@@ -11,6 +11,10 @@ impl<'a> Text<'a> {
         Self { room, len: 0 }
     }
 
+    pub fn len(&self) -> usize {
+        self.len
+    }
+
     pub fn has_room_for(&self, len: usize) -> bool {
         self.room.len() - self.len > len
     }
@@ -37,4 +41,12 @@ pub unsafe fn print_to(out: *mut c_char, size: c_int, print: impl FnOnce(&mut Te
     // SAFETY: `len` is at most one less than `size`.
     unsafe { out.add(len).write(0) };
     len as c_int
+}
+
+pub struct Hex<'a>(pub &'a [u8]);
+
+impl fmt::Display for Hex<'_> {
+    fn fmt(&self, out: &mut fmt::Formatter) -> fmt::Result {
+        self.0.iter().try_for_each(|byte| write!(out, "{byte:02x}"))
+    }
 }

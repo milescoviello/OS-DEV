@@ -4,8 +4,8 @@ use super::queue::{QUEUE, is_on_a_cpu, ring};
 use super::switch::{exit, switch};
 use super::*;
 use crate::cpu::{local_apic, start, time_stamp};
+use crate::timer::NS_PER_MS;
 
-const NS_PER_MS: u64 = 1_000_000;
 const NO_LIMIT: u64 = 0;
 
 /// The nearest time that a sleeper asked for, or 0. It spares the timer a walk over every task on every tick.
@@ -50,6 +50,27 @@ fn sleep(ms: u64, from: u64) {
         return;
     }
     block(timer::ns() + ms * NS_PER_MS, from, true);
+}
+
+/// Returns when something wakes this task. A wake-up that came since the last wait counts, so none is lost between
+/// joining a list and calling this.
+#[inline(always)]
+#[cfg(not(test))]
+pub fn wait() {
+    // SAFETY: the callers hold no lock.
+    unsafe { task_block() };
+}
+
+#[cfg(test)]
+pub fn wait() {
+    std::panic::panic_any(WouldWait);
+}
+
+#[cfg(test)]
+pub struct WouldWait;
+
+pub fn do_not_wait() {
+    with_current((), |task| task.wake_pending = 1);
 }
 
 pub fn sleep_ms(ms: u64) {

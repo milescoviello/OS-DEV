@@ -1,3 +1,5 @@
+mod files;
+
 use core::ffi::c_int;
 use core::hint::spin_loop;
 use core::ptr::null_mut;
@@ -26,6 +28,7 @@ const BARS: u8 = 0x10;
 const CAPABILITIES: u8 = 0x34;
 const INTERRUPT_LINE: u8 = 0x3C;
 
+const PORTS: u32 = 1 << 0;
 const MEMORY_AND_BUS_MASTER: u32 = 1 << 1 | 1 << 2;
 const HAS_CAPABILITIES: u16 = 1 << 4;
 const MANY_FUNCTIONS: u32 = 1 << 23;
@@ -114,6 +117,34 @@ impl Device {
         Some(u64::from(self.bar(bar))).filter(|&address| address != 0)
     }
 
+    pub fn interrupt_line(self) -> u8 {
+        self.read(INTERRUPT_LINE) as u8
+    }
+
+    pub fn memory_64(self, bar: u8) -> Option<u64> {
+        const IS_64_BIT: u32 = 2 << 1;
+        const KIND: u32 = 3 << 1;
+        let is_long = self.read(BARS + bar * 4) & KIND == IS_64_BIT;
+        let high = if is_long { self.read(BARS + (bar + 1) * 4) } else { 0 };
+        Some(u64::from(high) << 32 | u64::from(self.bar(bar))).filter(|&address| address != 0)
+    }
+
+    pub fn ports(self, bar: u8) -> u16 {
+        self.bar(bar) as u16
+    }
+
+    fn enable(self, features: u32) {
+        self.write(COMMAND, self.read(COMMAND) | features);
+    }
+
+    pub fn enable_memory(self) {
+        self.enable(MEMORY_AND_BUS_MASTER);
+    }
+
+    pub fn enable_ports_and_memory(self) {
+        self.enable(PORTS | MEMORY_AND_BUS_MASTER);
+    }
+
     pub fn capability(self, wanted: u8) -> Option<u8> {
         if self.read_part(STATUS) as u16 & HAS_CAPABILITIES == 0 {
             return None;
@@ -185,8 +216,16 @@ fn found() -> &'static [pci_device_t] {
     &found.devices[..found.count]
 }
 
+pub fn find_class(class: [u8; 3]) -> Option<Device> {
+    found().iter().find(|found| [found.class_id, found.subclass, found.prog_if] == class).map(of)
+}
+
 fn first(wanted: impl Fn(&pci_device_t) -> bool) -> pci_device_t {
     found().iter().copied().find(|device| wanted(device)).unwrap_or(ABSENT)
+}
+
+pub fn find(vendor: u16, id: u16) -> Option<Device> {
+    found().iter().find(|found| (found.vendor_id, found.device_id) == (vendor, id)).map(of)
 }
 
 pub fn of(device: &pci_device_t) -> Device {
@@ -296,11 +335,7 @@ export! {
 export! {
     unsafe fn pci_find_cap(d: *const pci_device_t, cap_id: u8) -> u8 { of(&*d).capability(cap_id).unwrap_or(0) }
     unsafe fn pci_bar(d: *const pci_device_t, bar: c_int) -> u32 { of(&*d).bar(bar as u8) }
-    unsafe fn pci_irq_line(d: *const pci_device_t) -> u8 { of(&*d).read(INTERRUPT_LINE) as u8 }
-    unsafe fn pci_enable_bus_master(d: *const pci_device_t) {
-        let device = of(&*d);
-        device.write(COMMAND, device.read(COMMAND) | MEMORY_AND_BUS_MASTER);
-    }
+    unsafe fn pci_enable_bus_master(d: *const pci_device_t) { of(&*d).enable(MEMORY_AND_BUS_MASTER) }
     unsafe fn pci_collect(out: *mut pci_device_t, max: c_int) -> c_int {
         if !out.is_null() {
             for (i, device) in found().iter().take(max.max(0) as usize).enumerate() {

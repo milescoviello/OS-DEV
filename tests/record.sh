@@ -17,8 +17,9 @@ for part in "$@"; do
     done
     flags="-w -std=gnu11 -O1 -fwrapv -fsanitize=address,undefined -fno-sanitize-recover=all"
     objects=
+    own_flags=$(sed -n 's|^// flags: ||p' "tests/record/$part.c")
     for source in $(sed -n 's|^// with: ||p' "tests/record/$part.c"); do
-        ${CC:-gcc} $flags -DJS_RING3 -I"$dir/kernel/include" -c "$dir/kernel/$source.c" -o "$dir/$source.o"
+        ${CC:-gcc} $flags -DJS_RING3 $own_flags -I"$dir/kernel/include" -c "$dir/kernel/$source.c" -o "$dir/$source.o"
         objects="$objects $dir/$source.o"
     done
     ${CC:-gcc} $flags -I"$dir/kernel" -I"$dir/kernel/include" -I"$dir/user" -Itests/record \

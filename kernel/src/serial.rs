@@ -2,7 +2,8 @@ use core::sync::atomic::{AtomicBool, Ordering::Relaxed};
 
 use capi::export;
 
-use crate::bindings::{input_push, irq_install_handler, registers};
+use crate::bindings::{irq_install_handler, registers};
+use crate::input;
 use crate::port::Port;
 
 const COM1_IRQ: u8 = 4;
@@ -57,8 +58,7 @@ pub fn put(byte: u8) {
 
 unsafe extern "C" fn receive(_: *mut registers) {
     while STATUS.read() & HAS_DATA != 0 {
-        // SAFETY: takes a plain byte.
-        unsafe { input_push(DATA.read().cast_signed()) };
+        input::push(DATA.read());
     }
 }
 

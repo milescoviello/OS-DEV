@@ -142,6 +142,13 @@ pub fn release(address: u64) {
     frames.give(address / PAGE);
 }
 
+pub fn zeroed_run(len: u64) -> Option<u64> {
+    let address = FRAMES.lock().take_run(len, 1)? * PAGE;
+    // SAFETY: nobody else knows about these frames yet.
+    unsafe { window::<u8>(address).write_bytes(0, (len * PAGE) as usize) };
+    Some(address)
+}
+
 pub fn release_run(address: u64, len: u64) {
     let mut frames = FRAMES.lock();
     (address / PAGE..address / PAGE + len).for_each(|frame| frames.give(frame));
@@ -149,6 +156,10 @@ pub fn release_run(address: u64, len: u64) {
 
 pub fn bytes_spanned() -> u64 {
     FRAMES.lock().total * PAGE
+}
+
+pub fn bytes_free() -> u64 {
+    FRAMES.lock().free * PAGE
 }
 
 pub fn bytes_of_ram() -> u64 {
@@ -209,7 +220,7 @@ export! {
     fn pmm_refcount(address: u64) -> c_int { sharers(address).map_or(0, |sharers| sharers.load(Relaxed)).into() }
     fn pmm_refcountable(address: u64) -> c_int { is_counted(address).into() }
     fn pmm_total_bytes() -> u64 { bytes_of_ram() }
-    fn pmm_free_bytes() -> u64 { FRAMES.lock().free * PAGE }
+    fn pmm_free_bytes() -> u64 { bytes_free() }
     fn pmm_init(info: u64) {
         unsafe extern "C" {
             static mut kernel_end: u8;

@@ -6,14 +6,24 @@ extern crate capi;
 
 mod acpi;
 #[allow(dead_code, non_camel_case_types, non_snake_case, non_upper_case_globals)]
+#[rustfmt::skip]
 mod bindings;
+mod blobs;
+mod bpf;
+mod call_ring;
+mod cards;
 mod compress;
 mod console;
 mod cookies;
 mod cpu;
 mod disk_cipher;
+mod executable;
+mod input;
+mod ipc;
 mod lock;
+mod measure;
 mod memory;
+mod module;
 mod once;
 #[cfg(not(test))]
 mod panic;
@@ -22,12 +32,20 @@ mod pci;
 mod port;
 mod printf;
 mod profile;
+mod random;
 mod serial;
+mod shared;
 mod speaker;
+mod storage;
 mod string;
 mod symbols;
 mod task;
 mod text;
 mod text_screen;
 mod timer;
+mod trace;
+mod usb;
 mod user;
+mod user_files;
+mod virtio;
+mod wait;

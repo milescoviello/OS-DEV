@@ -109,6 +109,11 @@ fn now() -> rtc_time {
     decode(time, status)
 }
 
+pub fn date_and_time() -> [i32; 6] {
+    let time = now();
+    [time.year, time.month, time.day, time.hour, time.min, time.sec]
+}
+
 pub fn seconds() -> u32 {
     seconds_since_1970(&now())
 }

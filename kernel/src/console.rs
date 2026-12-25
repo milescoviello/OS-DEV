@@ -108,6 +108,10 @@ fn put(byte: u8) {
     serial::put(byte);
 }
 
+#[cfg(test)]
+pub fn print(_: fmt::Arguments) {}
+
+#[cfg(not(test))]
 pub fn print(arguments: fmt::Arguments) {
     let _ = Turn::take().write_fmt(arguments);
 }

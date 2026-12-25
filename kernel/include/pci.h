@@ -23,7 +23,6 @@ pci_device_t pci_find(uint16_t vendor, uint16_t device);
 pci_device_t pci_find_class(uint8_t class_id, uint8_t subclass, uint8_t prog_if);
 
 uint32_t pci_bar(const pci_device_t *d, int bar);
-uint8_t  pci_irq_line(const pci_device_t *d);
 void     pci_enable_bus_master(const pci_device_t *d);
 
 void     pci_enumerate(void);

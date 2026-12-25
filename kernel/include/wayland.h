@@ -74,7 +74,6 @@ void wl_largest_window(uint32_t *w, uint32_t *h);
  * dominates it. "Painted" has meant a >=640x480 extent, which chrome around an
  * empty page satisfies just as well as a page. (M2106) */
 int wl_page_probe(uint32_t want_rgb);   /* 1 = the page is on screen (M2200) */
-void wl_fs_health_line(void);           /* the filesystem's counters, printable with no window (M2225) */
 /* The composited window as a small PPM in hex, so it can be LOOKED at rather
  * than inferred from a colour histogram. (M2110) */
 void wl_page_dump(void);   /* has ANY client painted a real window? (M2089) */
@@ -93,5 +92,3 @@ void     wl_set_focus_client(int ci);   /* the WM names the focused client; inpu
 void     wl_set_pointer_client(int ci); /* the WM names the client UNDER THE CURSOR; pointer events go there, -1 = none */
 void     wl_post_axis(int x, int y, int ticks_down);   /* wl_pointer.axis: vertical scroll (M2245) */
 void     wl_post_key(unsigned keycode, int pressed);
-unsigned wl_keys_sent(void);
-unsigned wl_pointer_sent(void);

@@ -35,7 +35,7 @@ with open(sys.argv[1], "wb") as f:
     f.write(buf)
 with open(sys.argv[2], "w") as f:
     chk = sum(buf[0:SEC]) & 0xFFFFFFFF
-    f.write("sum=%08x first16=%s\n" % (chk, buf[0:16].hex()))
+    f.write("sum=%08x first16=%s\n" % (chk, buf[0:16].hex(" ")))
 PY
 
 echo "booting kernel headless under QEMU with a usb-ehci controller + a usb-storage flash disk on its bus (COM1 capture)..."
@@ -73,11 +73,11 @@ require "reset + enabled a high-speed device" "EHCI root-port reset enabled a hi
 require "EHCI enumerated device over control transfers"  "device descriptor read over EHCI (control transfers / QH+qTD async schedule)"
 require "idVendor="                            "device idVendor/idProduct/class read over EHCI"
 require "device is BOT/SCSI mass-storage: bulk-in=ep"  "BOT/SCSI mass-storage interface + bulk endpoints found"
-require "EHCI bulk IN: read sector 0 over EHCI"  "sector 0 read over EHCI bulk (BOT/SCSI READ(10))"
+require "[ehci] sector 0 sum="  "sector 0 read over EHCI bulk (BOT/SCSI READ(10))"
 while read -r line; do
     require "$line"                            "EHCI bulk read matches known sector-0 content ($line)"
 done < "$EXP"
-require "registered as a block device (usb-ehci)"  "USB 2.0 disk registered as a block device (READ CAPACITY geometry)"
+require "ehci up: READ CAPACITY"  "USB 2.0 disk registered as a block device (READ CAPACITY geometry)"
 require ": usb-ehci,"                          "usb-ehci listed in the block-device registry"
 require "coherence+durability on usb-ehci"     "block-layer write+read-back+coherence+durability over EHCI bulk"
 
@@ -85,7 +85,7 @@ require "USB tablet active"                    "UHCI USB tablet still active (EH
 require "mounted FAT32 volume"                 "FAT32 still mounted on legacy ATA (boot path intact)"
 require "launching the desktop environment"    "reached desktop launch (no fault on the EHCI path)"
 
-grep -iE "EHCI HC up|enumerated device over control|bulk IN: read sector 0|registered as a block device" "$LOG" | sed 's/^/      /' || true
+grep -iE "EHCI HC up|enumerated device over control|sector 0 sum|up: READ CAPACITY" "$LOG" | sed 's/^/      /' || true
 
 forbid() {
     if grep -qiE "$1" "$LOG"; then

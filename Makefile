@@ -56,12 +56,12 @@ TESTAUDIOFLAGS := -device AC97,audiodev=snd0 -audiodev none,id=snd0
 HDAAUDIOFLAGS := -device intel-hda -device hda-output,audiodev=snd0 -audiodev $(AUDIODEV),id=snd0
 TESTHDAFLAGS := -device intel-hda -device hda-output,audiodev=snd0 -audiodev none,id=snd0
 
-C_SRCS  := $(filter-out kernel/testmod.c,$(shell find kernel -name '*.c'))
+C_SRCS  := $(shell find kernel -name '*.c')
 ASM_SRCS:= $(shell find boot kernel -name '*.asm')
 OBJS    := $(patsubst %.c,$(BUILD)/%.o,$(C_SRCS)) \
            $(patsubst %.asm,$(BUILD)/%.o,$(ASM_SRCS))
 
-.PHONY: all stackusagetest guestlogintest nodetest selfhosttest linuxabitest run run-rtl8139 run-virtio-net run-hda test rtl8139test virtionettest virtioblktest virtiorngtest virtioconsoletest nvmetest floppytest parttest blockdevtest raidtest ahcitest atapitest atalba48test idedmatest virtiogputest svgatest usbstoragetest usbkbdtest ehcitest xhcitest usbbottest desktoptest ipctest hdatest httpdtest lxinettest claudetest waylandtest firefoxtest firefoxpagetest lanreachabletest claudebashtest firefoxonscreentest faultvaddrtest ext2racetest bcachetest check check-all clean
+.PHONY: all stackusagetest guestlogintest nodetest selfhosttest linuxabitest run run-rtl8139 run-virtio-net run-hda test rtl8139test virtionettest virtioblktest virtiorngtest virtioconsoletest nvmetest floppytest parttest blockdevtest raidtest nodisktest ahcitest atapitest atalba48test idedmatest virtiogputest svgatest usbstoragetest usbkbdtest ehcitest xhcitest desktoptest ipctest hdatest httpdtest lxinettest claudetest waylandtest firefoxtest firefoxpagetest lanreachabletest claudebashtest firefoxonscreentest faultvaddrtest ext2racetest check check-all clean
 
 all: $(KERNEL) $(DISK)
 
@@ -482,7 +482,6 @@ $(LXROOT)/hello.c: tools/lx/hello.c
 $(LXROOT)/.src-staged: $(wildcard kernel/*.c kernel/include/*.h boot/*.asm kernel/asm/*.asm) tools/lx/Makefile.kernel
 	@mkdir -p $(LXROOT)/src/build
 	@cp -rp kernel boot linker.ld $(LXROOT)/src/ 2>/dev/null || true
-	@rm -f $(LXROOT)/src/kernel/testmod.c
 	@cp -fp tools/lx/Makefile.kernel $(LXROOT)/src/Makefile
 	@cp -fp build/*.elf build/*.bin build/*.ko $(LXROOT)/src/build/ 2>/dev/null || true
 	@printf '#include "ksyms.h"\nconst struct ksym ksyms[]={{0,0}};\nconst int ksyms_count=0;\n' > $(LXROOT)/src/ksyms_stub.c
@@ -637,10 +636,10 @@ $(BUILD)/%.o: %.c Makefile
 	@mkdir -p $(dir $@)
 	$(CC) $(CFLAGS) -c $< -o $@
 
-$(BUILD)/testmod.ko: kernel/testmod.c Makefile
+$(BUILD)/testmod.ko: $(wildcard crates/testmod/src/*.rs) Makefile
 	@mkdir -p $(dir $@)
-	$(CC) $(CFLAGS) -c $< -o $@
-$(BUILD)/kernel/asm/mod_blob.o: $(BUILD)/testmod.ko
+	@CARGO_PROFILE_RELEASE_LTO=off $(CARGO_BUILD) rustc -p testmod --lib --release --target x86_64-unknown-none --target-dir $(CARGO_OUT) -- \
+	    -Ccodegen-units=1 --emit obj=$@
 
 $(BUILD)/%.o: %.asm
 	@mkdir -p $(dir $@)
@@ -932,6 +931,9 @@ blockdevtest: $(KERNEL) $(DISK)
 raidtest: $(KERNEL) $(DISK)
 	@tests/run-raid-tests.sh
 
+nodisktest: $(KERNEL)
+	@tests/run-nodisk-tests.sh
+
 ahcitest: $(KERNEL) $(DISK)
 	@tests/run-ahci-tests.sh
 
@@ -989,9 +991,6 @@ nettest: $(HOST_RS)
 tcpreliabletest: $(HOST_RS)
 	@tests/run-tcp-reliable-test.sh
 
-fstest:
-	@tests/run-fs-tests.sh
-
 nodetest: $(KERNEL) $(DISK) $(EXT2IMG)
 	@sh tests/run-node-test.sh
 
@@ -1009,9 +1008,6 @@ ext2test:
 
 xattrtest:
 	@tests/run-xattr-tests.sh
-
-iso9660test:
-	@tests/run-iso9660-tests.sh
 
 kattest:
 	@$(CARGO_BUILD) test -p crypto --test published --test recorded
@@ -1034,9 +1030,6 @@ tartest: $(HOST_RS)
 
 heaptest:
 	@tests/run-heap-tests.sh
-
-journaltest:
-	@tests/run-journal-tests.sh
 
 
 elftest:
@@ -1082,14 +1075,8 @@ shtxttest:
 wsframetest:
 	@tests/run-wsframe-tests.sh
 
-usbbottest:
-	@tests/run-usbbot-tests.sh
-
 desktoptest: $(KERNEL) $(DISK)
 	@tests/run-desktop-tests.sh
-
-bcachetest:
-	@tests/run-bcache-tests.sh
 
 ext2racetest: $(KERNEL) $(DISK) $(EXT2IMG)
 	@tests/run-ext2-race-test.sh
@@ -1235,16 +1222,16 @@ udpporttest:
 firefoxconsistencytest:
 	@tests/run-firefox-consistency-test.sh
 
-HOST_SUITES := xkbtest x509test tlsfuzztest nettest tcpreliabletest fstest ext2test \
-	xattrtest iso9660test kattest bignumfuzztest barrettfuzztest deflatetest ziptest \
-	tartest heaptest journaltest elftest \
+HOST_SUITES := xkbtest x509test tlsfuzztest nettest tcpreliabletest ext2test \
+	xattrtest kattest bignumfuzztest barrettfuzztest deflatetest ziptest \
+	tartest heaptest elftest \
 	urltest shgreptest shsedtest \
 	shmathtest shsplittest shbracetest shexpandtest shquotetest shtesttest lsfmttest shsorttest shtxttest wsframetest \
-	wsclienttest usbbottest sha1test calctest sheettest plottest jsoncoretest difftest editortest \
-	arctest hashtest normpathtest completetest lxargsplittest bcachetest
+	wsclienttest sha1test calctest sheettest plottest jsoncoretest difftest editortest \
+	arctest hashtest normpathtest completetest lxargsplittest
 GUEST_SUITES := stackusagetest guestlogintest waylandtest lxinettest boottest kstacktest ustacktest wxtest smeptest smpthreadtest smpschedtest \
 	journalguesttest fatjournaltest netcontest gdbstubtest rtl8139test virtionettest virtioblktest virtiorngtest \
-	virtioconsoletest nvmetest floppytest parttest blockdevtest raidtest ahcitest atapitest atalba48test idedmatest \
+	virtioconsoletest nvmetest floppytest parttest blockdevtest raidtest nodisktest ahcitest atapitest atalba48test idedmatest \
 	virtiogputest svgatest usbstoragetest ehcitest xhcitest hdatest ipctest faultvaddrtest ext2racetest linuxabitest
 
 .PHONY: check-host

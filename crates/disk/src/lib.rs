@@ -1,0 +1,53 @@
+#![no_std]
+#![forbid(unsafe_code)]
+
+extern crate alloc;
+
+pub mod cache;
+pub mod fat;
+pub mod iso;
+pub mod journal;
+pub mod partition;
+pub mod raid;
+#[cfg(test)]
+mod test_disk;
+
+pub const SECTOR: usize = 512;
+pub type Sector = [u8; SECTOR];
+
+pub trait Disk {
+    fn read(&self, first: u64, out: &mut [u8]) -> Option<()>;
+    fn write(&self, first: u64, data: &[u8]) -> Option<()>;
+
+    fn sector(&self, at: u64) -> Option<Sector> {
+        let mut sector = [0; SECTOR];
+        self.read(at, &mut sector)?;
+        Some(sector)
+    }
+}
+
+impl<D: Disk> Disk for &D {
+    fn read(&self, first: u64, out: &mut [u8]) -> Option<()> {
+        (*self).read(first, out)
+    }
+
+    fn write(&self, first: u64, data: &[u8]) -> Option<()> {
+        (*self).write(first, data)
+    }
+}
+
+fn u16_at(bytes: &[u8], at: usize) -> u16 {
+    u16::from_le_bytes([bytes[at], bytes[at + 1]])
+}
+
+fn u32_at(bytes: &[u8], at: usize) -> u32 {
+    u32::from(u16_at(bytes, at)) | u32::from(u16_at(bytes, at + 2)) << 16
+}
+
+fn u64_at(bytes: &[u8], at: usize) -> u64 {
+    u64::from(u32_at(bytes, at)) | u64::from(u32_at(bytes, at + 4)) << 32
+}
+
+pub fn has_boot_signature(sector: &Sector) -> bool {
+    sector.ends_with(&[0x55, 0xAA])
+}

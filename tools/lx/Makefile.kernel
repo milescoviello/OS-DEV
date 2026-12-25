@@ -29,7 +29,7 @@ ASFLAGS := -f elf64
 LDFLAGS := -n -T linker.ld
 
 # $(wildcard) is built into make itself -- no `find` needed in the guest.
-C_SRCS  := $(filter-out kernel/testmod.c,$(wildcard kernel/*.c kernel/lib/*.c))
+C_SRCS  := $(wildcard kernel/*.c)
 ASM_SRCS:= $(filter-out kernel/asm/ap_trampoline.asm,$(wildcard boot/*.asm kernel/asm/*.asm))
 OBJS    := $(patsubst %.c,o/%.o,$(C_SRCS)) $(patsubst %.asm,o/%.o,$(ASM_SRCS))
 

@@ -75,6 +75,8 @@ fn give_stack(task: &mut Task, size: u64, entry: Entry, argument: *mut c_void) -
 /// # Safety
 /// `task` is allocated, off every CPU and off the ring, and nobody uses it any more.
 pub unsafe fn free(task: *mut Task) {
+    crate::ipc::forget(task);
+    crate::user_files::forget(task);
     // SAFETY: passed on to the caller. Each part came from the allocator that takes it back.
     unsafe {
         if (*task).stack_base != 0 {

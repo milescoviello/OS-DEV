@@ -11,6 +11,8 @@ acpi = { path = "../crates/acpi" }
 capi = { path = "../crates/capi", features = ["tls", "cookies"] }
 codec = { path = "../crates/codec" }
 crypto = { path = "../crates/crypto" }
+disk = { path = "../crates/disk" }
+usb = { path = "../crates/usb" }
 web = { path = "../crates/web" }
 
 [dev-dependencies]
