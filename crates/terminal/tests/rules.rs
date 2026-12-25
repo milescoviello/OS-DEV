@@ -16,6 +16,25 @@ fn row(terminal: &Terminal, row: usize) -> String {
 }
 
 #[test]
+fn a_screen_nobody_wrote_to_is_empty() {
+    let mut terminal = Terminal::new();
+    let looks_empty = |terminal: &Terminal| {
+        let (columns, lines) = terminal.size();
+        let is_blank = |row| (0..columns).all(|column| terminal.cell(row, column).glyph == b' ');
+        (0..=lines).all(is_blank) && terminal.caret() == Some((0, 0, b' '))
+    };
+    assert!(looks_empty(&terminal));
+    terminal.resize(24, 6);
+    assert!(looks_empty(&terminal));
+    terminal.select_word(0, 0);
+    terminal.start_selection(0, 0);
+    terminal.extend_selection(1, 5);
+    assert_eq!(terminal.selected_text(&mut [0; 64]), Some(1));
+    terminal.clear();
+    assert!(looks_empty(&terminal));
+}
+
+#[test]
 fn text_and_cursor_after_what_programs_send() {
     let cases = [
         ("a line that fits does not scroll", "TOP\n\x1b[6;1H123456789012345678901234", 0, "TOP", (23, 5)),
