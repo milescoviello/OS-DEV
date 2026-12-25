@@ -15,8 +15,8 @@
 The browser program is `user/webview.c`; the page renderer is `crates/browser` and scripts run in `crates/js`.
 
 Rust code that does not depend on the kernel is in `crates/`: `acpi`, `browser`, `codec`, `crypto`, `desktop`, `disk`,
-`draw`, `elf`, `font`, `image`, `js`, `net`, `terminal`, `tls`, `usb`, `wayland` and `web`. `capi` gives the remaining
-C the same functions as before, and `testkit` replays what the C did.
+`documents`, `draw`, `elf`, `font`, `formula`, `image`, `js`, `net`, `number`, `terminal`, `tls`, `usb`, `wayland` and
+`web`. `capi` gives the remaining C the same functions as before, and `testkit` replays what the C did.
 
 ## Boot
 

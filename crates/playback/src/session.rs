@@ -2,7 +2,7 @@ use std::collections::BTreeMap;
 
 use testkit::Rng;
 
-const NAMED_KEYS: [(&str, u8); 11] = [
+const NAMED_KEYS: [(&str, u8); 15] = [
     ("<up>", 0x11),
     ("<down>", 0x12),
     ("<left>", 0x13),
@@ -14,6 +14,10 @@ const NAMED_KEYS: [(&str, u8); 11] = [
     ("<back>", 0x08),
     ("<space>", b' '),
     ("<esc>", 27),
+    ("<home>", 0x01),
+    ("<end>", 0x05),
+    ("<delete>", 0x04),
+    ("<shift-tab>", 0x9B),
 ];
 const ESCAPE: u8 = 27;
 
@@ -33,6 +37,9 @@ pub struct Plan {
 }
 
 fn first_key(text: &str) -> Option<(usize, u8)> {
+    if let [b'<', b'^', letter @ b'a'..=b'z', b'>', ..] = text.as_bytes() {
+        return Some((4, 0x81 + letter - b'a'));
+    }
     let named = NAMED_KEYS.iter().find(|(name, _)| text.starts_with(name));
     named.map(|&(name, key)| (name.len(), key)).or_else(|| Some((1, text.bytes().next()?)))
 }

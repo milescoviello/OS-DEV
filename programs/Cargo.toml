@@ -8,9 +8,11 @@ publish.workspace = true
 
 [dependencies]
 codec = { path = "../crates/codec" }
+documents = { path = "../crates/documents" }
 draw = { path = "../crates/draw" }
 formula = { path = "../crates/formula" }
 image = { path = "../crates/image" }
+js = { path = "../crates/js" }
 number = { path = "../crates/number" }
 ulib = { path = "../crates/ulib" }
 

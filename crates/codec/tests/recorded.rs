@@ -128,6 +128,23 @@ fn a_file_that_expands_past_its_room_is_refused() {
 }
 
 #[test]
+fn lists_name_the_files_that_come_out() {
+    fn files<'a>(entries: impl Iterator<Item = codec::Entry<'a>>) -> Vec<(Vec<u8>, usize)> {
+        entries.filter(|entry| !entry.is_directory).map(|entry| (entry.name.to_vec(), entry.size)).collect()
+    }
+    let mut room = vec![0; 1 << 20];
+    let mut extracted = Vec::new();
+    let zipped = load("TEST.ZIP");
+    zip::extract(&zipped, &mut room, |name, data| extracted.push((name.to_vec(), data.len())));
+    assert_eq!(files(zip::list(&zipped).unwrap()), extracted);
+
+    let len = gzip::decompress(&load("TEST.TGZ"), &mut room).unwrap();
+    extracted.clear();
+    tar::extract(&room[..len], |name, data| extracted.push((name.to_vec(), data.len())));
+    assert_eq!(files(tar::list(&room[..len])), extracted);
+}
+
+#[test]
 fn crc32_check_value() {
     assert_eq!(crc32(b"123456789"), 0xCBF4_3926);
 }

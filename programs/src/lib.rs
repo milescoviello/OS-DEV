@@ -8,6 +8,7 @@ pub mod chess;
 pub mod faceplate;
 pub mod fixed_point;
 pub mod jewels;
+pub mod pager;
 pub mod painting;
 pub mod scenery;
 pub mod small_font;

@@ -1,6 +1,8 @@
 use alloc::vec::Vec;
 
-use crate::bindings::{SYS_list, SYS_readfile, SYS_savebmp, SYS_writefile};
+use crate::bindings::{
+    SYS_list, SYS_readfile, SYS_savebmp, SYS_sha256, SYS_sha512, SYS_untar, SYS_unzip, SYS_writefile,
+};
 use crate::calls::call;
 
 const LONGEST_NAME: usize = 255;
@@ -57,4 +59,36 @@ pub fn list(most: usize) -> Vec<u8> {
     // SAFETY: the kernel wrote that many bytes.
     unsafe { text.set_len(usize::try_from(len).unwrap_or(0).min(most)) };
     text
+}
+
+pub enum Hash {
+    Sha256,
+    Sha512,
+}
+
+pub fn hash(name: impl AsRef<[u8]>, kind: Hash, room: &mut [u8; 160]) -> Option<&[u8]> {
+    let call_number = match kind {
+        Hash::Sha256 => SYS_sha256,
+        Hash::Sha512 => SYS_sha512,
+    };
+    let write = |name| {
+        // SAFETY: the kernel only reads the name, and writes at most `room.len()` bytes.
+        unsafe { call(call_number, [name, room.as_mut_ptr().addr() as u64, room.len() as u64, 0, 0, 0]) }
+    };
+    with_name(name.as_ref(), write).filter(|&result| result >= 0)?;
+    room.split(|&byte| byte == 0).next()
+}
+
+fn extract(call_number: u32, name: &[u8]) -> bool {
+    // SAFETY: the kernel only reads the name.
+    let extract = |name| unsafe { call(call_number, [name, 0, 0, 0, 0, 0]) };
+    with_name(name, extract).is_some_and(|result| result >= 0)
+}
+
+pub fn extract_zip(name: impl AsRef<[u8]>) -> bool {
+    extract(SYS_unzip, name.as_ref())
+}
+
+pub fn extract_tar(name: impl AsRef<[u8]>) -> bool {
+    extract(SYS_untar, name.as_ref())
 }
