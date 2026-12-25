@@ -6,7 +6,7 @@ generate() {
     crate=$1; out=$2; shift 2
     words=$(find "$crate/src" -name '*.rs' ! -name bindings.rs -exec grep -hoE '\b[A-Za-z_][A-Za-z0-9_]+\b' {} + | sort -u | paste -sd '|')
     bindgen --use-core --no-layout-tests --rust-edition 2024 --rust-target 1.88 --disable-header-comment --formatter none \
-        --no-doc-comments --merge-extern-blocks --wrap-unsafe-ops --ctypes-prefix core::ffi --no-copy registers --allowlist-function "$words" \
+        --no-doc-comments --merge-extern-blocks --wrap-unsafe-ops --ctypes-prefix core::ffi --no-copy 'registers|browser|app|smp_thread' --allowlist-function "$words" --allowlist-var "$words" --allowlist-type "$words" \
         "$crate/src/bindings.h" -- -ffreestanding -std=gnu11 "$@" > "$out"
     rustfmt --edition 2024 --config-path rustfmt.toml "$out"
 }

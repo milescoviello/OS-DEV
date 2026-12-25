@@ -1,0 +1,13 @@
+<h1>Two-Dice Distribution</h1><p>Tab/n to Roll: it throws 2d6 three hundred sixty times and draws the histogram &mdash; the classic bell curve peaking at 7 (shows <code>Math.random</code> is well-distributed).</p><pre id="hist">(click Roll)</pre><p><button onclick="roll()">[ Roll 360x ]</button></p><script>
+function roll(){
+  var c=[]; for(var i=0;i<=12;i++) c.push(0);
+  for(var i=0;i<360;i++){ var s=(Math.random(6)+1)+(Math.random(6)+1); c[s]=c[s]+1; }
+  var out='';
+  for(var v=2;v<=12;v++){
+    var bar=''; var nb=c[v]/2; for(var b=0;b<nb;b++) bar+='#';
+    var vs=''+v; while(vs.length<2) vs=' '+vs;
+    out+=vs+': '+bar+' ('+c[v]+')\n';
+  }
+  document.getElementById('hist').textContent=out;
+}
+</script>

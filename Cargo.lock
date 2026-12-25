@@ -3,13 +3,33 @@
 version = 4
 
 [[package]]
+name = "acpi"
+version = "0.0.0"
+dependencies = [
+ "testkit",
+]
+
+[[package]]
+name = "browser"
+version = "0.0.0"
+dependencies = [
+ "font",
+ "image",
+ "js",
+ "testkit",
+ "web",
+]
+
+[[package]]
 name = "capi"
 version = "0.0.0"
 dependencies = [
+ "browser",
  "codec",
  "crypto",
  "font",
  "image",
+ "js",
  "tls",
  "web",
 ]
@@ -52,12 +72,21 @@ dependencies = [
 ]
 
 [[package]]
+name = "js"
+version = "0.0.0"
+dependencies = [
+ "testkit",
+]
+
+[[package]]
 name = "kernel"
 version = "0.0.0"
 dependencies = [
+ "acpi",
  "capi",
  "codec",
  "crypto",
+ "testkit",
  "web",
 ]
 

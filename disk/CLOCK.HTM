@@ -1,0 +1,9 @@
+<h1>Clock</h1><p>Tab/n to Now for the current date and time, read from the system RTC through the JS <code>Date</code> object.</p><h1 id="t">. . .</h1><p><button onclick="now()">[ Now ]</button></p><script>
+var mons=['Jan','Feb','Mar','Apr','May','Jun','Jul','Aug','Sep','Oct','Nov','Dec'];
+function p2(x){ return x<10 ? '0'+x : ''+x; }
+function now(){
+  var d=new Date();
+  document.getElementById('t').textContent = mons[d.getMonth()]+' '+d.getDate()+' '+d.getFullYear()+'   '+p2(d.getHours())+':'+p2(d.getMinutes())+':'+p2(d.getSeconds());
+}
+now();
+</script>

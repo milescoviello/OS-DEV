@@ -1,0 +1,11 @@
+<h1>ASCII Table (printable 32-126)</h1><p>Generated at page load by a JS loop &mdash; <code>String.fromCharCode</code> + <code>document.write</code>.</p><script>
+document.write('<pre>');
+for(var c=32; c<127; c++){
+  var ch=String.fromCharCode(c);
+  if(c==60) ch='&lt;'; else if(c==62) ch='&gt;'; else if(c==38) ch='&amp;';
+  var cs=''+c; while(cs.length<3) cs=' '+cs;
+  document.write(cs+' '+ch+'   ');
+  if((c-31)%8==0) document.write('\n');
+}
+document.write('</pre>');
+</script>

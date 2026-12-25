@@ -1,0 +1,16 @@
+round 0	5377ff46edd3d156
+round 1	8b909861dbeb29b3
+round 2	15d668b098af4065
+round 3	50b0ec64b7d0fad2
+round 4	2b4b84278cb74a00
+round 5	74ac70508ccdcc92
+round 6	f06298799194ec0a
+round 7	7f59804b9ac27e9b
+round 8	e80d78724913aa5d
+round 9	865280cba7687c6c
+round 10	13fb012d79eeddd9
+round 11	3e1837c28a493a71
+round 12	a648d52da0d1a291
+round 13	87887076f34f18fa
+round 14	f0601dd6a32bb89d
+round 15	f87658abb15d0821

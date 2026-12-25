@@ -1,0 +1,4 @@
+<h1>element.closest()</h1><p>The click handler walks up from the clicked button to the nearest ancestor matching a selector &mdash; the event-delegation idiom (and shows that a matched element's <code>.id</code> is readable):</p><div class="card" id="card1"><p>A card containing a button.</p><button id="b">Click me</button></div><div id="out">(click the button)</div><script>
+document.getElementById('b').addEventListener('click', function(e){ var c=e.target.closest('.card'); var r='closest .card id=' + (c?c.id:'null') + ', closest(button)=' + (e.target.closest('button')?'self':'null') + ', closest(.nope)=' + e.target.closest('.nope'); document.getElementById('out').textContent=r; console.log('closest: ' + r); });
+console.log('closest handler attached');
+</script>

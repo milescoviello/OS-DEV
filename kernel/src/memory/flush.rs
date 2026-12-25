@@ -1,0 +1,103 @@
+use core::ffi::{c_int, c_ulong};
+use core::hint::spin_loop;
+use core::sync::atomic::{AtomicBool, AtomicU64, Ordering::*};
+
+use capi::export;
+
+use super::tables::forget_all;
+use crate::cpu::{self, MOST_CPUS, local_apic, this};
+use crate::log;
+
+const MOST_POLLS: u32 = 2_000_000;
+const TEST_POLLS: u32 = 2000;
+
+/// A CPU that does not answer in time still has its flush to do, and does it at its next timer tick.
+static OWES_FLUSH: [AtomicBool; MOST_CPUS] = [const { AtomicBool::new(false) }; MOST_CPUS];
+static IS_ASKING: AtomicBool = AtomicBool::new(false);
+static ASKED: AtomicU64 = AtomicU64::new(0);
+
+fn others() -> impl Iterator<Item = &'static AtomicBool> {
+    let this = this();
+    OWES_FLUSH.iter().take(cpu::count()).enumerate().filter(move |(cpu, _)| *cpu != this).map(|(_, owes)| owes)
+}
+
+fn owing() -> usize {
+    others().filter(|owes| owes.load(Acquire)).count()
+}
+
+pub fn pay() {
+    if OWES_FLUSH[this()].swap(false, AcqRel) {
+        forget_all();
+    }
+}
+
+fn ask_others(interrupts_them: bool, polls: u32) -> bool {
+    static IS_REPORTED: AtomicBool = AtomicBool::new(false);
+    if others().next().is_none() {
+        return true;
+    }
+    // Two CPUs that ask each other at once would both wait, so each keeps answering while it waits for its turn.
+    while IS_ASKING.swap(true, Acquire) {
+        pay();
+        spin_loop();
+    }
+    pay();
+    others().for_each(|owes| owes.store(true, Release));
+    ASKED.fetch_add(1, Relaxed);
+    if interrupts_them {
+        local_apic::flush_others();
+    }
+    let _ = (0..polls).take_while(|_| owing() > 0).map(|_| spin_loop()).count();
+    let left = owing();
+    if left > 0 && interrupts_them && !IS_REPORTED.swap(true, Relaxed) {
+        log!(
+            "[vmm] TLB shootdown timed out waiting for {left} core(s) -- they still OWE a flush and will take it on \
+             their next kernel entry or timer tick"
+        );
+    }
+    IS_ASKING.store(false, Release);
+    left == 0
+}
+
+pub fn others_forget() -> bool {
+    ask_others(true, MOST_POLLS)
+}
+
+pub fn count() -> u64 {
+    ASKED.load(Relaxed)
+}
+
+fn test() -> bool {
+    let count = others().count();
+    if count == 0 {
+        log!("[tlbtest] single core: nothing to shoot down (skipped)");
+        log!("[tlbtest] TLBSELFTEST PASSED (0 check(s), uniprocessor)");
+        return true;
+    }
+    let mut failures = 0;
+    let mut check = |is_right: bool, what: &str| {
+        log!("[tlbtest] {} {what}", if is_right { "ok  " } else { "FAIL" });
+        failures += u32::from(!is_right);
+    };
+    let own = &OWES_FLUSH[this()];
+    pay();
+    check(!own.load(Relaxed), "a discharged core owes nothing");
+    own.store(true, Relaxed);
+    pay();
+    check(!own.load(Relaxed), "vmm_tlb_discharge pays this core's own debt");
+    check(!ask_others(false, TEST_POLLS), "a shootdown nobody answered reports failure, not success");
+    check(owing() == count, "all non-acking cores still owe a flush after the timeout");
+    if failures == 0 {
+        log!("[tlbtest] TLBSELFTEST PASSED (4 checks)");
+    } else {
+        log!("[tlbtest] TLBSELFTEST FAILED ({failures})");
+    }
+    failures == 0
+}
+
+export! {
+    fn vmm_tlb_shootdown() -> c_int { others_forget().into() }
+    fn vmm_tlb_discharge() { pay() }
+    fn vmm_tlb_shootdown_count() -> c_ulong { count() }
+    fn vmm_tlb_selftest() -> c_int { (!test()).into() }
+}

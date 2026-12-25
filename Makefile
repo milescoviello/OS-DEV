@@ -56,12 +56,12 @@ TESTAUDIOFLAGS := -device AC97,audiodev=snd0 -audiodev none,id=snd0
 HDAAUDIOFLAGS := -device intel-hda -device hda-output,audiodev=snd0 -audiodev $(AUDIODEV),id=snd0
 TESTHDAFLAGS := -device intel-hda -device hda-output,audiodev=snd0 -audiodev none,id=snd0
 
-C_SRCS  := $(filter-out kernel/testmod.c kernel/browser.c kernel/js.c,$(shell find kernel -name '*.c'))
-ASM_SRCS:= $(filter-out kernel/asm/ap_trampoline.asm,$(shell find boot kernel -name '*.asm'))
+C_SRCS  := $(filter-out kernel/testmod.c,$(shell find kernel -name '*.c'))
+ASM_SRCS:= $(shell find boot kernel -name '*.asm')
 OBJS    := $(patsubst %.c,$(BUILD)/%.o,$(C_SRCS)) \
            $(patsubst %.asm,$(BUILD)/%.o,$(ASM_SRCS))
 
-.PHONY: all stackusagetest guestlogintest nodetest selfhosttest linuxabitest run run-rtl8139 run-virtio-net run-hda test rtl8139test virtionettest virtioblktest virtiorngtest virtioconsoletest nvmetest floppytest parttest blockdevtest raidtest ahcitest atapitest atalba48test idedmatest virtiogputest svgatest usbstoragetest usbkbdtest ehcitest xhcitest usbbottest layouttest layoutrendertest desktoptest ipctest hdatest httpdtest jstest lxinettest claudetest waylandtest firefoxtest firefoxpagetest lanreachabletest claudebashtest firefoxonscreentest faultvaddrtest ext2racetest bcachetest check check-all clean
+.PHONY: all stackusagetest guestlogintest nodetest selfhosttest linuxabitest run run-rtl8139 run-virtio-net run-hda test rtl8139test virtionettest virtioblktest virtiorngtest virtioconsoletest nvmetest floppytest parttest blockdevtest raidtest ahcitest atapitest atalba48test idedmatest virtiogputest svgatest usbstoragetest usbkbdtest ehcitest xhcitest usbbottest desktoptest ipctest hdatest httpdtest lxinettest claudetest waylandtest firefoxtest firefoxpagetest lanreachabletest claudebashtest firefoxonscreentest faultvaddrtest ext2racetest bcachetest check check-all clean
 
 all: $(KERNEL) $(DISK)
 
@@ -109,8 +109,10 @@ $(BUILD)/dlext.so: user/dlext_lib.c Makefile
 	@mkdir -p $(BUILD)
 	$(CC) -shared -fPIC -nostdlib -ffreestanding -fno-stack-protector -mno-red-zone -fno-pie -O2 $< -o $@
 
-$(DISK): $(BUILD)/mkfatfs $(BUILD)/dltest.so $(BUILD)/dlbase.so $(BUILD)/dlext.so $(BUILD)/testmod.ko
-	$(BUILD)/mkfatfs $@
+DISK_FILES := disk/README.TXT $(filter-out disk/README.TXT,$(sort $(wildcard disk/*))) crates/js/tests/scripts/suite.js $(BUILD)/calc.elf $(BUILD)/dltest.so \
+	$(BUILD)/dlbase.so $(BUILD)/dlext.so $(BUILD)/testmod.ko
+$(DISK): $(BUILD)/mkfatfs $(DISK_FILES)
+	$(BUILD)/mkfatfs $@ $(DISK_FILES)
 
 LXROOT  := $(BUILD)/lxroot
 .PHONY: ff
@@ -635,11 +637,6 @@ $(BUILD)/%.o: %.c Makefile
 	@mkdir -p $(dir $@)
 	$(CC) $(CFLAGS) -c $< -o $@
 
-# JavaScript numbers are doubles, which need SSE. The scheduler saves FPU state for every task.
-$(BUILD)/kernel/js.o: kernel/js.c Makefile
-	@mkdir -p $(dir $@)
-	$(CC) $(filter-out -mgeneral-regs-only,$(CFLAGS)) -msse2 -mfpmath=sse -c $< -o $@
-
 $(BUILD)/testmod.ko: kernel/testmod.c Makefile
 	@mkdir -p $(dir $@)
 	$(CC) $(CFLAGS) -c $< -o $@
@@ -743,24 +740,16 @@ $(BUILD)/raycast.elf: user/raycast.c $(BUILD)/user_ulib.o $(BUILD)/user_umalloc.
 	$(LD) -T user/user.ld -o $@ $(BUILD)/raycast_app.o $(BUILD)/user_ulib.o $(BUILD)/user_umalloc.o
 	@echo "Built $@ (Raycaster)"
 
-$(BUILD)/jsrun.elf: user/jsrun.c kernel/js.c $(BUILD)/user_ulib.o $(BUILD)/user_umalloc.o user/user.ld Makefile
+$(BUILD)/jsrun.elf: user/jsrun.c $(PROGRAM_RS) $(BUILD)/user_ulib.o $(BUILD)/user_umalloc.o user/user.ld Makefile
 	@mkdir -p $(BUILD)
-	$(CC) -ffreestanding -nostdlib -fno-pic -fno-pie -mno-red-zone -std=gnu11 -O2 -w \
-	      -msse2 -mfpmath=sse -Ikernel/include -DJS_RING3 -DJS_ARENA=16777216 \
-	      -c kernel/js.c -o $(BUILD)/jsrun_js.o
-	$(CC) -ffreestanding -nostdlib -fno-pic -fno-pie -mno-red-zone -std=gnu11 -O2 -Wall \
-	      -msse2 -mfpmath=sse -Ikernel/include -c user/jsrun.c -o $(BUILD)/jsrun_app.o
-	$(LD) -T user/user.ld -o $@ $(BUILD)/jsrun_app.o $(BUILD)/jsrun_js.o $(BUILD)/user_ulib.o $(BUILD)/user_umalloc.o
+	$(IMGDEC_CC) -Wall -c user/jsrun.c -o $(BUILD)/jsrun_app.o
+	$(LD) --gc-sections -T user/user.ld -o $@ $(BUILD)/jsrun_app.o $(BUILD)/user_ulib.o $(BUILD)/user_umalloc.o $(PROGRAM_RS)
 	@echo "Built $@ (ring-3 JavaScript engine)"
 
-$(BUILD)/gregex.elf: user/gregex.c kernel/js.c $(BUILD)/user_ulib.o $(BUILD)/user_umalloc.o user/user.ld Makefile
+$(BUILD)/gregex.elf: user/gregex.c $(PROGRAM_RS) $(BUILD)/user_ulib.o $(BUILD)/user_umalloc.o user/user.ld Makefile
 	@mkdir -p $(BUILD)
-	$(CC) -ffreestanding -nostdlib -fno-pic -fno-pie -mno-red-zone -std=gnu11 -O2 -w \
-	      -msse2 -mfpmath=sse -Ikernel/include -DJS_RING3 -DJS_ARENA=16777216 \
-	      -c kernel/js.c -o $(BUILD)/gregex_js.o
-	$(CC) -ffreestanding -nostdlib -fno-pic -fno-pie -mno-red-zone -std=gnu11 -O2 -Wall \
-	      -msse2 -mfpmath=sse -Ikernel/include -c user/gregex.c -o $(BUILD)/gregex_app.o
-	$(LD) -T user/user.ld -o $@ $(BUILD)/gregex_app.o $(BUILD)/gregex_js.o $(BUILD)/user_ulib.o $(BUILD)/user_umalloc.o
+	$(IMGDEC_CC) -Wall -c user/gregex.c -o $(BUILD)/gregex_app.o
+	$(LD) --gc-sections -T user/user.ld -o $@ $(BUILD)/gregex_app.o $(BUILD)/user_ulib.o $(BUILD)/user_umalloc.o $(PROGRAM_RS)
 	@echo "Built $@ (regex tester)"
 
 IMGDEC_CC = $(CC) -ffreestanding -nostdlib -fno-pic -fno-pie -mno-red-zone -std=gnu11 -O2 -msse2 -mfpmath=sse -Ikernel/include -Iuser
@@ -783,12 +772,10 @@ $(BUILD)/imgview.elf: user/imgview.c $(PROGRAM_RS) $(BUILD)/user_ulib.o $(BUILD)
 	@echo "Built $@ (ring-3 image viewer)"
 
 WEBVIEW_CC = $(CC) -ffreestanding -nostdlib -fno-pic -fno-pie -mno-red-zone -std=gnu11 -O2 -msse2 -mfpmath=sse -Ikernel/include -Iuser -w
-$(BUILD)/webview.elf: user/webview.c kernel/browser.c kernel/js.c $(PROGRAM_RS) $(BUILD)/user_ulib.o $(BUILD)/user_umalloc.o user/user.ld Makefile
+$(BUILD)/webview.elf: user/webview.c $(PROGRAM_RS) $(BUILD)/user_ulib.o $(BUILD)/user_umalloc.o user/user.ld Makefile
 	@mkdir -p $(BUILD)
-	$(WEBVIEW_CC) -DBROWSER_RING3 -c kernel/browser.c -o $(BUILD)/webview_browser.o
-	$(WEBVIEW_CC) -DJS_RING3 -DJS_ARENA=16777216 -c kernel/js.c -o $(BUILD)/webview_js.o
 	$(WEBVIEW_CC) -c user/webview.c -o $(BUILD)/webview_app.o
-	$(LD) --gc-sections -T user/user.ld -o $@ $(BUILD)/webview_app.o $(BUILD)/webview_browser.o $(BUILD)/webview_js.o $(BUILD)/user_ulib.o $(BUILD)/user_umalloc.o $(PROGRAM_RS)
+	$(LD) --gc-sections -T user/user.ld -o $@ $(BUILD)/webview_app.o $(BUILD)/user_ulib.o $(BUILD)/user_umalloc.o $(PROGRAM_RS)
 	@echo "Built $@ (ring-3 web browser + ring-3 TLS)"
 
 HTTPGET_CC = $(CC) -ffreestanding -nostdlib -fno-pic -fno-pie -mno-red-zone -mgeneral-regs-only -std=gnu11 -O2 -Ikernel/include
@@ -858,11 +845,6 @@ $(BUILD)/plot.elf: user/plot.c user/ploteval.h user/dmath.h $(BUILD)/user_ulib.o
 	@echo "Built $@ (graphing calculator)"
 
 $(BUILD)/kernel/asm/user_blob.o: $(USER_ELFS)
-
-$(BUILD)/ap_trampoline.bin: kernel/asm/ap_trampoline.asm
-	@mkdir -p $(BUILD)
-	$(AS) -f bin $< -o $@
-$(BUILD)/kernel/asm/ap_blob.o: $(BUILD)/ap_trampoline.bin
 
 KSYMSC  := $(BUILD)/ksyms_table.c
 KSYMSO  := $(BUILD)/ksyms_table.o
@@ -995,9 +977,6 @@ test: $(KERNEL) $(DISK)
 	    -display none -serial stdio ; \
 	    echo "--- qemu exited ---"
 
-jstest:
-	@tests/run-js-tests.sh
-
 x509test:
 	@$(CARGO_BUILD) test -p tls matches_the_c
 
@@ -1043,8 +1022,6 @@ bignumfuzztest:
 barrettfuzztest:
 	@$(CARGO_BUILD) test -p crypto --lib matches_the_c
 
-stringtest:
-	@tests/run-string-tests.sh
 
 deflatetest: $(HOST_RS)
 	@tests/run-deflate-tests.sh
@@ -1061,32 +1038,13 @@ heaptest:
 journaltest:
 	@tests/run-journal-tests.sh
 
-acpiamltest:
-	@tests/run-acpiaml-tests.sh
 
 elftest:
 	@tests/run-elf-tests.sh
 
-kheaptest:
-	@tests/run-kheap-tests.sh
-
-jsonfuzztest:
-	@tests/run-jsonfuzz-tests.sh
-
-regexfuzztest:
-	@tests/run-regexfuzz-tests.sh
-
-jssrcfuzztest:
-	@tests/run-jssrcfuzz-tests.sh
 
 urltest:
 	@$(CARGO_BUILD) test -p web --test url
-
-csstest: $(HOST_RS)
-	@tests/run-css-tests.sh
-
-csseltest:
-	@tests/run-cssel-tests.sh
 
 shgreptest:
 	@tests/run-shgrep-tests.sh
@@ -1127,22 +1085,16 @@ wsframetest:
 usbbottest:
 	@tests/run-usbbot-tests.sh
 
-layouttest:
-	@tests/run-layout-tests.sh
-
-layoutrendertest: $(KERNEL) $(DISK)
-	@tests/run-layout-render-tests.sh
-
 desktoptest: $(KERNEL) $(DISK)
 	@tests/run-desktop-tests.sh
 
 bcachetest:
 	@tests/run-bcache-tests.sh
 
-ext2racetest: $(KERNEL) $(DISK)
+ext2racetest: $(KERNEL) $(DISK) $(EXT2IMG)
 	@tests/run-ext2-race-test.sh
 
-faultvaddrtest: $(KERNEL) $(DISK)
+faultvaddrtest: $(KERNEL) $(DISK) $(EXT2IMG)
 	@tests/run-fault-vaddr-test.sh
 
 ipctest: $(KERNEL) $(DISK)
@@ -1168,9 +1120,6 @@ jsoncoretest:
 
 difftest:
 	@tests/run-diff-tests.sh
-
-mdtest:
-	@tests/run-md-tests.sh
 
 editortest:
 	@tests/run-editor-tests.sh
@@ -1261,7 +1210,7 @@ lxinettest: $(KERNEL) $(DISK) $(EXT2IMG)
 
 # These drive the guest through the QEMU monitor with fixed sleeps, which fail when other guests run beside them (#18).
 CHECKJOBS ?= 6
-CHECK_SERIAL := gfxtest browsertest layoutrendertest desktoptest httpdtest usbkbdtest
+CHECK_SERIAL := gfxtest browsertest desktoptest httpdtest usbkbdtest
 check:
 	@mkdir -p $(BUILD)
 	@{ $(MAKE) --no-print-directory -j$(CHECKJOBS) -Otarget check-all 2>&1; echo $$? > $(BUILD)/check.rc; } | tee $(BUILD)/check.log
@@ -1273,7 +1222,7 @@ check:
 	    echo "BUT $$n suite(s) SKIPPED -- these were NOT tested on this host:"; \
 	    grep '^SKIP' $(BUILD)/check.log | sed 's/^/    /'; fi
 
-stackusagetest:
+stackusagetest: $(KERNEL)
 	@tools/check-stack-usage.py
 
 .PHONY: fkeytest udpporttest firefoxconsistencytest
@@ -1286,14 +1235,14 @@ udpporttest:
 firefoxconsistencytest:
 	@tests/run-firefox-consistency-test.sh
 
-HOST_SUITES := stackusagetest xkbtest jstest x509test tlsfuzztest nettest tcpreliabletest fstest ext2test \
-	xattrtest iso9660test kattest bignumfuzztest barrettfuzztest stringtest deflatetest ziptest \
-	tartest heaptest journaltest acpiamltest elftest kheaptest jsonfuzztest regexfuzztest \
-	jssrcfuzztest urltest csstest csseltest shgreptest shsedtest \
+HOST_SUITES := xkbtest x509test tlsfuzztest nettest tcpreliabletest fstest ext2test \
+	xattrtest iso9660test kattest bignumfuzztest barrettfuzztest deflatetest ziptest \
+	tartest heaptest journaltest elftest \
+	urltest shgreptest shsedtest \
 	shmathtest shsplittest shbracetest shexpandtest shquotetest shtesttest lsfmttest shsorttest shtxttest wsframetest \
-	wsclienttest usbbottest layouttest sha1test calctest sheettest plottest jsoncoretest difftest mdtest editortest \
+	wsclienttest usbbottest sha1test calctest sheettest plottest jsoncoretest difftest editortest \
 	arctest hashtest normpathtest completetest lxargsplittest bcachetest
-GUEST_SUITES := guestlogintest waylandtest lxinettest boottest kstacktest ustacktest wxtest smeptest smpthreadtest smpschedtest \
+GUEST_SUITES := stackusagetest guestlogintest waylandtest lxinettest boottest kstacktest ustacktest wxtest smeptest smpthreadtest smpschedtest \
 	journalguesttest fatjournaltest netcontest gdbstubtest rtl8139test virtionettest virtioblktest virtiorngtest \
 	virtioconsoletest nvmetest floppytest parttest blockdevtest raidtest ahcitest atapitest atalba48test idedmatest \
 	virtiogputest svgatest usbstoragetest ehcitest xhcitest hdatest ipctest faultvaddrtest ext2racetest linuxabitest

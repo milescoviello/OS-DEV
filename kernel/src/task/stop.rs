@@ -1,0 +1,111 @@
+use core::sync::atomic::AtomicI32;
+
+use super::queue::{QUEUE, is_on_a_cpu, ring};
+use super::sleep::{wake, wake_when_off};
+use super::*;
+use crate::log;
+
+/// A task that is in the kernel may hold a lock, so it is only asked to stop, and does so on its way out.
+///
+/// # Safety
+/// `task` is null or allocated.
+pub unsafe fn stop(task: *mut Task) {
+    let running = current();
+    // SAFETY: passed on to the caller.
+    let Some(task) = unsafe { task.as_mut() }.filter(|task| !core::ptr::eq(*task, running)) else { return };
+    let queue = QUEUE.lock();
+    if task.state == DEAD || task.state == STOPPED {
+        return;
+    }
+    task.wake_at = 0;
+    if task.in_kernel > 0 && task.state != BLOCKED {
+        task.stop_pending = 1;
+        drop(queue);
+        // SAFETY: as above.
+        return unsafe { wake(task) };
+    }
+    task.state = STOPPED;
+    task.wake_pending = 0;
+}
+
+pub fn resume(task: &mut Task) {
+    let queue = QUEUE.lock();
+    if task.state != STOPPED {
+        return;
+    }
+    if is_on_a_cpu(task) {
+        task.state = BLOCKED;
+        wake_when_off(task);
+    } else {
+        queue.make_ready(task);
+    }
+}
+
+fn leave_kernel() {
+    let must_stop = with_current(false, |task| {
+        task.in_kernel = (task.in_kernel - 1).max(0);
+        task.in_kernel == 0 && core::mem::take(&mut task.stop_pending) != 0
+    });
+    if must_stop {
+        switch::exit();
+    }
+}
+
+/// # Safety
+/// `task` is null or allocated.
+pub unsafe fn is_off_its_stack(task: *mut Task) -> bool {
+    // SAFETY: passed on to the caller. Other CPUs set the flag while this reads it.
+    task.is_null() || unsafe { AtomicI32::from_ptr(&raw mut (*task).off_cpu) }.load(Acquire) != 0 || {
+        let _queue = QUEUE.lock();
+        !is_on_a_cpu(task)
+    }
+}
+
+/// # Safety
+/// `task` is allocated.
+unsafe fn report(task: *mut Task) {
+    let (on_ring, is_running) = {
+        let _queue = QUEUE.lock();
+        // SAFETY: the running task is on the ring.
+        let on_ring = unsafe { ring(current()) }.any(|other| other == task);
+        (on_ring, CPUS.iter().any(|cpu| cpu.current.load(Relaxed) == task))
+    };
+    // SAFETY: passed on to the caller.
+    let task = unsafe { &*task };
+    log!(
+        "[sched]   tid {} state={} in_ring={} on_cpu={} affinity={:x} online={:x} eligible_anywhere={} pin={} \
+         wake_pending={} off_cpu={}",
+        task.id,
+        task.state,
+        u8::from(on_ring),
+        u8::from(is_running),
+        task.affinity,
+        online(),
+        u8::from(task.affinity & online() != 0),
+        task.pin_core,
+        task.wake_pending,
+        task.off_cpu
+    );
+}
+
+export! {
+    fn task_kernel_enter() { with_current((), |task| task.in_kernel += 1) }
+    fn task_kernel_leave() { leave_kernel() }
+}
+
+export! {
+    unsafe fn task_stop(task: *mut Task) { stop(task) }
+    unsafe fn task_cont(task: *mut Task) {
+        if let Some(task) = task.as_mut() {
+            resume(task);
+        }
+    }
+    unsafe fn task_is_on_cpu(task: *mut Task) -> c_int {
+        let _queue = QUEUE.lock();
+        (!task.is_null() && is_on_a_cpu(task)).into()
+    }
+    unsafe fn task_off_stack(task: *mut Task) -> c_int { is_off_its_stack(task).into() }
+    unsafe fn task_report_why_idle(task: *mut Task) {
+        if task.is_null() { log!("[sched]   (no task)") } else { report(task) }
+    }
+}

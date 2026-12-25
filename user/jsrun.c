@@ -4,7 +4,6 @@
 #include <stddef.h>
 
 size_t strlen(const char *s) { const char *p = s; while (*p) p++; return (size_t)(p - s); }
-int strcmp(const char *a, const char *b) { while (*a && *a == *b) { a++; b++; } return (int)(unsigned char)*a - (int)(unsigned char)*b; }
 int memcmp(const void *a, const void *b, size_t n) { const unsigned char *x = a, *y = b; for (size_t i = 0; i < n; i++) if (x[i] != y[i]) return (int)x[i] - (int)y[i]; return 0; }
 
 void rtc_now(struct rtc_time *t) {
@@ -39,6 +38,6 @@ int main(void) {
     out[sizeof(out) - 1] = 0;
     print(out);
     print("\n");
-    sys_writefile("JSOUT.TXT", out, (unsigned long)strlen(out));
+    sys_writefile("JSOUT.TXT", out, strlen(out));
     return r < 0 ? 1 : 0;
 }

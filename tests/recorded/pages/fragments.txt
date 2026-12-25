@@ -1,0 +1,85 @@
+<p>
+</p>
+<div>
+</div>
+<b>
+</b>
+<i>word</i>
+<a href="file:A.HTM">link
+</a>
+<h1>Title</h1>
+<h3>Small title</h3>
+<ul>
+</ul>
+<ol start=3 type=a>
+</ol>
+<li>
+<li>item</li>
+<br>
+<hr>
+<table><tr><th>one<th>two<tr><td>three<td>four</table>
+<table><tr><td colspan=2>wide<tr><td>a<td>b
+<blockquote>
+</blockquote>
+<pre>
+</pre>
+<code>x = 1</code>
+<span>
+</span>
+<div class="box">
+<div class="wide">
+<p class="note">
+<div id="one">
+<span class="mark">marked</span>
+<div style="background:#eef; padding:10px">
+<div style="border:2px solid red">
+<div style="border-left:4px solid #369; padding-left:12px">
+<div style="max-width:300px; margin:0 auto">
+<div style="width:200px; margin-left:auto">
+<div style="width:50%">
+<div style="display:flex; gap:12px">
+<div style="display:flex; justify-content:center">
+<p style="text-align:center">
+<p style="text-align:right; color:green">
+<p style="margin-left:40px">
+<p style="line-height:2">
+<p style="font-size:24px">
+<span style="font-weight:bold; text-decoration:underline">
+<span style="color:#c00">red</span>
+<span style="background:yellow">lit</span>
+<div style="height:80px; background:#ddd">
+<div style="min-height:60px; border:1px solid blue">
+<div style="max-height:40px; overflow:hidden">a tall<br>box<br>that is<br>cut</div>
+<div style="max-height:30px; background:#eee; border:1px solid">more<br>than<br>fits</div>
+<div style="padding:20px; box-sizing:border-box; width:260px">
+<div style="display:none">hidden</div>
+<div hidden>also hidden</div>
+<style>.box { border: 1px solid #888; padding: 6px } .note { color: #a00 }</style>
+<style>.wide { width: 400px; background: #ffd } div.box p { text-align: right }</style>
+<style>:root { --main: #246 } h1 { color: var(--main) } #one { margin-left: 20px }</style>
+<style>.mark { background: #fd8 !important } .mark { background: #8df }</style>
+<style>body { background: #f4f4ff; color: #333 } li { list-style: square }</style>
+<img src="file:TEST.PNG" width=40>
+<img src="file:ICON.PNG" style="float:left">
+<img src="file:LOGO.GIF" style="float:right" width=60 height=30>
+<img alt="missing" src="file:NONE.PNG">
+<input id=a value="text">
+<input id=b type=checkbox checked>
+<button>Go</button>
+<select id=s><option>One<option selected>Two</select>
+<textarea id=t>some text</textarea>
+<details><summary>More</summary>inside</details>
+<details open><summary>Open</summary>shown</details>
+<center>
+</center>
+<font color=blue size=5>big blue</font>
+<u>under</u> <s>struck</s> <sub>low</sub> <sup>high</sup>
+<script>document.write("<p>written</p>")</script>
+<!-- a comment -->
+&lt;tag&gt; &amp; &copy; &#8364; &nbsp;
+a few plain words that go on for a while and wrap around the edge of the page when there are enough of them
+word
+word
+another
+some more text
+supercalifragilisticexpialidocious

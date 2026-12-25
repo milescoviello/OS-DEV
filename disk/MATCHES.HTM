@@ -1,0 +1,4 @@
+<h1>element.matches()</h1><p>The click handler tests <code>e.target.matches(selector)</code> against several selectors &mdash; the event-delegation idiom:</p><button id="b" class="btn">Click me</button><div id="out">(click the button)</div><script>
+document.getElementById('b').addEventListener('click', function(e){ var r = 'button=' + e.target.matches('button') + ' .btn=' + e.target.matches('.btn') + ' #b=' + e.target.matches('#b') + ' .x=' + e.target.matches('.x'); document.getElementById('out').textContent = r; console.log('matches ' + r); });
+console.log('matches handler attached');
+</script>

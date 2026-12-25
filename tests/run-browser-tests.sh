@@ -9,17 +9,24 @@ DISK=build/fat.img
 if ! command -v "$QEMU" >/dev/null 2>&1; then echo "SKIP: browser test ($QEMU not found)"; exit 0; fi
 if ! command -v socat >/dev/null 2>&1;   then echo "SKIP: browser test (socat not found)"; exit 0; fi
 if ! command -v python3 >/dev/null 2>&1; then echo "SKIP: browser test (python3 not found)"; exit 0; fi
+if ! command -v openssl >/dev/null 2>&1; then echo "SKIP: browser test (openssl not found)"; exit 0; fi
 
 TMP=$(mktemp -d /tmp/osdev_browser.XXXXXX)
 SOCK=$TMP/mon.sock; SLOG=$TMP/serial.log; PPM=$TMP/browser.ppm
-QPID=""
-cleanup() { rc=$?; [ -n "$QPID" ] && { pkill -KILL -P "$QPID" 2>/dev/null || true; kill -9 "$QPID" 2>/dev/null || true; wait "$QPID" 2>/dev/null || true; }; rm -rf "$TMP" 2>/dev/null || true; exit "$rc"; }
+QPID=""; SERVER=""; HOST=192.0.2.2
+cleanup() { rc=$?; [ -n "$SERVER" ] && kill "$SERVER" 2>/dev/null; [ -n "$QPID" ] && { pkill -KILL -P "$QPID" 2>/dev/null || true; kill -9 "$QPID" 2>/dev/null || true; wait "$QPID" 2>/dev/null || true; }; rm -rf "$TMP" 2>/dev/null || true; exit "$rc"; }
 trap cleanup EXIT
+
+openssl req -x509 -newkey ec -pkeyopt ec_paramgen_curve:prime256v1 -nodes -days 2 -subj /CN=$HOST \
+    -keyout "$TMP/server.pem" -out "$TMP/cert.pem" 2>/dev/null
+cat "$TMP/cert.pem" >> "$TMP/server.pem"
+python3 tests/serve_page.py "$TMP/server.pem" > "$TMP/port" 2>"$TMP/server.err" &
+SERVER=$!
 
 echo "booting + launching the browser (Apps menu -> Browser), capturing framebuffer..."
 timeout -s KILL 300 "$QEMU" -snapshot -no-reboot -no-shutdown -m 256M -kernel "$KERNEL" \
     -drive file="$DISK",format=raw,if=ide \
-    -netdev user,id=net0 -device e1000,netdev=net0 \
+    -netdev user,id=net0,net=192.0.2.0/24,host="$HOST" -device e1000,netdev=net0 \
     -device piix3-usb-uhci,id=uhci -device usb-tablet,bus=uhci.0 \
     -device AC97,audiodev=snd0 -audiodev none,id=snd0 \
     -display none -serial file:"$SLOG" \
@@ -43,19 +50,27 @@ key f9
 sleep 0.6
 key ret
 
-rc=1
-for try in 1 2 3 4 5 6 7 8; do
-    sleep 1
-    printf 'screendump %s\n' "$PPM" | socat - UNIX-CONNECT:"$SOCK" >/dev/null 2>&1 || true
-    sleep 0.4
-    if [ -s "$PPM" ] && python3 tests/gfx/ppm_check.py --white 50000 "$PPM"; then rc=0; break; fi
-    echo "  (retry $try: browser page not fully painted yet)"
-done
-
-if [ "$rc" -eq 0 ]; then
-    echo "PASS: in-guest browser (Apps menu launch + home page rendered)"
-    exit 0
-else
-    echo "FAIL: browser did not render its home page"
-    exit 1
+shot_until() {
+    for try in $(seq 1 30); do
+        printf 'screendump %s\n' "$PPM" | socat - UNIX-CONNECT:"$SOCK" >/dev/null 2>&1 || true
+        sleep 0.4
+        [ -s "$PPM" ] && "$@" "$PPM" && return 0
+        sleep 1
+    done
+    return 1
+}
+if ! shot_until python3 tests/gfx/ppm_check.py --white 50000; then
+    echo "FAIL: browser did not render its home page"; exit 1
 fi
+echo "PASS: in-guest browser (Apps menu launch + home page rendered)"
+
+key slash
+for char in $(echo "https://$HOST:$(cat "$TMP/port")/" | sed 's/./& /g'); do
+    case $char in :) key shift-semicolon ;; /) key slash ;; .) key dot ;; *) key "$char" ;; esac
+done
+key ret
+if ! shot_until python3 -c 'import sys; sys.exit(open(sys.argv[1], "rb").read().count(b"\x00\xc8\x00") < 50000)'; then
+    echo "FAIL: browser did not show a page served over TLS"
+    grep -a "fault\]" "$SLOG" | head -3; tail -3 "$TMP/server.err"; exit 1
+fi
+echo "PASS: in-guest browser (page loaded over TLS)"

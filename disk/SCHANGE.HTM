@@ -1,0 +1,5 @@
+<h1>Scripted onchange</h1><p>The load script sets <code>checkbox.onchange = function(){...}</code> &mdash; there is no inline <code>onchange=</code> attribute. Toggling the box runs the JS-assigned handler (state persists):</p><input type="checkbox" id="cb"> Enable feature<div id="out">(toggle the box)</div><script>
+var toggles = 0;
+document.getElementById('cb').onchange = function(){ toggles++; document.getElementById('out').textContent = 'onchange fired ' + toggles + ' time(s)'; console.log('onchange fired: ' + toggles); };
+console.log('scripted onchange attached');
+</script>

@@ -1,0 +1,14 @@
+/* sample.css -- open in the editor to see CSS highlighting:
+   comments grey, strings orange, numbers + #hex colours purple. */
+body {
+    color: #33ff66;
+    background: #101018;
+    margin: 0 auto;
+    max-width: 760px;
+    font-family: "monospace";
+}
+.card {
+    border: 2px solid #4090ff;
+    padding: 12px;
+}
+#header { font-size: 24px; }

@@ -1,0 +1,14 @@
+<h1>Mini task app</h1><p>Built entirely with this browser's from-scratch JS DOM &mdash; <code>addEventListener</code> handlers, a persistent array, <code>querySelectorAll</code>, and <code>innerHTML</code>, with no page reloads:</p><button id="add">Add task</button> <button id="count">Count via querySelectorAll</button> <button id="clear">Clear all</button><div id="status">(loading)</div><ul id="list"></ul><script>
+var tasks = [];
+function draw(){
+  var h = '';
+  for (var i=0;i<tasks.length;i++) h += '<li class="task">' + tasks[i] + '</li>';
+  document.getElementById('list').innerHTML = h || '<li>(no tasks)</li>';
+  document.getElementById('status').textContent = tasks.length + ' task(s)';
+}
+document.getElementById('add').addEventListener('click', function(){ tasks.push('Task ' + (tasks.length+1)); draw(); console.log('added; now ' + tasks.length); });
+document.getElementById('count').addEventListener('click', function(){ var n = document.querySelectorAll('.task').length; document.getElementById('status').textContent = 'querySelectorAll found ' + n + ' .task'; console.log('counted ' + n); });
+document.getElementById('clear').addEventListener('click', function(){ tasks = []; draw(); console.log('cleared'); });
+draw();
+console.log('app ready');
+</script>

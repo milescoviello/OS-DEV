@@ -1,0 +1,7 @@
+<h1>removeAttribute</h1><p>The load script reads two attributes, removes one with <code>removeAttribute</code>, and re-reads &mdash; the removed one is now <code>null</code> while the other stays:</p><p id="x" data-foo="bar" title="hi there">A paragraph with attributes.</p><div id="out">?</div><script>
+var p = document.getElementById('x');
+console.log('before: data-foo=' + p.getAttribute('data-foo') + ' title=' + p.getAttribute('title'));
+p.removeAttribute('data-foo');
+console.log('after: data-foo=' + p.getAttribute('data-foo') + ' title=' + p.getAttribute('title'));
+document.getElementById('out').textContent = 'data-foo=' + p.getAttribute('data-foo') + ', title=' + p.getAttribute('title');
+</script>

@@ -1,0 +1,105 @@
+mod fault;
+pub mod fpu;
+mod gdb;
+mod gfni;
+mod interrupt;
+mod io_apic;
+pub mod local_apic;
+mod msi;
+mod pic;
+mod ring3;
+pub mod segments;
+pub mod start;
+mod vectors;
+
+use core::arch::asm;
+use core::sync::atomic::{AtomicI32, Ordering::*};
+
+pub use interrupt::{install_line, is_from_ring_3};
+
+pub const MOST_CPUS: usize = 16;
+
+#[unsafe(export_name = "smp_cpu_count")]
+static COUNT: AtomicI32 = AtomicI32::new(1);
+
+#[cfg(test)]
+pub static TEST_CPU: AtomicI32 = AtomicI32::new(0);
+/// The tests of tasks and of what tasks wait for share the same CPUs.
+#[cfg(test)]
+pub static TEST_TURN: std::sync::Mutex<()> = std::sync::Mutex::new(());
+
+#[cfg(test)]
+pub fn this() -> usize {
+    TEST_CPU.load(Relaxed) as usize
+}
+
+#[cfg(not(test))]
+pub fn this() -> usize {
+    local_apic::id() % MOST_CPUS
+}
+
+#[cfg(test)]
+pub fn set_test_count(count: i32) {
+    COUNT.store(count, Relaxed);
+}
+
+pub fn count() -> usize {
+    COUNT.load(Acquire) as usize
+}
+
+/// # Safety
+/// The CPU has the register.
+#[cfg(not(test))]
+pub unsafe fn read_register(number: u32) -> u64 {
+    let (low, high): (u32, u32);
+    // SAFETY: passed on to the caller.
+    unsafe { asm!("rdmsr", in("ecx") number, out("eax") low, out("edx") high, options(nomem, nostack)) };
+    u64::from(high) << 32 | u64::from(low)
+}
+
+/// # Safety
+/// The CPU has the register, and `value` keeps the kernel running.
+#[cfg(not(test))]
+pub unsafe fn write_register(number: u32, value: u64) {
+    // SAFETY: passed on to the caller.
+    unsafe {
+        asm!("wrmsr", in("ecx") number, in("eax") value as u32, in("edx") (value >> 32) as u32, options(nostack))
+    };
+}
+
+#[cfg(test)]
+pub unsafe fn read_register(_: u32) -> u64 {
+    0
+}
+
+#[cfg(test)]
+pub unsafe fn write_register(_: u32, _: u64) {}
+
+pub fn enable_interrupts() {
+    // SAFETY: the vectors are filled in before the first caller.
+    unsafe { asm!("sti", options(nomem, nostack)) };
+}
+
+pub fn wait_for_interrupt() {
+    // SAFETY: as above, and the timer interrupt ends the wait.
+    unsafe { asm!("sti", "hlt", options(nomem, nostack)) };
+}
+
+pub fn halt() -> ! {
+    loop {
+        // SAFETY: this CPU stops here for good.
+        unsafe { asm!("cli", "hlt", options(nomem, nostack)) }
+    }
+}
+
+pub fn time_stamp() -> u64 {
+    // SAFETY: the counter is on every x86-64 CPU, and reading it changes nothing.
+    unsafe { core::arch::x86_64::_rdtsc() }
+}
+
+pub fn faulting_address() -> u64 {
+    let address;
+    // SAFETY: only reads the register.
+    unsafe { asm!("mov {}, cr2", out(reg) address, options(nomem, nostack, preserves_flags)) };
+    address
+}

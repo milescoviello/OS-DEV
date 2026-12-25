@@ -1,0 +1,239 @@
+use core::arch::{asm, naked_asm};
+
+use super::queue::{QUEUE, remove};
+use super::*;
+use crate::cpu::segments;
+use crate::memory::tables;
+use crate::{cpu, log};
+
+pub const STACK_MARK: u64 = 0x9E3B_8A7C_5D6F_1024;
+
+pub static KERNEL_ROOT: AtomicU64 = AtomicU64::new(0);
+
+/// # Safety
+/// `saved` can be written, and `next` was saved here or built by `new_stack`.
+#[cfg(not(test))]
+#[unsafe(naked)]
+unsafe extern "C" fn change_stack(saved: *mut u64, next: u64) {
+    naked_asm!(
+        "push rbx",
+        "push rbp",
+        "push r12",
+        "push r13",
+        "push r14",
+        "push r15",
+        "mov [rdi], rsp",
+        "mov rsp, rsi",
+        "pop r15",
+        "pop r14",
+        "pop r13",
+        "pop r12",
+        "pop rbp",
+        "pop rbx",
+        "ret",
+    )
+}
+
+#[cfg(test)]
+unsafe extern "C" fn change_stack(_: *mut u64, _: u64) {}
+
+#[cfg(not(test))]
+pub fn use_tables(root: u64) {
+    this_cpu().root.store(root, Relaxed);
+    // SAFETY: every address space holds the kernel's own mappings.
+    unsafe { asm!("mov cr3, {}", in(reg) root, options(nostack, preserves_flags)) };
+}
+
+#[cfg(test)]
+pub fn use_tables(root: u64) {
+    this_cpu().root.store(root, Relaxed);
+}
+
+pub fn root_of(task: &Task) -> u64 {
+    if task.cr3 == 0 { KERNEL_ROOT.load(Relaxed) } else { task.cr3 }
+}
+
+fn check_stack(task: &Task) {
+    if task.stack_base == 0 {
+        return;
+    }
+    let lowest = core::ptr::with_exposed_provenance::<u64>(task.stack_base as usize);
+    // SAFETY: a task's stack stays mapped while the task exists.
+    if unsafe { lowest.read_volatile() } != STACK_MARK {
+        log!("\n*** KERNEL STACK OVERFLOW (task {}): canary at {lowest:p} clobbered ***", task.id);
+        log!("    a deep call chain overran the task's kernel stack; system halted.");
+        cpu::halt();
+    }
+}
+
+/// # Safety
+/// Interrupts are off, the queue is not locked, and `next` is this CPU's current task now.
+unsafe fn enter(next: &Task) {
+    let root = root_of(next);
+    if root != 0 && root != this_cpu().root.load(Relaxed) {
+        use_tables(root);
+    }
+    if next.kstack_top != 0 {
+        segments::set_kernel_stack(next.kstack_top);
+    }
+    float_state::load(next);
+    thread_pointer::load(next.fs_base);
+}
+
+/// # Safety
+/// Interrupts are off, and the caller holds no lock.
+pub unsafe fn switch() {
+    let mut queue = QUEUE.lock();
+    let here = this_cpu();
+    let running = here.current.load(Relaxed);
+    // SAFETY: tasks on the ring are not freed while the queue is locked, and the two tasks here stay on it or stay
+    // allocated until the switch is over.
+    unsafe {
+        check_stack(&*running);
+        let now = timer::ms();
+        queue.charge(&mut *running, now);
+        let next = match queue.choose(running) {
+            Some(next) => next,
+            None if (*running).state == RUNNING || (*running).state == READY => return,
+            None => here.idle.load(Relaxed),
+        };
+        if next.is_null() || next == running {
+            return;
+        }
+        let was_running = (*running).state == RUNNING;
+        if !was_running {
+            (*running).nvcsw += 1;
+        }
+        here.before.store(if was_running { running } else { null_mut() }, Release);
+        here.leaving.store(running, Release);
+
+        (*next).state = RUNNING;
+        let ready_since = core::mem::take(&mut (*next).ready_since);
+        if ready_since != 0 {
+            (*next).rq_wait_ms += now - ready_since;
+        }
+        here.current.store(next, Release);
+        queue.switches += 1;
+        (*next).last_in = now;
+        (*next).nswitch += 1;
+        drop(queue);
+
+        float_state::save(&*running);
+        enter(&*next);
+        change_stack(&raw mut (*running).rsp, (*next).rsp);
+    }
+    finish();
+}
+
+/// Runs on the new task's stack, so the old task's registers are saved and its stack is free. This may be another CPU
+/// than the one where the new task last ran.
+pub fn finish() {
+    let here = this_cpu();
+    let dead = here.dying.swap(null_mut(), AcqRel);
+    if !dead.is_null() {
+        // SAFETY: a dead task is freed only after this is set.
+        unsafe { core::sync::atomic::AtomicI32::from_ptr(&raw mut (*dead).off_cpu) }.store(1, Release);
+    }
+    here.leaving.store(null_mut(), Release);
+    let before = here.before.swap(null_mut(), AcqRel);
+    if before.is_null() {
+        return;
+    }
+    let _queue = QUEUE.lock();
+    // SAFETY: the task was running until now, so it is on the ring.
+    let before = unsafe { &mut *before };
+    if before.state == RUNNING {
+        before.state = READY;
+        before.ready_since = timer::ms();
+    }
+    before.nivcsw += 1;
+}
+
+/// # Safety
+/// The running task has nothing left to give back and is not the only one.
+pub unsafe fn leave() {
+    core::mem::forget(NoInterrupts::new());
+    let queue = QUEUE.lock();
+    let here = this_cpu();
+    let dead = here.current.load(Relaxed);
+    // SAFETY: as in `switch`.
+    unsafe {
+        (*dead).state = DEAD;
+        let first = (*dead).next;
+        remove(dead);
+        let next = queue.choose_ready(first).unwrap_or(here.idle.load(Relaxed));
+        (*next).state = RUNNING;
+        here.current.store(next, Release);
+        (*next).last_in = timer::ms();
+        (*next).nswitch += 1;
+        here.dying.store(dead, Release);
+        drop(queue);
+        enter(&*next);
+        change_stack(&raw mut (*dead).rsp, (*next).rsp);
+    }
+}
+
+pub fn exit() -> ! {
+    // SAFETY: whoever owns the task frees its memory once it is off this CPU.
+    unsafe { leave() };
+    cpu::halt()
+}
+
+pub fn give_way() {
+    let _interrupts = NoInterrupts::new();
+    // SAFETY: interrupts are off.
+    unsafe { switch() };
+}
+
+/// For the own loop of a CPU, which has nothing to do and must not take time from tasks that have.
+pub fn give_way_to_all() -> bool {
+    let _interrupts = NoInterrupts::new();
+    let queue = QUEUE.lock();
+    // SAFETY: the queue is locked and the running task is on it.
+    let is_needed = unsafe { queue.put_last(this_cpu().current.load(Relaxed)) };
+    drop(queue);
+    if is_needed {
+        // SAFETY: interrupts are off.
+        unsafe { switch() };
+    }
+    is_needed
+}
+
+pub fn tick() {
+    if !this_cpu().current.load(Relaxed).is_null() {
+        // SAFETY: called from interrupt handlers, where interrupts are off.
+        unsafe { switch() };
+    }
+}
+
+fn borrow_tables(root: u64) -> u64 {
+    let _interrupts = NoInterrupts::new();
+    // SAFETY: as in `with_current`.
+    let task = unsafe { this_cpu().current.load(Relaxed).as_mut() };
+    let before = task.map_or(0, |task| core::mem::replace(&mut task.cr3, root));
+    use_tables(root);
+    before
+}
+
+fn return_tables(before: u64) {
+    let _interrupts = NoInterrupts::new();
+    // SAFETY: as in `with_current`.
+    let task = unsafe { this_cpu().current.load(Relaxed).as_mut() };
+    let root = task.map_or(KERNEL_ROOT.load(Relaxed), |task| {
+        task.cr3 = before;
+        root_of(task)
+    });
+    if root != 0 {
+        use_tables(root);
+    }
+}
+
+export! {
+    fn sched_init() { new::adopt_first_cpu(tables::root()) }
+    fn schedule() { give_way() }
+    fn task_yield() { give_way() }
+    fn task_exit() { exit() }
+    fn task_finish_switch() { finish() }
+    fn task_cr3_borrow(root: u64) -> u64 { borrow_tables(root) }
+    fn task_cr3_return(before: u64) { return_tables(before) }
+}

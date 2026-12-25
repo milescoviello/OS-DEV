@@ -1,0 +1,13 @@
+<h1>Slot Machine</h1><p>Tab/n to Spin, Enter to pull the lever. Match all three to hit the jackpot! (reels via <code>Math.random</code>)</p><h1 id="reels">[ ? | ? | ? ]</h1><h2 id="msg">Pull the lever!</h2><p><button onclick="spin()">[ Spin ]</button></p><p>Spins: <b><span id="sp">0</span></b> &nbsp; Jackpots: <b><span id="w">0</span></b></p><script>
+var sym=['7','$','#','@','*'], spins=0, wins=0;
+function spin(){
+  var a=sym[Math.random(5)], b=sym[Math.random(5)], c=sym[Math.random(5)];
+  document.getElementById('reels').textContent='[ '+a+' | '+b+' | '+c+' ]';
+  spins=spins+1;
+  var win=(a==b && b==c);
+  if(win) wins=wins+1;
+  document.getElementById('msg').textContent = win ? ('*** JACKPOT! three '+a+'s ***') : 'Try again...';
+  document.getElementById('sp').textContent=spins;
+  document.getElementById('w').textContent=wins;
+}
+</script>

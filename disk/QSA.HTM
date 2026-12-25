@@ -1,0 +1,17 @@
+<h1>querySelector &amp; querySelectorAll</h1><p>This page has three &lt;p class=&quot;fruit&quot;&gt; items. A script finds them with CSS selectors (by <code>.class</code> and by <code>tag.class</code>), counts them, iterates with <code>for...of</code>, and writes what it found into the elements below (located by id):</p><p class="fruit">Apple</p><p class="fruit">Banana</p><p class="fruit">Cherry</p><h2 id="title">(first match appears here)</h2><div id="out">(the full list appears here)</div><script>
+var items = document.querySelectorAll(".fruit");
+console.log("qsa .fruit count=" + items.length);
+var names = "";
+for (var it of items) names += it.textContent + " ";
+document.getElementById("out").textContent = "Found " + items.length + " fruit: " + names;
+var first = document.querySelector("p.fruit");
+console.log("first p.fruit=" + first.textContent);
+document.getElementById("title").textContent = "First match: " + first.textContent;
+console.log("missing selector -> " + document.querySelector(".nope"));
+console.log("byTag p=" + document.getElementsByTagName("p").length);
+console.log("byClass fruit=" + document.getElementsByClassName("fruit").length);
+console.log("first fruit class=" + document.querySelector("p.fruit").getAttribute("class"));
+console.log("byAttr [class]=" + document.querySelectorAll("[class]").length);
+console.log("byAttr p[class]=" + document.querySelectorAll("p[class]").length);
+console.log("hasAttr class=" + document.querySelector("p.fruit").hasAttribute("class") + " title=" + document.querySelector("p.fruit").hasAttribute("title"));
+</script>

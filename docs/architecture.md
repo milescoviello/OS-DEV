@@ -9,13 +9,13 @@
 | `user/`, `programs/` | Programs written for this system, in C and in Rust, and the C runtime they link (`ulib`) |
 | `user/doom`, `user/quake`, `user/nes`, `user/gb`, `user/cc.c` | Third-party programs |
 | `tools/` | Disk image builder, test drivers, and Linux programs that probe the Linux layer (`tools/lx`) |
+| `disk/` | The files on the demo disk: pages, scripts, pictures, text |
 | `tests/` | Host suites and guest suites |
 
-Some kernel files are also linked into programs: the JavaScript engine, page renderer and image decoders. The
-browser is built from them.
+The browser program is `user/webview.c`; the page renderer is `crates/browser` and scripts run in `crates/js`.
 
-Rust code that the kernel and programs share is in `crates/`: `crypto`, `tls` and `web`. `capi` gives the remaining C the
-same functions as before, and `testkit` replays what the C did.
+Rust code that the kernel and programs share is in `crates/`: `acpi`, `browser`, `codec`, `crypto`, `font`, `image`,
+`js`, `tls` and `web`. `capi` gives the remaining C the same functions as before, and `testkit` replays what the C did.
 
 ## Boot
 
@@ -65,10 +65,10 @@ Linux program connects to the built-in Wayland compositor over a Unix socket and
 |---|---|---|
 | Network frames, DNS, DHCP | `net.c` | Kernel |
 | TLS records, certificates | `crates/tls` | Browser and `httpget`: ring 3. Shell downloads: kernel |
-| Web pages, scripts, images | `browser.c`, `js.c`, decoders | Ring 3, sandboxed. A fallback copy still runs in the kernel (#19) |
+| Web pages, scripts, images | `crates/browser`, `crates/js`, `crates/image` | Ring 3, sandboxed |
 | Disks and partition tables | `fat32.c`, `ext2.c`, `partition.c` | Kernel |
 | Programs | `elf.c` | Kernel |
-| ACPI tables from firmware | `acpi_aml.c` | Kernel |
+| ACPI tables from firmware | `crates/acpi` | Kernel |
 | System call arguments | `syscall.c`, `linuxabi.c` | Kernel |
 
 Protections in place: kernel code is read-only and data is not executable; kernel and program stacks have guard

@@ -24,7 +24,7 @@ fn number(len: Option<usize>) -> i64 {
 }
 
 fn load(name: &str) -> Vec<u8> {
-    std::fs::read(Path::new(env!("CARGO_MANIFEST_DIR")).join("../../tools").join(name)).unwrap()
+    std::fs::read(Path::new(env!("CARGO_MANIFEST_DIR")).join("../../disk").join(name)).unwrap()
 }
 
 fn damage(rng: &mut Rng, bytes: &[u8], changes: usize, value: fn(&mut Rng) -> u8) -> Vec<u8> {
@@ -76,8 +76,8 @@ fn matches_the_c() {
     }
     recording.check_fold("decompress", &mut fold);
 
-    let zipped = load("test.zip");
-    let len = gzip::decompress(&load("test.tgz"), &mut out).unwrap();
+    let zipped = load("TEST.ZIP");
+    let len = gzip::decompress(&load("TEST.TGZ"), &mut out).unwrap();
     let tarred = out[..len].to_vec();
     for i in 0..4000 {
         let changes = if i > 0 { 1 + rng.below(3) } else { 0 };

@@ -1,0 +1,9 @@
+<h1>querySelector write</h1><p>A load-time script finds the first &lt;p class=&quot;msg&quot;&gt; by CSS selector, rewrites its text and sets an attribute on it, then the page re-renders &mdash; no reload. The position handle resolves to the element's byte span and splices the page source:</p><p class="msg">(original first paragraph)</p><p class="msg">(second paragraph &mdash; left unchanged)</p><script>
+var first = document.querySelector("p.msg");
+first.textContent = "Rewritten via a querySelector position handle!";
+first.setAttribute("data-done", "yes");
+console.log("qsaw read-back=" + document.querySelector("p.msg").textContent);
+console.log("qsaw attr=" + document.querySelector("p.msg").getAttribute("data-done"));
+first.classList.add("hi"); first.classList.add("hi"); first.classList.toggle("big");
+console.log("qsaw classList=" + document.querySelector("p.msg").getAttribute("class") + " has-hi=" + first.classList.contains("hi"));
+</script>

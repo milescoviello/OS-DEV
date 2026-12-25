@@ -1,0 +1,6 @@
+<h1>element.parentElement</h1><p>The script reads the parent element of a nested paragraph &mdash; it finds the enclosing &lt;div&gt; by id:</p><div id="outer"><p id="inner">A nested paragraph.</p></div><div id="out">?</div><script>
+var inner = document.getElementById('inner');
+var p = inner.parentElement;
+document.getElementById('out').textContent = 'parent id = ' + (p ? p.id : 'null') + ', grandparent = ' + (p && p.parentElement ? p.parentElement.id || '(body)' : 'null');
+console.log('parentElement id=' + (p ? p.id : 'null'));
+</script>

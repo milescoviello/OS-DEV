@@ -1,0 +1,8 @@
+<h1>Number Base Converter</h1><p>Tab/n to the field, Enter to type a decimal number, Enter to finish, then Convert. Uses the JS engine's <code>parseInt</code> + <code>Number.toString(radix)</code>.</p><p>Decimal: <input id="dec" placeholder="e.g. 255"></p><p><button onclick="conv()">[ Convert ]</button></p><p>Binary: <b><span id="bin">-</span></b></p><p>Octal: &nbsp;<b><span id="oct">-</span></b></p><p>Hex: &nbsp;&nbsp;&nbsp;<b><span id="hex">-</span></b></p><script>
+function conv(){
+  var n=parseInt(document.getElementById('dec').value);
+  document.getElementById('bin').textContent=n.toString(2);
+  document.getElementById('oct').textContent=n.toString(8);
+  document.getElementById('hex').textContent='0x'+n.toString(16);
+}
+</script>

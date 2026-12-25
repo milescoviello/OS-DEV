@@ -1,0 +1,57 @@
+<h1>New JS engine features</h1><p>Every value below is computed <b>live</b> by the from-scratch JavaScript engine &mdash; operators, number-literal formats, and standard-library methods added recently:</p><script>
+document.write("<h2>Operators</h2>");
+document.write("<p>2 ** 10 = " + (2 ** 10) + " | 2 ** 3 ** 2 = " + (2 ** 3 ** 2) + " (right-associative)</p>");
+document.write("<p>5 in [1,2,3,4,5] = " + (5 in [1,2,3,4,5]) + " | 12 ^ 10 = " + (12 ^ 10) + " | ~5 = " + (~5) + "</p>");
+var o = {a:1, b:2, c:3}; delete o.b;
+document.write("<p>after delete o.b, keys = " + Object.keys(o).join(", ") + "</p>");
+class Animal { constructor(n){ this.n = n; } } class Dog extends Animal {}
+document.write("<p>new Dog() instanceof Animal = " + (new Dog("Rex") instanceof Animal) + "</p>");
+document.write("<h2>Number literals</h2>");
+document.write("<p>0b1010 = " + 0b1010 + " | 0o17 = " + 0o17 + " | 0xFF = " + 0xFF + " | 1e3 = " + 1e3 + "</p>");
+document.write("<h2>Standard library</h2>");
+document.write("<p>Array.from({length:5}, i =&gt; i*i) = [" + Array.from({length:5}, function(x,i){return i*i;}).join(", ") + "]</p>");
+document.write("<p>[3,1,2,5,4].fill(0,1,3) = [" + [3,1,2,5,4].fill(0,1,3).join(", ") + "]</p>");
+document.write("<p>Math.hypot(3,4) = " + Math.hypot(3,4) + " | Math.cbrt(27) = " + Math.cbrt(27) + " | Math.log2(1024) = " + Math.log2(1024) + "</p>");
+var fz = Object.freeze({x:1}); fz.x = 99;
+document.write("<p>Object.freeze({x:1}): after fz.x=99, x is still " + fz.x + "</p>");
+document.write("<h2>Modern classes &amp; assignment</h2>");
+class Pt { x = 0; y = 0; dist2(){ return this.x*this.x + this.y*this.y; } }
+var pt = new Pt(); pt.x = 3; pt.y = 4;
+document.write("<p>class fields + method: new Pt(), set x=3 y=4, dist2() = " + pt.dist2() + "</p>");
+var cfg = {}; cfg.theme ||= "dark"; cfg.theme ||= "light";
+document.write("<p>logical assign: cfg.theme ||= dark then ||= light gives " + cfg.theme + "</p>");
+class Counter { static total = 0; static add(){ Counter.total = Counter.total + 1; return Counter.total; } }
+document.write("<p>static counter: add() three times = " + Counter.add() + ", " + Counter.add() + ", " + Counter.add() + "</p>");
+function hl(parts, v){ return parts[0] + "[" + v + "]" + parts[1]; }
+document.write("<p>tagged template (cooked strings + a ${6*7} value) = " + hl`a ${6*7} b` + "</p>");
+document.write("<h2>Getters &amp; setters (M261)</h2>");
+var temp = { _c: 20, get f(){ return this._c * 9 / 5 + 32; }, set f(v){ this._c = (v - 32) * 5 / 9; } };
+document.write("<p>object literal: get f() reads 20&deg;C as " + temp.f + "&deg;F</p>");
+temp.f = 212;
+document.write("<p>then set f = 212 runs the setter, so _c is now " + temp._c + "&deg;C</p>");
+class Circle { constructor(r){ this.r = r; } get area(){ return (314 * this.r * this.r) / 100; } }
+document.write("<p>class getter: new Circle(5).area = " + new Circle(5).area + " (using pi as 314/100 in the integer engine)</p>");
+var counter = { _n: 5, get n(){ return this._n; }, set n(v){ this._n = v; } }; counter.n++;
+document.write("<p>counter.n++ routes through get+set, leaving the accessor intact: n = " + counter.n + "</p>");
+document.write("<h2>Object.is &amp; immutable arrays (M259&ndash;260)</h2>");
+document.write("<p>Object.is({},{}) = " + Object.is({},{}) + " (distinct objects) | Object.is(2,2) = " + Object.is(2,2) + "</p>");
+var base = [3,1,2]; var sorted = base.toSorted();
+document.write("<p>[3,1,2].toSorted() = [" + sorted.join(", ") + "], original still [" + base.join(", ") + "] (immutable)</p>");
+document.write("<p>[1,2,3].with(1, 9) = [" + [1,2,3].with(1,9).join(", ") + "]</p>");
+document.write("<h2>Prototype chain (M263)</h2>");
+var animal = { describe: function(){ return this.name + " says " + this.sound; } };
+var dog = Object.create(animal); dog.name = "Rex"; dog.sound = "woof";
+document.write("<p>Object.create(animal): dog.describe() = " + dog.describe() + "</p>");
+function Counter(){ this.n = 0; } Counter.prototype.inc = function(){ return ++this.n; };
+var c = new Counter();
+document.write("<p>new Counter() + Counter.prototype.inc(): " + c.inc() + ", " + c.inc() + ", " + c.inc() + "</p>");
+document.write("<p>c instanceof Counter = " + (c instanceof Counter) + " | Object.getPrototypeOf(dog) === animal = " + (Object.getPrototypeOf(dog) === animal) + "</p>");
+document.write("<h2>Metaprogramming &amp; collections (M262&ndash;279)</h2>");
+var person={_name:"Ada"}; Object.defineProperty(person,"name",{get:function(){return this._name;},set:function(v){this._name=v;}});
+document.write("<p>Object.defineProperty accessor: person.name = " + person.name + "</p>");
+document.write("<p>Reflect: has(name) = " + Reflect.has(person,"name") + ", ownKeys = [" + Reflect.ownKeys(person).join(", ") + "]</p>");
+var wmap=new WeakMap(); var wkey={}; wmap.set(wkey,42);
+document.write("<p>WeakMap: set a key, get it back = " + wmap.get(wkey) + "</p>");
+document.write("<p>Equality: two distinct {}=={} is " + ({}=={}) + " | loose 1 == (string)1 is " + (1=="1") + " | strict 1 === (string)1 is " + (1==="1") + "</p>");
+document.write("<p>(1234567).toLocaleString() = " + (1234567).toLocaleString() + "</p>");
+</script><p><a href="file:index.htm">Back to the demo index</a></p>

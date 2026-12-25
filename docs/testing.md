@@ -36,7 +36,8 @@ A program in `tests/record/` runs the C on fixed and seeded random inputs and wr
   C is deleted. It runs with ASan and UBSan.
 - A line holds a name and bytes, or the running hash of a batch of random cases. When a batch differs, record its
   cases one by one to find the input.
-- A recording changes only when the behaviour is meant to change.
+- A recording changes only when the behaviour is meant to change. `// fixed: task.c s/old/new/` in the recorder then
+  makes the same change to the C.
 
 ## Writing a suite
 

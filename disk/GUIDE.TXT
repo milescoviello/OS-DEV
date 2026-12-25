@@ -1,0 +1,16 @@
+OS-DEV quick guide
+==================
+Desktop: Apps menu launches programs. Drag titlebars; drag edges to resize.
+  F2 cycle focus, F3 minimise, F4 maximise, F5/F6 tile left/right.
+  F12 saves a screenshot of the whole screen to SHOT0.PNG, SHOT1.PNG, ...
+  (view it with e.g. browse file:SHOT0.PNG). The shell 'screenshot [file]'
+  command saves a PNG for a .png name, else a BMP.
+Browser: type a host, file:NAME, or a search query then Enter (a query that
+  isn't a URL searches DuckDuckGo). Tab/n/p pick links, Enter follows.
+  g/G top/bottom, h home, r reload, s save, u view-source, a bookmark, \ find.
+  Interactive: Enter on a [field] to type into it (Enter/Esc when done);
+  follow a button/link to run the page's JavaScript (it can read fields and
+  rewrite the page live). See file:dom.htm and file:form.htm.
+Shell: ls, cat, cd, tree, find, grep, df, gzip/gunzip/unzip/tar (archives),
+  run NAME.ELF, browse URL, wget URL.
+Start here: browse file:index.htm

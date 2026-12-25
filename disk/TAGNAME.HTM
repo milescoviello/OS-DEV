@@ -1,0 +1,5 @@
+<h1>element.tagName</h1><p>The script reads the tag names of a few elements (uppercased, per the DOM), by id and by querySelector:</p><p id="x">a paragraph</p><div id="y"><span id="z">a span</span></div><div id="out">?</div><script>
+var s = document.getElementById('x').tagName + ', ' + document.getElementById('y').tagName + ', ' + document.getElementById('z').tagName + ', qs(span)=' + document.querySelector('span').tagName;
+document.getElementById('out').textContent = s;
+console.log('tagNames: ' + s);
+</script>

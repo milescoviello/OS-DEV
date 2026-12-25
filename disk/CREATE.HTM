@@ -1,0 +1,5 @@
+<h1>createElement + appendChild</h1><p>Each click builds a new &lt;li&gt; with <code>document.createElement</code>, sets its text and class, and <code>appendChild</code>s it to the list &mdash; real DOM node construction. The created items are then found by <code>querySelectorAll('.item')</code>, proving they're live elements:</p><ul id="list"></ul><button id="add">Add an item</button><div id="out">(click to add)</div><script>
+var count = 0;
+document.getElementById('add').addEventListener('click', function(){ count++; var li=document.createElement('li'); li.textContent='Item '+count+' (created)'; li.className='item'; document.getElementById('list').appendChild(li); document.getElementById('out').textContent=count+' items added; '+document.querySelectorAll('.item').length+' match .item'; console.log('appended item '+count+', .item count='+document.querySelectorAll('.item').length); });
+console.log('createElement demo ready');
+</script>

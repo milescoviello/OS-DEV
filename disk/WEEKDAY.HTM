@@ -1,0 +1,12 @@
+<h1>Day of the Week</h1><p>Tab/n to the field, Enter, type a date as <b>YYYYMMDD</b> (e.g. 20000101), Enter, then Compute. Uses Sakamoto's algorithm &mdash; valid for any Gregorian date.</p><p>Date: <input id="d" placeholder="YYYYMMDD"></p><p><button onclick="dow()">[ Compute ]</button></p><h2 id="out">. . .</h2><script>
+function dow(){
+  var s=document.getElementById('d').value;
+  var y=parseInt(s.slice(0,4)), m=parseInt(s.slice(4,6)), dd=parseInt(s.slice(6,8));
+  if(m<1 || m>12){ document.getElementById('out').textContent='(use YYYYMMDD)'; return; }
+  var t=[0,3,2,5,0,3,5,1,4,6,2,4];
+  if(m<3) y=y-1;
+  var w=(y + y/4 - y/100 + y/400 + t[m-1] + dd) % 7;
+  var names=['Sunday','Monday','Tuesday','Wednesday','Thursday','Friday','Saturday'];
+  document.getElementById('out').textContent=names[w];
+}
+</script>

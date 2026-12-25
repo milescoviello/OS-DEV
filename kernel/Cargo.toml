@@ -7,10 +7,14 @@ license.workspace = true
 publish.workspace = true
 
 [dependencies]
+acpi = { path = "../crates/acpi" }
 capi = { path = "../crates/capi", features = ["tls", "cookies"] }
 codec = { path = "../crates/codec" }
 crypto = { path = "../crates/crypto" }
 web = { path = "../crates/web" }
+
+[dev-dependencies]
+testkit = { path = "../crates/testkit" }
 
 [lints]
 workspace = true

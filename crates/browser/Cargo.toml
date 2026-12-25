@@ -1,0 +1,19 @@
+[package]
+name = "browser"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[dependencies]
+font = { path = "../font" }
+image = { path = "../image" }
+js = { path = "../js" }
+web = { path = "../web" }
+
+[dev-dependencies]
+testkit = { path = "../testkit" }
+
+[lints]
+workspace = true

@@ -2406,7 +2406,7 @@ int ws_open(const char *url, int *status) {
     const char *path = (*u == '/') ? u : "/";
 
     if (g_ws_secure) {
-        if (tls_ws_open(authority, (uint32_t)timer_ticks()) != 0) return -1;
+        if (tls_ws_open(authority) != 0) return -1;
     } else {
         char bare[256]; uint16_t port = (uint16_t)url_host_port(authority, bare, sizeof(bare), 80);
         uint8_t ip[4];
@@ -2719,7 +2719,7 @@ void net_demo(void) {
     }
 
     static uint8_t tpage[4096];
-    int tn = tls_get("example.com", "/", tpage, sizeof(tpage) - 1, (uint32_t)timer_ticks());
+    int tn = tls_get("example.com", "/", tpage, sizeof(tpage) - 1);
     if (tn > 0) {
         tpage[tn] = 0;
         int eol = 0; while (eol < tn && tpage[eol] != '\r' && tpage[eol] != '\n') eol++;

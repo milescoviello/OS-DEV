@@ -1,0 +1,73 @@
+use core::sync::atomic::AtomicI32;
+
+use super::*;
+use crate::cpu::{read_register, write_register};
+
+const FS_BASE: u32 = 0xC000_0100;
+const NOBODY: c_int = -1;
+
+/// Kept for the report of a fault, which has to say who loaded a wrong thread pointer.
+struct Loaded {
+    address: AtomicU64,
+    task: AtomicI32,
+    load: AtomicU64,
+}
+
+static LOADED: [Loaded; MOST_CPUS] =
+    [const { Loaded { address: AtomicU64::new(0), task: AtomicI32::new(0), load: AtomicU64::new(0) } }; MOST_CPUS];
+static LOADS: AtomicU64 = AtomicU64::new(0);
+
+pub fn load(address: u64) {
+    let _interrupts = NoInterrupts::new();
+    // SAFETY: only programs use this register. The kernel is built without thread-local storage.
+    unsafe { write_register(FS_BASE, address) };
+    let cpu = cpu::this();
+    let load = LOADS.fetch_add(1, Relaxed) + 1;
+    let task = with_current(NOBODY, |task| {
+        task.fs_stamp = load;
+        task.fs_core = cpu as c_int;
+        task.id
+    });
+    let loaded = &LOADED[cpu];
+    loaded.address.store(address, Relaxed);
+    loaded.task.store(task, Relaxed);
+    loaded.load.store(load, Relaxed);
+}
+
+fn live() -> u64 {
+    // SAFETY: only reads the register.
+    unsafe { read_register(FS_BASE) }
+}
+
+export! {
+    fn task_set_fs_base(address: u64) {
+        with_current((), |task| task.fs_base = address);
+        load(address);
+    }
+    fn task_fs_base() -> u64 { with_current(0, |task| task.fs_base) }
+    fn task_fs_base_live_value() -> u64 { live() }
+}
+
+export! {
+    unsafe fn task_fs_base_live(address: *mut u64, cached: *mut u64, cpu: *mut c_int) {
+        let _interrupts = NoInterrupts::new();
+        address.write(live());
+        cached.write(LOADED[cpu::this()].address.load(Relaxed));
+        cpu.write(cpu::this() as c_int);
+    }
+    unsafe fn task_fs_base_last(task: *mut c_int, load: *mut u64, loads: *mut u64) {
+        let last = &LOADED[cpu::this()];
+        task.write(last.task.load(Relaxed));
+        load.write(last.load.load(Relaxed));
+        loads.write(LOADS.load(Relaxed));
+    }
+    unsafe fn task_fs_base_stamp(load: *mut u64, cpu: *mut c_int) {
+        let (stamp, core) = with_current((0, NOBODY), |task| (task.fs_stamp, task.fs_core));
+        load.write(stamp);
+        cpu.write(core);
+    }
+    unsafe fn task_copy_tls(to: *mut Task, from: *mut Task) {
+        (*to).fs_base = (*from).fs_base;
+        (*to).robust = (*from).robust;
+    }
+}

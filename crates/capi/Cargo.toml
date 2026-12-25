@@ -13,11 +13,15 @@ doctest = false
 tls = ["dep:tls"]
 cookies = []
 deflate = []
+js = ["dep:js"]
+browser = ["dep:browser", "js", "tls"]
 
 [dependencies]
+browser = { path = "../browser", optional = true }
 codec = { path = "../codec" }
 font = { path = "../font" }
 image = { path = "../image" }
+js = { path = "../js", optional = true }
 crypto = { path = "../crypto" }
 tls = { path = "../tls", optional = true }
 web = { path = "../web" }
