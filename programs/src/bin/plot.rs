@@ -349,8 +349,8 @@ impl Plot {
 }
 
 fn run() -> Result<(), canvas::Error> {
-    let mut room = [0; 63];
-    let text: &[u8] = match &*program::argument(&mut room) {
+    let argument = program::argument();
+    let text: &[u8] = match &argument[..] {
         [] | b"demo" => b"5*sin(x); x*x/9-6",
         text => text,
     };

@@ -140,7 +140,7 @@ fn poll(a: &Arguments, stops_for_signals: bool) -> Option<Option<i64>> {
 
 fn can_poll(a: &Arguments) -> Option<()> {
     let count = Some(a.int(1)).filter(|count| (1..=MOST_POLLED).contains(count))?;
-    user::is_range_ready(a.word(0), count as u64 * POLL_ENTRY).then_some(())
+    user::prepare_write(a.word(0), count as u64 * POLL_ENTRY).then_some(())
 }
 
 type Set = [u64; 4];
@@ -203,7 +203,7 @@ fn wait_for_events(a: &Arguments, stops_for_signals: bool) -> Option<Option<i64>
 
 fn can_take_events(a: &Arguments) -> Option<()> {
     let most = Some(a.int(2)).filter(|most| (1..=MOST_POLLED).contains(most))?;
-    user::is_range_ready(a.word(1), most as u64 * size_of::<epoll_event>() as u64).then_some(())
+    user::prepare_write(a.word(1), most as u64 * size_of::<epoll_event>() as u64).then_some(())
 }
 
 fn change_epoll(a: &Arguments) -> Option<c_int> {

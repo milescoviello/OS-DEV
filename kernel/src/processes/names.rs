@@ -12,13 +12,14 @@ pub struct Name<const SIZE: usize>([AtomicU8; SIZE]);
 pub struct Copied<const SIZE: usize>([u8; SIZE]);
 
 const LONGEST_TITLE: usize = 24;
+pub const ROOM_FOR_ARGUMENT: usize = 4096;
 
 pub type Title = Copied<LONGEST_TITLE>;
 
 pub struct Names {
     pub title: Name<LONGEST_TITLE>,
     pub path: Name<256>,
-    pub argument: Name<128>,
+    pub argument: Name<ROOM_FOR_ARGUMENT>,
     pub directory: Name<160>,
 }
 

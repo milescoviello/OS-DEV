@@ -5,6 +5,7 @@ use core::sync::atomic::{AtomicI32, Ordering::*};
 use super::embedded::find;
 use super::exec::first_registers;
 use super::load::{self, File, Loaded, copy};
+use super::names::ROOM_FOR_ARGUMENT;
 use super::{Process, Stage, end, names, rights, threads, waiting_windows};
 use crate::display::virtio_gpu;
 use crate::files::{Path, directory};
@@ -105,6 +106,10 @@ fn set_up(process: Process, loaded: Loaded, plan: &Plan) -> Option<()> {
 }
 
 fn start(loaded: Loaded, measured: &[u8], plan: &Plan) -> Option<Process> {
+    if plan.argument.len() >= ROOM_FOR_ARGUMENT {
+        log!("[app] '{}' does not start: its argument is too long", plan.title.escape_ascii());
+        return None;
+    }
     let process = Process::claim()?;
     measure::extend(measure::PROGRAMS, measured, plan.title);
     if set_up(process, loaded, plan).is_none() {

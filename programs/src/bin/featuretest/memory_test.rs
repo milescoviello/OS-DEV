@@ -7,6 +7,7 @@ use ulib::process::{Fork, fork, wait_for};
 use ulib::system::*;
 use ulib::{files, program};
 
+use super::proc_test::number_after;
 use super::process_test::in_child;
 use super::{Outcome, Test, check, expect};
 
@@ -29,6 +30,7 @@ pub const TESTS: &[Test] = &[
     ("mremap: memory grows here or elsewhere", memory_grows),
     ("mlockall: old and new memory stays", all_memory_stays),
     ("swap: pages come back from it", pages_come_back_from_swap),
+    ("swap: a child gets the pages in it, and gives them back", swap_is_inherited),
     ("shared memory: names and their limit", shared_memory_has_names),
     ("shared view of a file: changes reach it", changes_reach_file),
     ("ring buffer: the end continues at the start", ring_continues),
@@ -282,6 +284,23 @@ fn pages_come_back_from_swap() -> Outcome {
     check(memory.swap_out().is_some(), "they cannot go")?;
     check(files::read_start("/proc/swaps", 4096).is_some_and(|list| !list.is_empty()), "there is no list")?;
     check(is_filled(&memory), "they have other content")
+}
+
+fn swap_is_inherited() -> Outcome {
+    let pages_in_swap = || number_after("/proc/swaps", "Resident:");
+    let before = pages_in_swap();
+    {
+        let mut memory = expect(Mapping::new(64 * PAGE), "memory")?;
+        fill(&mut memory);
+        check(memory.swap_out().is_some(), "they cannot go")?;
+        let own = pages_in_swap();
+        check(own > before, "no page went")?;
+        check(in_child(|| i32::from(!is_filled(&memory)))? == 0, "the child has other content")?;
+        check(in_child(|| 0)? == 0, "a child that uses none of them fails")?;
+        check(pages_in_swap() == own, "the children left pages")?;
+        check(is_filled(&memory), "the parent has other content")?;
+    }
+    check(pages_in_swap() == before, "pages stayed")
 }
 
 fn shared_memory_has_names() -> Outcome {

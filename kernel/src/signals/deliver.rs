@@ -149,8 +149,21 @@ pub fn is_any_deliverable() -> bool {
     Signal::all().any(|signal| signal.is_in(waiting) && action_of(process, signal).is_handled())
 }
 
-fn suspend(now: &mut Registers, mask: u64) -> Option<()> {
+/// The end of the handler puts `before` back.
+pub fn deliver_then_mask(now: &mut Registers, before: u64) -> Option<()> {
     const INTERRUPTED: u64 = -4i64 as u64;
+    let (process, task) = (Process::current()?, own_task()?);
+    now.rax = INTERRUPTED;
+    (task.lx_frame_mask, task.lx_frame_mask_set) = (before, 1);
+    let is_entered = deliver_next(process, task, now);
+    task.lx_frame_mask_set = 0;
+    if !is_entered {
+        task.sig_blocked = before;
+    }
+    Some(())
+}
+
+fn suspend(now: &mut Registers, mask: u64) -> Option<()> {
     let (process, task) = (Process::current()?, own_task()?);
     let before = change_mask(2, mask);
     while !is_any_deliverable() && !process.is_killed() {
@@ -160,13 +173,7 @@ fn suspend(now: &mut Registers, mask: u64) -> Option<()> {
         }
     }
     if process.is_linux() {
-        now.rax = INTERRUPTED;
-        (task.lx_frame_mask, task.lx_frame_mask_set) = (before, 1);
-        let is_entered = deliver_next(process, task, now);
-        task.lx_frame_mask_set = 0;
-        if !is_entered {
-            task.sig_blocked = before;
-        }
+        deliver_then_mask(now, before);
     } else {
         now.rax = u64::MAX;
         deliver_next(process, task, now);

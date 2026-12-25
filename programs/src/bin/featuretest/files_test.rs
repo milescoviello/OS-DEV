@@ -22,6 +22,7 @@ pub const TESTS: &[Test] = &[
     ("directory entries", directory_has_entries),
     ("a long name, and one that is too long", long_names_are_kept),
     ("a large file in pieces", large_file_is_whole),
+    ("images: one without a volume is refused", junk_is_no_volume),
 ];
 
 fn file_is_made_on_demand() -> Outcome {
@@ -260,4 +261,13 @@ fn large_file_is_whole() -> Outcome {
     let mut room = [0; 8];
     check(read_at(file, &mut room, LEN as u64) == Some(0), "there is something behind the end")?;
     check(delete(FILE).is_some(), "it cannot be removed")
+}
+
+fn junk_is_no_volume() -> Outcome {
+    const JUNK: &str = "/JUNK.IMG";
+    const MORE_THAN_THERE_ARE: usize = 10;
+    check(files::write(JUNK, &[0x5A; 4096]), "the file was not written")?;
+    let is_refused = (0..MORE_THAN_THERE_ARE).all(|_| mount_image(Name(JUNK.as_bytes())).is_none());
+    delete(Name(JUNK.as_bytes()));
+    check(is_refused, "it was mounted")
 }

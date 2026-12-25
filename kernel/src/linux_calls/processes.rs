@@ -19,12 +19,12 @@ fn start(a: &Arguments, new: NewThread) -> Result<i64, Errno> {
     let process = a.process()?;
     let shares_memory = new.flags & SHARE_MEMORY != 0;
     if new.stack == 0 {
-        return if shares_memory { Err(ENOSYS) } else { fork::fork_here(process, a.registers).ok_or(EPERM) };
+        return if shares_memory { Err(ENOSYS) } else { fork::fork_here(process, a.registers).ok_or(EAGAIN) };
     }
     if new.flags & THREAD != 0 {
         return threads::start_linux(process, a.registers, &new).map(i64::from).ok_or(EAGAIN);
     }
-    fork::fork_at(process, a.registers, new.stack, shares_memory).ok_or(EPERM)
+    fork::fork_at(process, a.registers, new.stack, shares_memory).ok_or(EAGAIN)
 }
 
 fn clone(a: &Arguments) -> Result<i64, Errno> {
@@ -127,19 +127,26 @@ fn end_by_own_signal(a: &Arguments, process: Process, signal: c_int) -> ! {
 }
 
 fn send_signal(a: &Arguments, signal: c_int, raise: impl FnOnce(Signal) -> Option<Outcome>) -> Result<(), Errno> {
-    if signal == 0 {
-        return Ok(());
-    }
     match raise(Signal::new(signal).ok_or(EINVAL)?).ok_or(ESRCH)? {
         Outcome::EndsTheCaller => end_by_own_signal(a, a.process()?, signal),
         _ => Ok(()),
     }
 }
 
+fn send_to(a: &Arguments, id: c_int, signal: c_int) -> Result<(), Errno> {
+    if signal == 0 {
+        return send::is_anyone(id).then_some(()).ok_or(ESRCH);
+    }
+    send_signal(a, signal, |signal| send::raise_for(id, signal))
+}
+
 fn send_to_thread(a: &Arguments, process: c_int, thread: c_int, signal: c_int) -> Result<(), Errno> {
-    send_signal(a, signal, |signal| {
-        send::raise_for_thread(process, thread, signal).or_else(|| send::raise_for(process, signal))
-    })
+    if signal == 0 {
+        return send::is_thread(process, thread).then_some(()).ok_or(ESRCH);
+    }
+    let main = if process > 0 { process } else { a.process()?.id() };
+    let raise_for_main = |signal| if thread == main { send::raise_for(main, signal) } else { None };
+    send_signal(a, signal, |signal| send::raise_for_thread(process, thread, signal).or_else(|| raise_for_main(signal)))
 }
 
 fn compare(a: &Arguments) -> Result<c_int, Errno> {
@@ -171,12 +178,12 @@ fn compare(a: &Arguments) -> Result<c_int, Errno> {
 calls! {
     getpid 39 |a| => a.process()?.id();
     clone 56 |a| => clone(a)?;
-    fork 57 |a| => fork::fork_here(a.process()?, a.registers).ok_or(EPERM)?;
-    vfork 58 |a| => fork::fork_here(a.process()?, a.registers).ok_or(EPERM)?;
+    fork 57 |a| => fork::fork_here(a.process()?, a.registers).ok_or(EAGAIN)?;
+    vfork 58 |a| => fork::fork_here(a.process()?, a.registers).ok_or(EAGAIN)?;
     execve 59 |a| => { execute(a)?; a.registers.rax };
     exit 60 |a| => end_thread(a)?;
     wait4 61 |a| => wait_for_child(a)?;
-    kill 62 |a| => send_signal(a, a.int(1), |signal| send::raise_for(a.int(0), signal))?;
+    kill 62 |a| => send_to(a, a.int(0), a.int(1))?;
     getppid 110 |a| => a.process()?.parent();
     getpgrp 111 |a| => a.process()?.group();
     setsid 112 |_a| => groups::setsid();

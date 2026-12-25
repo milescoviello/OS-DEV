@@ -11,6 +11,7 @@ use crate::descriptors::socket_programs::NoPort;
 use crate::descriptors::{socket_programs as own, transfer};
 use crate::files::Path;
 use crate::{log, user};
+use abi::{EALREADY, EINPROGRESS, SO_ERROR, SOL_SOCKET};
 
 const LOCAL: u16 = 1;
 const INTERNET: u16 = 2;
@@ -65,12 +66,16 @@ fn bind(a: &Arguments) -> Result<(), Errno> {
 }
 
 fn connect(a: &Arguments) -> Result<(), Errno> {
-    let connected = match family(a)? {
-        INTERNET => Some(place(a.read(1)?)).filter(|(_, port)| *port != 0).and_then(|to| own::connect(a.int(0), to)),
-        LOCAL => own::connect_local(a.int(0), local_path(a)?.bytes()),
-        _ => return Err(EAFNOSUPPORT),
-    };
-    connected.ok_or(ECONNREFUSED)
+    match family(a)? {
+        INTERNET => own::connect(a.int(0), place(a.read(1)?)).map_err(|error| {
+            if !matches!(error, EINPROGRESS | EALREADY) {
+                _ = own::option_value(a.int(0), SOL_SOCKET as c_int, SO_ERROR as c_int);
+            }
+            Errno(error as u16)
+        }),
+        LOCAL => own::connect_local(a.int(0), local_path(a)?.bytes()).ok_or(ECONNREFUSED),
+        _ => Err(EAFNOSUPPORT),
+    }
 }
 
 fn listen(a: &Arguments) -> Result<(), Errno> {
@@ -173,11 +178,12 @@ pub fn send_to(number: c_int, to: Place, data: &[u8]) -> Result<usize, Errno> {
 }
 
 fn receive(a: &Arguments) -> Result<usize, Errno> {
-    let out = a.output(1, length(a, 2)?)?;
+    const DO_NOT_WAIT: u64 = 0x40;
+    let (out, waits) = (a.output(1, length(a, 2)?)?, !a.flag(3, DO_NOT_WAIT));
     if !matches!(sort(a.int(0)), Some(Sort::Socket(State::Datagrams { .. }))) {
-        return Ok(transfer::read(a.int(0), out)?);
+        return Ok(if waits { transfer::read(a.int(0), out)? } else { transfer::read_now(a.int(0), out)? });
     }
-    let (len, from) = own::receive_from(a.int(0), out).ok_or(EAGAIN)?.map_err(|_| EAGAIN)?;
+    let (len, from) = own::receive_from(a.int(0), out, waits).ok_or(EAGAIN)?.map_err(|_| EAGAIN)?;
     let room = if a.has(4) { a.read::<c_int>(5).unwrap_or(0) } else { 0 };
     if room >= INTERNET_SIZE as c_int {
         a.write(4, internet_address(from))?;

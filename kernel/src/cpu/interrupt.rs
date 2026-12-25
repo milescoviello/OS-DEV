@@ -103,7 +103,6 @@ fn cpu_tick(registers: &mut Registers) {
     ticks.store(if is_whole_tick { 0 } else { ticks.load(Relaxed) + 1 }, Relaxed);
     if is_whole_tick {
         task::count_tick(timer::TICK_MS, is_from_ring_3(registers));
-        timers::tick_alarm();
         timers::tick_limit();
     }
     task::tick();

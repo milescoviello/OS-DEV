@@ -9,8 +9,8 @@ use crate::descriptors::{Outcome, Refusal};
 use crate::lock::Lock;
 use crate::wait::Wait;
 use abi::{
-    ECONNREFUSED, ENETUNREACH, ENOBUFS, ETIMEDOUT, IPPROTO_TCP, SO_ERROR, SO_KEEPALIVE, SO_RCVTIMEO, SO_REUSEADDR,
-    SOL_SOCKET, TCP_NODELAY,
+    EALREADY, EBADF, ECONNREFUSED, EINPROGRESS, EISCONN, ENETUNREACH, ENOBUFS, ETIMEDOUT, IPPROTO_TCP, SO_ERROR,
+    SO_KEEPALIVE, SO_RCVTIMEO, SO_REUSEADDR, SOL_SOCKET, TCP_NODELAY,
 };
 
 const MOST: usize = 64;
@@ -24,6 +24,7 @@ const OPTIONS: [(u32, u32); 4] =
 #[derive(Clone, Copy)]
 struct Socket {
     stream: Option<Stream>,
+    is_connecting: bool,
     error: u32,
     options: [c_int; OPTIONS.len()],
 }
@@ -42,27 +43,63 @@ fn stream(index: c_int) -> Option<Stream> {
 pub fn open() -> Option<c_int> {
     let mut sockets = SOCKETS.lock();
     let index = sockets.iter().position(Option::is_none)?;
-    sockets[index] = Some(Socket { stream: None, error: 0, options: [USUAL_WAIT_MS, 0, 0, 0] });
+    sockets[index] = Some(Socket { stream: None, is_connecting: false, error: 0, options: [USUAL_WAIT_MS, 0, 0, 0] });
     Some(index as c_int)
 }
 
-pub fn connect(index: c_int, to: Address, port: u16) -> Option<()> {
-    on(index, |_| ())?;
-    let answer = Stream::connect(to, port);
-    let before = on(index, |socket| {
-        socket.error = match answer {
-            Ok(_) => 0,
-            Err(Failure::Unreachable) => ENETUNREACH,
-            Err(Failure::Refused) => ECONNREFUSED,
-            Err(Failure::TimedOut) => ETIMEDOUT,
-            Err(Failure::NoRoom) => ENOBUFS,
-        };
-        core::mem::replace(&mut socket.stream, answer.ok())
-    });
-    if let Some(unused) = before.unwrap_or(answer.ok()) {
-        unused.close();
+fn number(failure: Failure) -> u32 {
+    match failure {
+        Failure::Unreachable => ENETUNREACH,
+        Failure::Refused => ECONNREFUSED,
+        Failure::TimedOut => ETIMEDOUT,
+        Failure::NoRoom => ENOBUFS,
     }
-    before.and(answer.ok()).map(|_| ())
+}
+
+fn fail(index: c_int, failure: Failure) -> u32 {
+    let error = number(failure);
+    let stream = on(index, |socket| {
+        (socket.error, socket.is_connecting) = (error, false);
+        socket.stream.take()
+    });
+    if let Some(stream) = stream.flatten() {
+        stream.close();
+    }
+    error
+}
+
+fn finish(index: c_int) -> Result<(), u32> {
+    let Socket { stream, is_connecting, .. } = on(index, |socket| *socket).ok_or(EBADF)?;
+    let Some(stream) = stream.filter(|_| is_connecting) else { return Ok(()) };
+    stream.answer().ok_or(EALREADY)?.map_err(|failure| fail(index, failure))?;
+    on(index, |socket| socket.is_connecting = false).ok_or(EBADF)
+}
+
+pub fn connect(index: c_int, to: Address, port: u16, wait: Wait) -> Result<(), u32> {
+    let Socket { stream, is_connecting, .. } = on(index, |socket| *socket).ok_or(EBADF)?;
+    if stream.is_some() {
+        return if is_connecting { finish(index) } else { Err(EISCONN) };
+    }
+    let stream = Stream::start(to, port).map_err(|failure| fail(index, failure))?;
+    let is_first = on(index, |socket| {
+        let is_first = socket.stream.is_none();
+        if is_first {
+            (socket.stream, socket.is_connecting, socket.error) = (Some(stream), true, 0);
+        }
+        is_first
+    });
+    if is_first != Some(true) {
+        stream.close();
+        return Err(EALREADY);
+    }
+    stream.keep();
+    if wait == Wait::GiveUp {
+        return Err(EINPROGRESS);
+    }
+    match stream.wait_for_answer() {
+        Err(failure) => Err(fail(index, failure)),
+        Ok(()) => finish(index),
+    }
 }
 
 pub fn receive(index: c_int, out: &mut [u8], wait: Wait) -> Outcome {
@@ -81,7 +118,10 @@ pub fn receive(index: c_int, out: &mut [u8], wait: Wait) -> Outcome {
 }
 
 pub fn send(index: c_int, data: &[u8]) -> Outcome {
-    stream(index).and_then(|stream| stream.write(data)).map(|()| data.len()).ok_or(Refusal::Failed)
+    if finish(index) == Err(EALREADY) {
+        return Err(Refusal::TryAgain);
+    }
+    stream(index).and_then(|stream| stream.write(data)).map(|()| data.len()).ok_or(Refusal::PeerIsGone)
 }
 
 pub fn close(index: c_int) {
@@ -97,6 +137,7 @@ fn option(level: c_int, name: c_int) -> Option<usize> {
 
 pub fn option_value(index: c_int, level: c_int, name: c_int) -> Option<c_int> {
     if (level as u32, name as u32) == (SOL_SOCKET, SO_ERROR) {
+        _ = finish(index);
         return on(index, |socket| core::mem::take(&mut socket.error) as c_int);
     }
     let option = option(level, name)?;

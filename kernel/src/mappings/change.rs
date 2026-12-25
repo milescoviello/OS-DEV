@@ -2,8 +2,9 @@ use core::sync::atomic::{AtomicU32, Ordering::*};
 
 use super::unmap::drop_pages;
 use super::*;
+use crate::memory::space::swapped;
 use crate::memory::swap;
-use crate::memory::tables::{self, ACCESSED, HUGE, PRESENT, SWAPPED};
+use crate::memory::tables::{self, ACCESSED, HUGE, PRESENT};
 use crate::memory::window;
 
 const MOST_JOINED: u64 = 16 * HUGE_PAGE;
@@ -138,7 +139,7 @@ pub fn swap_out(process: Process, start: u64, len: u64) -> Option<u64> {
                 entry.store(value, Release);
                 return Some(count);
             };
-            entry.store((slot as u64 * PAGE) | SWAPPED, Release);
+            entry.store(swapped(slot), Release);
             frames::release(value & ADDRESS);
             count += 1;
         }

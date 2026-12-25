@@ -1,3 +1,4 @@
+use alloc::string::String;
 use core::fmt::Write;
 
 use crypto::sha1::sha1;
@@ -39,7 +40,7 @@ fn list_directory(a: &Arguments) -> Option<usize> {
         let listed = files::list(b"", &mut |entry| {
             let slash = if entry.is_directory && !entry.name.ends_with(b"/") { "/" } else { "" };
             let name = &entry.name[..entry.name.len().min(LONGEST_NAME)];
-            result = write!(out, "{}{slash} {}", name.escape_ascii(), entry.size);
+            result = write!(out, "{}{slash} {}", String::from_utf8_lossy(name), entry.size);
             let (date, time) = entry.date_and_time;
             if date != 0 && result.is_ok() {
                 let (year, month, day) = ((date >> 9) + 1980, date >> 5 & 15, date & 31);

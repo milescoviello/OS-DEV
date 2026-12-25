@@ -192,8 +192,8 @@ fn explain(name: &[u8]) -> Result<(), &'static str> {
 }
 
 fn run() -> i32 {
-    let mut room = [0; 95];
-    let result = explain(match &*program::argument(&mut room) {
+    let argument = program::argument();
+    let result = explain(match &argument[..] {
         [] => b"/tmp/core",
         name => name,
     });

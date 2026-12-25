@@ -27,6 +27,10 @@ impl Pipe {
         Self { index, is_write_end }
     }
 
+    pub fn is_write_end(&self) -> bool {
+        self.is_write_end
+    }
+
     pub fn end_to(&self, writes: bool) -> Option<usize> {
         (self.is_write_end == writes).then_some(self.index)
     }
@@ -47,7 +51,7 @@ impl File for Pipe {
         let Some(index) = self.end_to(true) else { return FAILED };
         let step = pipe::write(index, data, by.wait);
         match step {
-            Step::Done(Err(_)) => signals::send(by.process, BROKEN_PIPE),
+            Step::Done(Err(_)) => signals::send_or_end(by.process, BROKEN_PIPE),
             Step::Done(Ok(1..)) | Step::Blocked { moved: 1.. } => {
                 epoll::note_other_side_ready(
                     |kind| matches!(kind, Kind::Pipe(other) if other.end_to(false) == Some(index)),

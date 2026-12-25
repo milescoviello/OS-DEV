@@ -404,8 +404,13 @@ LXWAIT: reaped 40/40 children
     else
         echo "  FAIL: socketpair flags:"; grep -a "LXNB: socketpair" "$SLOG3" | head -4; f3=1
     fi
+    if grep -aq "LXCALLS: 0 failure(s)" "$SLOG3"; then
+        echo "  ok: calls use every argument: directories, offsets, flags and signal masks"
+    else
+        echo "  FAIL: a call ignores an argument:"; grep -a "LXCALLS: FAIL" "$SLOG3" | head -8; f3=1
+    fi
     if grep -aq "LXPOLLOUT: 0 failure(s)" "$SLOG3"; then
-        echo "  ok: poll's POLLOUT on an AF_UNIX socket matches what a write actually does (M2202)"
+        echo "  ok: poll says when a write works, also while a connection is made"
     else
         echo "  FAIL: POLLOUT honesty:"; grep -a "LXPOLLOUT" "$SLOG3" | head -8; f3=1
     fi

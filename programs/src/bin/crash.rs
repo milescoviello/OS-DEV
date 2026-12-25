@@ -13,8 +13,8 @@ fn fill_stack(depth: u64) -> u64 {
 }
 
 fn run() -> i32 {
-    let mut room = [0; 23];
-    if program::argument(&mut room).starts_with(b"s") {
+    let argument = program::argument();
+    if argument.starts_with(b"s") {
         print!("crash: overflowing the user stack (must fault on the guard page)...\n");
         return fill_stack(0) as i32;
     }

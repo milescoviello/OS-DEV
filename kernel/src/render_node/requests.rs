@@ -200,7 +200,7 @@ fn copy_capset(argument: &Argument) -> Result<(), Errno> {
         return Err(EINVAL);
     }
     let size = wanted.size.min(known.bytes) as usize;
-    if !user::is_range_ready(wanted.address, size as u64) {
+    if !user::prepare_write(wanted.address, size as u64) {
         return Err(EFAULT);
     }
     let mut capset = [0; LARGEST];

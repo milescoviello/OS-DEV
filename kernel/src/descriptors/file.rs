@@ -20,11 +20,17 @@ const TO_HOLE: c_int = 4;
 
 struct Position(AtomicI64);
 
+#[derive(Clone, Copy)]
+pub struct Access {
+    pub may_read: bool,
+    pub may_write: bool,
+    pub appends: bool,
+}
+
 pub struct RegularFile {
     path: Path,
     at: Position,
-    may_write: bool,
-    appends: bool,
+    access: Access,
     listing: Lock<Vec<u8>>,
 }
 
@@ -66,14 +72,12 @@ impl Position {
 }
 
 impl RegularFile {
-    pub fn new(path: Path, at: u64, may_write: bool, appends: bool) -> Self {
-        Self {
-            path,
-            at: Position(AtomicI64::new(at.cast_signed())),
-            may_write,
-            appends,
-            listing: Lock::new(Vec::new()),
-        }
+    pub fn new(path: Path, at: u64, access: Access) -> Self {
+        Self { path, at: Position(AtomicI64::new(at.cast_signed())), access, listing: Lock::new(Vec::new()) }
+    }
+
+    pub fn access(&self) -> Access {
+        self.access
     }
 
     pub fn path(&self) -> &CStr {
@@ -121,11 +125,11 @@ impl RegularFile {
     }
 
     pub fn write_at(&self, process: Process, at: u64, data: &[u8]) -> Option<usize> {
-        if !self.may_write {
+        if !self.access.may_write {
             return None;
         }
         if at.saturating_add(data.len() as u64) > limits::get(process, Limit::FileSize) {
-            signals::send(process, FILE_TOO_LARGE);
+            signals::send_or_end(process, FILE_TOO_LARGE);
             return None;
         }
         match files::write_at(self.path.bytes(), at, data) {
@@ -152,7 +156,7 @@ impl RegularFile {
     }
 
     fn write_here(&self, process: Process, data: &[u8]) -> Option<usize> {
-        let end = if self.appends { self.size() } else { None };
+        let end = if self.access.appends { self.size() } else { None };
         let at = end.or_else(|| self.at.at())?;
         let len = self.write_at(process, at, data)?;
         self.at.go_to(at + len as u64);

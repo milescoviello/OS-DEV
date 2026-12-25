@@ -122,7 +122,7 @@ fn read_byte(address: u64) -> Option<u8> {
 fn write_byte(address: u64, value: u8) -> Option<()> {
     let at = core::ptr::with_exposed_provenance_mut::<u8>(address as usize);
     // SAFETY: as in `read_byte`; what the write breaks is the choice of whoever uses the debugger.
-    is_readable(address).then(|| unsafe { at.write_volatile(value) })
+    is_readable(address).then(|| super::write_anywhere(|| unsafe { at.write_volatile(value) }))
 }
 
 fn reply(command: &[u8], out: &mut Text, registers: &Registers, read: impl Fn(u64) -> Option<u8>) {

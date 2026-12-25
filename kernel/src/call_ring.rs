@@ -107,5 +107,5 @@ impl Ring {
 }
 
 pub fn io_uring_enter(ring: u64) -> c_long {
-    if user::is_range_ready(ring, size_of::<io_ring>() as u64) { Ring(ring).run_all().unwrap_or(-1) } else { -1 }
+    if user::prepare_write(ring, size_of::<io_ring>() as u64) { Ring(ring).run_all().unwrap_or(-1) } else { -1 }
 }

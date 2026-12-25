@@ -30,6 +30,7 @@ struct Item {
     events: u32,
     data: c_ulong,
     reported_at: Option<u32>,
+    reported: u32,
     is_done: bool,
 }
 
@@ -62,7 +63,8 @@ impl Epoll {
         let Some(open) = open else {
             return Err(if operation as u32 == EPOLL_CTL_DEL { NOT_WATCHED } else { BAD_DESCRIPTOR });
         };
-        let new = Item { number, open: Arc::downgrade(&open), events, data, reported_at: None, is_done: false };
+        let new =
+            Item { number, open: Arc::downgrade(&open), events, data, reported_at: None, reported: 0, is_done: false };
         let mut items = self.0.lock();
         let place = items.iter().position(|item| item.is_for(number, &open));
         match (operation as u32, place) {
@@ -91,13 +93,14 @@ impl Epoll {
             let Some(open) = item.open.upgrade() else { continue };
             let changes = open.changes.load(Relaxed);
             let events = open.ready(process, item.events & !(ONCE_PER_CHANGE | ONCE));
-            if events != 0 && !(item.wants(ONCE_PER_CHANGE) && item.reported_at == Some(changes)) {
+            let is_known = item.reported_at == Some(changes) && events & !item.reported == 0;
+            if events != 0 && !(item.wants(ONCE_PER_CHANGE) && is_known) {
                 let Some(place) = places.next() else { break };
                 *place = epoll_event { events, data: item.data };
                 item.is_done = item.wants(ONCE);
                 count += 1;
             }
-            item.reported_at = (events != 0).then_some(changes);
+            (item.reported_at, item.reported) = ((events != 0).then_some(changes), events);
         }
         count
     }

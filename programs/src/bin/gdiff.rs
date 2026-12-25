@@ -64,8 +64,8 @@ fn show(names: [&[u8]; 2], changes: &[Line], pager: &Pager, message: Option<&str
 }
 
 fn run() {
-    let mut room = [0; 159];
-    let argument: &[u8] = match &*program::argument(&mut room) {
+    let argument = program::argument();
+    let argument: &[u8] = match &argument[..] {
         b"demo" => b"",
         argument => argument,
     };

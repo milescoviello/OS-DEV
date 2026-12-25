@@ -67,8 +67,8 @@ fn show(name: &[u8]) {
 }
 
 fn run() {
-    let mut room = [0; 63];
-    show(match &*program::argument(&mut room) {
+    let argument = program::argument();
+    show(match &argument[..] {
         [] | b"demo" => b"README.TXT",
         name => name,
     });

@@ -6,7 +6,7 @@ use crate::{futex, user};
 
 fn report_residency(a: &Arguments) -> Option<()> {
     let pages = Some(a.word(1).div_ceil(PAGE)).filter(|&pages| pages > 0)?;
-    user::is_range_ready(a.word(2), pages).then_some(())?;
+    user::prepare_write(a.word(2), pages).then_some(())?;
     own::report_residency(a.process?, a.word(0), a.word(1), a.word(2))
 }
 

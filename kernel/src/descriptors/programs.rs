@@ -3,7 +3,7 @@ use core::ffi::{CStr, c_int, c_long, c_uint, c_ulong};
 use super::channels::{Pipe, Terminal, Watches};
 use super::epoll::Epoll;
 use super::event::{Event, Timer};
-use super::file::{MemoryFile, RegularFile, Seek, set_times};
+use super::file::{Access, MemoryFile, RegularFile, Seek, set_times};
 use super::handles::{Buffer, Console, Program};
 pub use super::kinds::NoCount;
 use super::kinds::{Kind, Outcome};
@@ -17,6 +17,8 @@ use crate::{memory_files, signals};
 use abi::epoll_event;
 
 const O_WRONLY: c_int = 1;
+/// Programs of this system open every file to read, too, so their calls have no flag for this.
+pub const NOT_TO_READ: c_int = 1 << 30;
 const O_APPEND: c_int = 2;
 const O_TRUNC: c_int = 4;
 const O_CREAT: c_int = 8;
@@ -52,7 +54,8 @@ fn open_file(path: &[u8], flags: c_int) -> Option<RegularFile> {
             0
         }
     };
-    Some(RegularFile::new(Path::new(&[path]).ok()?, if appends { size } else { 0 }, may_write, appends))
+    let access = Access { may_read: flags & NOT_TO_READ == 0, may_write, appends };
+    Some(RegularFile::new(Path::new(&[path]).ok()?, if appends { size } else { 0 }, access))
 }
 
 pub fn open(path: &CStr, flags: c_int) -> Option<c_int> {
@@ -187,7 +190,7 @@ pub fn move_between_pipes(from: c_int, to: c_int, most: c_ulong, removes: bool) 
 
 pub fn send_signal(number: c_int, signal: c_int) -> Option<()> {
     let process = program(number).filter(|process| !process.has_ended())?;
-    signals::send(process, Signal::new(signal)?);
+    signals::send_or_end(process, Signal::new(signal)?);
     Some(())
 }
 
@@ -247,6 +250,14 @@ pub fn terminal_number(number: c_int) -> Option<c_int> {
     inner_number(number)
         .filter(|inner| matches!(sort(number), Some(Sort::Terminal)) && inner % 2 == 0)
         .map(|inner| inner / 2)
+}
+
+pub fn access(number: c_int) -> Option<Access> {
+    Some(match &own(number)?.kind {
+        Kind::File(file) => file.access(),
+        Kind::Pipe(pipe) => Access { may_read: !pipe.is_write_end(), may_write: pipe.is_write_end(), appends: false },
+        _ => Access { may_read: true, may_write: true, appends: false },
+    })
 }
 
 pub fn waits(number: c_int) -> bool {

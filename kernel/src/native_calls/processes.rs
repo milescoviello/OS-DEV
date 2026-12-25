@@ -117,9 +117,13 @@ fn give_up_paths(a: &Arguments) -> Option<()> {
     rights::unveil(a.process?, &a.text_or_empty(0)?, access)
 }
 
-fn own_name(a: &Arguments) -> Option<usize> {
+fn own_argument(a: &Arguments) -> Option<usize> {
     let argument = names(a.process?).argument.get();
-    a.print(0, a.small_len(1)?, |out| write!(out, "{}", argument.escape_ascii()))
+    let out = a.output(0, a.small_len(1)?)?;
+    let len = argument.len().min(out.len().checked_sub(1)?);
+    out[..len].copy_from_slice(&argument[..len]);
+    out[len] = 0;
+    Some(len)
 }
 
 calls! {
@@ -130,7 +134,7 @@ calls! {
     SYS_getgid NOTHING |_a| => ();
     SYS_geteuid NOTHING |_a| => ();
     SYS_getegid NOTHING |_a| => ();
-    SYS_getarg STDIO |a| => own_name(a)?;
+    SYS_getarg STDIO |a| => own_argument(a)?;
     SYS_apps PROC |a| => a.print(0, a.small_len(1)?, |out| embedded::print_names(out))?;
     SYS_spawn PROC |a| => start_program(a)?;
     SYS_jail NOTHING |a| => start_jailed(a)?;

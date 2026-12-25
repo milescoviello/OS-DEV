@@ -3,12 +3,23 @@ use alloc::vec::Vec;
 use crate::calls::call;
 use abi::{SYS_list, SYS_readfile, SYS_savebmp, SYS_sha256, SYS_sha512, SYS_untar, SYS_unzip, SYS_writefile};
 
-const LONGEST_NAME: usize = 255;
+const LONGEST_SHORT_NAME: usize = 255;
 
 pub(crate) fn with_name<T>(name: &[u8], use_name: impl FnOnce(u64) -> T) -> Option<T> {
-    let mut ended = [0; LONGEST_NAME + 1];
-    ended.get_mut(..name.len()).filter(|_| name.len() <= LONGEST_NAME && !name.contains(&0))?.copy_from_slice(name);
-    Some(use_name(ended.as_ptr().addr() as u64))
+    if name.contains(&0) {
+        return None;
+    }
+    let (mut short, mut long) = ([0; LONGEST_SHORT_NAME + 1], Vec::new());
+    let start = if let Some(room) = short[..LONGEST_SHORT_NAME].get_mut(..name.len()) {
+        room.copy_from_slice(name);
+        short.as_ptr()
+    } else {
+        long.try_reserve_exact(name.len() + 1).ok()?;
+        long.extend_from_slice(name);
+        long.push(0);
+        long.as_ptr()
+    };
+    Some(use_name(start.addr() as u64))
 }
 
 fn read_into(name: u64, start: *mut u8, room: usize) -> Option<usize> {

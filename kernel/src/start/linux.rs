@@ -28,7 +28,8 @@ const MORE_PROBES: [Probe; 7] = [
     Probe::new("the ld.so relocation probe", "/disk2/lxrelo", 120),
 ];
 
-const PROBES_WITH_FILES: [Probe; 8] = [
+const PROBES_WITH_FILES: [Probe; 9] = [
+    Probe::new("the argument probe", "/disk2/lxcalls", 60),
     Probe::new("the root-directory probe", "/disk2/lxcwd", 60),
     Probe::new("the reserve/align/trim (pointer cage) probe", "/disk2/lxcage", 120),
     Probe::new("the anonymous-shared-file probe", "/disk2/lxanon", 60),

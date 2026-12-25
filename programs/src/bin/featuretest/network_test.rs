@@ -16,6 +16,7 @@ pub const TESTS: &[Test] = &[
     ("UDP: to this machine", datagram_comes_back),
     ("UDP sockets: to this machine", datagram_reaches_socket),
     ("TCP sockets: options, addresses and errors", socket_knows_state),
+    ("TCP sockets: a free port refuses at once", free_port_refuses),
     ("TCP sockets: two connections and a slow server", connections_are_separate),
     ("sockets: they close with their process", sockets_close_with_process),
 ];
@@ -146,6 +147,15 @@ fn socket_knows_state() -> Outcome {
     let errors = [(); 2].map(|()| number_option(refused, SOL_SOCKET, SO_ERROR));
     let is_known = errors[0].is_some_and(|error| [ECONNREFUSED, ETIMEDOUT].contains(&error.cast_unsigned()));
     check(is_known && errors[1] == Some(0), "another error, or it stays after it was read")
+}
+
+fn free_port_refuses() -> Outcome {
+    const PORT: u16 = 8102;
+    let (client, start) = (new_socket(STREAM)?, uptime_ms());
+    check(connect_to(client, &address(PORT)).is_none(), "somebody answers at a free port")?;
+    check(uptime_ms() - start < 1000, "it took long")?;
+    let error = number_option(client, SOL_SOCKET, SO_ERROR).map(i32::cast_unsigned);
+    check(error == Some(ECONNREFUSED), "another error")
 }
 
 fn connections_are_separate() -> Outcome {

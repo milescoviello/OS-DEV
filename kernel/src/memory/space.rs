@@ -2,10 +2,10 @@ use core::sync::atomic::{AtomicU64, Ordering::*};
 
 use super::frames::{self, Frame};
 use super::tables::{
-    ACCESSED, ADDRESS, COPY_ON_WRITE, DIRTY, ENTRIES, HUGE, HUGE_PAGE, NO_EXECUTE, PRESENT, Table, USER, WRITABLE,
-    forget_all, map, map_window, root, table, translate,
+    ACCESSED, ADDRESS, COPY_ON_WRITE, DIRTY, ENTRIES, HUGE, HUGE_PAGE, NO_EXECUTE, PRESENT, SWAPPED, Table, USER,
+    WRITABLE, forget_all, map, map_window, root, store, table, translate,
 };
-use super::{PAGE, window};
+use super::{PAGE, swap, window};
 
 #[derive(Clone, Copy, Debug)]
 pub struct WorkingSet {
@@ -44,16 +44,26 @@ fn own_directories(at: u64, tables: u64) -> impl Iterator<Item = (u64, u64)> {
         .filter(move |(at, directory)| kernel.is_none_or(|kernel| below(&kernel[*at as usize]) != Some(*directory)))
 }
 
-fn user_pages(root: u64) -> impl Iterator<Item = (u64, &'static AtomicU64)> {
+fn user_entries(root: u64) -> impl Iterator<Item = (u64, &'static AtomicU64)> {
     let directories = own_tables(root).flat_map(|(top, tables)| {
         own_directories(top, tables).map(move |(middle, directory)| (top << 39 | middle << 30, directory))
     });
     let pages = directories.flat_map(|(start, directory)| {
         children(table(directory)).map(move |(at, pages)| (start + at * HUGE_PAGE, pages))
     });
-    pages
-        .flat_map(|(start, pages)| (start..).step_by(PAGE as usize).zip(table(pages)))
-        .filter(|(_, entry)| entry.load(Relaxed) & (PRESENT | USER) == PRESENT | USER)
+    pages.flat_map(|(start, pages)| (start..).step_by(PAGE as usize).zip(table(pages)))
+}
+
+fn user_pages(root: u64) -> impl Iterator<Item = (u64, &'static AtomicU64)> {
+    user_entries(root).filter(|(_, entry)| entry.load(Relaxed) & (PRESENT | USER) == PRESENT | USER)
+}
+
+fn swap_slot(entry: u64) -> Option<usize> {
+    (entry & (PRESENT | SWAPPED) == SWAPPED).then_some((entry / PAGE) as usize)
+}
+
+pub fn swapped(slot: usize) -> u64 {
+    (slot as u64 * PAGE) | SWAPPED
 }
 
 pub fn create() -> Option<u64> {
@@ -81,8 +91,13 @@ pub fn destroy(space: u64) {
                     (false, _) => {}
                     (true, true) => frames::release_run(value & ADDRESS & !(HUGE_PAGE - 1), ENTRIES as u64),
                     (true, false) => {
-                        let pages = table(value & ADDRESS).iter().map(|entry| entry.load(Relaxed));
-                        pages.filter(|page| page & PRESENT != 0).for_each(|page| frames::release(page & ADDRESS));
+                        for page in table(value & ADDRESS).iter().map(|entry| entry.load(Relaxed)) {
+                            if page & PRESENT != 0 {
+                                frames::release(page & ADDRESS);
+                            } else if let Some(slot) = swap_slot(page) {
+                                swap::release(slot);
+                            }
+                        }
                         frames::release(value & ADDRESS);
                     }
                 }
@@ -134,7 +149,17 @@ fn share_page(child: u64, address: u64, entry: &AtomicU64) -> Option<()> {
 
 /// The running program's pages become its child's too.
 pub fn fork(child: u64) -> Option<()> {
-    let is_shared = user_pages(root()).try_for_each(|(address, entry)| share_page(child, address, entry));
+    let is_shared = user_entries(root()).try_for_each(|(address, entry)| match swap_slot(entry.load(Acquire)) {
+        Some(slot) => {
+            let copy = swap::duplicate(slot)?;
+            let is_stored = store(child, address, swapped(copy));
+            if is_stored.is_none() {
+                swap::release(copy);
+            }
+            is_stored
+        }
+        None => share_page(child, address, entry),
+    });
     forget_all();
     is_shared
 }

@@ -71,7 +71,7 @@ pub fn clean(process: Process) -> bool {
     release(process);
     for child in process.children().filter(|child| !child.has_ended()) {
         if let Some(signal) = Signal::new(child.0.signal_when_parent_ends.load(Relaxed)) {
-            signals::send(child, signal);
+            signals::send_or_end(child, signal);
         }
     }
     wait::leave_result(process);

@@ -286,7 +286,7 @@ impl Network {
         let start = random_number() as u16 % PORTS;
         let own_port = (0..PORTS).map(|step| FIRST_PORT + (start + step) % PORTS).find(|port| !is_used(port))?;
         let first = Sequence(random_number());
-        // Its end is taken back once its task sees the answer. A task that is stopped before that never closes it.
+        // `Stream::keep` takes its end back. A task that is stopped before that never closes it.
         self.add_connection(route, own_port, port, Some(now + ABANDONED_MS), |mut send| {
             Connection::ask(own_port, port, first, now, &mut send)
         })

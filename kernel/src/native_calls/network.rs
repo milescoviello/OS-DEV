@@ -56,7 +56,7 @@ fn receive_from(a: &Arguments) -> Option<i64> {
     if a.has(3) {
         a.can_write::<Place>(3)?;
     }
-    match sockets::receive_from(a.int(0), out)? {
+    match sockets::receive_from(a.int(0), out, true)? {
         Ok((len, from)) => {
             a.write_if_wanted(3, packed(from))?;
             Some(len as i64)
@@ -183,7 +183,7 @@ calls! {
     SYS_sock_bind NOTHING |a| => sockets::send_from(a.int(0), a.int(1));
     SYS_sendto NOTHING waits |a| => send_to(a)?;
     SYS_recvfrom NOTHING waits |a| => receive_from(a)?;
-    SYS_connect NOTHING waits |a| => sockets::connect(a.int(0), place(a, 1)?)?;
+    SYS_connect NOTHING waits |a| => sockets::connect(a.int(0), place(a, 1)?).ok()?;
     SYS_setsockopt NOTHING |a| => sockets::set_number_option(a.int(0), a.int(1), a.int(2), a.read::<c_int>(3)?);
     SYS_getsockopt NOTHING |a| => option_value(a)?;
     SYS_getsockname NOTHING |a| => { a.can_write::<Place>(1)?; a.write(1, packed(sockets::own_place(a.int(0))?))? };

@@ -58,7 +58,7 @@ fn is_port_used(port: u16, is_it: impl Fn(State) -> Option<u16>) -> bool {
     Process::all().any(|process| super::count(process, has_port) > 0)
 }
 
-fn is_listened_on(port: u16) -> bool {
+pub fn is_listened_on(port: u16) -> bool {
     is_port_used(port, |state| match state {
         State::Server { port } => Some(port),
         _ => None,

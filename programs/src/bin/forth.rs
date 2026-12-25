@@ -394,7 +394,7 @@ fn greet() {
 fn run() {
     interrupt::catch();
     let mut forth = Forth::new();
-    match &*program::argument(&mut [0; 127]) {
+    match &program::argument()[..] {
         [] => greet(),
         name => run_script(&mut forth, name),
     }

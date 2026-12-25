@@ -17,9 +17,10 @@ use crate::log;
 use crate::once::Once;
 
 const MOST_MOUNTS: usize = 8;
-const SMALLEST_IMAGE: u64 = 1024;
+const SMALLEST_IMAGE: usize = 1024;
 const MOST_LISTED: usize = 32;
 
+#[derive(Clone, Copy)]
 struct Memory {
     start: *mut u8,
     sectors: u64,
@@ -33,7 +34,7 @@ unsafe impl Sync for Memory {}
 #[derive(Clone, Copy)]
 enum Source {
     Device(&'static Device),
-    Memory(&'static Memory),
+    Memory(Memory),
 }
 
 enum Format {
@@ -91,22 +92,25 @@ impl Disk for Source {
     }
 }
 
-/// What is not recognised counts as an empty FAT volume, so the numbers of the disks after it stay the same.
-fn format_of(source: Source, start: u64) -> Format {
+fn format_of(source: Source, start: u64) -> Option<Format> {
     match Volume::open(source, start) {
-        Ok(volume) => return Format::Ext2(volume),
+        Ok(volume) => return Some(Format::Ext2(volume)),
         Err(disk::ext2::Error::Unsupported) => {
             log!("[mount] the ext2 volume at LBA {start} has features that the driver lacks")
         }
         Err(_) => {}
     }
-    if iso::Volume::open(source, start).is_some() { Format::Iso9660 } else { Format::Fat }
+    if iso::Volume::open(source, start).is_some() {
+        return Some(Format::Iso9660);
+    }
+    fat::Volume::open(source, start).map(|_| Format::Fat)
 }
 
 fn add(source: Source, start: u64) -> Option<&'static Mount> {
+    let format = format_of(source, start)?;
     let _turn = ADDING.lock();
     let index = COUNT.load(Relaxed);
-    let mount = MOUNTS.get(index)?.get(|| Mount { index, source, start, format: format_of(source, start) });
+    let mount = MOUNTS.get(index)?.get(|| Mount { index, source, start, format });
     COUNT.store(index + 1, Release);
     Some(mount)
 }
@@ -126,9 +130,13 @@ fn mount_devices() {
     for device in devices() {
         let is_first_missing = volume_starts(device).all(|start| start != 0);
         for start in volume_starts(device).chain(is_first_missing.then_some(0)) {
-            let Some(mount) = add(Source::Device(device), start) else { continue };
-            let (number, name, kind) = (mount.index + 1, device.name(), mount.format.name());
-            log!("[mount] disk{number} = blockdev {} ({name}) at LBA {start}, fstype {kind}", device.index);
+            let (index, name) = (device.index, device.name());
+            let Some(mount) = add(Source::Device(device), start) else {
+                log!("[mount] blockdev {index} ({name}) has no volume at LBA {start}");
+                continue;
+            };
+            let (number, kind) = (mount.index + 1, mount.format.name());
+            log!("[mount] disk{number} = blockdev {index} ({name}) at LBA {start}, fstype {kind}");
         }
     }
 }
@@ -344,24 +352,19 @@ pub fn print_all(out: &mut dyn Write) -> fmt::Result {
     Ok(())
 }
 
-fn mount_memory(start: *mut u8, len: u64) -> Option<usize> {
-    static MEMORY: [Once<Memory>; MOST_MOUNTS] = [const { Once::new() }; MOST_MOUNTS];
-    if start.is_null() || len < SMALLEST_IMAGE {
-        return None;
-    }
-    let mounted = mounts().count();
-    let place = MEMORY.iter().skip(mounted).find(|place| place.done().is_none())?;
-    add(Source::Memory(place.get(|| Memory { start, sectors: len / SECTOR as u64 })), 0).map(|mount| mount.index)
-}
-
 /// The image stays in memory, because a mounted volume is never taken away again.
 pub fn mount_image(image: Vec<u8>) -> Option<usize> {
+    if image.len() < SMALLEST_IMAGE {
+        return None;
+    }
+    // The disks come first, whenever the first image is mounted.
+    _ = mounts();
     let image = Vec::leak(image);
     let (start, len) = (image.as_mut_ptr(), image.len());
-    let mounted = mount_memory(start, len as u64);
+    let mounted = add(Source::Memory(Memory { start, sectors: (len / SECTOR) as u64 }), 0);
     if mounted.is_none() {
         // SAFETY: this is the image from above, and no volume has it.
         drop(unsafe { Vec::from_raw_parts(start, len, len) });
     }
-    mounted
+    mounted.map(|mount| mount.index)
 }

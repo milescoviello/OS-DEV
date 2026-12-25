@@ -4,25 +4,45 @@ use crate::mappings::handle_fault;
 use crate::memory::PAGE;
 use crate::memory::tables::{COPY_ON_WRITE, UserPage, WRITABLE, user_page};
 
+const WRITE_TO_MISSING_PAGE: u64 = 0x6;
 const WRITE_TO_PRESENT_PAGE: u64 = 0x7;
 
-/// Pages appear when a program first touches them, and a shared page is copied before anything is written to it.
 fn is_ready(page: u64) -> bool {
-    let fault = |error| handle_fault(page, error);
     match user_page(page) {
-        UserPage::Missing => fault(0) && matches!(user_page(page), UserPage::Mapped(_)),
+        UserPage::Missing => handle_fault(page, 0) && matches!(user_page(page), UserPage::Mapped(_)),
         UserPage::Forbidden => false,
-        UserPage::Mapped(entry) => {
-            entry & (COPY_ON_WRITE | WRITABLE) != COPY_ON_WRITE
-                || !fault(WRITE_TO_PRESENT_PAGE)
-                || matches!(user_page(page), UserPage::Mapped(_))
-        }
+        UserPage::Mapped(_) => true,
     }
 }
 
+/// A page from a file first appears as a shared one, and is then copied.
+fn is_ready_for_writes(page: u64) -> bool {
+    const MOST_LOOKS: usize = 4;
+    for _ in 0..MOST_LOOKS {
+        let access = match user_page(page) {
+            UserPage::Forbidden => return false,
+            UserPage::Mapped(entry) if entry & (COPY_ON_WRITE | WRITABLE) == WRITABLE => return true,
+            UserPage::Mapped(_) => WRITE_TO_PRESENT_PAGE,
+            UserPage::Missing => WRITE_TO_MISSING_PAGE,
+        };
+        if !handle_fault(page, access) {
+            return false;
+        }
+    }
+    false
+}
+
+fn has_all_pages(start: u64, len: u64, is_right: impl FnMut(u64) -> bool) -> bool {
+    let Some(end) = start.checked_add(len) else { return false };
+    len == 0 || (start & !(PAGE - 1)..end).step_by(PAGE as usize).all(is_right)
+}
+
 pub fn is_range_ready(start: u64, len: u64) -> bool {
-    let Some(last) = start.checked_add(len) else { return false };
-    len == 0 || (start & !(PAGE - 1)..last).step_by(PAGE as usize).all(is_ready)
+    has_all_pages(start, len, is_ready)
+}
+
+pub fn prepare_write(start: u64, len: u64) -> bool {
+    has_all_pages(start, len, is_ready_for_writes)
 }
 
 /// Copies, so that the program cannot change the bytes between their check and their use.
@@ -37,10 +57,10 @@ pub fn read(address: u64, out: &mut [u8]) -> bool {
 }
 
 pub fn write(address: u64, bytes: &[u8]) -> bool {
-    let is_writable = is_range_ready(address, bytes.len() as u64);
+    let is_writable = prepare_write(address, bytes.len() as u64);
     if is_writable {
         let to = core::ptr::with_exposed_provenance_mut::<u8>(address as usize);
-        // SAFETY: the program may use this range, so it is mapped, and `bytes` is kernel memory.
+        // SAFETY: the program may write to this range, so it is mapped, and `bytes` is kernel memory.
         unsafe { to.copy_from_nonoverlapping(bytes.as_ptr(), bytes.len()) };
     }
     is_writable
@@ -66,17 +86,6 @@ pub fn read_words(address: u64, out: &mut [u64]) -> bool {
     })
 }
 
-/// Stricter than a write: a page that the program itself may not write to is refused, and a shared one is copied now.
-pub fn prepare_write(start: u64, len: u64) -> bool {
-    let Some(end) = start.checked_add(len) else { return false };
-    let is_own =
-        |page| matches!(user_page(page), UserPage::Mapped(entry) if entry & (COPY_ON_WRITE | WRITABLE) == WRITABLE);
-    is_range_ready(start, len)
-        && (start & !(PAGE - 1)..end)
-            .step_by(PAGE as usize)
-            .all(|page| is_own(page) || handle_fault(page, WRITE_TO_PRESENT_PAGE) && is_own(page))
-}
-
 /// Another thread of the program can still change these bytes, so whoever checks one uses its own copy of it.
 pub fn slice<'a>(start: u64, len: usize) -> Option<&'a [u8]> {
     is_range_ready(start, len as u64).then_some(())?;
@@ -86,7 +95,7 @@ pub fn slice<'a>(start: u64, len: usize) -> Option<&'a [u8]> {
 }
 
 pub fn slice_mut<'a>(start: u64, len: usize) -> Option<&'a mut [u8]> {
-    is_range_ready(start, len as u64).then_some(())?;
+    prepare_write(start, len as u64).then_some(())?;
     let start =
         if len == 0 { core::ptr::dangling_mut() } else { core::ptr::with_exposed_provenance_mut(start as usize) };
     // SAFETY: as in `slice`.

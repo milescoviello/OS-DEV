@@ -56,8 +56,8 @@ fn report(host: &str, Answer { response, peer }: &Answer) -> String {
 fn run() {
     const MOST_BYTES: usize = 200 << 10;
     process::promise_only("stdio inet wpath");
-    let mut room = [0; 223];
-    let (host, path) = split_address(program::argument(&mut room));
+    let argument = program::argument();
+    let (host, path) = split_address(&argument);
     let answer = fetch(host, path, None, false, MOST_BYTES);
     let text = report(&String::from_utf8_lossy(host), &answer);
     print!("{text}");

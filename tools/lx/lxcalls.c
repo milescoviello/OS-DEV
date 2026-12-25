@@ -1,0 +1,197 @@
+#define _GNU_SOURCE
+#include <errno.h>
+#include <fcntl.h>
+#include <poll.h>
+#include <signal.h>
+#include <stdio.h>
+#include <string.h>
+#include <sys/epoll.h>
+#include <sys/mman.h>
+#include <sys/socket.h>
+#include <sys/stat.h>
+#include <sys/syscall.h>
+#include <sys/uio.h>
+#include <sys/wait.h>
+#include <time.h>
+#include <unistd.h>
+
+#define DIRECTORY "/tmp/lxcalls"
+#define FILE_NAME DIRECTORY "/file"
+#define MISSING_PROCESS 999999
+
+static int failures;
+static volatile sig_atomic_t handled;
+
+static void check(int is_right, const char *what)
+{
+    if (!is_right)
+        failures++;
+    printf("LXCALLS: %s %s\n", is_right ? "ok  " : "FAIL", what);
+    fflush(stdout);
+}
+
+static void handle(int signal)
+{
+    handled = signal;
+}
+
+static int took_ms(struct timespec since)
+{
+    struct timespec now;
+    clock_gettime(CLOCK_MONOTONIC, &now);
+    return (now.tv_sec - since.tv_sec) * 1000 + (now.tv_nsec - since.tv_nsec) / 1000000;
+}
+
+static void links(void)
+{
+    char target[32] = { 0 };
+    int directory = open(DIRECTORY, O_RDONLY | O_DIRECTORY);
+    symlink("target", DIRECTORY "/link");
+    check(readlinkat(directory, "link", target, sizeof target) == 6 && !strcmp(target, "target"),
+          "readlinkat looks in the directory that it gets");
+    close(directory);
+}
+
+static void vectors(void)
+{
+    char room[9] = { 0 };
+    int file = open(FILE_NAME, O_RDWR | O_CREAT | O_TRUNC, 0600);
+    struct iovec parts[2] = { { "XY", 2 }, { "Z", 1 } };
+    check(write(file, "01234567", 8) == 8 && pwritev(file, parts, 2, 2) == 3, "pwritev writes");
+    check(pread(file, room, 8, 0) == 8 && !strcmp(room, "01XYZ567"), "pwritev writes at its offset");
+    check(lseek(file, 0, SEEK_CUR) == 8, "pwritev leaves the position");
+    close(file);
+}
+
+static void flags(void)
+{
+    int ends[2], reader = open(FILE_NAME, O_RDONLY), writer = open(FILE_NAME, O_WRONLY | O_APPEND);
+    check(pipe(ends) == 0, "a pipe opens");
+    check((fcntl(reader, F_GETFL) & O_ACCMODE) == O_RDONLY, "F_GETFL of a file to read");
+    check((fcntl(writer, F_GETFL) & (O_ACCMODE | O_APPEND)) == (O_WRONLY | O_APPEND), "F_GETFL of a file to append to");
+    check((fcntl(ends[0], F_GETFL) & O_ACCMODE) == O_RDONLY && (fcntl(ends[1], F_GETFL) & O_ACCMODE) == O_WRONLY,
+          "F_GETFL of both ends of a pipe");
+    close(ends[0]);
+    check(fcntl(ends[0], F_GETFL) == -1 && errno == EBADF, "F_GETFL of a closed descriptor");
+    close(ends[1]);
+    close(reader);
+    close(writer);
+}
+
+static void socket_flags(void)
+{
+    char room[4];
+    int ends[2];
+    socketpair(AF_UNIX, SOCK_STREAM, 0, ends);
+    check(recv(ends[0], room, sizeof room, MSG_DONTWAIT) == -1 && errno == EAGAIN, "MSG_DONTWAIT does not wait");
+    close(ends[0]);
+    close(ends[1]);
+}
+
+static void missing_processes(void)
+{
+    check(kill(getpid(), 0) == 0 && syscall(SYS_tgkill, getpid(), gettid(), 0) == 0, "signal 0 finds this process");
+    check(kill(MISSING_PROCESS, 0) == -1 && errno == ESRCH, "kill finds no missing process");
+    check(syscall(SYS_tkill, MISSING_PROCESS, 0) == -1 && errno == ESRCH, "tkill finds no missing thread");
+    check(syscall(SYS_tkill, MISSING_PROCESS, SIGUSR1) == -1 && errno == ESRCH && !handled,
+          "a signal to a missing thread reaches nobody");
+}
+
+static void send_later(int signal)
+{
+    if (fork() == 0) {
+        usleep(100000);
+        _exit(kill(getppid(), signal));
+    }
+}
+
+static void waits(void)
+{
+    int ends[2], list = epoll_create1(0);
+    struct epoll_event event = { .events = EPOLLIN };
+    struct timespec start, long_time = { 5, 0 }, no_time = { 0, 0 };
+    sigset_t none, usual, before;
+    pipe(ends);
+    epoll_ctl(list, EPOLL_CTL_ADD, ends[0], &event);
+    struct pollfd entry = { .fd = ends[0], .events = POLLIN };
+
+    clock_gettime(CLOCK_MONOTONIC, &start);
+    send_later(SIGUSR2);
+    check(poll(&entry, 1, 5000) == -1 && errno == EINTR && handled == SIGUSR2 && took_ms(start) < 2000,
+          "a signal ends poll");
+    while (wait(NULL) > 0) {}
+    handled = 0;
+    send_later(SIGUSR2);
+    check(epoll_wait(list, &event, 1, 5000) == -1 && errno == EINTR && handled == SIGUSR2, "a signal ends epoll_wait");
+    while (wait(NULL) > 0) {}
+
+    handled = 0;
+    sigemptyset(&none);
+    sigemptyset(&usual);
+    sigaddset(&usual, SIGUSR1);
+    sigprocmask(SIG_BLOCK, &usual, NULL);
+    raise(SIGUSR1);
+    check(poll(&entry, 1, 50) == 0 && !handled, "a blocked signal does not end poll");
+    check(ppoll(&entry, 1, &long_time, &none) == -1 && errno == EINTR && handled == SIGUSR1,
+          "ppoll lets a signal in with its mask");
+    sigprocmask(SIG_BLOCK, NULL, &before);
+    check(sigismember(&before, SIGUSR1) == 1, "the mask is back after ppoll");
+    handled = 0;
+    raise(SIGUSR1);
+    check(epoll_pwait(list, &event, 1, 5000, &none) == -1 && errno == EINTR && handled == SIGUSR1,
+          "epoll_pwait lets a signal in with its mask");
+    sigprocmask(SIG_BLOCK, NULL, &before);
+    check(sigismember(&before, SIGUSR1) == 1, "the mask is back after epoll_pwait");
+    check(ppoll(&entry, 1, &no_time, &none) == 0, "ppoll still ends by its time");
+    sigprocmask(SIG_BLOCK, NULL, &before);
+    check(sigismember(&before, SIGUSR1) == 1, "the mask is back after a ppoll without a signal");
+    sigprocmask(SIG_UNBLOCK, &usual, NULL);
+}
+
+static void protected_pages(void)
+{
+    enum { PAGE = 4096 };
+    int file = open(FILE_NAME, O_RDWR | O_CREAT | O_TRUNC, 0600), ends[2], status = -1;
+    char *page = mmap(NULL, 2 * PAGE, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
+    write(file, "new", 3);
+    strcpy(page, "old");
+    pipe(ends);
+    pid_t child = fork();
+    if (child == 0) {
+        char go;
+        read(ends[0], &go, 1);
+        _exit(strcmp(page, "old") != 0);
+    }
+    check(pread(file, page, 3, 0) == 3 && !strcmp(page, "new"), "a call writes to a page that a child shares");
+    write(ends[1], "g", 1);
+    check(waitpid(child, &status, 0) == child && status == 0, "the child keeps its own copy");
+
+    mprotect(page, PAGE, PROT_READ);
+    check(pread(file, page, 3, 0) == -1 && errno == EFAULT, "a call does not write to a read-only page");
+    check(pread(file, page + PAGE - 1, 3, 0) == -1 && errno == EFAULT, "nor to a range that starts in one");
+    check(!strcmp(page, "new") && page[PAGE] == 0, "both pages are as before");
+    close(ends[0]);
+    close(ends[1]);
+    close(file);
+    munmap(page, 2 * PAGE);
+}
+
+int main(void)
+{
+    struct sigaction action = { .sa_handler = handle };
+    sigaction(SIGUSR2, &action, NULL);
+    sigaction(SIGUSR1, &action, NULL);
+    mkdir(DIRECTORY, 0700);
+    links();
+    vectors();
+    flags();
+    socket_flags();
+    missing_processes();
+    waits();
+    protected_pages();
+    unlink(FILE_NAME);
+    unlink(DIRECTORY "/link");
+    rmdir(DIRECTORY);
+    printf("LXCALLS: %d failure(s)\n", failures);
+    return failures != 0;
+}
