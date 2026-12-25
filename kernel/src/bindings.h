@@ -74,4 +74,3 @@
 #include "xhci.h"
 void cpu_harden_ap(void);
 void app_note_unix_peer_ready(int peer_ep);
-#include "drm.h"

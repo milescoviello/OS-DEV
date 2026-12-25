@@ -5,10 +5,11 @@ use super::channels::{Pipe, Terminal, Watches};
 use super::epoll::Epoll;
 use super::event::{Event, Timer};
 use super::file::{MemoryFile, RegularFile};
-use super::handles::{Buffer, Console, Node, Program};
+use super::handles::{Buffer, Console, Program};
 use super::sockets::Socket;
 use super::transfer::Slow;
 use crate::processes::Process;
+use crate::render_node::Node;
 use crate::wait::Wait;
 
 pub type Outcome = Result<usize, Refusal>;
@@ -121,7 +122,6 @@ impl Kind {
         }
     }
 
-    /// The C callers know these numbers.
     pub fn number(&self) -> c_int {
         match self {
             Self::Pipe(_) => 1,

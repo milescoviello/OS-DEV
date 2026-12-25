@@ -1,12 +1,8 @@
-/*
- * tar_test.c — host round-trip + corrupt-input fuzz for the ustar extractor.
- * The runner (run-tar-tests.sh) generates /tmp/osdev_t.tar with known files via
- * python tarfile; we extract it, assert names + bytes match, then fuzz truncated
- * and corrupted variants under ASan/UBSan. Exit 0 = pass.
- */
 #include <stdint.h>
 #include <stdio.h>
 #include <string.h>
+
+int strcmp(const char *a, const char *b);
 
 int tar_extract(const uint8_t *, int, void (*)(void *, const char *, int, const uint8_t *, int), void *);
 
@@ -17,7 +13,6 @@ struct ctx { struct rec r[64]; int n; };
 
 static void emit(void *vc, const char *name, int namelen, const uint8_t *data, int datalen) {
     struct ctx *c = (struct ctx *)vc;
-    /* touch every byte so ASan validates the emitted pointers/lengths */
     volatile uint8_t s = 0;
     for (int i = 0; i < namelen; i++) s ^= (uint8_t)name[i];
     for (int i = 0; i < datalen; i++) s ^= data[i];
@@ -53,15 +48,12 @@ int main(void) {
     if (!find(&c, "sub/y.txt", "nested tar file", 15)) { printf("FAIL: sub/y.txt\n"); return 1; }
     printf("  ok: hello.txt / big.txt / sub/y.txt all match\n");
 
-    /* fuzz: every truncated prefix must not crash / over-read */
     for (int t = 0; t <= n; t++) { struct ctx c2 = { .n = 0 }; tar_extract(tarbuf, t, emit, &c2); }
-    /* fuzz: single-byte corruptions across the header region */
     for (int p = 0; p < n && p < 4096; p++) {
         uint8_t save = tarbuf[p]; tarbuf[p] = (uint8_t)(save ^ 0xFF);
         struct ctx c3 = { .n = 0 }; tar_extract(tarbuf, n, emit, &c3);
         tarbuf[p] = save;
     }
-    /* fuzz: random garbage buffers */
     uint32_t rs = 0xC0FFEEu;
     for (int i = 0; i < 20000; i++) {
         int ln = (int)(rs % 2048u) + 1;

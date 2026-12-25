@@ -1,7 +1,8 @@
 mod commands;
 mod programs;
 
-pub use programs::has_3d;
+pub use commands::Transfer;
+pub use programs::*;
 
 use alloc::vec::Vec;
 
@@ -201,7 +202,18 @@ struct Device {
 
 struct Facts {
     why_missing: &'static str,
-    capset: [u32; 3],
+    capset: Capset,
+}
+
+#[derive(Clone, Copy)]
+pub struct Capset {
+    pub id: u32,
+    pub version: u32,
+    pub bytes: u32,
+}
+
+impl Capset {
+    const NONE: Self = Self { id: 0, version: 0, bytes: 0 };
 }
 
 static DEVICE: TaskLock<Device> = TaskLock::new(Device { gpu: None, screen: None, submit: None });
@@ -245,11 +257,11 @@ impl Gpu {
     }
 
     /// The newer of the two known kinds is preferred.
-    fn choose_capset(&mut self, has_3d: bool) -> [u32; 3] {
+    fn choose_capset(&mut self, has_3d: bool) -> Capset {
         const VIRGL: u32 = 1;
         const VIRGL2: u32 = 2;
         const COUNT: usize = 12;
-        let mut chosen = [0; 3];
+        let mut chosen = Capset::NONE;
         if !has_3d {
             log!(
                 "[gpu3d] the device did NOT offer VIRTIO_GPU_F_VIRGL -- this is a 2D-only virtio-gpu. On QEMU that \
@@ -265,24 +277,25 @@ impl Gpu {
             );
         }
         for index in 0..count {
-            let Some(capset @ [id, version, size]) = self.capset_info(index) else {
+            let Some(capset) = self.capset_info(index) else {
                 log!("[gpu3d] capset {index}: the device refused GET_CAPSET_INFO");
                 continue;
             };
+            let Capset { id, version, bytes } = capset;
             let name = match id {
                 VIRGL => "VIRGL",
                 VIRGL2 => "VIRGL2",
                 _ => "unknown",
             };
-            log!("[gpu3d] capset {index}: id {id} ({name}), max version {version}, max size {size} bytes");
-            if size > 0 && (id == VIRGL2 || id == VIRGL && chosen[0] == 0) {
+            log!("[gpu3d] capset {index}: id {id} ({name}), max version {version}, max size {bytes} bytes");
+            if bytes > 0 && (id == VIRGL2 || id == VIRGL && chosen.id == 0) {
                 chosen = capset;
             }
         }
-        if chosen[2] > 0 {
-            let [id, version, size] = chosen;
+        let Capset { id, version, bytes } = chosen;
+        if bytes > 0 {
             log!(
-                "[ ok ] virtio-gpu 3D IS AVAILABLE: capset {id} version {version}, {size} bytes of renderer \
+                "[ ok ] virtio-gpu 3D IS AVAILABLE: capset {id} version {version}, {bytes} bytes of renderer \
                  capabilities to hand a GL driver."
             );
         }
@@ -295,7 +308,7 @@ impl Gpu {
     }
 }
 
-fn start() -> Result<[u32; 3], &'static str> {
+fn start() -> Result<Capset, &'static str> {
     let (mut gpu, has_3d) = Gpu::find()?;
     let screen = match gpu.make_screen() {
         Ok(screen) => screen,
@@ -313,7 +326,7 @@ fn start() -> Result<[u32; 3], &'static str> {
 fn prepare() {
     FACTS.get(|| match start() {
         Ok(capset) => Facts { why_missing: "", capset },
-        Err(why_missing) => Facts { why_missing, capset: [0; 3] },
+        Err(why_missing) => Facts { why_missing, capset: Capset::NONE },
     });
 }
 

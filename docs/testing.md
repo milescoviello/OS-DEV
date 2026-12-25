@@ -38,6 +38,7 @@ A program in `tests/record/` runs the C on fixed and seeded random inputs and wr
   cases one by one to find the input.
 - A recording changes only when the behaviour is meant to change. `// fixed: task.c s/old/new/` in the recorder then
   makes the same change to the C.
+- `// newer: 1908ac75 wayland.c` takes a file from a later commit, for C that still changed after `last-c`.
 
 ## Writing a suite
 

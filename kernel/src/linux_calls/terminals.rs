@@ -1,10 +1,11 @@
-use core::ffi::{c_int, c_ulong};
+use core::ffi::c_int;
 
 use super::errors::*;
 use super::{Arguments, calls};
-use crate::bindings::{ECHO, ICANON, ISIG, drm_ioctl};
+use crate::bindings::{ECHO, ICANON, ISIG};
 use crate::descriptors::programs::{self as open_files, NoCount, Sort, set_ends_at_exec, set_waits, sort};
 use crate::ipc::terminal;
+use crate::render_node;
 use crate::window::console::{shown_size, waiting_keys};
 use crate::window::settings::{self, SETTINGS_SIZE};
 
@@ -146,10 +147,8 @@ fn control_terminal(a: &Arguments, request: u64, number: c_int) -> Result<(), Er
 fn control(a: &Arguments) -> Result<c_int, Errno> {
     let (number, request) = (a.int(0), a.word(1));
     let sort = sort(number);
-    if matches!(sort, Some(Sort::Node)) {
-        // SAFETY: the graphics code checks what the program passes.
-        let result = unsafe { drm_ioctl(number, request as c_ulong, core::ptr::with_exposed_provenance_mut(a.len(2))) };
-        return Errno::from_linux(result as c_int);
+    if let Some(result) = open_files::on_node(number, |node| render_node::control(node, request, a.word(2))) {
+        return result;
     }
     match request {
         UNREAD => unread(a)?,

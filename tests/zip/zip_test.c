@@ -1,29 +1,3 @@
-/*
- * ZIP EXTRACTOR test (host-side, ASan/UBSan).
- *
- * Exercises kernel/zip.c (zip_extract) end to end:
- *   1. Build a REAL .zip with python3's zipfile (ZIP_DEFLATED) containing:
- *        - a small text file               ("hello.txt"      -> "hi")
- *        - a ~64KB repetitive file          ("big.txt"        -> "ABCD"*16384)
- *          (actually DEFLATE-compressed by the zip tool -> method 8)
- *        - an empty file                    ("empty.txt"      -> "")
- *        - a file inside a subdirectory      ("sub/x.txt"      -> "nested")
- *      plus a couple of extra cases (stored file, longer text), read it into
- *      memory, run zip_extract with an emit callback that records (name,data),
- *      and assert every file's name + EXACT bytes match the originals and that
- *      directory entries are not emitted.
- *   2. Fuzz: feed every truncated prefix of the real zip, plus many random and
- *      single-byte-corrupted variants, to zip_extract and assert it always
- *      returns cleanly (-1 or a sane count) with NO ASan/UBSan error and no
- *      hang. The scratch buffer is placed at the end of a heap allocation so any
- *      over-write is immediately flagged by ASan.
- *
- * Build/run: see tests/run-zip-tests.sh, or:
- *   gcc -std=gnu11 -O1 -fsanitize=address,undefined -fno-sanitize-recover=all \
- *       -Ikernel/include tests/zip/zip_test.c kernel/zip.c kernel/inflate.c \
- *       -o /tmp/ziptest && /tmp/ziptest
- * Clean exit + "PASS" line = success; any OOB aborts under the sanitizers.
- */
 #include <stdint.h>
 #include <stddef.h>
 #include <stdio.h>
@@ -32,9 +6,10 @@
 
 #include "zip.h"
 
-#define SCRATCH_CAP (1 << 20)        /* 1 MiB, comfortably > any test file */
+int strcmp(const char *a, const char *b);
 
-/* ---- emit callback: record each (name,data) pair into a table ---- */
+#define SCRATCH_CAP (1 << 20)
+
 typedef struct {
     char     name[256];
     int      namelen;
@@ -47,16 +22,11 @@ typedef struct {
     int     count;
 } recorder_t;
 
-/* A volatile sink so the compiler can't elide the validation reads below. */
 static volatile uint8_t g_sink;
 
 static void rec_emit(void *ctx, const char *name, int namelen,
                      const uint8_t *data, int datalen) {
     recorder_t *r = (recorder_t *)ctx;
-    /* zip_extract's contract: namelen/datalen >= 0 and every one of those bytes
-     * is readable. Touch them ALL so ASan/UBSan verifies the pointers really are
-     * in bounds (a fuzzed archive can legitimately yield a long but valid name).
-     * Negative lengths would be a contract violation -> abort. */
     if (namelen < 0 || datalen < 0) {
         fprintf(stderr, "bad len: namelen=%d datalen=%d\n", namelen, datalen);
         abort();
@@ -70,8 +40,6 @@ static void rec_emit(void *ctx, const char *name, int namelen,
         fprintf(stderr, "recorder overflow\n"); abort();
     }
     entry_t *e = &r->ent[r->count++];
-    /* Store a NUL-terminated, length-clamped copy for name comparison. A name
-     * longer than the buffer simply won't equal any expected (short) name. */
     int keep = namelen;
     if (keep > (int)sizeof e->name - 1) keep = (int)sizeof e->name - 1;
     memcpy(e->name, name, (size_t)keep);
@@ -87,7 +55,6 @@ static void rec_free(recorder_t *r) {
     r->count = 0;
 }
 
-/* Find a recorded entry by name; NULL if absent. */
 static const entry_t *rec_find(const recorder_t *r, const char *name) {
     for (int i = 0; i < r->count; i++)
         if (strcmp(r->ent[i].name, name) == 0) return &r->ent[i];
@@ -96,7 +63,6 @@ static const entry_t *rec_find(const recorder_t *r, const char *name) {
 
 static int fails = 0;
 
-/* Assert a named entry exists and matches exactly. */
 static void expect(const recorder_t *r, const char *name,
                    const uint8_t *want, int wantlen) {
     const entry_t *e = rec_find(r, name);
@@ -117,7 +83,6 @@ static void expect(const recorder_t *r, const char *name,
     printf("  ok: '%s' (%d bytes) matches\n", name, wantlen);
 }
 
-/* Read an entire file into a malloc'd buffer (exact size for ASan red-zones). */
 static uint8_t *read_file(const char *path, long *out_len) {
     FILE *f = fopen(path, "rb");
     if (!f) { perror(path); return NULL; }
@@ -135,15 +100,9 @@ static uint32_t rs = 0xC0FFEEu;
 static uint32_t xr(void) { rs ^= rs << 13; rs ^= rs >> 17; rs ^= rs << 5; return rs; }
 
 int main(int argc, char **argv) {
-    /* Optional argv[1] reseeds the fuzz RNG so re-runs cover different mutation
-     * sets (the single-byte pass is exhaustive regardless of seed). */
     if (argc > 1) { rs = (uint32_t)strtoul(argv[1], NULL, 0); if (!rs) rs = 1; }
     printf("zip extractor test (fuzz seed 0x%08x)\n", rs);
 
-    /* --- Build the test archive with python3 (ZIP_DEFLATED + one stored). The
-     * big repetitive file compresses well, exercising the method-8 path; the
-     * stored file exercises method 0; sub/x.txt exercises a subdir path; and an
-     * explicit directory entry confirms we skip it. */
     const char *zip_path = "/tmp/osdev_ziptest.zip";
     char cmd[2048];
     snprintf(cmd, sizeof cmd,
@@ -156,7 +115,7 @@ int main(int argc, char **argv) {
         "z.writestr(zipfile.ZipInfo('sub/x.txt'), b'nested', zipfile.ZIP_DEFLATED)\n"
         "z.writestr(zipfile.ZipInfo('stored.bin'),bytes(range(256))*4, zipfile.ZIP_STORED)\n"
         "z.writestr(zipfile.ZipInfo('lorem.txt'), (b'the quick brown fox jumps over the lazy dog. ')*200, zipfile.ZIP_DEFLATED)\n"
-        "zi=zipfile.ZipInfo('sub/')\n"           /* explicit directory entry */
+        "zi=zipfile.ZipInfo('sub/')\n"
         "zi.external_attr=0o40755<<16\n"
         "z.writestr(zi, b'')\n"
         "z.close()\n"
@@ -168,16 +127,13 @@ int main(int argc, char **argv) {
     if (!zip) { printf("  FAIL: could not read %s\n", zip_path); return 1; }
     printf("  built %s (%ld bytes)\n", zip_path, ziplen);
 
-    /* scratch at END of a heap block: any write past scratchcap => ASan OOB. */
     uint8_t *scratch = malloc(SCRATCH_CAP);
 
-    /* --- 1. Exact extraction. --- */
     recorder_t rec = {0};
     int n = zip_extract(zip, (int)ziplen, rec_emit, &rec, scratch, SCRATCH_CAP);
     printf("  zip_extract returned %d entries\n", n);
     if (n < 0) { printf("  FAIL: zip_extract failed on a valid archive\n"); return 1; }
 
-    /* Build expected big.txt = "ABCD"*16384 for the comparison. */
     static uint8_t big[4 * 16384];
     for (int i = 0; i < 16384; i++) memcpy(big + i * 4, "ABCD", 4);
     static uint8_t stored[256 * 4];
@@ -193,19 +149,13 @@ int main(int argc, char **argv) {
     expect(&rec, "stored.bin", stored, (int)sizeof stored);
     expect(&rec, "lorem.txt",  lorem, (int)sizeof lorem);
 
-    /* The explicit "sub/" directory entry must NOT be emitted. */
     if (rec_find(&rec, "sub/")) { printf("  FAIL: directory 'sub/' was emitted\n"); fails++; }
     else printf("  ok: directory entry 'sub/' skipped\n");
 
-    /* Expect exactly the 6 files (not the directory). */
     if (n != 6) { printf("  FAIL: expected 6 files, got %d\n", n); fails++; }
 
     rec_free(&rec);
 
-    /* --- 1b. Interop with the SYSTEM `zip` tool, which lays the archive out
-     * differently from python (it appends an archive COMMENT after the EOCD —
-     * exercising the backward scan over a non-empty comment — and writes an
-     * explicit 'sub/' directory entry). Skipped cleanly if `zip` is absent. */
     if (system("command -v zip >/dev/null 2>&1") == 0) {
         const char *tp = "/tmp/osdev_ziptool.zip";
         char c2[2048];
@@ -241,9 +191,6 @@ int main(int argc, char **argv) {
         printf("  skip: system 'zip' not installed, interop omitted\n");
     }
 
-    /* --- 2a. Truncation fuzz: every prefix length 0..ziplen must be safe. We
-     * copy each prefix into its OWN exact-size buffer so ASan red-zones sit
-     * right after the last valid byte (catches any over-read past the prefix).*/
     printf("  fuzz: %ld truncated prefixes...\n", ziplen + 1);
     for (long L = 0; L <= ziplen; L++) {
         uint8_t *pref = malloc(L ? (size_t)L : 1);
@@ -256,7 +203,6 @@ int main(int argc, char **argv) {
     }
     printf("  ok: all truncated prefixes returned cleanly\n");
 
-    /* --- 2b. Single-byte corruption fuzz across the whole file. --- */
     printf("  fuzz: single-byte corruptions...\n");
     for (long pos = 0; pos < ziplen; pos++) {
         uint8_t *cp = malloc((size_t)ziplen);
@@ -270,11 +216,6 @@ int main(int argc, char **argv) {
     }
     printf("  ok: all single-byte corruptions returned cleanly\n");
 
-    /* --- 2b'. Multi-byte random mutations of the real archive: flip 1..4 byte
-     * runs to random values. This is the path most likely to forge a
-     * self-consistent-but-hostile size/offset field (e.g. a huge compressed or
-     * uncompressed size, a local-header offset pointing mid-data) and so to
-     * exercise the bounds checks guarding the inflate()/copy paths. */
     printf("  fuzz: multi-byte mutations (80000 trials)...\n");
     for (int t = 0; t < 80000; t++) {
         uint8_t *cp = malloc((size_t)ziplen);
@@ -292,13 +233,11 @@ int main(int argc, char **argv) {
     }
     printf("  ok: all multi-byte mutations returned cleanly\n");
 
-    /* --- 2c. Random garbage of assorted sizes (no valid structure). --- */
     printf("  fuzz: random garbage buffers...\n");
     for (int t = 0; t < 20000; t++) {
         int L = (int)(xr() % 600);
         uint8_t *g = malloc(L ? (size_t)L : 1);
         for (int i = 0; i < L; i++) g[i] = (uint8_t)xr();
-        /* Occasionally sprinkle real signatures to drive deeper into parsing. */
         if (L >= 4 && (t & 3) == 0) {
             uint32_t sigs[3] = {0x06054b50u, 0x02014b50u, 0x04034b50u};
             uint32_t s = sigs[xr() % 3];
@@ -313,9 +252,6 @@ int main(int argc, char **argv) {
     }
     printf("  ok: all random buffers returned cleanly\n");
 
-    /* --- 2d. Tiny scratch buffer: extraction must refuse to overflow it. With
-     * a 1-byte scratch, every method-0/8 entry should make zip_extract return
-     * -1 (or skip), never write OOB (ASan would abort). */
     {
         uint8_t *tiny = malloc(1);
         recorder_t fr = {0};

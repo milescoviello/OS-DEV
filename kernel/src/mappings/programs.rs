@@ -5,7 +5,7 @@ use capi::export;
 
 use super::map::{ANYWHERE, At};
 use super::*;
-use crate::descriptors::{memory_file_of, node_of, process_of};
+use crate::descriptors::{memory_file_of, process_of, programs::on_node};
 use crate::user;
 
 const NO_ADDRESS: u64 = u64::MAX;
@@ -166,7 +166,7 @@ pub fn mmap_memfd_ex(number: c_int, len: u64, offset: u64, protection: c_int, is
 }
 
 pub fn mmap_drm(number: c_int, len: u64, offset: u64) -> u64 {
-    address(own(|process| map::map_graphics(process, node_of(process, number)?, len, offset)))
+    address(own(|process| on_node(number, |node| map::map_graphics(process, node, len, offset))?))
 }
 
 pub fn munmap(start: u64, len: u64) -> c_int {

@@ -31,7 +31,6 @@ void     app_futex_dump(void);
 #define APP_FD_EPIPE  (-32)
 #define APP_FD_EISDIR (-21)
 extern int g_net_trace;
-int  app_fd_obj(int fd);
 void app_set_next_env(const char *e);
 void app_set_next_cwd(const char *p);
 #define APP_NREAD_ENOTTY (-1)

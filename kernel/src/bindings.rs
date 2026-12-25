@@ -34,7 +34,6 @@ unsafe extern "C" {
     pub fn mappings_test_library_address();
     pub fn app_futex_dump();
     pub static mut g_net_trace: core::ffi::c_int;
-    pub fn app_fd_obj(fd: core::ffi::c_int) -> core::ffi::c_int;
     pub fn app_set_next_env(e: *const core::ffi::c_char);
     pub fn app_set_next_cwd(p: *const core::ffi::c_char);
     pub fn descriptors_report(pid: core::ffi::c_int, why: *const core::ffi::c_char);
@@ -77,24 +76,6 @@ unsafe extern "C" {
     pub fn svga_selftest();
     pub fn virtio_gpu_init();
     pub fn virtio_gpu_selftest();
-    pub fn virtio_gpu_has_3d() -> core::ffi::c_int;
-    pub fn virtio_gpu_capset_id() -> u32;
-    pub fn virtio_gpu_capset_size() -> u32;
-    pub fn virtio_gpu_get_capset(id: u32, ver: u32, out: *mut core::ffi::c_void, out_len: u32) -> core::ffi::c_int;
-    pub fn virtio_gpu_ctx_create(ctx_id: u32, name: *const core::ffi::c_char) -> core::ffi::c_int;
-    pub fn virtio_gpu_ctx_destroy(ctx_id: u32) -> core::ffi::c_int;
-    pub fn virtio_gpu_ctx_attach(ctx_id: u32, res_id: u32, attach: core::ffi::c_int) -> core::ffi::c_int;
-    pub fn virtio_gpu_res_create_3d(
-        ctx_id: u32, res_id: u32, target: u32, format: u32, bind: u32, w: u32, h: u32, depth: u32, array_size: u32,
-        last_level: u32, nr_samples: u32, flags: u32,
-    ) -> core::ffi::c_int;
-    pub fn virtio_gpu_res_unref(res_id: u32) -> core::ffi::c_int;
-    pub fn virtio_gpu_transfer_3d(
-        ctx_id: u32, res_id: u32, to_host: core::ffi::c_int, x: u32, y: u32, z: u32, w: u32, h: u32, d: u32,
-        offset: u64, level: u32, stride: u32, layer_stride: u32,
-    ) -> core::ffi::c_int;
-    pub fn virtio_gpu_submit_3d(ctx_id: u32, data: *const core::ffi::c_void, size: u32) -> core::ffi::c_int;
-    pub fn virtio_gpu_attach_backing_sg(res_id: u32, phys: *const u64, len: *const u32, n: u32) -> core::ffi::c_int;
     pub static mut g_wl_drm_enable: core::ffi::c_int;
     pub fn wayland_start() -> core::ffi::c_int;
     pub fn wayland_clients() -> core::ffi::c_uint;
@@ -169,6 +150,7 @@ unsafe extern "C" {
     pub fn nic_init() -> core::ffi::c_int;
     pub fn nic_name() -> *const core::ffi::c_char;
     pub fn e1000_report();
+    pub fn nvdrm_ioctl(req: core::ffi::c_ulong, uarg: *mut core::ffi::c_void) -> core::ffi::c_long;
     pub fn nvgpu_drm_ok() -> core::ffi::c_int;
     pub fn nvgpu_pci_bdf(bus: *mut core::ffi::c_uint, slot: *mut core::ffi::c_uint, func: *mut core::ffi::c_uint);
     pub fn nvgpu_pci_cfg(off: core::ffi::c_uint) -> u32;
@@ -181,8 +163,6 @@ unsafe extern "C" {
     pub fn pmm_init(multiboot_info_phys: u64);
     pub fn pmm_alloc_frame() -> u64;
     pub fn pmm_free_frame(phys: u64);
-    pub fn pmm_addref(phys: u64);
-    pub fn pmm_refcountable(phys: u64) -> core::ffi::c_int;
     pub fn pmm_total_bytes() -> u64;
     pub fn pmm_free_bytes() -> u64;
     pub fn random_init();
@@ -202,7 +182,6 @@ unsafe extern "C" {
     pub fn smp_thread_join(t: *mut smp_thread_t);
     pub fn beep(hz: u32, ms: u32);
     pub fn speaker_chime();
-    pub fn strcmp(a: *const core::ffi::c_char, b: *const core::ffi::c_char) -> core::ffi::c_int;
     pub fn swap_out(phys: u64) -> core::ffi::c_int;
     pub fn sched_init();
     pub fn task_create(
@@ -274,12 +253,4 @@ unsafe extern "C" {
     pub fn xhci_init() -> core::ffi::c_int;
     pub fn xhci_selftest();
     pub fn cpu_harden_ap();
-    pub fn drm_is_node_path(path: *const core::ffi::c_char) -> core::ffi::c_int;
-    pub fn drm_ioctl(fd: core::ffi::c_int, req: core::ffi::c_ulong, uarg: *mut core::ffi::c_void) -> core::ffi::c_long;
-    pub fn drm_open_node() -> core::ffi::c_int;
-    pub fn drm_close_node(id: core::ffi::c_int);
-    pub fn drm_map_frame_ref(node: core::ffi::c_int, off: u64, page: u64) -> u64;
-    pub fn drm_map_size(node: core::ffi::c_int, off: u64) -> u64;
-    pub fn app_drm_prime_fd(bo_handle: u32) -> core::ffi::c_int;
-    pub fn app_drm_prime_handle_of(fd: core::ffi::c_int) -> core::ffi::c_int;
 }

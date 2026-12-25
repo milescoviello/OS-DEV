@@ -1,19 +1,18 @@
 use core::ffi::{CStr, c_int, c_long, c_uint, c_ulong};
 
-use capi::export;
-
 use super::channels::{Pipe, Terminal, Watches};
 use super::epoll::Epoll;
 use super::event::{Event, Timer};
 use super::file::{MemoryFile, RegularFile, Seek, set_times};
-use super::handles::{Buffer, Console, Node, Program};
+use super::handles::{Buffer, Console, Program};
 pub use super::kinds::NoCount;
 use super::kinds::{Kind, Outcome};
 pub use super::sockets::State;
 use super::*;
-use crate::bindings::{drm_is_node_path, epoll_event};
+use crate::bindings::epoll_event;
 use crate::files::{self, Path};
 use crate::ipc::{named_pipe, terminal};
+use crate::render_node::{self, Node};
 use crate::signals::Signal;
 use crate::{memory_files, signals};
 
@@ -30,10 +29,6 @@ const F_DUPFD_CLOEXEC: c_int = 1030;
 
 pub fn code(outcome: Outcome) -> c_long {
     outcome.map_or_else(Refusal::code, |len| len as c_long)
-}
-
-pub fn number(number: Option<c_int>) -> c_int {
-    number.unwrap_or(-1)
 }
 
 pub fn add_own(kind: Kind, waits: bool, ends_at_exec: bool) -> Option<c_int> {
@@ -61,10 +56,8 @@ fn open_file(path: &[u8], flags: c_int) -> Option<RegularFile> {
 }
 
 pub fn open(path: &CStr, flags: c_int) -> Option<c_int> {
-    // SAFETY: the path is a C string.
-    let is_node = unsafe { drm_is_node_path(path.as_ptr()) } != 0;
     let path = path.to_bytes();
-    let kind = if is_node {
+    let kind = if path == render_node::PATH {
         Kind::Node(Node::open()?)
     } else if path == b"/dev/ptmx" {
         Kind::Terminal(Terminal::open()?)
@@ -138,7 +131,6 @@ pub fn resize(number: c_int, size: c_long) -> Option<()> {
 pub fn inner_number(number: c_int) -> Option<c_int> {
     match &own(number)?.kind {
         Kind::Terminal(terminal) => Some(terminal.number()),
-        Kind::Node(node) => Some(node.number()),
         Kind::Memory(file) => Some(file.file().index()),
         _ => None,
     }
@@ -436,15 +428,20 @@ pub fn open_process(id: c_int) -> Option<c_int> {
     add_own(Kind::Program(Program(id)), true, false)
 }
 
-export! {
-    fn app_fd_obj(number: c_int) -> c_int { inner_number(number).unwrap_or(-1) }
-    fn app_drm_prime_fd(buffer: u32) -> c_int {
-        number((buffer != 0).then(|| add_own(Kind::Buffer(Buffer(buffer)), true, false)).flatten())
+pub fn add_graphics_buffer(resource: u32) -> Option<c_int> {
+    add_own(Kind::Buffer(Buffer(resource)), true, false)
+}
+
+pub fn graphics_buffer(number: c_int) -> Option<u32> {
+    match &own(number)?.kind {
+        Kind::Buffer(buffer) => Some(buffer.0),
+        _ => None,
     }
-    fn app_drm_prime_handle_of(number: c_int) -> c_int {
-        match own(number).as_deref() {
-            Some(Open { kind: Kind::Buffer(Buffer(buffer)), .. }) => buffer.cast_signed(),
-            _ => -1,
-        }
+}
+
+pub fn on_node<T>(number: c_int, run: impl FnOnce(&Node) -> T) -> Option<T> {
+    match &own(number)?.kind {
+        Kind::Node(node) => Some(run(node)),
+        _ => None,
     }
 }

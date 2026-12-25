@@ -1,4 +1,4 @@
-use super::{ANSWER_ROOM, Gpu, HEADER};
+use super::{ANSWER_ROOM, Capset, Gpu, HEADER};
 use crate::shared::Buffer;
 
 const DISPLAY_INFO: u32 = 0x100;
@@ -13,7 +13,6 @@ const CAPSET: u32 = 0x109;
 const CREATE_CONTEXT: u32 = 0x200;
 const REMOVE_CONTEXT: u32 = 0x201;
 const ATTACH_TO_CONTEXT: u32 = 0x202;
-const DETACH_FROM_CONTEXT: u32 = 0x203;
 const CREATE_3D: u32 = 0x204;
 const TRANSFER_TO_HOST: u32 = 0x205;
 const TRANSFER_FROM_HOST: u32 = 0x206;
@@ -108,9 +107,10 @@ impl Gpu {
         self.simple(FLUSH, NO_CONTEXT, [x, y, width, height, resource, 0])
     }
 
-    pub fn capset_info(&mut self, index: u32) -> Option<[u32; 3]> {
+    pub fn capset_info(&mut self, index: u32) -> Option<Capset> {
         let kind = self.command(CAPSET_INFO, NO_CONTEXT, [index, 0], HEADER + 16);
-        (kind == CAPSET_INFO_FOLLOWS).then(|| [0, 4, 8].map(|at| self.transport.answer.read(HEADER + at)))
+        let [id, version, bytes] = [0, 4, 8].map(|at| self.transport.answer.read(HEADER + at));
+        (kind == CAPSET_INFO_FOLLOWS).then_some(Capset { id, version, bytes })
     }
 
     pub fn capset(&mut self, id: u32, version: u32, out: &mut [u8]) -> Option<usize> {
@@ -134,9 +134,8 @@ impl Gpu {
         self.simple(REMOVE_CONTEXT, context, [])
     }
 
-    pub fn attach_to_context(&mut self, context: u32, resource: u32, is_attached: bool) -> Option<()> {
-        let kind = if is_attached { ATTACH_TO_CONTEXT } else { DETACH_FROM_CONTEXT };
-        self.simple(kind, context, [resource, 0])
+    pub fn attach_to_context(&mut self, context: u32, resource: u32) -> Option<()> {
+        self.simple(ATTACH_TO_CONTEXT, context, [resource, 0])
     }
 
     /// The description is what the program that draws asked for: kind, format, use, size, layers, levels and samples.

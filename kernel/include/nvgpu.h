@@ -11,6 +11,7 @@ uint32_t nvgpu_boot0(void);
 
 /* For the nouveau DRM personality (kernel/nvdrm.c, M2390): what the card
  * is, as the kernel measured it -- never a table of assumed values. */
+long     nvdrm_ioctl(unsigned long req, void *uarg);
 int      nvgpu_drm_ok(void);                 /* present AND POSTed */
 void     nvgpu_pci_bdf(unsigned *bus, unsigned *slot, unsigned *func);
 uint16_t nvgpu_device_id(void);
