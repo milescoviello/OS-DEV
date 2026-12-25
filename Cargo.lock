@@ -94,7 +94,9 @@ dependencies = [
  "codec",
  "crypto",
  "disk",
+ "font",
  "net",
+ "terminal",
  "testkit",
  "tls",
  "usb",
@@ -121,6 +123,14 @@ name = "programs"
 version = "0.0.0"
 dependencies = [
  "ulib",
+]
+
+[[package]]
+name = "terminal"
+version = "0.0.0"
+dependencies = [
+ "font",
+ "testkit",
 ]
 
 [[package]]

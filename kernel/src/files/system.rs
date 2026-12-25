@@ -12,7 +12,7 @@ use window::Window;
 
 use super::{Entry, Error, FileSystem, Kind, Path, Result, Status, binds};
 use crate::bindings::syscall_histogram_format;
-use crate::bindings::{app_current, app_oom_kill, app_sigfd_read, app_sigfd_ready, app_title, clip_get, clip_set};
+use crate::bindings::{app_current, app_oom_kill, app_sigfd_read, app_sigfd_ready, app_title};
 use crate::cpu::{self, interrupt};
 use crate::ipc::{board, file_lock, queue, shared_memory, socket, system_v};
 use crate::memory::{frames, heap, swap};
@@ -179,8 +179,9 @@ fn find(path: &[u8]) -> Option<Node<'_>> {
 }
 
 fn print_clipboard(out: &mut Window) -> fmt::Result {
-    // SAFETY: the window passes room of the size that it says.
-    out.add_from_c(|room, size| unsafe { clip_get(room, size) })
+    let mut text = [0; crate::window::MOST_IN_CLIPBOARD];
+    let len = crate::window::read_clipboard(&mut text);
+    out.add(&text[..len])
 }
 
 fn read_device(name: &[u8], offset: u64, out: &mut [u8]) -> Option<usize> {
@@ -244,8 +245,7 @@ fn write_kernel(name: &[u8], data: &[u8]) -> Option<()> {
 fn write_device(name: &[u8], data: &[u8]) -> Option<()> {
     match name {
         b"null" | b"zero" => {}
-        // SAFETY: the pointer and the length are those of the data.
-        b"clipboard" => unsafe { clip_set(data.as_ptr().cast(), data.len() as i32) },
+        b"clipboard" => crate::window::write_clipboard(data),
         b"kmsg" => console::add_to_log(data),
         _ => return None,
     }

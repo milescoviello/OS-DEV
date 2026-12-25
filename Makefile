@@ -1115,7 +1115,7 @@ xkbtest:
 	@tests/run-xkb-tests.sh
 
 completetest:
-	@tests/run-complete-tests.sh
+	@$(CARGO_BUILD) test -p terminal
 
 boottest: $(KERNEL) $(DISK)
 	@tests/run-boot-tests.sh

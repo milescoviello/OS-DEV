@@ -12,7 +12,9 @@ capi = { path = "../crates/capi", features = ["tls", "cookies"] }
 codec = { path = "../crates/codec" }
 crypto = { path = "../crates/crypto" }
 disk = { path = "../crates/disk" }
+font = { path = "../crates/font" }
 net = { path = "../crates/net" }
+terminal = { path = "../crates/terminal" }
 tls = { path = "../crates/tls" }
 usb = { path = "../crates/usb" }
 web = { path = "../crates/web" }

@@ -55,9 +55,6 @@ extern "C" fn app_scm_drop_conn(connection: c_int) {
     note(&[connection]);
 }
 
-#[unsafe(no_mangle)]
-extern "C" fn tui_watch(_: *const c_char, _: c_uint) {}
-
 struct Machine {
     rng: Rng,
     fold: Fold,

@@ -11,6 +11,7 @@
 #include "bpf.h"
 #include "cas.h"
 #include "console.h"
+#include "desktop.h"
 #include "dm.h"
 #include "ehci.h"
 #include "fanfs.h"

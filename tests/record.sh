@@ -22,8 +22,9 @@ for part in "$@"; do
         ${CC:-gcc} $flags -DJS_RING3 $own_flags -I"$dir/kernel/include" -c "$dir/kernel/$source.c" -o "$dir/$source.o"
         objects="$objects $dir/$source.o"
     done
+    link_flags=$(sed -n 's|^// link: ||p' "tests/record/$part.c")
     ${CC:-gcc} $flags -I"$dir/kernel" -I"$dir/kernel/include" -I"$dir/user" -Itests/record \
-        "tests/record/$part.c" $objects -o "$dir/$part"
+        "tests/record/$part.c" $objects $link_flags -o "$dir/$part"
     "$dir/$part" > "$dir/$part.txt"
     cp "$dir/$part.txt" "tests/recorded/$part.txt"
     echo "recorded $part: $(wc -l < "tests/recorded/$part.txt") lines from $TAG"

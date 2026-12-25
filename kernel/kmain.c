@@ -329,7 +329,6 @@ static volatile int g_lxbash;
 static volatile int g_ffnavlog;
 static volatile int g_wlspy;
 static volatile int g_lxedit;
-static volatile int g_termtest;
 static volatile int g_lxhist;
 static volatile int g_lxbuild_test;
 static volatile int g_lxgcc_test;
@@ -622,7 +621,7 @@ void kmain(uint64_t mb_info, uint64_t magic) {
         if (cmdline_has(cl, "lxfulltest")) { g_lxabi_test = 1; g_lxfault_test = 1; g_lxfull_test = 1; }
         if (cmdline_has(cl, "lxtooltest")) { g_lxabi_test = 1; g_lxtool_test = 1; }
         if (cmdline_has(cl, "futextrace")) { extern int g_futex_trace; g_futex_trace = 1; }
-        if (cmdline_has(cl, "lxout")) { extern int g_lx_out_log; g_lx_out_log = 1; }
+        if (cmdline_has(cl, "lxout")) { g_lx_out_log = 1; }
         if (cmdline_has(cl, "lxnettrace")) g_net_trace = 1;
         if (cmdline_has(cl, "polltrace")) { extern int g_poll_trace; g_poll_trace = 1; }
         if (cmdline_has(cl, "vmaaudit"))   { extern int g_vma_audit; g_vma_audit = 1; }
@@ -679,12 +678,11 @@ void kmain(uint64_t mb_info, uint64_t magic) {
                                              g_ffshow = 0; }
         if (cmdline_has(cl, "lxdesktop")) { g_lxabi_test = 1; g_lxdesktop = 1; }
         if (cmdline_has(cl, "ffmozlog"))   g_ffmozlog = 1;
-        if (cmdline_has(cl, "ffgl"))     { g_ffgl = 1; extern int g_lx_out_log; g_lx_out_log = 1; }
+        if (cmdline_has(cl, "ffgl"))     { g_ffgl = 1; g_lx_out_log = 1; }
         if (cmdline_has(cl, "ffshot"))     { g_lxabi_test = 1; g_ffshot = 1; }
         if (cmdline_has(cl, "wlverbose")) { g_wl_verbose = 1; g_unix_verbose = 1; }
         if (cmdline_has(cl, "wltest"))     { g_lxabi_test = 1; g_wltest = 1; }
         if (cmdline_has(cl, "lxclaudetest")) { g_lxabi_test = 1; g_lxclaude_test = 1; }
-        if (cmdline_has(cl, "termtest")) g_termtest = 1;
         if (cmdline_has(cl, "lxhist")) { g_lxhist = 1; extern int g_lx_syshist; g_lx_syshist = 1; }
         if (cmdline_has(cl, "lxkeys")) { extern int g_lx_keytrace; g_lx_keytrace = 1; }
         if (cmdline_has(cl, "lxnojit"))  g_lx_env_cmdline[0] = "BUN_JSC_useJIT=0";
@@ -700,7 +698,7 @@ void kmain(uint64_t mb_info, uint64_t magic) {
         if (cmdline_has(cl, "wlspy")) g_wlspy = 1;
         if (cmdline_has(cl, "lxedit")) { g_lxabi_test = 1; g_lxask = 1; g_lxedit = 1;  g_noprobes = 1;}
         if (cmdline_has(cl, "lxask")) { g_lxabi_test = 1; g_lxask = 1;
-                                        extern int g_lx_out_log; g_lx_out_log = 1;  g_noprobes = 1;}
+                                        g_lx_out_log = 1;  g_noprobes = 1;}
         if (g_force_probes) g_noprobes = 0;
         if (cmdline_has(cl, "lxbuildtest")) { g_lxabi_test = 1; g_lxbuild_test = 1; }
         if (cmdline_has(cl, "lxgcctest"))  { g_lxabi_test = 1; g_lxgcc_test = 1; }
@@ -1812,7 +1810,6 @@ void kmain(uint64_t mb_info, uint64_t magic) {
     shm_selftest();
     task_fs_base_selftest();
     module_selftest();
-    if (g_termtest) app_term_selftest();
 
     kmain_budget("the desktop is taking over");
 

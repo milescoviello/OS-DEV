@@ -65,6 +65,7 @@ Linux program connects to the built-in Wayland compositor over a Unix socket and
 |---|---|---|
 | Network frames, TCP, DNS, DHCP, TFTP | `crates/net` | Kernel |
 | TLS records, certificates | `crates/tls` | Browser and `httpget`: ring 3. Shell downloads: kernel |
+| Text that programs write to a terminal | `crates/terminal` | Kernel |
 | Web pages, scripts, images | `crates/browser`, `crates/js`, `crates/image` | Ring 3, sandboxed |
 | Disks, partition tables, FAT32, ext2 and ISO 9660 | `crates/disk` | Kernel |
 | USB descriptors and disks | `crates/usb` | Kernel |

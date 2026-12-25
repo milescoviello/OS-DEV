@@ -35,33 +35,11 @@
 #include "syscall.h"
 #include "rtc.h"
 #include "robust.h"
-#include "complete.h"
 #include "console.h"
 #include "desktop.h"
 #include <stdint.h>
 
-#define APP_COLS_MAX 160
-#define APP_ROWS_MAX 56
-#define APP_DEF_COLS 80
-#define APP_DEF_ROWS 24
-#define APP_MIN_COLS 24
-#define APP_MIN_ROWS 6
-#define SB_ROWS  72
-#define IQ_SIZE  128
 #define MAX_APPS 32
-#define HIST_N   32
-#define CLIP_MAX 2048
-
-struct altscreen {
-    char    grid[APP_ROWS_MAX][APP_COLS_MAX];
-    uint8_t gcol[APP_ROWS_MAX][APP_COLS_MAX];
-    uint8_t gbg[APP_ROWS_MAX][APP_COLS_MAX];
-    int     cx, cy;
-    uint8_t curcol, curbg, bold, inv;
-    int     sr_top, sr_bot;
-    int     sb_count, view;
-};
-
 #define USTACK_BASE  0x50000000ull
 #define USTACK_PAGES 4097
 #define USTACK_EAGER 64
@@ -107,7 +85,6 @@ struct app {
     volatile int vfork_waiting;
     unsigned long lxcalls;
     unsigned long lxcalls_seen; int stall_ticks, stall_told;
-    int      out_announced;
     void    *vma_owner;
     int      vma_depth;
     uint64_t mmap_next;
@@ -153,51 +130,10 @@ struct app {
     volatile int rqh, rqt;
     volatile int ms_x, ms_y, ms_btn;
     volatile int ms_dx, ms_dy;
-    char     grid[APP_ROWS_MAX][APP_COLS_MAX];
-    uint8_t  gcol[APP_ROWS_MAX][APP_COLS_MAX];
-    uint8_t  gbg[APP_ROWS_MAX][APP_COLS_MAX];
-    int      cols, rows;
-    uint8_t  curcol;
-    uint8_t  curbg;
-    uint8_t  sgr_bold, sgr_inv;
-    uint8_t  esc;
-    uint8_t  csilen;
-    char     csi[64];
-    char     csipriv;
-    uint8_t  wrap_pend;
-    uint8_t  no_wrap;
-    uint8_t  bracket_paste;
-    int      sr_top, sr_bot;
-    int      sv_cx, sv_cy;
-    uint8_t  sv_col, sv_bg, sv_bold, sv_inv, sv_valid;
-    struct altscreen *alt;
-    uint8_t  alt_on;
-    uint8_t  u8need;
-    unsigned long u8cp;
-    char     keyseq[8];
-    uint8_t  keyseq_n, keyseq_i;
-    int      cx, cy;
-    char     sb[SB_ROWS][APP_COLS_MAX];
-    uint8_t  sbcol[SB_ROWS][APP_COLS_MAX];
-    int      sb_count;
-    int      view;
-    char     iq[IQ_SIZE];
-    volatile int ih, it;
     volatile int exited;
     volatile int kill;
     int      oom_adj;
-    char     hist[HIST_N][96];
-    int      hist_n, hist_pos;
     volatile int gdirty;
-    int      caret_off;
-    uint32_t tio_iflag, tio_oflag, tio_cflag, tio_lflag;
-    uint8_t  tio_cc[19];
-    int      tio_valid;
-    int      sel_on;
-    int      sel_r0, sel_c0;
-    int      sel_r1, sel_c1;
-    char     pastebuf[CLIP_MAX];
-    volatile int paste_len, paste_pos;
     char     launch_arg[128];
     uint32_t promises;
     int      pledged;
@@ -402,11 +338,6 @@ static char         g_pend_lxpath[256];
 static char         g_pend_lxcwd[VFS_PATH_MAX];
 static void        *g_pend_interp; static unsigned long g_pend_interp_sz;
 
-static const uint32_t app_palette[16] = {
-    0x33FF66, 0xEAEAEA, 0xFF5555, 0xFFE048, 0x44E0FF, 0xFF6CE0, 0x6E9CFF, 0xFF9A3C,
-    0x9098A0, 0xB6FF4A, 0x2FE0C0, 0xB98CFF, 0xE8C040, 0xFF7A5C, 0x40C0FF, 0x6CFFB0,
-};
-
 struct pendent { struct app *a; int pid; };
 static struct pendent pending[MAX_APPS];
 static int pend_h, pend_t;
@@ -591,21 +522,7 @@ static const struct { const char *name; char *elf; const char *title; } progs[] 
 extern void enter_user(uint64_t entry, uint64_t ustack);
 extern void iret_to_user(struct registers *r);
 
-int app_cols(void) { return APP_DEF_COLS; }
-int app_rows(void) { return APP_DEF_ROWS; }
-int app_grid_cols(app_t *a) { return (a && a->cols) ? a->cols : APP_DEF_COLS; }
-int app_grid_rows(app_t *a) { return (a && a->rows) ? a->rows : APP_DEF_ROWS; }
 int app_is_gfx(app_t *a) { return a && a->gfx != 0; }
-void app_set_grid(app_t *a, int cols, int rows) {
-    if (!a) return;
-    if (cols < APP_MIN_COLS) cols = APP_MIN_COLS; if (cols > APP_COLS_MAX) cols = APP_COLS_MAX;
-    if (rows < APP_MIN_ROWS) rows = APP_MIN_ROWS; if (rows > APP_ROWS_MAX) rows = APP_ROWS_MAX;
-    if (cols == a->cols && rows == a->rows) return;
-    a->cols = cols; a->rows = rows;
-    if (a->cx >= cols) a->cx = cols - 1;
-    if (a->cy >= rows) a->cy = rows - 1;
-    a->gdirty = 1;
-}
 const char *app_title(app_t *a) { return a->title; }
 const char *app_cwd_str(app_t *a) { return (a && a->cwd_path[0]) ? a->cwd_path : "/"; }
 const char *app_exe_str(app_t *a) { return (a && a->exe_path[0]) ? a->exe_path : "?"; }
@@ -1105,218 +1022,12 @@ int app_unveil_ok(app_t *a, const char *path, int need_write) {
     return 0;
 }
 
-static int sr_bottom(struct app *a) {
-    return (a->sr_bot > 0 && a->sr_bot < a->rows) ? a->sr_bot : a->rows - 1;
-}
-static int sr_topr(struct app *a) {
-    int t = (a->sr_top > 0 && a->sr_top < a->rows) ? a->sr_top : 0;
-    return (t <= sr_bottom(a)) ? t : 0;
-}
-static int sr_is_full(struct app *a) { return sr_topr(a) == 0 && sr_bottom(a) == a->rows - 1; }
 
-static void grid_blank_row(struct app *a, int r) {
-    for (int c = 0; c < a->cols; c++) { a->grid[r][c] = ' '; a->gcol[r][c] = 0; a->gbg[r][c] = 0; }
-}
-static void grid_clear(struct app *a) {
-    if (a->cols <= 0) { a->cols = APP_DEF_COLS; a->rows = APP_DEF_ROWS; }
-    for (int r = 0; r < APP_ROWS_MAX; r++)
-        for (int c = 0; c < APP_COLS_MAX; c++) { a->grid[r][c] = ' '; a->gcol[r][c] = 0; a->gbg[r][c] = 0; }
-    a->cx = a->cy = 0;
-    a->wrap_pend = 0;
-    a->sb_count = 0; a->view = 0;
-    a->gdirty = 1;
-}
-static void grid_scroll(struct app *a) {
-    int top = sr_topr(a), bot = sr_bottom(a);
-    if (sr_is_full(a) && !a->alt_on) {
-        if (a->sb_count < SB_ROWS) {
-            memcpy(a->sb[a->sb_count], a->grid[0], a->cols);
-            memcpy(a->sbcol[a->sb_count], a->gcol[0], a->cols);
-            a->sb_count++;
-            if (a->view > 0 && a->view < a->sb_count) a->view++;
-        } else {
-            for (int r = 1; r < SB_ROWS; r++) {
-                memcpy(a->sb[r-1], a->sb[r], a->cols);
-                memcpy(a->sbcol[r-1], a->sbcol[r], a->cols);
-            }
-            memcpy(a->sb[SB_ROWS-1], a->grid[0], a->cols);
-            memcpy(a->sbcol[SB_ROWS-1], a->gcol[0], a->cols);
-        }
-    }
-    for (int r = top + 1; r <= bot; r++) {
-        memcpy(a->grid[r-1], a->grid[r], a->cols);
-        memcpy(a->gcol[r-1], a->gcol[r], a->cols);
-        memcpy(a->gbg[r-1],  a->gbg[r],  a->cols);
-    }
-    grid_blank_row(a, bot);
-    a->cy = bot;
-}
-static void grid_rscroll(struct app *a) {
-    int top = sr_topr(a), bot = sr_bottom(a);
-    for (int r = bot; r > top; r--) {
-        memcpy(a->grid[r], a->grid[r-1], a->cols);
-        memcpy(a->gcol[r], a->gcol[r-1], a->cols);
-        memcpy(a->gbg[r],  a->gbg[r-1],  a->cols);
-    }
-    grid_blank_row(a, top);
-}
-static void grid_index(struct app *a) {
-    if (a->cy == sr_bottom(a)) { int x = a->cx; grid_scroll(a); a->cx = x; }
-    else if (a->cy < a->rows - 1) a->cy++;
-}
-static void grid_nl(struct app *a) { a->cx = 0; a->wrap_pend = 0; grid_index(a); }
-static void grid_erase(struct app *a, int n, int cx0, int cy0) {
-    int avail = (a->cy - cy0) * a->cols + (a->cx - cx0);
-    if (n > avail) n = avail;
-    for (int i = 0; i < n; i++) {
-        if (a->cx > 0) a->cx--;
-        else if (a->cy > 0) { a->cy--; a->cx = a->cols - 1; }
-        a->grid[a->cy][a->cx] = ' ';
-        a->gcol[a->cy][a->cx] = 0; a->gbg[a->cy][a->cx] = 0;
-    }
-    a->wrap_pend = 0;
-}
-static void cur_attrs(struct app *a, uint8_t *fg, uint8_t *bg) {
-    uint8_t f = a->curcol, b = a->curbg;
-    if (a->sgr_inv) {
-        uint8_t nf = b ? (uint8_t)(b - 1) : 1;
-        uint8_t nb = (uint8_t)(f + 1);
-        f = nf; b = nb;
-    }
-    *fg = f; *bg = b;
-}
-static void grid_putc(struct app *a, char ch) {
-    a->gdirty = 1;
-    if (ch == '\n') { grid_nl(a); return; }
-    if (ch == '\r') { a->cx = 0; a->wrap_pend = 0; return; }
-    if (ch == '\t') {
-        int stop = (a->cx + 8) & ~7;
-        if (stop > a->cols - 1) stop = a->cols - 1;
-        while (a->cx < stop) { a->grid[a->cy][a->cx] = ' '; a->cx++; }
-        a->wrap_pend = 0;
-        return;
-    }
-    if (ch == 8) { if (a->cx > 0) a->cx--; a->wrap_pend = 0; return; }
-    if ((unsigned char)ch < 0x20 || (unsigned char)ch == 0x7F) return;
-    if (a->wrap_pend) {
-        if (a->no_wrap) a->cx = a->cols - 1;
-        else { a->cx = 0; grid_index(a); }
-        a->wrap_pend = 0;
-    }
-    if (a->cx >= a->cols) a->cx = a->cols - 1;
-    uint8_t fg, bg; cur_attrs(a, &fg, &bg);
-    a->grid[a->cy][a->cx] = ch;
-    a->gcol[a->cy][a->cx] = fg;
-    a->gbg[a->cy][a->cx]  = bg;
-    if (a->cx + 1 >= a->cols) a->wrap_pend = 1;
-    else a->cx++;
-}
 
-static void cursor_back(struct app *a, int k) {
-    while (k-- > 0) {
-        if (a->cx > 0) a->cx--;
-        else if (a->cy > 0) { a->cy--; a->cx = a->cols - 1; }
-    }
-    a->gdirty = 1;
-}
-static void cursor_fwd(struct app *a, int k) {
-    while (k-- > 0)
-        if (++a->cx >= a->cols) { a->cx = 0; grid_index(a); }
-    a->wrap_pend = 0;
-    a->gdirty = 1;
-}
-static void emit_range(struct app *a, const char *buf, unsigned i, unsigned j) {
-    for (; i < j; i++) grid_putc(a, buf[i]);
-}
 
-static char g_clip[CLIP_MAX];
-static int  g_clip_len;
-void clip_set(const char *s, int n) {
-    if (n < 0) n = 0;
-    if (n > CLIP_MAX - 1) n = CLIP_MAX - 1;
-    for (int i = 0; i < n; i++) g_clip[i] = s[i];
-    g_clip[n] = 0; g_clip_len = n;
-}
-int clip_get(char *out, int max) {
-    int n = g_clip_len;
-    if (n > max - 1) n = max - 1;
-    for (int i = 0; i < n; i++) out[i] = g_clip[i];
-    if (max > 0) out[n] = 0;
-    return n;
-}
 
-static char app_cell(struct app *a, int r, int c) {
-    if (r < 0 || r >= a->rows || c < 0 || c >= a->cols) return ' ';
-    int L = (a->sb_count - a->view) + r;
-    if (L >= 0 && L < a->sb_count) return a->sb[L][c];
-    if (L >= a->sb_count && (L - a->sb_count) < a->rows) return a->grid[L - a->sb_count][c];
-    return ' ';
-}
 
-static void sel_ordered(struct app *a, int *r0, int *c0, int *r1, int *c1) {
-    *r0 = a->sel_r0; *c0 = a->sel_c0; *r1 = a->sel_r1; *c1 = a->sel_c1;
-    if (*r1 < *r0 || (*r1 == *r0 && *c1 < *c0)) {
-        int tr = *r0, tc = *c0; *r0 = *r1; *c0 = *c1; *r1 = tr; *c1 = tc;
-    }
-}
 
-static uint32_t term_bg_blend(uint32_t wp) {
-    int wr = (int)((wp >> 16) & 0xFF), wg = (int)((wp >> 8) & 0xFF), wb = (int)(wp & 0xFF);
-    int r = 10 + (wr - 10) * 18 / 100, g = 10 + (wg - 10) * 18 / 100, b = 10 + (wb - 10) * 18 / 100;
-    return (uint32_t)(r << 16 | g << 8 | b);
-}
-void app_render(app_t *a, int px, int py, int focused) {
-    for (int r = 0; r < a->rows; r++) {
-        int L = (a->sb_count - a->view) + r;
-        for (int c = 0; c < a->cols; c++) {
-            char ch = ' '; uint32_t fg = 0x33FF66; uint8_t bgi = 0;
-            if (L >= 0 && L < a->sb_count) {
-                ch = a->sb[L][c];
-                uint8_t sc = a->sbcol[L][c];
-                fg = sc ? app_palette[sc & 15] : 0x33FF66;
-            } else if (L >= a->sb_count && (L - a->sb_count) < a->rows) {
-                int gr = L - a->sb_count; ch = a->grid[gr][c];
-                fg = app_palette[a->gcol[gr][c] & 15];
-                bgi = a->gbg[gr][c];
-            }
-            int cx = px + c * font_width, cy = py + r * font_height;
-            uint32_t bg = bgi ? app_palette[(bgi - 1) & 15]
-                              : term_bg_blend(desktop_wallpaper_sample(cx, cy));
-            fb_glyph(cx, cy, ch, fg, bg);
-        }
-    }
-    if (a->sb_count > 0) {
-        int total = a->sb_count + a->rows;
-        int sbx = px + a->cols * font_width + 1;
-        int trackh = a->rows * font_height;
-        fb_fill_rect(sbx, py, 3, trackh, 0x202428);
-        int th = trackh * a->rows / total; if (th < 8) th = 8;
-        int top = a->sb_count - a->view;
-        int ty = py + (trackh - th) * top / (a->sb_count ? a->sb_count : 1);
-        fb_fill_rect(sbx, ty, 3, th, 0x6A7480);
-    } else if (a->view > 0)
-        fb_glyph(px + (a->cols - 1) * font_width, py, '^', 0xFFD060, 0x0A0A0A);
-    if (a->sel_on) {
-        int r0, c0, r1, c1; sel_ordered(a, &r0, &c0, &r1, &c1);
-        for (int r = r0; r <= r1 && r < a->rows; r++) {
-            if (r < 0) continue;
-            int cs = (r == r0) ? c0 : 0, ce = (r == r1) ? c1 : a->cols;
-            for (int c = cs; c < ce && c < a->cols; c++)
-                fb_glyph(px + c * font_width, py + r * font_height, app_cell(a, r, c), 0xFFFFFF, 0x2C66D6);
-        }
-    }
-    if (focused && !a->gfx && !a->caret_off) {
-        int cr = a->cy + a->view;
-        if (cr >= 0 && cr < a->rows && a->cx >= 0 && a->cx < a->cols) {
-            char ch = a->grid[a->cy][a->cx];
-            int cx = px + a->cx * font_width, cy = py + cr * font_height;
-            if ((timer_ticks() / timer_hz()) & 1)
-                fb_glyph(cx, cy, (ch && ch != ' ') ? ch : ' ', 0x0A0A0A, 0x33FF66);
-            else
-                fb_glyph(cx, cy, ch ? ch : ' ', 0x33FF66, term_bg_blend(desktop_wallpaper_sample(cx, cy)));
-        }
-    }
-}
 
 int app_alive(app_t *a) { return a && a->used && !a->exited; }
 
@@ -1328,7 +1039,6 @@ app_t *app_exited_slot(int i) {
     return (app_t *)a;
 }
 
-int app_shows_caret(app_t *a) { return a && !a->gfx && !a->caret_off; }
 
 static struct app *app_by_pid(int pid) {
     for (int i = 0; i < MAX_APPS; i++) if (apps[i].used && apps[i].pid == pid) return &apps[i];
@@ -1657,7 +1367,7 @@ int app_reap(app_t *a) {
         a->cr3_borrowed = 0;
         a->cr3 = 0;
         if (a->gfx) { kfree(a->gfx); a->gfx = 0; }
-        if (a->alt) { kfree(a->alt); a->alt = 0; a->alt_on = 0; }
+        window_reset(a);
         app_notify_pdeathsig(a->pid);
         if (a->parent && app_pid_alive(a->parent)) {
             uint64_t wf = irq_save();
@@ -1720,404 +1430,23 @@ void app_kill_check(void) {
     if (a && a->kill) { a->exited = 1; app_stop_siblings(a); task_exit(); }
 }
 
-int app_dirty_clear(app_t *a) { int d = a->gdirty; a->gdirty = 0; return d; }
+int app_dirty_clear(app_t *a) { int d = a->gdirty; a->gdirty = 0; return window_take_change(a) || d; }
 
 #define SIGINT 2
-#define TIO_ICRNL  0x0100u
-#define TIO_ISIG   0x0001u
-#define TIO_ICANON 0x0002u
-#define TIO_ECHO   0x0008u
-static void tio_defaults(struct app *a) {
-    if (!a || a->tio_valid) return;
-    a->tio_iflag = 0x0500;
-    a->tio_oflag = 0x0005;
-    a->tio_cflag = 0x00BF;
-    a->tio_lflag = 0x8A3B;
-    for (int i = 0; i < 19; i++) a->tio_cc[i] = 0;
-    a->tio_cc[0] = 3; a->tio_cc[1] = 28; a->tio_cc[2] = 127; a->tio_cc[3] = 21;
-    a->tio_cc[4] = 4; a->tio_cc[6] = 1;  a->tio_cc[8] = 17;  a->tio_cc[9] = 19;
-    a->tio_cc[10] = 26;
-    a->tio_valid = 1;
-}
-int app_termios_get(uint32_t *ifl, uint32_t *ofl, uint32_t *cfl, uint32_t *lfl, uint8_t *cc) {
-    struct app *a = cur(); if (!a) return -1;
-    tio_defaults(a);
-    if (ifl) *ifl = a->tio_iflag; if (ofl) *ofl = a->tio_oflag;
-    if (cfl) *cfl = a->tio_cflag; if (lfl) *lfl = a->tio_lflag;
-    if (cc) for (int i = 0; i < 19; i++) cc[i] = a->tio_cc[i];
-    return 0;
-}
-int app_termios_set(uint32_t ifl, uint32_t ofl, uint32_t cfl, uint32_t lfl, const uint8_t *cc) {
-    struct app *a = cur(); if (!a) return -1;
-    tio_defaults(a);
-    if (((a->tio_iflag ^ ifl) & TIO_ICRNL) || ((a->tio_lflag ^ lfl) & (TIO_ICANON | TIO_ECHO | TIO_ISIG)))
-        kprintf("[tty] pid %d set termios: %s, echo %s, signals %s, Return -> %s\n",
-                a->pid, (lfl & TIO_ICANON) ? "canonical" : "RAW",
-                (lfl & TIO_ECHO) ? "on" : "off", (lfl & TIO_ISIG) ? "on" : "off",
-                (ifl & TIO_ICRNL) ? "NL" : "CR");
-    a->tio_iflag = ifl; a->tio_oflag = ofl; a->tio_cflag = cfl; a->tio_lflag = lfl;
-    if (cc) for (int i = 0; i < 19; i++) a->tio_cc[i] = cc[i];
-    return 0;
-}
-static int tio_wants_cr(struct app *a) {
-    if (!a) return 0;
-    tio_defaults(a);
-    return (a->tio_iflag & TIO_ICRNL) ? 0 : 1;
-}
-static int tio_wants_isig(struct app *a) {
-    if (!a) return 1;
-    tio_defaults(a);
-    return (a->tio_lflag & TIO_ISIG) ? 1 : 0;
-}
-int app_tio_echo(void) {
-    struct app *a = cur(); if (!a) return 1;
-    tio_defaults(a);
-    return (a->tio_lflag & TIO_ECHO) ? 1 : 0;
-}
-
 void app_key(app_t *a, char c) {
-    if ((unsigned char)c == 0x83 && !tio_wants_isig(a)) {
-        c = 0x03;
-    } else {
-        if ((unsigned char)c == 0x83 && fg_pgid) { app_killpg(fg_pgid, SIGINT); return; }
-        if ((unsigned char)c == 0x83 && a->sig_handler[SIGINT]) { app_request_signal(a, SIGINT); return; }
+    if ((unsigned char)c == 0x83) {
+        if (!window_wants_signals(a)) c = 0x03;
+        else if (fg_pgid) { app_killpg(fg_pgid, SIGINT); return; }
+        else if (a->sig_handler[SIGINT]) { app_request_signal(a, SIGINT); return; }
     }
-    if (c == 0x15 && !a->caret_off) {
-        if (a->view < a->sb_count) { a->view += 4; if (a->view > a->sb_count) a->view = a->sb_count; a->gdirty = 1; }
-        return;
-    }
-    if (c == 0x16 && !a->caret_off) {
-        if (a->view > 0) { a->view -= 4; if (a->view < 0) a->view = 0; a->gdirty = 1; }
-        return;
-    }
-    if (a->view != 0) { a->view = 0; a->gdirty = 1; }
-    uint64_t f = irq_save();
-    int n = (a->ih + 1) % IQ_SIZE;
-    if (n != a->it) { a->iq[a->ih] = c; a->ih = n; }
-    task_wake(a->task);
-    irq_restore(f);
-}
-static int iq_has(struct app *a) {
-    return a && (a->paste_pos < a->paste_len || a->ih != a->it);
-}
-static int iq_count(struct app *a) {
-    if (!a) return 0;
-    int paste = (a->paste_pos < a->paste_len) ? (a->paste_len - a->paste_pos) : 0;
-    int ring  = (a->ih - a->it + IQ_SIZE) % IQ_SIZE;
-    return paste + ring;
-}
-static int iq_get(struct app *a) {
-    if (a->paste_pos < a->paste_len)
-        return (unsigned char)a->pastebuf[a->paste_pos++];
-    if (a->ih == a->it) return -1;
-    char c = a->iq[a->it]; a->it = (a->it + 1) % IQ_SIZE; return (unsigned char)c;
+    window_press(a, c);
 }
 
-int app_sys_pollkey(void) { app_kill_check(); return iq_get(cur()); }
 
-static uint8_t ansi_color(int code, int bold);
-static uint8_t ansi_rgb(int r, int g, int b);
-static uint8_t ansi_256(int idx) {
-    if (idx < 0) idx = 0;
-    if (idx < 8)   return ansi_color(30 + idx, 0);
-    if (idx < 16)  return ansi_color(90 + (idx - 8), 0);
-    if (idx < 232) { int c = idx - 16;
-                     int r = (c / 36) * 51, g = ((c / 6) % 6) * 51, b = (c % 6) * 51;
-                     return ansi_rgb(r, g, b); }
-    { int v = 8 + (idx - 232) * 10; return ansi_rgb(v, v, v); }
-}
-static uint8_t ansi_rgb(int r, int g, int b) {
-    int mx = r > g ? (r > b ? r : b) : (g > b ? g : b);
-    int mn = r < g ? (r < b ? r : b) : (g < b ? g : b);
-    int bright = mx > 160;
-    if (mx - mn < 40) return mx < 64 ? 8 : (mx < 170 ? 0 : 1);
-    if (r == mx && g > b + 40) return bright ? 12 : 3;
-    if (r == mx) return (b > g + 40) ? (bright ? 11 : 5) : (bright ? 13 : 2);
-    if (g == mx) return (b > r + 40) ? (bright ? 10 : 4) : (bright ? 9 : 0);
-    return bright ? 14 : 6;
-}
 
-static const uint8_t ansi_base8[8]   = { 8, 2, 0, 3, 6, 5, 4, 1 };
-static const uint8_t ansi_bright8[8] = { 8, 13, 9, 12, 14, 11, 10, 1 };
-static uint8_t ansi_color(int code, int bold) {
-    if (code >= 90 && code <= 97) return ansi_bright8[code - 90];
-    if (code >= 30 && code <= 37) return (bold ? ansi_bright8 : ansi_base8)[code - 30];
-    return 0;
-}
-static uint8_t ansi_bold(uint8_t col) {
-    for (int i = 0; i < 8; i++) if (ansi_base8[i] == col) return ansi_bright8[i];
-    return col;
-}
 
-static void iq_push_raw(struct app *a, char c) {
-    if (!a) return;
-    uint64_t f = irq_save();
-    int n = (a->ih + 1) % IQ_SIZE;
-    if (n != a->it) { a->iq[a->ih] = c; a->ih = n; }
-    irq_restore(f);
-}
-static void term_reply(struct app *a, const char *s) {
-    for (int i = 0; s[i]; i++) iq_push_raw(a, s[i]);
-    if (a->task) task_wake(a->task);
-}
-static void term_num(char *out, int v) {
-    char t[8]; int n = 0;
-    if (v <= 0) { out[0] = '0'; out[1] = 0; return; }
-    while (v && n < 7) { t[n++] = (char)('0' + v % 10); v /= 10; }
-    int k = 0; while (n) out[k++] = t[--n];
-    out[k] = 0;
-}
-static void term_erase_cells(struct app *a, int r, int x0, int x1) {
-    if (r < 0 || r >= a->rows) return;
-    if (x0 < 0) x0 = 0;
-    if (x1 > a->cols) x1 = a->cols;
-    uint8_t fg, bg; cur_attrs(a, &fg, &bg); (void)fg;
-    for (int x = x0; x < x1; x++) { a->grid[r][x] = ' '; a->gcol[r][x] = 0; a->gbg[r][x] = bg; }
-}
-static void alt_enter(struct app *a) {
-    if (a->alt_on) return;
-    if (!a->alt) { a->alt = kmalloc(sizeof *a->alt); if (!a->alt) return; }
-    struct altscreen *s = a->alt;
-    memcpy(s->grid, a->grid, sizeof s->grid);
-    memcpy(s->gcol, a->gcol, sizeof s->gcol);
-    memcpy(s->gbg,  a->gbg,  sizeof s->gbg);
-    s->cx = a->cx; s->cy = a->cy;
-    s->curcol = a->curcol; s->curbg = a->curbg; s->bold = a->sgr_bold; s->inv = a->sgr_inv;
-    s->sr_top = a->sr_top; s->sr_bot = a->sr_bot;
-    s->sb_count = a->sb_count; s->view = a->view;
-    a->alt_on = 1;
-    for (int r = 0; r < a->rows; r++) grid_blank_row(a, r);
-    a->cx = a->cy = 0; a->wrap_pend = 0;
-    a->sr_top = 0; a->sr_bot = 0;
-    a->view = 0;
-    a->gdirty = 1;
-}
-static void alt_leave(struct app *a) {
-    if (!a->alt_on || !a->alt) { a->alt_on = 0; return; }
-    struct altscreen *s = a->alt;
-    memcpy(a->grid, s->grid, sizeof s->grid);
-    memcpy(a->gcol, s->gcol, sizeof s->gcol);
-    memcpy(a->gbg,  s->gbg,  sizeof s->gbg);
-    a->cx = s->cx; a->cy = s->cy; a->wrap_pend = 0;
-    a->curcol = s->curcol; a->curbg = s->curbg; a->sgr_bold = s->bold; a->sgr_inv = s->inv;
-    a->sr_top = s->sr_top; a->sr_bot = s->sr_bot;
-    a->sb_count = s->sb_count; a->view = s->view;
-    a->alt_on = 0;
-    a->gdirty = 1;
-}
-static void term_priv_mode(struct app *a, int n, int set) {
-    switch (n) {
-    case 7:    a->no_wrap = set ? 0 : 1; break;
-    case 25:   a->caret_off = set ? 0 : 1; break;
-    case 1047:
-    case 1049: if (set) alt_enter(a); else alt_leave(a); break;
-    case 2004: a->bracket_paste = set ? 1 : 0; break;
-    default:   break;
-    }
-}
-static void ansi_csi(struct app *a, char final) {
-    int p[16] = {0}, np = 0, cur = 0;
-    for (int i = 0; i < a->csilen; i++) {
-        char c = a->csi[i];
-        if (c >= '0' && c <= '9') cur = cur * 10 + (c - '0');
-        else if (c == ';') { if (np < 15) p[np++] = cur; cur = 0; }
-    }
-    if (np < 16) p[np++] = cur;
-    int n = p[0] ? p[0] : 1;
-    int top = sr_topr(a), bot = sr_bottom(a);
 
-    if (a->csipriv == '?') {
-        if (final == 'h' || final == 'l')
-            for (int i = 0; i < np; i++) term_priv_mode(a, p[i], final == 'h');
-        a->gdirty = 1;
-        return;
-    }
-    if (a->csipriv) { a->gdirty = 1; return; }
 
-    switch (final) {
-    case 'm': {
-        for (int i = 0; i < np; i++) {
-            int v = p[i];
-            if (v == 0) { a->curcol = 0; a->curbg = 0; a->sgr_bold = 0; a->sgr_inv = 0; }
-            else if (v == 1) { a->sgr_bold = 1; a->curcol = ansi_bold(a->curcol); }
-            else if (v == 22) a->sgr_bold = 0;
-            else if (v == 7)  a->sgr_inv = 1;
-            else if (v == 27) a->sgr_inv = 0;
-            else if (v == 39) a->curcol = 0;
-            else if (v == 49) a->curbg = 0;
-            else if ((v >= 30 && v <= 37) || (v >= 90 && v <= 97)) a->curcol = ansi_color(v, a->sgr_bold);
-            else if (v >= 40 && v <= 47) a->curbg = (uint8_t)(1 + ansi_color(v - 10, 0));
-            else if (v >= 100 && v <= 107) a->curbg = (uint8_t)(1 + ansi_color(v - 60, 0));
-            else if (v == 38 && i + 2 < np && p[i + 1] == 5) { a->curcol = ansi_256(p[i + 2]); i += 2; }
-            else if (v == 48 && i + 2 < np && p[i + 1] == 5) { a->curbg = (uint8_t)(1 + ansi_256(p[i + 2])); i += 2; }
-            else if (v == 38 && i + 4 < np && p[i + 1] == 2) { a->curcol = ansi_rgb(p[i+2], p[i+3], p[i+4]); i += 4; }
-            else if (v == 48 && i + 4 < np && p[i + 1] == 2) { a->curbg = (uint8_t)(1 + ansi_rgb(p[i+2], p[i+3], p[i+4])); i += 4; }
-        }
-        break;
-    }
-    case 'G':
-        a->cx = (p[0] ? p[0] : 1) - 1;
-        if (a->cx < 0) a->cx = 0; if (a->cx >= a->cols) a->cx = a->cols - 1;
-        a->wrap_pend = 0;
-        break;
-    case 'd':
-        a->cy = (p[0] ? p[0] : 1) - 1;
-        if (a->cy < 0) a->cy = 0; if (a->cy >= a->rows) a->cy = a->rows - 1;
-        break;
-    case 'A': a->cy -= n; if (a->cy < 0) a->cy = 0; a->wrap_pend = 0; break;
-    case 'B': a->cy += n; if (a->cy >= a->rows) a->cy = a->rows - 1; a->wrap_pend = 0; break;
-    case 'C': a->cx += n; if (a->cx >= a->cols) a->cx = a->cols - 1; a->wrap_pend = 0; break;
-    case 'D': a->cx -= n; if (a->cx < 0) a->cx = 0; a->wrap_pend = 0; break;
-    case 'E': a->cx = 0; a->cy += n; if (a->cy >= a->rows) a->cy = a->rows - 1; a->wrap_pend = 0; break;
-    case 'F': a->cx = 0; a->cy -= n; if (a->cy < 0) a->cy = 0; a->wrap_pend = 0; break;
-    case 'H': case 'f': {
-        int row = p[0] ? p[0] : 1, col = (np >= 2 && p[1]) ? p[1] : 1;
-        a->cy = row - 1; a->cx = col - 1;
-        if (a->cy < 0) a->cy = 0; if (a->cy >= a->rows) a->cy = a->rows - 1;
-        if (a->cx < 0) a->cx = 0; if (a->cx >= a->cols) a->cx = a->cols - 1;
-        a->wrap_pend = 0;
-        break;
-    }
-    case 'J': {
-        int m = p[0];
-        if (m == 1) {
-            for (int y = 0; y < a->cy; y++) term_erase_cells(a, y, 0, a->cols);
-            term_erase_cells(a, a->cy, 0, a->cx + 1);
-        } else if (m == 2 || m == 3) {
-            for (int y = 0; y < a->rows; y++) term_erase_cells(a, y, 0, a->cols);
-            if (m == 3) { a->sb_count = 0; a->view = 0; }
-        } else {
-            term_erase_cells(a, a->cy, a->cx, a->cols);
-            for (int y = a->cy + 1; y < a->rows; y++) term_erase_cells(a, y, 0, a->cols);
-        }
-        a->wrap_pend = 0;
-        break;
-    }
-    case 'K': {
-        int m = p[0];
-        int x0 = (m == 1 || m == 2) ? 0 : a->cx;
-        int x1 = (m == 1) ? a->cx + 1 : a->cols;
-        term_erase_cells(a, a->cy, x0, x1);
-        a->wrap_pend = 0;
-        break;
-    }
-    case 'L':
-        if (a->cy >= top && a->cy <= bot)
-            for (int k = 0; k < n; k++) {
-                for (int r = bot; r > a->cy; r--) {
-                    memcpy(a->grid[r], a->grid[r-1], a->cols);
-                    memcpy(a->gcol[r], a->gcol[r-1], a->cols);
-                    memcpy(a->gbg[r],  a->gbg[r-1],  a->cols);
-                }
-                grid_blank_row(a, a->cy);
-            }
-        break;
-    case 'M':
-        if (a->cy >= top && a->cy <= bot)
-            for (int k = 0; k < n; k++) {
-                for (int r = a->cy; r < bot; r++) {
-                    memcpy(a->grid[r], a->grid[r+1], a->cols);
-                    memcpy(a->gcol[r], a->gcol[r+1], a->cols);
-                    memcpy(a->gbg[r],  a->gbg[r+1],  a->cols);
-                }
-                grid_blank_row(a, bot);
-            }
-        break;
-    case 'P': {
-        int cnt = n; if (cnt > a->cols - a->cx) cnt = a->cols - a->cx;
-        for (int x = a->cx; x < a->cols - cnt; x++) {
-            a->grid[a->cy][x] = a->grid[a->cy][x + cnt];
-            a->gcol[a->cy][x] = a->gcol[a->cy][x + cnt];
-            a->gbg[a->cy][x]  = a->gbg[a->cy][x + cnt];
-        }
-        term_erase_cells(a, a->cy, a->cols - cnt, a->cols);
-        break;
-    }
-    case '@': {
-        int cnt = n; if (cnt > a->cols - a->cx) cnt = a->cols - a->cx;
-        for (int x = a->cols - 1; x >= a->cx + cnt; x--) {
-            a->grid[a->cy][x] = a->grid[a->cy][x - cnt];
-            a->gcol[a->cy][x] = a->gcol[a->cy][x - cnt];
-            a->gbg[a->cy][x]  = a->gbg[a->cy][x - cnt];
-        }
-        term_erase_cells(a, a->cy, a->cx, a->cx + cnt);
-        break;
-    }
-    case 'X':
-        term_erase_cells(a, a->cy, a->cx, a->cx + n);
-        break;
-    case 'S': for (int k = 0; k < n; k++) grid_scroll(a);  break;
-    case 'T': for (int k = 0; k < n; k++) grid_rscroll(a); break;
-    case 'r': {
-        int t = p[0] ? p[0] : 1;
-        int b = (np >= 2 && p[1]) ? p[1] : a->rows;
-        if (t < 1) t = 1;
-        if (b > a->rows) b = a->rows;
-        if (t >= b) { a->sr_top = 0; a->sr_bot = 0; }
-        else { a->sr_top = t - 1; a->sr_bot = b - 1; }
-        a->cx = 0; a->cy = sr_topr(a); a->wrap_pend = 0;
-        break;
-    }
-    case 's':
-        a->sv_cx = a->cx; a->sv_cy = a->cy; a->sv_col = a->curcol; a->sv_bg = a->curbg;
-        a->sv_bold = a->sgr_bold; a->sv_inv = a->sgr_inv; a->sv_valid = 1;
-        break;
-    case 'u':
-        if (a->sv_valid) {
-            a->cx = a->sv_cx; a->cy = a->sv_cy; a->curcol = a->sv_col; a->curbg = a->sv_bg;
-            a->sgr_bold = a->sv_bold; a->sgr_inv = a->sv_inv;
-            if (a->cx >= a->cols) a->cx = a->cols - 1;
-            if (a->cy >= a->rows) a->cy = a->rows - 1;
-            a->wrap_pend = 0;
-        }
-        break;
-    case 'n': {
-        if (p[0] == 6) {
-            char b[16]; char rr[8], cc[8];
-            term_num(rr, a->cy + 1); term_num(cc, a->cx + 1);
-            int k = 0; b[k++] = 0x1B; b[k++] = '[';
-            for (int i = 0; rr[i]; i++) b[k++] = rr[i];
-            b[k++] = ';';
-            for (int i = 0; cc[i]; i++) b[k++] = cc[i];
-            b[k++] = 'R'; b[k] = 0;
-            term_reply(a, b);
-        } else if (p[0] == 5) term_reply(a, "\x1b[0n");
-        break;
-    }
-    case 'c':
-        term_reply(a, "\x1b[?6c");
-        break;
-    default: break;
-    }
-    a->gdirty = 1;
-}
-
-void app_write_to(app_t *dest, const char *buf, unsigned len) {
-    struct app *a = (struct app *)dest;
-    if (!a || !a->used) return;
-    if (!a->out_announced) {
-        a->out_announced = 1;
-        kprintf("[app] a Linux child's stdout is going to the window of pid %d\n", a->pid);
-    }
-    { extern int g_lx_out_log; if (g_lx_out_log) console_write_n(buf, len); }
-    {   static int said_first, said_alt;
-        extern unsigned long g_claude_exec_ms;
-        if (len > 0 && (!said_first || !said_alt)) {
-            const char *exe = app_exe_str(a);
-            int is_tui = 0;
-            if (exe) for (int i = 0; exe[i]; i++)
-                if (exe[i] == 'c' && exe[i+1] == 'l' && exe[i+2] == 'a' &&
-                    exe[i+3] == 'u' && exe[i+4] == 'd' && exe[i+5] == 'e') { is_tui = 1; break; }
-            if (is_tui && !said_first) {
-                said_first = 1;
-                kprintf("[claude] FIRST OUTPUT at %lu ms since boot (%lu ms after launch)\n",
-                        (unsigned long)timer_ms(),
-                        g_claude_exec_ms ? (unsigned long)timer_ms() - g_claude_exec_ms : 0ul);
-            }
-        }
-    }
-    grid_write(a, buf, len);
-}
 
 void app_arm_next_spawn(app_t *dest, int ppid) {
     g_pend_out_to = (struct app *)dest;
@@ -2770,475 +2099,16 @@ app_t *app_out_to(void) {
     return a ? (app_t *)a->out_to : 0;
 }
 
-int app_console_size(int *cols, int *rows) {
-    struct app *a = cur();
-    if (!a) return 0;
-    struct app *t = (struct app *)a->out_to;
-    if (!t) t = a;
-    if (!t || t->cols <= 0 || t->rows <= 0) return 0;
-    if (cols) *cols = t->cols;
-    if (rows) *rows = t->rows;
-    return 1;
-}
 
-long app_console_nread(void) {
-    struct app *a = cur(); if (!a) return 0;
-    struct app *src = a->out_to ? a->out_to : a;
-    return (long)iq_count(src);
-}
 
-void tui_watch(const char *buf, unsigned len) {
-    static const char pat[8] = { 0x1b, '[', '?', '1', '0', '4', '9', 'h' };
-    static int st, said;
-    extern unsigned long g_claude_exec_ms;
-    if (said || !buf) return;
-    for (unsigned i = 0; i < len; i++) {
-        st = (buf[i] == pat[st]) ? st + 1 : (buf[i] == pat[0] ? 1 : 0);
-        if (st == 8) {
-            said = 1;
-            kprintf("[tui] ALT SCREEN at %lu ms since boot -- TIME TO PROMPT %lu ms "
-                    "after the last claude launch\n", (unsigned long)timer_ms(),
-                    g_claude_exec_ms ? (unsigned long)timer_ms() - g_claude_exec_ms : 0ul);
-            return;
-        }
-    }
-}
 
-void grid_write(struct app *a, const char *buf, unsigned len) {
-    tui_watch(buf, len);
-    if (!a) return;
-    for (unsigned i = 0; i < len; i++) {
-        unsigned char ch = (unsigned char)buf[i];
-        if (a->esc == 0) {
-            if (a->u8need) {
-                if ((ch & 0xC0) == 0x80) {
-                    a->u8cp = (a->u8cp << 6) | (ch & 0x3F);
-                    if (--a->u8need == 0) {
-                        unsigned char g = font_cp_to_glyph(a->u8cp);
-                        if (g) grid_putc(a, (char)g);
-                    }
-                    continue;
-                }
-                a->u8need = 0;
-            }
-            if (ch == 0x1B) { a->esc = 1; continue; }
-            if (ch < 0x80) { grid_putc(a, (char)ch); continue; }
-            if ((ch & 0xE0) == 0xC0)      { a->u8cp = ch & 0x1F; a->u8need = 1; }
-            else if ((ch & 0xF0) == 0xE0) { a->u8cp = ch & 0x0F; a->u8need = 2; }
-            else if ((ch & 0xF8) == 0xF0) { a->u8cp = ch & 0x07; a->u8need = 3; }
-        } else if (a->esc == 1) {
-            if (ch == '[') { a->esc = 2; a->csilen = 0; a->csipriv = 0; }
-            else if (ch == ']') { a->esc = 3; }
-            else if (ch == 'P' || ch == '_' || ch == '^' || ch == 'X') a->esc = 5;
-            else if (ch == '(' || ch == ')' || ch == '*' || ch == '+' ||
-                     ch == '-' || ch == '.' || ch == '/' || ch == '#' || ch == '%') a->esc = 7;
-            else if (ch == '7') {
-                a->sv_cx = a->cx; a->sv_cy = a->cy; a->sv_col = a->curcol; a->sv_bg = a->curbg;
-                a->sv_bold = a->sgr_bold; a->sv_inv = a->sgr_inv; a->sv_valid = 1; a->esc = 0;
-            } else if (ch == '8') {
-                if (a->sv_valid) {
-                    a->cx = a->sv_cx; a->cy = a->sv_cy; a->curcol = a->sv_col; a->curbg = a->sv_bg;
-                    a->sgr_bold = a->sv_bold; a->sgr_inv = a->sv_inv;
-                    if (a->cx >= a->cols) a->cx = a->cols - 1;
-                    if (a->cy >= a->rows) a->cy = a->rows - 1;
-                    a->wrap_pend = 0; a->gdirty = 1;
-                }
-                a->esc = 0;
-            }
-            else if (ch == 'D') { grid_index(a); a->gdirty = 1; a->esc = 0; }
-            else if (ch == 'E') { grid_nl(a); a->gdirty = 1; a->esc = 0; }
-            else if (ch == 'M') {
-                if (a->cy == sr_topr(a)) grid_rscroll(a); else if (a->cy > 0) a->cy--;
-                a->wrap_pend = 0; a->gdirty = 1; a->esc = 0;
-            }
-            else if (ch == 'c') {
-                a->curcol = 0; a->curbg = 0; a->sgr_bold = 0; a->sgr_inv = 0;
-                a->sr_top = 0; a->sr_bot = 0; a->no_wrap = 0; a->bracket_paste = 0;
-                a->caret_off = 0; a->sv_valid = 0;
-                if (a->alt_on) alt_leave(a);
-                grid_clear(a);
-                a->esc = 0;
-            }
-            else if (ch == '\\') a->esc = 0;
-            else a->esc = 0;
-        } else if (a->esc == 3 || a->esc == 5) {
-            if (ch == 0x07) a->esc = 0;
-            else if (ch == 0x1B) a->esc = (a->esc == 3) ? 4 : 6;
-        } else if (a->esc == 4 || a->esc == 6) {
-            a->esc = (ch == '\\') ? 0 : (a->esc == 4 ? 3 : 5);
-        } else if (a->esc == 7) {
-            a->esc = 0;
-        } else {
-            if (a->csilen == 0 && (ch == '?' || ch == '>' || ch == '<' || ch == '=')) { a->csipriv = (char)ch; }
-            else if (ch >= 0x40 && ch <= 0x7E) { ansi_csi(a, (char)ch); a->esc = 0; }
-            else if (a->csilen < sizeof(a->csi)) a->csi[a->csilen++] = (char)ch;
-        }
-    }
-}
 
-void app_sys_write(const char *buf, unsigned len) { grid_write(cur(), buf, len); }
 
-static struct app g_termtest;
-static int g_tt_pass, g_tt_fail;
 
-static void tt_ck(const char *what, int ok) {
-    if (ok) { g_tt_pass++; kprintf("[termtest] ok   %s\n", what); }
-    else    { g_tt_fail++; kprintf("[termtest] FAIL %s\n", what); }
-}
-static void tt_w(const char *s) {
-    unsigned n = 0; while (s[n]) n++;
-    grid_write(&g_termtest, s, n);
-}
-static void tt_fresh(void) {
-    struct app *a = &g_termtest;
-    a->cols = 20; a->rows = 5;
-    a->esc = 0; a->csilen = 0; a->csipriv = 0; a->u8need = 0;
-    a->curcol = 0; a->curbg = 0; a->sgr_bold = 0; a->sgr_inv = 0;
-    a->sr_top = 0; a->sr_bot = 0; a->no_wrap = 0; a->bracket_paste = 0;
-    a->caret_off = 0; a->sv_valid = 0; a->alt_on = 0;
-    a->ih = a->it = 0; a->paste_len = a->paste_pos = 0;
-    a->task = 0;
-    grid_clear(a);
-}
-static int tt_row_is(int r, const char *want) {
-    struct app *a = &g_termtest;
-    for (int c = 0; want[c]; c++) if (a->grid[r][c] != want[c]) return 0;
-    return 1;
-}
-void app_term_selftest(void) {
-    struct app *a = &g_termtest;
-    g_tt_pass = g_tt_fail = 0;
-    kprintf("[termtest] driving grid_write on a %dx%d scratch grid\n", 20, 5);
 
-    tt_fresh();
-    tt_w("TOPROW\n");
-    tt_w("\x1b[5;1H");
-    tt_w("12345678901234567890");
-    tt_ck("20 chars on the last row does not scroll", tt_row_is(0, "TOPROW"));
-    tt_ck("cursor parks in the last column", a->cx == 19 && a->cy == 4 && a->wrap_pend);
-    tt_w("A");
-    tt_ck("the next character wraps and scrolls", a->cy == 4 && a->cx == 1 && tt_row_is(4, "A"));
 
-    tt_fresh();
-    tt_w("\x1b[41mR\x1b[0mP");
-    tt_ck("SGR 41 sets a cell background", a->gbg[0][0] != 0 && a->gbg[0][1] == 0);
-    tt_fresh();
-    tt_w("\x1b[48;5;21mB");
-    tt_ck("SGR 48;5;N sets a cell background", a->gbg[0][0] != 0);
-    tt_fresh();
-    tt_w("\x1b[48;2;200;30;30mT");
-    tt_ck("SGR 48;2;R;G;B sets a cell background", a->gbg[0][0] != 0);
 
-    tt_fresh();
-    tt_w("\x1b[32mN\x1b[7mI\x1b[27mN");
-    tt_ck("SGR 7 inverts, SGR 27 restores",
-          a->gbg[0][0] == 0 && a->gbg[0][1] != 0 && a->gbg[0][2] == 0);
 
-    tt_fresh();
-    tt_w("\x1b[31mr");
-    { uint8_t plain = a->gcol[0][0];
-      tt_fresh();
-      tt_w("\x1b[31m\x1b[1mb");
-      tt_ck("ESC[1m after a colour brightens it", a->gcol[0][0] != plain); }
-
-    tt_fresh();
-    tt_w("\x1b[38;2;255;255;255;48;2;0;0;0mZ");
-    tt_ck("a 27-byte SGR leaves no literal text", tt_row_is(0, "Z") && a->cx == 1);
-
-    tt_fresh();
-    tt_w("\x1b[?25l");
-    tt_ck("ESC[?25l hides the caret", a->caret_off == 1);
-    tt_w("\x1b[?25h");
-    tt_ck("ESC[?25h shows it again", a->caret_off == 0);
-
-    tt_fresh();
-    tt_w("PRIMARY\n");
-    tt_w("\x1b[?1049h");
-    tt_ck("entering the alternate screen blanks it", tt_row_is(0, "       ") && a->alt_on);
-    tt_w("ALT");
-    tt_w("\x1b[?1049l");
-    tt_ck("leaving it restores the primary screen", tt_row_is(0, "PRIMARY") && !a->alt_on);
-    tt_ck("...and the cursor with it", a->cy == 1 && a->cx == 0);
-
-    tt_fresh();
-    tt_w("\x1b[3;5H\x1b[s\x1b[1;1H\x1b[u");
-    tt_ck("ESC[s / ESC[u round-trip the cursor", a->cy == 2 && a->cx == 4);
-    tt_w("\x1b[2;2H\x1b""7\x1b[5;5H\x1b""8");
-    tt_ck("ESC 7 / ESC 8 round-trip the cursor", a->cy == 1 && a->cx == 1);
-
-    tt_fresh();
-    tt_w("\x1b[4;3H\x1b[6n");
-    { char got[16]; int n = 0;
-      while (n < 15) { int c = iq_get(a); if (c < 0) break; got[n++] = (char)c; }
-      got[n] = 0;
-      int ok = (n == 6 && got[0] == 0x1B && got[1] == '[' && got[2] == '4' &&
-                got[3] == ';' && got[4] == '3' && got[5] == 'R');
-      tt_ck("ESC[6n is answered with the cursor position", ok); }
-
-    tt_fresh();
-    tt_w("R0\nR1\nR2\nR3\nR4");
-    tt_w("\x1b[2;4r");
-    tt_w("\x1b[4;1H\n");
-    tt_ck("a scroll inside a region leaves row 0 alone", tt_row_is(0, "R0"));
-    tt_ck("...scrolls only the region", tt_row_is(1, "R2") && tt_row_is(2, "R3"));
-    tt_ck("...and leaves the rows below it alone", tt_row_is(4, "R4"));
-
-    tt_fresh();
-    tt_w("ab\tc");
-    tt_ck("TAB advances to the next 8-column stop", a->cx == 9 && tt_row_is(0, "ab      c"));
-    tt_fresh();
-    tt_w("x\x07y");
-    tt_ck("BEL prints nothing", tt_row_is(0, "xy") && a->cx == 2);
-
-    tt_fresh();
-    tt_w("ABCDE\x1b[1;3H\x1b[1J");
-    tt_ck("ESC[1J erases backward, not forward", tt_row_is(0, "   DE"));
-
-    tt_fresh();
-    tt_w("ABCDE\x1b[1;2H\x1b[P");
-    tt_ck("ESC[P deletes a character and shifts left", tt_row_is(0, "ACDE"));
-    tt_fresh();
-    tt_w("ABCDE\x1b[1;2H\x1b[2@");
-    tt_ck("ESC[@ inserts blanks and shifts right", tt_row_is(0, "A  BCD"));
-    tt_fresh();
-    tt_w("R0\nR1\nR2");
-    tt_w("\x1b[2;1H\x1b[L");
-    tt_ck("ESC[L inserts a line", tt_row_is(0, "R0") && tt_row_is(1, "  ") && tt_row_is(2, "R1"));
-    tt_fresh();
-    tt_w("R0\nR1\nR2");
-    tt_w("\x1b[1;1H\x1b[M");
-    tt_ck("ESC[M deletes a line", tt_row_is(0, "R1") && tt_row_is(1, "R2"));
-
-    tt_fresh();
-    tt_w("\x1b(B" "ok");
-    tt_ck("ESC ( B prints no literal B", tt_row_is(0, "ok"));
-    tt_fresh();
-    tt_w("\x1bPtmux;something\x1b\\" "ok");
-    tt_ck("a DCS string prints nothing", tt_row_is(0, "ok"));
-    tt_fresh();
-    tt_w("\x1b_apc payload\x1b\\" "ok");
-    tt_ck("an APC string prints nothing", tt_row_is(0, "ok"));
-
-    tt_fresh();
-    tt_w("\x1b[31mRED\x1b[0m\n\n\n\n\n\n");
-    tt_ck("a scrolled-off line enters the scrollback", a->sb_count >= 1 && a->sb[0][0] == 'R');
-    tt_ck("...with its colour", a->sbcol[0][0] != 0);
-    tt_w("\x1b[3J");
-    tt_ck("ESC[3J clears the scrollback", a->sb_count == 0);
-
-    tt_fresh();
-    tt_w("\x1b[3;3H\x1b[>4;2m" "X");
-    tt_ck("ESC[>4;2m is not executed as an SGR", a->cy == 2 && tt_row_is(2, "  X"));
-
-    kprintf("[termtest] %d ok, %d FAILED\n", g_tt_pass, g_tt_fail);
-    if (!g_tt_fail) kprintf("[termtest] TERMSELFTEST PASSED (%d checks)\n", g_tt_pass);
-    else            kprintf("[termtest] TERMSELFTEST FAILED\n");
-}
-
-static unsigned hist_recall(struct app *a, char *buf, unsigned max, unsigned cur_n,
-                            int idx, int cx0, int cy0) {
-    grid_erase(a, (int)cur_n, cx0, cy0);
-    unsigned n = 0;
-    if (idx >= 0 && idx < a->hist_n) {
-        const char *h = a->hist[idx];
-        while (h[n] && n < max - 1) { grid_putc(a, h[n]); buf[n] = h[n]; n++; }
-    }
-    return n;
-}
-
-static struct termios g_termios = { ICANON | ECHO | ISIG, { [VINTR] = 3, [VEOF] = 4, [VERASE] = 0x7f, [VKILL] = 0x15 } };
-int app_tcgetattr(struct termios *t) { if (!t) return -1; *t = g_termios; return 0; }
-int app_tcsetattr(const struct termios *t) { if (!t) return -1; g_termios = *t; return 0; }
-int app_tcflush(int queue_selector) {
-    struct app *a = cur();
-    if (!a) return -1;
-    if (queue_selector != TCIFLUSH && queue_selector != TCOFLUSH && queue_selector != TCIOFLUSH) return -1;
-    if (queue_selector == TCIFLUSH || queue_selector == TCIOFLUSH) a->it = a->ih;
-    return 0;
-}
-int app_tcdrain(void) { return cur() ? 0 : -1; }
-
-static int tty_raw_read(struct app *a, char *buf, unsigned max) {
-    unsigned n = 0;
-    while (n < max) {
-        uint64_t f = irq_save();
-        if (a->kill) { irq_restore(f); a->exited = 1; app_stop_siblings(a); task_exit(); }
-        int c = iq_get(a);
-        if (c < 0) {
-            irq_restore(f);
-            if (n > 0) break;
-            task_block(); continue;
-        }
-        irq_restore(f);
-        if (c >= 0x81 && c <= 0x9A) c -= 0x80;
-        else if (c >= 0x80) continue;
-        buf[n++] = (char)c;
-        if (g_termios.c_lflag & ECHO) { char e = (char)c; app_sys_write(&e, 1); }
-    }
-    return (int)n;
-}
-
-int app_sys_read(char *buf, unsigned max) {
-    struct app *a = cur();
-    if (!(g_termios.c_lflag & ICANON)) return tty_raw_read(a, buf, max);
-    unsigned n = 0;
-    unsigned cur_i = 0;
-    int cx0 = a->cx, cy0 = a->cy;
-    a->hist_pos = a->hist_n;
-    while (n < max) {
-        uint64_t f = irq_save();
-        if (a->kill) { irq_restore(f); a->exited = 1; app_stop_siblings(a); task_exit(); }
-        int c = iq_get(a);
-        if (c < 0) { irq_restore(f); task_block(); continue; }
-        irq_restore(f);
-        switch (c) {
-            case 0x81: c = 0x01; break;
-            case 0x85: c = 0x05; break;
-            case 0x82: c = 0x13; break;
-            case 0x86: c = 0x14; break;
-            case 0x90: c = 0x11; break;
-            case 0x8e: c = 0x12; break;
-            case 0x84: c = 0x04; break;
-            case 0x88: c = 0x08; break;
-        }
-        if (c == 0x83) {
-            cursor_fwd(a, (int)(n - cur_i));
-            grid_putc(a, '^'); grid_putc(a, 'C'); grid_putc(a, '\n');
-            buf[0] = 0; return 0;
-        }
-        if (c == 0x8b || c == 0x95 || c == 0x97) {
-            unsigned oldlen = n, oldcur = cur_i;
-            if (c == 0x8b) { n = cur_i; }
-            else if (c == 0x95) {
-                for (unsigned k = cur_i; k < n; k++) buf[k - cur_i] = buf[k];
-                n -= cur_i; cur_i = 0;
-            } else {
-                unsigned ws = cur_i;
-                while (ws > 0 && buf[ws-1] == ' ') ws--;
-                while (ws > 0 && buf[ws-1] != ' ') ws--;
-                unsigned del = cur_i - ws;
-                for (unsigned k = cur_i; k < n; k++) buf[k - del] = buf[k];
-                n -= del; cur_i = ws;
-            }
-            cursor_back(a, (int)oldcur);
-            emit_range(a, buf, 0, n);
-            for (unsigned k = n; k < oldlen; k++) grid_putc(a, ' ');
-            cursor_back(a, (int)((oldlen > n ? oldlen : n) - cur_i));
-            continue;
-        }
-        if (c == 0x8c) {
-            int oy = cy0, span = a->cy - cy0; if (span < 0) span = 0;
-            for (int r = 0; r <= span && oy + r < a->rows; r++)
-                for (int col = 0; col < a->cols; col++) {
-                    a->grid[r][col] = a->grid[oy + r][col];
-                    a->gcol[r][col] = a->gcol[oy + r][col];
-                }
-            for (int r = span + 1; r < a->rows; r++)
-                for (int col = 0; col < a->cols; col++) { a->grid[r][col] = ' '; a->gcol[r][col] = 0; }
-            a->cy -= oy; cy0 = 0; a->view = 0; a->gdirty = 1;
-            continue;
-        }
-        if (c >= 0x80) continue;
-        if (c == '\n' || c == '\r') {
-            cursor_fwd(a, (int)(n - cur_i)); cur_i = n;
-            if (n > 0) {
-                int len = n < 95 ? (int)n : 95, slot;
-                if (a->hist_n < HIST_N) slot = a->hist_n++;
-                else { for (int k = 1; k < HIST_N; k++) memcpy(a->hist[k-1], a->hist[k], 96); slot = HIST_N - 1; }
-                for (int i = 0; i < len; i++) a->hist[slot][i] = buf[i];
-                a->hist[slot][len] = 0;
-            }
-            grid_putc(a, '\n'); buf[n++] = '\n'; break;
-        }
-        if (c == '\b' || c == 127) {
-            if (cur_i > 0) {
-                for (unsigned i = cur_i; i < n; i++) buf[i-1] = buf[i];
-                n--; cur_i--;
-                cursor_back(a, 1);
-                emit_range(a, buf, cur_i, n); grid_putc(a, ' ');
-                cursor_back(a, (int)(n - cur_i) + 1);
-            }
-            continue;
-        }
-        if (c == 0x04) {
-            if (cur_i < n) {
-                for (unsigned i = cur_i + 1; i < n; i++) buf[i-1] = buf[i];
-                n--;
-                emit_range(a, buf, cur_i, n); grid_putc(a, ' ');
-                cursor_back(a, (int)(n - cur_i) + 1);
-            }
-            continue;
-        }
-        if (c == 0x13) { if (cur_i > 0) { cursor_back(a, 1); cur_i--; } continue; }
-        if (c == 0x14) { if (cur_i < n) { cursor_fwd(a, 1); cur_i++; } continue; }
-        if (c == 0x01) { if (cur_i > 0) { cursor_back(a, (int)cur_i); cur_i = 0; } continue; }
-        if (c == 0x05) { if (cur_i < n) { cursor_fwd(a, (int)(n - cur_i)); cur_i = n; } continue; }
-        if (c == 0x11) {
-            if (a->hist_pos > 0) {
-                cursor_fwd(a, (int)(n - cur_i));
-                n = hist_recall(a, buf, max, n, --a->hist_pos, cx0, cy0); cur_i = n;
-            }
-            continue;
-        }
-        if (c == 0x12) {
-            if (a->hist_pos < a->hist_n) {
-                cursor_fwd(a, (int)(n - cur_i));
-                n = hist_recall(a, buf, max, n, ++a->hist_pos, cx0, cy0); cur_i = n;
-            }
-            continue;
-        }
-        if (c == '\t') {
-            cursor_fwd(a, (int)(n - cur_i)); cur_i = n;
-            int ws = (int)n; while (ws > 0 && buf[ws-1] != ' ') ws--;
-            int plen = (int)n - ws, slash = 0;
-            for (int i = ws; i < (int)n; i++) if (buf[i] == '/') slash = 1;
-            if ((plen > 0 || ws > 0) && !slash) {
-                vfs_dirent *e = kmalloc(32 * sizeof *e);
-                int ne = e ? vfs_list(e, 32) : 0;
-                const char *names[32];
-                for (int i = 0; i < ne; i++) names[i] = e[i].name;
-                int nm, fmi, cpl = complete_scan(names, ne, buf + ws, plen, &nm, &fmi);
-                if (nm >= 1 && cpl > plen) {
-                    grid_erase(a, plen, cx0, cy0); n -= (unsigned)plen;
-                    for (int k = 0; k < cpl && n + 1 < max; k++) {
-                        grid_putc(a, e[fmi].name[k]); buf[n++] = e[fmi].name[k];
-                    }
-                    if (nm == 1 && n + 1 < max) {
-                        char tail = e[fmi].name[cpl] == '/' ? '/' : ' ';
-                        grid_putc(a, tail); buf[n++] = tail;
-                    }
-                } else if (nm > 1) {
-                    char psave[APP_COLS_MAX]; uint8_t csave[APP_COLS_MAX];
-                    int pn = cx0 < a->cols ? cx0 : a->cols;
-                    for (int k = 0; k < pn; k++) { psave[k] = a->grid[cy0][k]; csave[k] = a->gcol[cy0][k]; }
-                    grid_putc(a, '\n');
-                    for (int i = 0; i < ne; i++) {
-                        if (!complete_match(e[i].name, buf + ws, plen)) continue;
-                        for (int k = 0; e[i].name[k]; k++) grid_putc(a, e[i].name[k]);
-                        grid_putc(a, ' '); grid_putc(a, ' ');
-                    }
-                    grid_putc(a, '\n');
-                    uint8_t savecol = a->curcol;
-                    for (int k = 0; k < pn; k++) { a->curcol = csave[k]; grid_putc(a, psave[k]); }
-                    a->curcol = savecol;
-                    cx0 = a->cx; cy0 = a->cy;
-                    emit_range(a, buf, 0, n);
-                }
-                if (e) kfree(e);
-            }
-            cur_i = n;
-            continue;
-        }
-        if (c < 32) continue;
-        if (n + 1 < max) {
-            for (unsigned i = n; i > cur_i; i--) buf[i] = buf[i-1];
-            buf[cur_i] = (char)c; n++;
-            emit_range(a, buf, cur_i, n); cur_i++;
-            cursor_back(a, (int)(n - cur_i));
-        }
-    }
-    return (int)n;
-}
 
 uint64_t app_heap_base(void) { return UHEAP_BASE; }
 static int app_tlb_sync(struct app *a);
@@ -6027,95 +4897,13 @@ int app_gfx_get(app_t *a, uint32_t **buf, int *w, int *h) {
 }
 
 void app_set_rawkb(int on) { struct app *a = cur(); if (a) a->rawkb = on ? 1 : 0; }
-void app_set_caret(int on) { struct app *a = cur(); if (a) a->caret_off = on ? 0 : 1; }
-int  app_caret_hidden(app_t *a) { return a && a->caret_off; }
 int  app_get_rawkb(app_t *a) { return a && a->rawkb; }
 
-static int clampc(int v, int hi) { return v < 0 ? 0 : (v > hi ? hi : v); }
 
-void app_sel_begin(app_t *a, int row, int col) {
-    if (!a) return;
-    a->sel_r0 = a->sel_r1 = clampc(row, a->rows - 1);
-    a->sel_c0 = a->sel_c1 = clampc(col, a->cols);
-    a->sel_on = 1; a->gdirty = 1;
-}
-void app_sel_extend(app_t *a, int row, int col) {
-    if (!a || !a->sel_on) return;
-    a->sel_r1 = clampc(row, a->rows - 1);
-    a->sel_c1 = clampc(col, a->cols);
-    a->gdirty = 1;
-}
-void app_sel_clear(app_t *a) { if (a && a->sel_on) { a->sel_on = 0; a->gdirty = 1; } }
 
-void app_scroll_frac(app_t *a, int num, int den) {
-    if (!a || den <= 0) return;
-    if (num < 0) num = 0;
-    if (num > den) num = den;
-    int v = a->sb_count * (den - num) / den;
-    if (v < 0) v = 0;
-    if (v > a->sb_count) v = a->sb_count;
-    if (v != a->view) { a->view = v; a->gdirty = 1; }
-}
 
-void app_sel_word(app_t *a, int row, int col) {
-    if (!a || row < 0 || row >= a->rows) return;
-    if (col < 0) col = 0;
-    if (col >= a->cols) col = a->cols - 1;
-    if (app_cell(a, row, col) == ' ') { app_sel_clear(a); return; }
-    int s = col, e = col;
-    while (s > 0 && app_cell(a, row, s - 1) != ' ') s--;
-    while (e < a->cols - 1 && app_cell(a, row, e + 1) != ' ') e++;
-    a->sel_r0 = a->sel_r1 = row; a->sel_c0 = s; a->sel_c1 = e + 1;
-    a->sel_on = 1; a->gdirty = 1;
-    app_sel_commit(a);
-}
 
-void app_sel_commit(app_t *a) {
-    if (!a || !a->sel_on) return;
-    if (a->sel_r0 == a->sel_r1 && a->sel_c0 == a->sel_c1) {
-        app_sel_clear(a); return;
-    }
-    int r0, c0, r1, c1; sel_ordered(a, &r0, &c0, &r1, &c1);
-    char buf[CLIP_MAX]; int n = 0;
-    for (int r = r0; r <= r1 && r < a->rows && n < CLIP_MAX - 1; r++) {
-        if (r < 0) continue;
-        int cs = (r == r0) ? c0 : 0, ce = (r == r1) ? c1 : a->cols;
-        int lineend = n;
-        for (int c = cs; c < ce && c < a->cols && n < CLIP_MAX - 1; c++) {
-            char ch = app_cell(a, r, c);
-            buf[n++] = ch;
-            if (ch != ' ') lineend = n;
-        }
-        n = lineend;
-        if (r < r1 && n < CLIP_MAX - 1) buf[n++] = '\n';
-    }
-    clip_set(buf, n);
-}
 
-void app_paste(app_t *a) {
-    if (!a) return;
-    a->paste_len = 0;
-    int n;
-    if (a->bracket_paste) {
-        static const char pre[] = "\x1b[200~", post[] = "\x1b[201~";
-        int pl = (int)sizeof pre - 1, sl = (int)sizeof post - 1;
-        int room = (int)sizeof a->pastebuf - pl - sl - 1;
-        char tmp[CLIP_MAX];
-        int m = clip_get(tmp, sizeof tmp);
-        if (m > room) m = room;
-        int k = 0;
-        for (int i = 0; i < pl; i++) a->pastebuf[k++] = pre[i];
-        for (int i = 0; i < m; i++)  a->pastebuf[k++] = tmp[i];
-        for (int i = 0; i < sl; i++) a->pastebuf[k++] = post[i];
-        n = k;
-    } else {
-        n = clip_get(a->pastebuf, sizeof a->pastebuf);
-    }
-    a->paste_pos = 0;
-    a->paste_len = n;
-    if (a->view) { a->view = 0; a->gdirty = 1; }
-    task_wake(a->task);
-}
 
 void app_key_raw(app_t *a, unsigned short ev) {
     int n = (a->rqh + 1) % 64;
@@ -6158,8 +4946,6 @@ int app_sys_getkbevent(void) {
 
 int  app_sys_getpid(void) { return cur()->pid; }
 int  app_sys_getppid(void) { struct app *a = cur(); return a ? a->parent : 0; }
-void app_sys_clear(void)  { grid_clear(cur()); }
-void app_setcolor(int idx) { struct app *a = cur(); if (a) a->curcol = (uint8_t)(idx & 15); }
 static void app_stop_siblings(struct app *a) {
     if (!a) return;
     if (a->lxcalls)
@@ -6318,26 +5104,6 @@ long app_oom_score_of(app_t *a) { return oom_score((struct app *)a); }
 int  app_oom_adj_get(app_t *a) { struct app *p = (struct app *)a; return p ? p->oom_adj : 0; }
 void app_oom_adj_set(app_t *a, int v) { struct app *p = (struct app *)a; if (p) { if (v < -1000) v = -1000; if (v > 1000) v = 1000; p->oom_adj = v; } }
 
-int app_sys_history(char *buf, int max) {
-    if (max <= 0) return 0;
-    struct app *a = cur();
-    int p = 0;
-    for (int i = 0; i < a->hist_n; i++) {
-        const char *h = a->hist[i];
-        char line[112];
-        int q = 0;
-        line[q++] = ' '; line[q++] = ' ';
-        int v = i + 1; char num[4]; int k = 0;
-        do { num[k++] = (char)('0' + v % 10); v /= 10; } while (v && k < 4);
-        while (k) line[q++] = num[--k];
-        line[q++] = ' '; line[q++] = ' ';
-        for (int j = 0; h[j] && q < (int)sizeof(line) - 1; j++) line[q++] = h[j];
-        line[q++] = '\n';
-        for (int j = 0; j < q && p + 1 < max; j++) buf[p++] = line[j];
-    }
-    buf[p < max ? p : max - 1] = 0;
-    return p;
-}
 
 static void app_trampoline(void) {
     task_finish_switch();
@@ -6434,7 +5200,7 @@ app_t *app_spawn(const void *elf, const char *title, uint64_t elfsz) {
     char mappath[VFS_PATH_MAX];
     { int mi = 0; while (g_pend_mappath[mi] && mi < VFS_PATH_MAX - 1) { mappath[mi] = g_pend_mappath[mi]; mi++; }
       mappath[mi] = 0; g_pend_mappath[0] = 0; }
-    grid_clear(a);
+    window_reset(a);
     a->cr3 = vmm_create_address_space();
     if (!a->cr3) { a->used = 0; return 0; }
     vdso_map(a->cr3);
@@ -7187,6 +5953,8 @@ static int app_slot(struct app *a) {
     long i = a - apps;
     return (i >= 0 && i < MAX_APPS) ? (int)i : -1;
 }
+int app_slot_of(app_t *a) { return a ? app_slot(a) : -1; }
+int app_is_killed(app_t *a) { return a->kill; }
 static void app_fd_claims_reset(struct app *a) {
     int ai = app_slot(a);
     if (ai < 0) return;
@@ -7443,55 +6211,7 @@ static long app_fd_read_inner(int fd, void *buf, unsigned long max) {
         return n;
     }
     if (fd >= 0 && fd < APP_NFD && a->fd[fd].used && a->fd[fd].type == 14) {
-        struct app *src = a->out_to ? a->out_to : a;
-        if (!max) return 0;
-        if (!a->out_to && !src->cols) return 0;
-        if (a->keyseq_i < a->keyseq_n) {
-            unsigned long k = 0;
-            while (k < max && a->keyseq_i < a->keyseq_n) ((char *)buf)[k++] = a->keyseq[a->keyseq_i++];
-            if (a->keyseq_i >= a->keyseq_n) a->keyseq_i = a->keyseq_n = 0;
-            return (long)k;
-        }
-        for (;;) {
-            int c = iq_get(src);
-            if (c >= 0) {
-                const char *seq = 0;
-                switch (c) {
-                case 0x11: seq = "\x1b[A"; break;
-                case 0x12: seq = "\x1b[B"; break;
-                case 0x13: seq = "\x1b[D"; break;
-                case 0x14: seq = "\x1b[C"; break;
-                case 0x15: seq = "\x1b[5~"; break;
-                case 0x16: seq = "\x1b[6~"; break;
-                default: break;
-                }
-                if (seq) {
-                    a->keyseq_n = 0;
-                    for (int q = 0; seq[q] && q < (int)sizeof a->keyseq; q++)
-                        a->keyseq[a->keyseq_n++] = seq[q];
-                    a->keyseq_i = 0;
-                    unsigned long k = 0;
-                    while (k < max && a->keyseq_i < a->keyseq_n) ((char *)buf)[k++] = a->keyseq[a->keyseq_i++];
-                    if (a->keyseq_i >= a->keyseq_n) a->keyseq_i = a->keyseq_n = 0;
-                    return (long)k;
-                }
-                if (c == '\n' && tio_wants_cr(a)) c = '\r';
-                { extern int g_lx_keytrace; static int shown;
-                  if (g_lx_keytrace && shown < 64) {
-                      shown++;
-                      kprintf("[keys] pid %d reads 0x%02x%s\n", a->pid, (unsigned char)c,
-                              (c == '\r') ? " (CR)" : (c == '\n') ? " (LF)" : ""); } }
-                ((char *)buf)[0] = (char)c;
-                if ((a->tio_valid ? (a->tio_lflag & TIO_ECHO) : 1) && !a->out_to) {
-                    char e = (char)((c == '\r') ? '\n' : c);
-                    if ((unsigned char)e >= 0x20 || e == '\n' || e == '\t') grid_write(a, &e, 1);
-                }
-                return 1;
-            }
-            if (app_fd_nonblock(fd)) return APP_FD_EAGAIN;
-            if (a->kill) return 0;
-            task_sleep_ms(10);
-        }
+        return window_read(a, buf, max, !app_fd_nonblock(fd));
     }
     if (fd >= 0 && fd < APP_NFD && a->fd[fd].used && a->fd[fd].type == 9) {
         if (!a->fd[fd].peer_port) return -1;
@@ -8733,8 +7453,7 @@ int app_fd_ready(app_t *ap, int fd, int events) {
         if ((events & POLLIN) && net_tcp_accept_readable()) re |= POLLIN;
         if (events & POLLOUT) re |= POLLOUT;
     } else if (a->fd[fd].type == 14) {
-        struct app *src = a->out_to ? a->out_to : a;
-        if ((events & POLLIN) && iq_has(src)) re |= POLLIN;
+        if ((events & POLLIN) && window_keys(a->out_to ? a->out_to : a)) re |= POLLIN;
         if (events & POLLOUT) re |= POLLOUT;
     } else if (a->fd[fd].type == 9) {
         if ((events & POLLIN) && a->fd[fd].off != 0 && net_udp_readable((uint16_t)a->fd[fd].off)) re |= POLLIN;
@@ -8792,8 +7511,7 @@ int app_fd_nread(int fd, long *out) {
     case 13: case 15:
         return APP_NREAD_EINVAL;
     case 14: {
-        struct app *src = a->out_to ? a->out_to : a;
-        n = iq_count(src);
+        n = window_keys(a->out_to ? a->out_to : a);
         break;
     }
     default: {
@@ -9011,7 +7729,7 @@ void app_fd_print(int fd) {
                      unix_txroom(obj), unix_peer_reader_waiting(obj), nb, cx); break;
     case 10: kprintf("AF_INET stream sock %d queued=%ld nonblock=%d cloexec=%d",
                      obj, net_tcp_sock_nread(obj), nb, cx); break;
-    case 14: kprintf("console alias, %d key(s) queued, nonblock=%d", iq_count(a->out_to ? a->out_to : a), nb); break;
+    case 14: kprintf("console alias, %d key(s) queued, nonblock=%d", window_keys(a->out_to ? a->out_to : a), nb); break;
     default: kprintf("fd type %d obj %d nonblock=%d cloexec=%d", ty, obj, nb, cx); break;
     }
 }
@@ -9311,7 +8029,7 @@ static long app_fork_common(struct registers *r, uint64_t child_rsp, int share_v
     while (pt[ti] && ti < 16) { a->titlebuf[ti] = pt[ti]; ti++; }
     const char *sfx = " (fork)"; for (int s = 0; sfx[s] && ti < 23; s++) a->titlebuf[ti++] = sfx[s];
     a->titlebuf[ti] = 0; a->title = a->titlebuf;
-    grid_clear(a);
+    window_reset(a);
 
     a->cr3 = vmm_create_address_space();
     if (!a->cr3) { a->used = 0; return -1; }
@@ -9329,7 +8047,7 @@ static long app_fork_common(struct registers *r, uint64_t child_rsp, int share_v
         a->sig_samask[i] = p->sig_samask[i];
     }
     a->lxabi = p->lxabi;
-    a->sig_restorer = p->sig_restorer; a->curcol = p->curcol;
+    a->sig_restorer = p->sig_restorer; window_take_color(a, p);
     a->out_to = p->out_to;
     a->rlim_nproc = p->rlim_nproc;
     a->rlim_as = p->rlim_as; a->rlim_data = p->rlim_data;
@@ -9692,7 +8410,6 @@ long app_exec(struct registers *r, const char *name, const char *arg) {
     int li = 0; if (arg) while (arg[li] && li < 127) { a->launch_arg[li] = arg[li]; li++; }
     a->launch_arg[li] = 0;
     for (int i = 0; i < APP_NFD; i++) if (a->fd[i].used && a->fd[i].cloexec) app_fd_close(i);
-    grid_clear(a);
 
     r->r15 = r->r14 = r->r13 = r->r12 = r->r11 = r->r10 = r->r9 = r->r8 = 0;
     r->rbp = r->rdi = r->rsi = r->rdx = r->rcx = r->rbx = r->rax = 0;
@@ -9700,6 +8417,7 @@ long app_exec(struct registers *r, const char *name, const char *arg) {
     r->cs = 0x1B; r->ss = 0x23;
 
     __asm__ volatile("push %0; popfq" : : "r"(flags) : "memory", "cc");
+    window_clear(a);
     return 0;
 
 fail:
