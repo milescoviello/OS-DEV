@@ -8,12 +8,14 @@ breakout keys=<left><right>
 c4 keys=1-71-71-7rR seconds=120
 calc sessions=1 lines=1+2 | 2+3*4 | (2+3)*4 | 2^10 | sqrt(2) | sin(1) | cos(1)+tan(1) | 1/3 | 1/0 | 10 % 4 | -5 | --5 | x=5 | x*2 | ans+1 | 0x1F | 1e3 | pi | e | ln(2) | log(100) | exp(1) | abs(-3) | floor(2.7) | ceil(2.1) | 1.5e-3*2 | atan(1)*4 | asin(2) | (1+2 | 1+ | foo(1) | 3! | 5!+2 | 7 & 3 | 1<<4 | min(3,4) | max(1,2) | round(2.5) | hello | help | q
 calendar keys=<up><down><left><right>t slowest=300
+cc arg=DEMO.C file=DEMO.C:disk/DEMO.C sessions=1 lines=x
 checkers keys=<up><down><left><right><space><enter><space><enter>r slowest=120 seconds=120
 chess keys=<up><down><left><right><space><space>a-ha-h1-81-8r slowest=150 seconds=40 sessions=3
 clock seconds=20 sessions=2
 columns keys=<left><right><up><up><down><space> slowest=200 seconds=120
 crashinfo file=/tmp/core:tests/play/core sessions=1
 demoscene keys=<space><space>1-0 slowest=1500
+doom codes=1c1c1c4d4b48481d39 mouse slowest=300 seconds=30 sessions=2 file=DOOM1.WAD:disk/DOOM1.WAD
 dotsbox keys=<up><down><left><right><space><space><space>r slowest=150 seconds=120
 editor keys=<up><down><left><right><back><enter><tab><pageup><pagedown><space>a-zA-Z0-9(){}[]"/#;.<home><end><delete><shift-tab><^z><^y><^b><^b><^c><^x><^v><^f><^g><^r><^a><^h><^s> arg=words.txt file=words.txt:tests/play/words.txt slowest=120 sessions=12 typed=<^a><^x>int main(void) {<enter>if (a[1]) {<enter>return 'x' + 0x1F; // done<enter>}<enter>}<enter>/* a comment<enter>over lines */ "text \" more" `q`<enter>#define A 1<enter><^w>new.c<enter><up><up><home><^b><down><down><end><tab><tab><shift-tab><^c><end><^v><^z><^z><^y><^b><^b><^r>a<enter>bc<enter><^z><^f>return<enter><^f><enter><^f>zzz<enter><^g>3<enter><^g>999<enter><up><^x><^v><^v><^h>x<^o>words.txt<enter><pageup><pageup><pagedown><delete><delete><^s><^w>a.md<enter># Title<enter>- item *bold* `code` 1. x<enter>> quote<enter>12. list **two**<^w>a.html<enter><enter><p class="x">text</p><!-- note --><^w>a.sh<enter><enter>if true; then echo "$x" # why<enter>fi<^w>a.css<enter><enter>a { color: #fff; } /* c */<^w>a.js<enter><enter>let f = async () => `a${b}`;<^q>
 fifteen keys=<up><down><left><right><up><down><left><right>n slowest=200
@@ -24,6 +26,7 @@ frogger keys=<up><up><up><down><left><right>r slowest=250
 g2048 keys=<up><down><left><right> slowest=150
 garc keys=<up><down><left><right>x arg=archive.zip file=archive.zip:tests/play/archive.zip sessions=2
 gauges seconds=20 sessions=2
+gb codes=1c1c2d2c4d4b4850 slowest=300 sessions=2 file=LIBBET.GB:disk/LIBBET.GB
 gbase keys=0-90-9a-f<back>i slowest=300
 gcal keys=pnt<left><right>
 gcalc keys=0-90-9+-*/.%=<enter><back>csxniy mouse
@@ -66,6 +69,7 @@ maze keys=<up><down><left><right><up><down><left><right>n slowest=100
 memory keys=<up><down><left><right><space><enter>n slowest=200 seconds=120
 mines keys=<up><down><left><right><space><enter>fr slowest=200
 missile codes=484b4d5039011f1e mouse slowest=200
+nes codes=1c1c2d2c4d4b4850 slowest=300 seconds=20 sessions=2 file=NOVA.NES:disk/NOVA.NES
 pacman keys=<up><down><left><right><up><down><left><right>pr slowest=400
 paint keys=+-=bcglors1-8 mouse slowest=200
 piano keys=a-kwetyuzx sessions=2

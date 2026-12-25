@@ -663,8 +663,8 @@ $(BUILD)/user_cc.o: user/cc.c Makefile
 	@mkdir -p $(BUILD)
 	$(CC) $(USER_CFLAGS) -w -c user/cc.c -o $@
 
-$(BUILD)/%.elf: $(BUILD)/user_%.o $(BUILD)/user_ulib.o $(PROGRAM_RS) user/user.ld
-	$(LD) --gc-sections --strip-debug -T user/user.ld -o $@ $(BUILD)/user_$*.o $(BUILD)/user_ulib.o $(PROGRAM_RS)
+$(BUILD)/%.elf: $(BUILD)/user_%.o $(PROGRAM_RS) user/user.ld
+	$(LD) --gc-sections --strip-debug -T user/user.ld -o $@ $(BUILD)/user_$*.o $(PROGRAM_RS)
 	@echo "Built $@ (userspace program)"
 
 $(BUILD)/pietest.elf: programs/parts/pietest.rs Makefile
@@ -683,8 +683,8 @@ $(BUILD)/doom/%.o: user/doom/%.c Makefile
 	@mkdir -p $(BUILD)/doom
 	$(CC) $(DOOM_CFLAGS) -c $< -o $@
 
-$(BUILD)/doom.elf: $(DOOM_OBJS) $(BUILD)/user_ulib.o $(PROGRAM_RS) user/user.ld
-	$(LD) --gc-sections --strip-debug -T user/user.ld -o $@ $(DOOM_OBJS) $(BUILD)/user_ulib.o $(PROGRAM_RS)
+$(BUILD)/doom.elf: $(DOOM_OBJS) $(PROGRAM_RS) user/user.ld
+	$(LD) --gc-sections --strip-debug -T user/user.ld -o $@ $(DOOM_OBJS) $(PROGRAM_RS)
 	@echo "Built $@ (DOOM)"
 
 QUAKE_CFLAGS := -ffreestanding -nostdlib -fno-pic -fno-pie -mno-red-zone \
@@ -699,8 +699,8 @@ $(BUILD)/quake/%.o: user/quake/%.c Makefile
 	@mkdir -p $(BUILD)/quake
 	$(CC) $(QUAKE_CFLAGS) -c $< -o $@
 
-$(BUILD)/quake.elf: $(QUAKE_OBJS) $(BUILD)/user_ulib.o $(PROGRAM_RS) user/user.ld
-	$(LD) --gc-sections --strip-debug -T user/user.ld -o $@ $(QUAKE_OBJS) $(BUILD)/user_ulib.o $(PROGRAM_RS)
+$(BUILD)/quake.elf: $(QUAKE_OBJS) $(PROGRAM_RS) user/user.ld
+	$(LD) --gc-sections --strip-debug -T user/user.ld -o $@ $(QUAKE_OBJS) $(PROGRAM_RS)
 	@echo "Built $@ (Quake)"
 
 NES_CFLAGS := -ffreestanding -nostdlib -fno-pic -fno-pie -mno-red-zone \
@@ -714,8 +714,8 @@ $(BUILD)/nes/%.o: user/nes/%.c Makefile
 	@mkdir -p $(BUILD)/nes
 	$(CC) $(NES_CFLAGS) -c $< -o $@
 
-$(BUILD)/nes.elf: $(NES_OBJS) $(BUILD)/user_ulib.o $(PROGRAM_RS) user/user.ld
-	$(LD) --gc-sections --strip-debug -T user/user.ld -o $@ $(NES_OBJS) $(BUILD)/user_ulib.o $(PROGRAM_RS)
+$(BUILD)/nes.elf: $(NES_OBJS) $(PROGRAM_RS) user/user.ld
+	$(LD) --gc-sections --strip-debug -T user/user.ld -o $@ $(NES_OBJS) $(PROGRAM_RS)
 	@echo "Built $@ (NES)"
 
 GB_CFLAGS := -ffreestanding -nostdlib -fno-pic -fno-pie -mno-red-zone \
@@ -729,8 +729,8 @@ $(BUILD)/gb/%.o: user/gb/%.c Makefile
 	@mkdir -p $(BUILD)/gb
 	$(CC) $(GB_CFLAGS) -c $< -o $@
 
-$(BUILD)/gb.elf: $(GB_OBJS) $(BUILD)/user_ulib.o $(PROGRAM_RS) user/user.ld
-	$(LD) --gc-sections --strip-debug -T user/user.ld -o $@ $(GB_OBJS) $(BUILD)/user_ulib.o $(PROGRAM_RS)
+$(BUILD)/gb.elf: $(GB_OBJS) $(PROGRAM_RS) user/user.ld
+	$(LD) --gc-sections --strip-debug -T user/user.ld -o $@ $(GB_OBJS) $(PROGRAM_RS)
 	@echo "Built $@ (Game Boy)"
 
 $(BUILD)/kernel/asm/user_blob.o: $(USER_ELFS)
