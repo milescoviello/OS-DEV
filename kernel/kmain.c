@@ -32,7 +32,6 @@
 #include "rtc.h"
 #include "dm.h"
 #include "ata.h"
-#include "journal.h"
 #include "pci.h"
 #include "nvgpu.h"
 #include "ahci.h"
@@ -458,50 +457,6 @@ static void smpsched_test(void) {
             (smpsched_counter == want && smpsched_done == SMPSCHED_TASKS && multi_ok) ? "OK" : "FAIL");
 }
 
-static int jt_read(void *ctx, uint64_t lba, void *buf)        { (void)ctx; return ata_read((uint32_t)lba, 1, buf) < 0 ? -1 : 0; }
-static int jt_write(void *ctx, uint64_t lba, const void *buf) { (void)ctx; return ata_write((uint32_t)lba, 1, (void *)buf) < 0 ? -1 : 0; }
-static void jt_flush(void *ctx)                               { (void)ctx; ata_cache_flush(); }
-#define JT_JSTART 130944u
-#define JT_TGT0   131010u
-static void journal_guest_test(void) {
-    journal_t j; memset(&j, 0, sizeof j);
-    j.read = jt_read; j.write = jt_write; j.flush = jt_flush;
-    j.jstart = JT_JSTART; j.jlen = JRNL_MINLEN;
-    uint8_t buf[512], got[512];
-    int ok = 1;
-
-    if (journal_format(&j) != 0) ok = 0;
-    memset(buf, 0xA1, 512); ata_write(JT_TGT0, 1, buf); ata_write(JT_TGT0 + 1, 1, buf);
-    journal_begin(&j);
-    memset(buf, 0xB2, 512);
-    journal_write(&j, JT_TGT0, buf); journal_write(&j, JT_TGT0 + 1, buf);
-    int rc = journal_commit(&j);
-    ata_cache_flush();
-    ata_read(JT_TGT0,     1, got); int c0 = (got[0] == 0xB2 && got[511] == 0xB2);
-    ata_read(JT_TGT0 + 1, 1, got); int c1 = (got[0] == 0xB2 && got[511] == 0xB2);
-    int clean = (journal_recover(&j) == 0);
-
-    memset(buf, 0xC3, 512); ata_write(JT_TGT0, 1, buf); ata_write(JT_TGT0 + 1, 1, buf);
-    ata_cache_flush();
-    j.dbg_crash = 1;
-    journal_begin(&j);
-    memset(buf, 0xD4, 512);
-    journal_write(&j, JT_TGT0, buf); journal_write(&j, JT_TGT0 + 1, buf);
-    int crc = journal_commit(&j);
-    j.dbg_crash = 0;
-    ata_cache_flush();
-    ata_read(JT_TGT0, 1, got); int pre_old = (got[0] == 0xC3);
-    int rep = journal_recover(&j);
-    ata_cache_flush();
-    ata_read(JT_TGT0,     1, got); int r0 = (got[0] == 0xD4 && got[511] == 0xD4);
-    ata_read(JT_TGT0 + 1, 1, got); int r1 = (got[0] == 0xD4 && got[511] == 0xD4);
-    int idem = (journal_recover(&j) == 0);
-
-    if (!(rc == 0 && c0 && c1 && clean && crc == 2 && pre_old && rep == 1 && r0 && r1 && idem)) ok = 0;
-    kprintf("[journalguest] commit rc=%d chk=%d,%d clean=%d | crash crc=%d preOLD=%d replay=%d new=%d,%d idem=%d: %s\n",
-            rc, c0, c1, clean, crc, pre_old, rep, r0, r1, idem, ok ? "OK" : "FAIL");
-}
-
 static uint64_t g_boot_tsc0;
 static inline uint64_t km_tsc(void) {
     uint32_t lo, hi; __asm__ volatile("rdtsc" : "=a"(lo), "=d"(hi));
@@ -877,7 +832,7 @@ void kmain(uint64_t mb_info, uint64_t magic) {
     if (g_smpsched_test)
         smpsched_test();
     if (g_journal_test)
-        journal_guest_test();
+        journal_selftest();
 
     preemption_demo();
     isolation_demo();

@@ -991,9 +991,6 @@ nettest: $(HOST_RS)
 tcpreliabletest: $(HOST_RS)
 	@tests/run-tcp-reliable-test.sh
 
-fstest:
-	@tests/run-fs-tests.sh
-
 nodetest: $(KERNEL) $(DISK) $(EXT2IMG)
 	@sh tests/run-node-test.sh
 
@@ -1011,9 +1008,6 @@ ext2test:
 
 xattrtest:
 	@tests/run-xattr-tests.sh
-
-iso9660test:
-	@tests/run-iso9660-tests.sh
 
 kattest:
 	@$(CARGO_BUILD) test -p crypto --test published --test recorded
@@ -1036,9 +1030,6 @@ tartest: $(HOST_RS)
 
 heaptest:
 	@tests/run-heap-tests.sh
-
-journaltest:
-	@tests/run-journal-tests.sh
 
 
 elftest:
@@ -1231,9 +1222,9 @@ udpporttest:
 firefoxconsistencytest:
 	@tests/run-firefox-consistency-test.sh
 
-HOST_SUITES := xkbtest x509test tlsfuzztest nettest tcpreliabletest fstest ext2test \
-	xattrtest iso9660test kattest bignumfuzztest barrettfuzztest deflatetest ziptest \
-	tartest heaptest journaltest elftest \
+HOST_SUITES := xkbtest x509test tlsfuzztest nettest tcpreliabletest ext2test \
+	xattrtest kattest bignumfuzztest barrettfuzztest deflatetest ziptest \
+	tartest heaptest elftest \
 	urltest shgreptest shsedtest \
 	shmathtest shsplittest shbracetest shexpandtest shquotetest shtesttest lsfmttest shsorttest shtxttest wsframetest \
 	wsclienttest sha1test calctest sheettest plottest jsoncoretest difftest editortest \

@@ -295,6 +295,81 @@ pub struct task_info_t {
     pub policy: core::ffi::c_int,
     pub rt_priority: core::ffi::c_int,
 }
+#[repr(C)]
+#[derive(Debug, Copy, Clone)]
+pub struct vfs_dirent {
+    pub name: [core::ffi::c_char; 256usize],
+    pub size: u32,
+    pub date: u16,
+    pub time: u16,
+}
+#[repr(C)]
+#[derive(Debug, Copy, Clone)]
+pub struct vfs_ops {
+    pub list:
+        ::core::option::Option<unsafe extern "C" fn(out: *mut vfs_dirent, max: core::ffi::c_int) -> core::ffi::c_int>,
+    pub read: ::core::option::Option<
+        unsafe extern "C" fn(
+            name: *const core::ffi::c_char,
+            buf: *mut core::ffi::c_void,
+            max: core::ffi::c_ulong,
+        ) -> core::ffi::c_long,
+    >,
+    pub write: ::core::option::Option<
+        unsafe extern "C" fn(
+            name: *const core::ffi::c_char,
+            buf: *const core::ffi::c_void,
+            len: core::ffi::c_ulong,
+        ) -> core::ffi::c_long,
+    >,
+    pub remove: ::core::option::Option<unsafe extern "C" fn(name: *const core::ffi::c_char) -> core::ffi::c_long>,
+    pub mkdir: ::core::option::Option<unsafe extern "C" fn(path: *const core::ffi::c_char) -> core::ffi::c_long>,
+    pub chdir: ::core::option::Option<unsafe extern "C" fn(path: *const core::ffi::c_char) -> core::ffi::c_int>,
+    pub tree: ::core::option::Option<
+        unsafe extern "C" fn(out: *mut core::ffi::c_char, max: core::ffi::c_int) -> core::ffi::c_long,
+    >,
+    pub df: ::core::option::Option<unsafe extern "C" fn(freeb: *mut u64, totalb: *mut u64)>,
+    pub find: ::core::option::Option<
+        unsafe extern "C" fn(
+            want: *const core::ffi::c_char,
+            out: *mut core::ffi::c_char,
+            max: core::ffi::c_int,
+        ) -> core::ffi::c_long,
+    >,
+    pub rename: ::core::option::Option<
+        unsafe extern "C" fn(path: *const core::ffi::c_char, newname: *const core::ffi::c_char) -> core::ffi::c_long,
+    >,
+    pub pread: ::core::option::Option<
+        unsafe extern "C" fn(
+            name: *const core::ffi::c_char,
+            buf: *mut core::ffi::c_void,
+            max: core::ffi::c_ulong,
+            off: u64,
+        ) -> core::ffi::c_long,
+    >,
+    pub stat_path: ::core::option::Option<
+        unsafe extern "C" fn(
+            path: *const core::ffi::c_char,
+            size: *mut u32,
+            isdir: *mut core::ffi::c_int,
+        ) -> core::ffi::c_long,
+    >,
+    pub list_path: ::core::option::Option<
+        unsafe extern "C" fn(
+            path: *const core::ffi::c_char,
+            out: *mut vfs_dirent,
+            max: core::ffi::c_int,
+        ) -> core::ffi::c_int,
+    >,
+    pub pwrite: ::core::option::Option<
+        unsafe extern "C" fn(
+            name: *const core::ffi::c_char,
+            buf: *const core::ffi::c_void,
+            len: core::ffi::c_ulong,
+            off: u64,
+        ) -> core::ffi::c_long,
+    >,
+}
 pub const vga_color_VGA_BLACK: vga_color = 0;
 pub const vga_color_VGA_BLUE: vga_color = 1;
 pub const vga_color_VGA_GREEN: vga_color = 2;

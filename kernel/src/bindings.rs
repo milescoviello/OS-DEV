@@ -320,6 +320,11 @@ unsafe extern "C" {
     pub fn fanfs_serve() -> core::ffi::c_long;
     pub fn fanfs_wait(namebuf: *mut core::ffi::c_char, max: core::ffi::c_int) -> core::ffi::c_long;
     pub fn fanfs_provide(content: *const core::ffi::c_void, len: core::ffi::c_ulong) -> core::ffi::c_long;
+    pub fn fat32_mount() -> core::ffi::c_int;
+    pub fn fat32_get_cwd() -> u32;
+    pub fn fat32_set_cwd(cluster: u32);
+    pub fn fat32_journal_selftest();
+    pub fn journal_selftest();
     pub fn fb_width() -> core::ffi::c_int;
     pub fn fb_height() -> core::ffi::c_int;
     pub fn fb_pixel(x: core::ffi::c_int, y: core::ffi::c_int, color: u32);
@@ -380,22 +385,6 @@ unsafe extern "C" {
     pub fn ioapic_init();
     pub fn ioapic_present() -> core::ffi::c_int;
     pub fn io_uring_enter(ring_uptr: u64) -> core::ffi::c_long;
-    pub fn iso9660_probe(read: blk_read_fn, ctx: *mut core::ffi::c_void, start_lba: u64) -> core::ffi::c_int;
-    pub fn iso9660_list_path(
-        read: blk_read_fn, ctx: *mut core::ffi::c_void, start_lba: u64, path: *const core::ffi::c_char,
-        out: *mut fatvol_dirent, max: core::ffi::c_int,
-    ) -> core::ffi::c_int;
-    pub fn iso9660_read_path(
-        read: blk_read_fn, ctx: *mut core::ffi::c_void, start_lba: u64, path: *const core::ffi::c_char,
-        buf: *mut core::ffi::c_void, max: core::ffi::c_ulong,
-    ) -> core::ffi::c_long;
-    pub fn iso9660_isdir_path(
-        read: blk_read_fn, ctx: *mut core::ffi::c_void, start_lba: u64, path: *const core::ffi::c_char,
-    ) -> core::ffi::c_int;
-    pub fn iso9660_stat_path(
-        read: blk_read_fn, ctx: *mut core::ffi::c_void, start_lba: u64, path: *const core::ffi::c_char,
-        out_size: *mut u32, out_isdir: *mut core::ffi::c_int,
-    ) -> core::ffi::c_int;
     pub fn keyboard_init();
     pub fn input_push(c: core::ffi::c_char);
     pub fn input_trygetchar() -> core::ffi::c_int;
@@ -748,6 +737,7 @@ unsafe extern "C" {
     pub fn vdso_tick(ticks: u64);
     pub fn vdso_map(cr3: u64);
     pub fn vdso_set_realtime(unix_sec: u64);
+    pub fn vfs_register(ops: *mut vfs_ops);
     pub fn vfs_read(
         name: *const core::ffi::c_char, buf: *mut core::ffi::c_void, max: core::ffi::c_ulong,
     ) -> core::ffi::c_long;

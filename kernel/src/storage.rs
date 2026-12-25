@@ -1,5 +1,6 @@
 mod ahci;
 mod ata;
+mod boot_volume;
 mod cache;
 mod cd;
 pub mod check;

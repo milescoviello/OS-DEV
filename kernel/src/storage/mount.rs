@@ -5,7 +5,7 @@ use core::sync::atomic::{AtomicUsize, Ordering::*};
 
 use capi::export;
 use capi::memory::text;
-use disk::{Disk, SECTOR, fat};
+use disk::{Disk, SECTOR, fat, iso};
 
 use super::list::volume_starts;
 use super::{Device, cache, device, devices, find_all_once, sectors_at, status};
@@ -17,7 +17,6 @@ use crate::once::Once;
 const MOST_MOUNTS: usize = 8;
 const SMALLEST_IMAGE: u64 = 1024;
 const MOST_LISTED: usize = 32;
-const MOST_FROM_CD: usize = 16 << 20;
 
 struct Memory {
     start: *mut u8,
@@ -131,7 +130,7 @@ fn kind_of(source: Source, start: u64) -> Kind {
     unsafe {
         if ext2_probe(volume.read, volume.context, start) == 0 {
             Kind::Ext2
-        } else if iso9660_probe(volume.read, volume.context, start) == 0 {
+        } else if iso::Volume::open(source, start).is_some() {
             Kind::Iso9660
         } else {
             Kind::Fat
@@ -190,6 +189,14 @@ fn mount(index: c_int) -> Option<&'static Mount> {
     mounts().nth(usize::try_from(index).ok()?)
 }
 
+fn fill(place: &mut fatvol_dirent, name: &[u8], is_directory: bool, size: u32) {
+    let last = place.name.len() - 1;
+    place.name.fill(0);
+    place.name[..last].iter_mut().zip(name).for_each(|(to, byte)| *to = byte.cast_signed());
+    place.is_dir = is_directory.into();
+    place.size = if is_directory { 0 } else { size };
+}
+
 impl Mount {
     fn volume(&self) -> Volume {
         self.source.volume(self.start)
@@ -199,17 +206,34 @@ impl Mount {
         fat::Volume::open(self.source, self.start)
     }
 
+    fn iso(&self) -> Option<iso::Volume<Source>> {
+        iso::Volume::open(self.source, self.start)
+    }
+
     fn list(&self, path: *const c_char, out: &mut [fatvol_dirent]) -> c_int {
         let v = self.volume();
-        let most = out.len() as c_int;
-        // SAFETY: the path is a C string, and `out` has room for `most` entries.
+        // SAFETY: the path is a C string, and `out` has room for as many entries as it says.
         unsafe {
             match self.kind {
-                Kind::Ext2 => ext2_list_path(v.read, v.context, v.start, path, out.as_mut_ptr(), most),
-                Kind::Iso9660 => iso9660_list_path(v.read, v.context, v.start, path, out.as_mut_ptr(), most),
+                Kind::Ext2 => ext2_list_path(v.read, v.context, v.start, path, out.as_mut_ptr(), out.len() as c_int),
+                Kind::Iso9660 => self.list_iso(text(path), out),
                 Kind::Fat => self.list_fat(text(path), out),
             }
         }
+    }
+
+    fn list_iso(&self, path: &[u8], out: &mut [fatvol_dirent]) -> c_int {
+        let mut places = out.iter_mut();
+        let mut count = 0;
+        let listed = self.iso().and_then(|volume| {
+            volume.list(path, |name, found| {
+                let Some(place) = places.next() else { return false };
+                fill(place, name, found.is_directory, found.size);
+                count += 1;
+                true
+            })
+        });
+        if listed.is_some() { count } else { -1 }
     }
 
     fn list_fat(&self, path: &[u8], out: &mut [fatvol_dirent]) -> c_int {
@@ -217,11 +241,7 @@ impl Mount {
         let mut count = 0;
         volume.list(path, |entry| {
             let Some(place) = places.next() else { return false };
-            let name = entry.name();
-            place.name.fill(0);
-            place.name.iter_mut().zip(name.bytes()).for_each(|(to, byte)| *to = byte.cast_signed());
-            place.is_dir = entry.is_directory().into();
-            place.size = if entry.is_directory() { 0 } else { entry.size() };
+            fill(place, entry.name().bytes(), entry.is_directory(), entry.size());
             count += 1;
             true
         });
@@ -237,7 +257,7 @@ impl Mount {
         unsafe {
             match self.kind {
                 Kind::Ext2 => ext2_read_path(v.read, v.context, v.start, path, start, room),
-                Kind::Iso9660 => iso9660_read_path(v.read, v.context, v.start, path, start, room),
+                Kind::Iso9660 => self.read_iso(text(path), 0, out),
                 Kind::Fat => self.read_fat(text(path), 0, out),
             }
         }
@@ -259,25 +279,13 @@ impl Mount {
                     ext2_pread(v.read, v.context, v.start, path, start, room, offset)
                 }
                 Kind::Fat => self.read_fat(text(path), offset, out),
-                Kind::Iso9660 => self.read_cd_at(path, offset, out).unwrap_or(-1),
+                Kind::Iso9660 => self.read_iso(text(path), offset, out),
             }
         }
     }
 
-    /// # Safety
-    /// As for `read`.
-    unsafe fn read_cd_at(&self, path: *const c_char, offset: u64, out: &mut [u8]) -> Option<c_long> {
-        let offset = usize::try_from(offset).ok()?;
-        let wanted = offset.checked_add(out.len())?.min(MOST_FROM_CD);
-        let mut whole = Vec::new();
-        whole.try_reserve_exact(wanted).ok()?;
-        whole.resize(wanted, 0);
-        // SAFETY: passed on to the caller.
-        let len = usize::try_from(unsafe { self.read(path, &mut whole) }).unwrap_or(0);
-        let part = whole.get(offset..len).unwrap_or_default();
-        let part = &part[..part.len().min(out.len())];
-        out[..part.len()].copy_from_slice(part);
-        Some(part.len() as c_long)
+    fn read_iso(&self, path: &[u8], offset: u64, out: &mut [u8]) -> c_long {
+        self.iso().and_then(|volume| volume.read(path, offset, out)).map_or(-1, |len| len as c_long)
     }
 }
 
@@ -400,7 +408,7 @@ export! {
         let v = mount.volume();
         match mount.kind {
             Kind::Ext2 => ext2_isdir_path(v.read, v.context, v.start, path),
-            Kind::Iso9660 => iso9660_isdir_path(v.read, v.context, v.start, path),
+            Kind::Iso9660 => mount.iso().and_then(|volume| volume.find(text(path))).map_or(-1, |found| found.is_directory.into()),
             Kind::Fat => mount.fat().and_then(|volume| volume.find(text(path))).is_some_and(|found| found.is_directory).into(),
         }
     }
@@ -419,14 +427,19 @@ export! {
             Kind::Ext2 => {
                 ext2_stat_path(v.read, v.context, v.start, path, size, is_directory, inode, modified, links, mode)
             }
-            Kind::Iso9660 => iso9660_stat_path(v.read, v.context, v.start, path, size, is_directory),
-            Kind::Fat => {
-                let Some(found) = mount.fat().and_then(|volume| volume.find(text(path))) else { return -1 };
+            Kind::Iso9660 | Kind::Fat => {
+                let path = text(path);
+                let found = if mount.kind == Kind::Fat {
+                    mount.fat().and_then(|volume| volume.find(path)).map(|found| (found.size, found.is_directory))
+                } else {
+                    mount.iso().and_then(|volume| volume.find(path)).map(|found| (found.size, found.is_directory))
+                };
+                let Some(found) = found else { return -1 };
                 if let Some(size) = size.as_mut() {
-                    *size = found.size;
+                    *size = found.0;
                 }
                 if let Some(is_directory) = is_directory.as_mut() {
-                    *is_directory = found.is_directory.into();
+                    *is_directory = found.1.into();
                 }
                 0
             }

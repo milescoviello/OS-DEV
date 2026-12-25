@@ -14,6 +14,7 @@ const TARGETS: usize = 16;
 struct State {
     sequence: u32,
     pending: Option<Vec<(u64, Sector)>>,
+    crashes: bool,
 }
 
 /// A disk on which several sectors change together or not at all, also when the power fails in between.
@@ -36,7 +37,7 @@ fn header(words: [u32; 4]) -> Sector {
 impl<D: Disk> Journal<D> {
     /// Finishes what a crash interrupted. Answers also whether there was something to finish.
     pub fn open(disk: D, start: u64) -> Option<(Self, bool)> {
-        let journal = Self { disk, start, state: RefCell::new(State { sequence: 1, pending: None }) };
+        let journal = Self { disk, start, state: RefCell::new(State { sequence: 1, pending: None, crashes: false }) };
         let was_replayed = journal.recover()?;
         Some((journal, was_replayed))
     }
@@ -115,14 +116,16 @@ impl<D: Disk> Journal<D> {
             return Some(());
         }
         self.log(&pending)?;
+        if core::mem::take(&mut self.state.borrow_mut().crashes) {
+            return Some(());
+        }
         pending.iter().try_for_each(|(target, sector)| self.disk.write(*target, sector))?;
         self.disk.write(self.start, &[0; SECTOR])
     }
 
-    /// For tests: stops where a crash after the last sector of the journal would.
-    pub fn commit_and_crash(&self) -> Option<()> {
-        let pending = self.state.borrow_mut().pending.take()?;
-        self.log(&pending)
+    /// For tests: the next change stops where a crash right after its last sector in the journal would stop it.
+    pub fn crash_at_next_commit(&self) {
+        self.state.borrow_mut().crashes = true;
     }
 }
 
@@ -261,7 +264,8 @@ mod tests {
             let (journal, _) = Journal::open(&disk, START_AT).unwrap();
             journal.begin();
             journal.write(10, &[3; SECTOR]).unwrap();
-            journal.commit_and_crash().unwrap();
+            journal.crash_at_next_commit();
+            journal.commit().unwrap();
             let at = (START_AT as usize + [0, 1, LEN as usize - 1][rng.below(3)]) * SECTOR + rng.below(24);
             disk.data.borrow_mut()[at] ^= 1 + rng.below(255) as u8;
             let _ = Journal::open(&disk, START_AT);
