@@ -3,7 +3,7 @@
 use std::cell::RefCell;
 use std::rc::Rc;
 
-use browser::{Browser, HttpRequest, Platform, Surface};
+use browser::{Browser, HttpRequest, Loaded, Platform, Surface, Wanted};
 use js::Message;
 
 const WIDTH: usize = 640;
@@ -121,4 +121,44 @@ fn a_relative_link_on_a_page_from_the_disk_leads_to_the_disk() {
     draw(&mut browser);
     keys(&mut browser, "\t\n");
     assert_eq!(text(&mut browser, &files), "the other page");
+}
+
+fn refused() -> Loaded {
+    let failure = b"no known authority signed the certificate".to_vec();
+    Loaded { response: None, pictures: Vec::new(), certificate: None, failure, has_unknown_root: true }
+}
+
+fn page(content: &str) -> Loaded {
+    let response = Some(format!("HTTP/1.0 200 OK\r\n\r\n{content}").into_bytes());
+    Loaded { response, pictures: Vec::new(), certificate: None, failure: Vec::new(), has_unknown_root: false }
+}
+
+fn wanted(url: &str, accepts_unknown_root: bool) -> Option<Wanted> {
+    Some(Wanted { url: url.as_bytes().to_vec(), accepts_unknown_root })
+}
+
+#[test]
+fn a_page_with_an_unknown_authority_opens_only_when_asked_and_only_once() {
+    let url = "https://site.test/";
+    let files = Files::default();
+    let mut browser = Browser::new(files.clone(), url.as_bytes());
+    assert_eq!(browser.take_wanted(), wanted(url, false));
+    browser.deliver(refused());
+    assert!(text(&mut browser, &files).contains("Open this page anyway"));
+    keys(&mut browser, "\t\n");
+    assert_eq!(browser.take_wanted(), wanted(url, true));
+    browser.deliver(page("<a href='/next'>next</a>"));
+    assert_eq!(text(&mut browser, &files), "next");
+    keys(&mut browser, "\t\n");
+    assert_eq!(browser.take_wanted(), wanted("https://site.test/next", false));
+}
+
+#[test]
+fn a_page_cannot_accept_an_unknown_authority_itself() {
+    let mut browser = Browser::new(Files::default(), b"https://site.test/");
+    browser.take_wanted();
+    browser.deliver(page("<a href='continue:'>go</a>"));
+    draw(&mut browser);
+    keys(&mut browser, "\t\n");
+    assert!(browser.take_wanted().is_none_or(|wanted| !wanted.accepts_unknown_root));
 }

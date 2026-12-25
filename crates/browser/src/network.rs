@@ -17,6 +17,7 @@ pub struct Loaded {
     pub pictures: Vec<(Vec<u8>, Vec<u8>)>,
     pub certificate: Option<Certificate>,
     pub failure: Vec<u8>,
+    pub has_unknown_root: bool,
 }
 
 type Send<'a> = &'a mut dyn FnMut(&HttpRequest) -> Option<Vec<u8>>;
@@ -115,5 +116,5 @@ fn pictures(send: Send, base: &[u8], html: &[u8]) -> Vec<(Vec<u8>, Vec<u8>)> {
 pub fn load(send: Send, url: &[u8]) -> Loaded {
     let response = send(&request(url, None, false)).filter(|response| !response.is_empty());
     let pictures = response.as_ref().map_or(Vec::new(), |response| pictures(send, url, response));
-    Loaded { response, pictures, certificate: None, failure: Vec::new() }
+    Loaded { response, pictures, certificate: None, failure: Vec::new(), has_unknown_root: false }
 }

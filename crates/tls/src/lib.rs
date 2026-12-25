@@ -7,10 +7,12 @@ pub mod certificate;
 mod handshake;
 pub mod https;
 mod message;
+mod path;
 mod record;
 mod roots;
 
-pub use handshake::{Peer, Text, connect};
+pub use handshake::{Peer, Text, Trust, connect};
+pub use path::Problem;
 pub use record::Session;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]

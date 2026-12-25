@@ -15,9 +15,18 @@ class Page(http.server.BaseHTTPRequestHandler):
         self.wfile.write(PAGE)
 
 
+class Server(http.server.HTTPServer):
+    def get_request(self):
+        try:
+            return super().get_request()
+        except OSError:
+            print("refused by the client", file=sys.stderr, flush=True)
+            raise
+
+
 context = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
 context.load_cert_chain(sys.argv[1])
-server = http.server.HTTPServer(("127.0.0.1", 0), Page)
+server = Server(("127.0.0.1", 0), Page)
 server.socket = context.wrap_socket(server.socket, server_side=True)
 print(server.server_port, flush=True)
 server.serve_forever()

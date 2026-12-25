@@ -6,12 +6,11 @@ extern crate alloc;
 use alloc::sync::Arc;
 use alloc::vec::Vec;
 
-use browser::{Browser, Certificate, HttpRequest, Loaded, Platform, Surface, load};
+use browser::{Browser, Certificate, HttpRequest, Loaded, Platform, Surface, Wanted, load};
 use js::Message;
-use programs::https::fetch;
-use tls::Peer;
-use tls::certificate::HostMatch;
+use programs::https::{How, fetch};
 use tls::https::Body;
+use tls::{Peer, Problem};
 use ulib::keys::Clicks;
 use ulib::lock::Lock;
 use ulib::time::{self, Date, Time};
@@ -22,14 +21,15 @@ const LARGEST_RESPONSE: usize = 1 << 20;
 const TEXT_RECORD: u8 = 1;
 const BINARY_RECORD: u8 = 2;
 
-fn send(request: &HttpRequest) -> (Option<Vec<u8>>, Option<Peer>, &'static str) {
+fn send(request: &HttpRequest, accepts_unknown_root: bool) -> (Option<Vec<u8>>, Option<Peer>, &'static str) {
     if !request.is_secure {
         let is_get = request.post.is_none();
         let page = is_get.then(|| network::fetch(request.host, request.path, LARGEST_RESPONSE)).flatten();
         return (page, None, "unknown");
     }
     let body = request.post.map(|post| Body { content_type: post.content_type, bytes: post.body });
-    let answer = fetch(request.host, request.path, body, request.is_stream, LARGEST_RESPONSE);
+    let how = How { is_stream: request.is_stream, most: LARGEST_RESPONSE, accepts_unknown_root };
+    let answer = fetch(request.host, request.path, body, how);
     let failure = answer.response.as_ref().err().copied().unwrap_or("unknown");
     (answer.response.ok(), Some(answer.peer), failure)
 }
@@ -88,7 +88,7 @@ impl Platform for Machine {
     fn log(&mut self, _: &[u8]) {}
 
     fn request(&mut self, request: &HttpRequest) -> Option<Vec<u8>> {
-        send(request).0
+        send(request, false).0
     }
 
     fn connect(&mut self, url: &[u8]) -> Option<i32> {
@@ -109,37 +109,36 @@ fn certificate(peer: &Peer) -> Certificate {
     Certificate {
         name: peer.common_name.bytes().to_vec(),
         expiry: peer.not_after.bytes().to_vec(),
-        is_anchored: peer.anchored,
-        is_checked: peer.signature.as_ref().is_some_and(Result::is_ok),
-        fits_host: matches!(peer.host, Some(HostMatch::Yes)),
+        is_trusted: peer.problem.is_none(),
     }
 }
 
-fn load_page(url: &[u8]) -> Loaded {
-    let mut security = None;
-    let mut failure = "unknown";
+fn load_page(wanted: &Wanted) -> Loaded {
+    let mut page: Option<(Vec<u8>, Option<Peer>, &'static str)> = None;
     let request = &mut |request: &HttpRequest| {
-        let (response, peer, reason) = send(request);
-        security = security.take().or_else(|| peer.as_ref().map(certificate));
-        failure = reason;
+        let is_same_host = page.as_ref().is_none_or(|(host, ..)| host == request.host);
+        let (response, peer, failure) = send(request, wanted.accepts_unknown_root && is_same_host);
+        page.get_or_insert((request.host.to_vec(), peer, failure));
         response
     };
-    let loaded = load(request, url);
-    Loaded { certificate: security, failure: failure.into(), ..loaded }
+    let loaded = load(request, &wanted.url);
+    let (_, peer, failure) = page.unwrap_or_default();
+    let has_unknown_root = peer.as_ref().is_some_and(|peer| peer.problem == Some(Problem::UnknownRoot));
+    Loaded { certificate: peer.as_ref().map(certificate), failure: failure.into(), has_unknown_root, ..loaded }
 }
 
 enum Work {
     Nothing,
-    Load(Vec<u8>),
+    Load(Wanted),
     Done(Loaded),
 }
 
 fn load_pages(work: &Lock<Work>) -> ! {
     const IDLE_MS: u32 = 20;
     loop {
-        let wanted = work.with(|work| if let Work::Load(url) = work { Some(core::mem::take(url)) } else { None });
-        if let Some(url) = wanted {
-            let loaded = load_page(&url);
+        let wanted = work.with(|work| if let Work::Load(wanted) = work { Some(wanted.clone()) } else { None });
+        if let Some(wanted) = wanted {
+            let loaded = load_page(&wanted);
             work.with(|work| *work = Work::Done(loaded));
         }
         sleep_ms(IDLE_MS);
@@ -159,9 +158,9 @@ fn pass_on(browser: &mut Browser<Machine>, work: &Lock<Work>) {
     }
     work.with(|work| {
         if let Work::Nothing = work
-            && let Some(url) = browser.take_wanted()
+            && let Some(wanted) = browser.take_wanted()
         {
-            *work = Work::Load(url);
+            *work = Work::Load(wanted);
         }
     });
 }

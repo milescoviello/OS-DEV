@@ -4,7 +4,7 @@ use std::cell::Cell;
 use std::path::{Path, PathBuf};
 use std::rc::Rc;
 
-use browser::{Browser, Certificate, HttpRequest, Platform, Surface, load};
+use browser::{Browser, Certificate, HttpRequest, Platform, Surface, Wanted, load};
 use js::Message;
 use testkit::{Fold, Recording, Rng};
 
@@ -79,15 +79,13 @@ impl Platform for Disk {
 fn settle(browser: &mut Browser<Disk>, disk: &Disk) {
     for _ in 0..40 {
         disk.now.set(disk.now.get() + 3);
-        if let Some(url) = browser.take_wanted() {
+        if let Some(Wanted { url, .. }) = browser.take_wanted() {
             let mut loaded = load(&mut |request| disk.clone().request(request), &url);
             loaded.failure = b"nothing there".to_vec();
             loaded.certificate = url.starts_with(b"https://").then(|| Certificate {
                 name: b"demo".to_vec(),
                 expiry: b"300101000000Z".to_vec(),
-                is_anchored: true,
-                is_checked: true,
-                fits_host: true,
+                is_trusted: true,
             });
             browser.deliver(loaded);
         }
@@ -164,7 +162,7 @@ fn unescape(text: &str) -> Vec<u8> {
 }
 
 #[test]
-fn pages_look_as_in_c() {
+fn pages_look_as_recorded() {
     let mut recording = Recording::open("pages");
     let mut fold = Fold::default();
     let mut names: Vec<_> =

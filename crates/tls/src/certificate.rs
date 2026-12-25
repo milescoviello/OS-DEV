@@ -1,12 +1,11 @@
-use core::cmp::Ordering;
-
-use crypto::der::{Reader, SEQUENCE};
+use crypto::der::{INTEGER, Reader, SEQUENCE};
 use crypto::sha2::{sha256, sha384};
 use crypto::{Invalid, ecdsa, rsa};
 
 const BIT_STRING: u8 = 0x03;
 const BOOLEAN: u8 = 0x01;
 const DNS_NAME: u8 = 0x82;
+const IP_ADDRESS: u8 = 0x87;
 const EXTENSIONS: u8 = 0xA3;
 const OBJECT_ID: u8 = 0x06;
 const OCTET_STRING: u8 = 0x04;
@@ -15,6 +14,13 @@ const VERSION: u8 = 0xA0;
 
 const COMMON_NAME: &[u8] = &[0x55, 0x04, 0x03];
 const ALTERNATIVE_NAMES: &[u8] = &[0x55, 0x1D, 0x11];
+const KEY_USAGE: &[u8] = &[0x55, 0x1D, 0x0F];
+const BASIC_CONSTRAINTS: &[u8] = &[0x55, 0x1D, 0x13];
+const NAME_CONSTRAINTS: &[u8] = &[0x55, 0x1D, 0x1E];
+const POLICIES: &[u8] = &[0x55, 0x1D, 0x20];
+const PURPOSES: &[u8] = &[0x55, 0x1D, 0x25];
+const ANY_PURPOSE: &[u8] = &[0x55, 0x1D, 0x25, 0x00];
+const FOR_SERVERS: &[u8] = &[0x2B, 0x06, 0x01, 0x05, 0x05, 0x07, 0x03, 0x01];
 const RSA_KEY: &[u8] = &[0x2A, 0x86, 0x48, 0x86, 0xF7, 0x0D, 0x01, 0x01, 0x01];
 const EC_KEY: &[u8] = &[0x2A, 0x86, 0x48, 0xCE, 0x3D, 0x02, 0x01];
 const RSA_SHA256: &[u8] = &[0x2A, 0x86, 0x48, 0x86, 0xF7, 0x0D, 0x01, 0x01, 0x0B];
@@ -22,8 +28,7 @@ const RSA_SHA384: &[u8] = &[0x2A, 0x86, 0x48, 0x86, 0xF7, 0x0D, 0x01, 0x01, 0x0C
 const ECDSA_SHA256: &[u8] = &[0x2A, 0x86, 0x48, 0xCE, 0x3D, 0x04, 0x03, 0x02];
 const ECDSA_SHA384: &[u8] = &[0x2A, 0x86, 0x48, 0xCE, 0x3D, 0x04, 0x03, 0x03];
 
-const MAX_NAMES: usize = 16;
-const MAX_NAME: usize = 63;
+const MAX_COMMON_NAME: usize = 63;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum KeyKind {
@@ -38,14 +43,6 @@ pub struct PublicKey<'a> {
     pub bytes: &'a [u8],
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum HostMatch {
-    Yes,
-    No,
-    /// The certificate has more names than are compared.
-    Unknown,
-}
-
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
 pub struct DateTime {
     pub year: u16,
@@ -56,8 +53,20 @@ pub struct DateTime {
     pub second: u8,
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) struct Limits {
+    pub(crate) is_authority: bool,
+    pub(crate) most_authorities_below: Option<usize>,
+    pub(crate) may_sign_certificates: bool,
+    pub(crate) may_sign_handshakes: bool,
+    pub(crate) is_for_servers: bool,
+    pub(crate) are_all_known: bool,
+}
+
 #[derive(Debug, Clone, Copy)]
 pub struct Certificate<'a> {
+    pub issuer: &'a [u8],
+    pub subject: &'a [u8],
     pub common_name: &'a [u8],
     pub not_before: &'a [u8],
     pub not_after: &'a [u8],
@@ -66,6 +75,7 @@ pub struct Certificate<'a> {
     algorithm: &'a [u8],
     signature: Option<&'a [u8]>,
     alternative_names: &'a [u8],
+    pub(crate) limits: Limits,
 }
 
 fn elements(der: &[u8]) -> impl Iterator<Item = (u8, &[u8])> {
@@ -78,31 +88,93 @@ fn object_id<'a>(reader: &mut Reader<'a>) -> Option<&'a [u8]> {
 }
 
 fn text(name: &[u8]) -> &[u8] {
-    let name = &name[..name.len().min(MAX_NAME)];
+    let name = &name[..name.len().min(MAX_COMMON_NAME)];
     name.split(|&byte| byte == 0).next().unwrap_or_default()
 }
 
-fn common_name(subject: &[u8]) -> Option<&[u8]> {
+pub(crate) fn common_name(subject: &[u8]) -> Option<&[u8]> {
     let sets = elements(subject).filter(|(tag, _)| *tag == SET);
     sets.flat_map(|(_, set)| elements(set)).filter(|(tag, _)| *tag == SEQUENCE).find_map(|(_, attribute)| {
         let mut attribute = Reader(attribute);
         let id = object_id(&mut attribute)?;
-        attribute.any().filter(|_| id == COMMON_NAME).map(|(_, value)| value)
+        attribute.any().filter(|_| id == COMMON_NAME).map(|(_, value)| text(value))
     })
 }
 
-fn alternative_names(extensions: &[u8]) -> Option<&[u8]> {
-    let list = Reader(extensions).value(SEQUENCE, 4)?;
-    let value = elements(list).filter(|(tag, _)| *tag == SEQUENCE).find_map(|(_, extension)| {
+impl<'a> PublicKey<'a> {
+    pub(crate) fn parse(der: &'a [u8]) -> Option<Self> {
+        let mut key = Reader(der);
+        let kind = match object_id(&mut Reader(key.value(SEQUENCE, 4)?))? {
+            RSA_KEY => KeyKind::Rsa,
+            EC_KEY => KeyKind::Ec,
+            _ => KeyKind::Other,
+        };
+        let (_unused_bits, bytes) = key.value(BIT_STRING, 4)?.split_first()?;
+        Some(Self { kind, bytes })
+    }
+}
+
+impl Limits {
+    const NONE: Self = Self {
+        is_authority: false,
+        most_authorities_below: None,
+        may_sign_certificates: true,
+        may_sign_handshakes: true,
+        is_for_servers: true,
+        are_all_known: true,
+    };
+
+    fn read_basic_constraints(&mut self, value: &[u8]) -> Option<()> {
+        for (tag, content) in elements(Reader(value).value(SEQUENCE, 4)?) {
+            match (tag, content) {
+                (BOOLEAN, [value]) => self.is_authority = *value != 0,
+                (INTEGER, &[count]) => self.most_authorities_below = Some(count.into()),
+                _ => return None,
+            }
+        }
+        Some(())
+    }
+
+    fn read_key_usage(&mut self, value: &[u8]) -> Option<()> {
+        const HANDSHAKES: u8 = 0x80;
+        const CERTIFICATES: u8 = 0x04;
+        let uses = *Reader(value).value(BIT_STRING, 4)?.get(1)?;
+        self.may_sign_handshakes = uses & HANDSHAKES != 0;
+        self.may_sign_certificates = uses & CERTIFICATES != 0;
+        Some(())
+    }
+
+    fn read_purposes(&mut self, value: &[u8]) -> Option<()> {
+        let mut purposes = elements(Reader(value).value(SEQUENCE, 4)?);
+        self.is_for_servers = purposes.any(|(_, purpose)| [FOR_SERVERS, ANY_PURPOSE].contains(&purpose));
+        Some(())
+    }
+}
+
+/// An unknown extension may be ignored only when it is not marked as critical. Constraints on names are never ignored.
+fn read_extensions(extensions: &[u8]) -> Option<(Limits, &[u8])> {
+    let (mut limits, mut names) = (Limits::NONE, &[][..]);
+    for (_, extension) in elements(Reader(extensions).value(SEQUENCE, 4)?) {
         let mut extension = Reader(extension);
         let id = object_id(&mut extension)?;
         let (mut tag, mut value) = extension.any()?;
+        let is_critical = tag == BOOLEAN && value != [0];
         if tag == BOOLEAN {
             (tag, value) = extension.any()?;
         }
-        (tag == OCTET_STRING && id == ALTERNATIVE_NAMES).then_some(value)
-    })?;
-    Reader(value).value(SEQUENCE, 4)
+        if tag != OCTET_STRING {
+            return None;
+        }
+        match id {
+            ALTERNATIVE_NAMES => names = Reader(value).value(SEQUENCE, 4)?,
+            BASIC_CONSTRAINTS => limits.read_basic_constraints(value)?,
+            KEY_USAGE => limits.read_key_usage(value)?,
+            PURPOSES => limits.read_purposes(value)?,
+            POLICIES => {}
+            _ => limits.are_all_known &= !is_critical && id != NAME_CONSTRAINTS,
+        }
+    }
+    Some((limits, names))
 }
 
 fn name_matches(pattern: &[u8], host: &[u8]) -> bool {
@@ -116,17 +188,22 @@ fn name_matches(pattern: &[u8], host: &[u8]) -> bool {
     dot > 0 && domain.contains(&b'.') && host[dot + 1..].eq_ignore_ascii_case(domain)
 }
 
-/// A date that cannot be read counts as equal, so it does not end the connection.
-fn compare_time(text: &[u8], now: &DateTime) -> Ordering {
-    let digits = text.iter().take_while(|byte| byte.is_ascii_digit()).count();
-    let two = |at: usize| (text[at] - b'0') * 10 + text[at + 1] - b'0';
-    let (year, rest) = match digits {
-        14.. => (u16::from(two(0)) * 100 + u16::from(two(2)), 4),
-        12.. => (u16::from(two(0)) + if two(0) < 50 { 2000 } else { 1900 }, 2),
-        _ => return Ordering::Equal,
+fn ip_address(host: &[u8]) -> Option<[u8; 4]> {
+    let mut parts = host.split(|&byte| byte == b'.').map(|part| str::from_utf8(part).ok()?.parse().ok());
+    let address = [parts.next()??, parts.next()??, parts.next()??, parts.next()??];
+    parts.next().is_none().then_some(address)
+}
+
+fn read_time(text: &[u8]) -> Option<DateTime> {
+    let digits = text.strip_suffix(b"Z").filter(|digits| digits.iter().all(u8::is_ascii_digit))?;
+    let two = |at: usize| (digits[at] - b'0') * 10 + digits[at + 1] - b'0';
+    let (year, rest) = match digits.len() {
+        14 => (u16::from(two(0)) * 100 + u16::from(two(2)), 4),
+        12 => (u16::from(two(0)) + if two(0) < 50 { 2000 } else { 1900 }, 2),
+        _ => return None,
     };
     let [month, day, hour, minute, second] = [0, 2, 4, 6, 8].map(|at| two(rest + at));
-    DateTime { year, month, day, hour, minute, second }.cmp(now)
+    Some(DateTime { year, month, day, hour, minute, second })
 }
 
 impl<'a> Certificate<'a> {
@@ -139,70 +216,55 @@ impl<'a> Certificate<'a> {
         if fields.any()?.0 == VERSION {
             fields.any()?;
         }
-        let (_signature_algorithm, _issuer) = (fields.any()?, fields.any()?);
+        let _signature_algorithm = fields.any()?;
+        let issuer = fields.value(SEQUENCE, 4)?;
         let mut validity = elements(fields.value(SEQUENCE, 4)?).map(|(_, time)| time);
         let not_before = validity.next().unwrap_or_default();
         let not_after = validity.next().unwrap_or_default();
-        let common_name = common_name(fields.value(SEQUENCE, 4)?).map_or(&[][..], text);
-
-        let mut key = Reader(fields.value(SEQUENCE, 4)?);
-        let kind = match object_id(&mut Reader(key.value(SEQUENCE, 4)?))? {
-            RSA_KEY => KeyKind::Rsa,
-            EC_KEY => KeyKind::Ec,
-            _ => KeyKind::Other,
+        let subject = fields.value(SEQUENCE, 4)?;
+        let common_name = common_name(subject).unwrap_or_default();
+        let key = PublicKey::parse(fields.value(SEQUENCE, 4)?)?;
+        let (limits, alternative_names) = match elements(fields.0).find(|(tag, _)| *tag == EXTENSIONS) {
+            Some((_, list)) => read_extensions(list)?,
+            None => (Limits::NONE, &[][..]),
         };
-        let (_unused_bits, bytes) = key.value(BIT_STRING, 4)?.split_first()?;
-        let extensions = elements(fields.0).find(|(tag, _)| *tag == EXTENSIONS);
-        let alternative_names = extensions.and_then(|(_, list)| alternative_names(list)).unwrap_or_default();
 
         let algorithm = outer.any().filter(|(tag, _)| *tag == SEQUENCE);
         let algorithm = algorithm.and_then(|(_, algorithm)| object_id(&mut Reader(algorithm))).unwrap_or_default();
         let signature = outer.any().filter(|(tag, _)| *tag == BIT_STRING);
         let signature = signature.and_then(|(_, bits)| bits.split_first()).map(|(_unused_bits, bytes)| bytes);
-        let key = PublicKey { kind, bytes };
-        Some(Self { common_name, not_before, not_after, key, signed, algorithm, signature, alternative_names })
+        Some(Self {
+            issuer,
+            subject,
+            common_name,
+            not_before,
+            not_after,
+            key,
+            signed,
+            algorithm,
+            signature,
+            alternative_names,
+            limits,
+        })
     }
 
-    /// The first names, and whether there are more.
-    pub fn names(&self) -> (impl Iterator<Item = &'a [u8]> + Clone, bool) {
-        let mut reader = Reader(self.alternative_names);
-        let names = core::iter::from_fn(move || reader.any())
-            .filter(|(tag, _)| *tag == DNS_NAME)
-            .map(|(_, name)| &name[..name.len().min(MAX_NAME)])
-            .filter(|name| !name.contains(&0));
-        (names.clone().take(MAX_NAMES), self.has_more_names())
+    pub fn names(&self) -> impl Iterator<Item = &'a [u8]> {
+        elements(self.alternative_names).filter(|(tag, _)| *tag == DNS_NAME).map(|(_, name)| name)
     }
 
-    fn has_more_names(&self) -> bool {
-        let mut kept = 0;
-        for (_, name) in elements(self.alternative_names).filter(|(tag, _)| *tag == DNS_NAME) {
-            if kept == MAX_NAMES {
-                return true;
-            }
-            kept += usize::from(!name[..name.len().min(MAX_NAME)].contains(&0));
-        }
-        false
-    }
-
-    pub fn matches_host(&self, host: &[u8]) -> HostMatch {
-        let (names, more) = self.names();
-        let matches = match names.clone().next() {
-            Some(_) => names.into_iter().any(|name| name_matches(name, host)),
-            None => name_matches(self.common_name, host),
-        };
-        match (matches, more) {
-            (true, _) => HostMatch::Yes,
-            (false, true) => HostMatch::Unknown,
-            (false, false) => HostMatch::No,
+    pub fn is_for_host(&self, host: &[u8]) -> bool {
+        match ip_address(host) {
+            Some(address) => elements(self.alternative_names).any(|name| name == (IP_ADDRESS, &address)),
+            None => self.names().any(|name| name_matches(name, host)),
         }
     }
 
     pub fn has_started(&self, now: &DateTime) -> bool {
-        compare_time(self.not_before, now).is_le()
+        read_time(self.not_before).is_some_and(|start| start <= *now)
     }
 
     pub fn has_ended(&self, now: &DateTime) -> bool {
-        compare_time(self.not_after, now).is_lt()
+        read_time(self.not_after).is_none_or(|end| end < *now)
     }
 
     pub fn verify(&self, issuer: &PublicKey) -> Result<(), Invalid> {

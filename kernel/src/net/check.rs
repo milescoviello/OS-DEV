@@ -1,5 +1,4 @@
-use tls::Peer;
-use tls::certificate::HostMatch;
+use tls::{Peer, Problem};
 
 use super::neighbours::route_to;
 use super::programs::ping;
@@ -31,20 +30,14 @@ fn check_http(page: &mut [u8]) {
 fn check_https(page: &mut [u8]) {
     let mut peer = Peer::default();
     let Some(len) = secure::get(SITE, b"/", page, &mut peer).filter(|&len| len > 0) else {
-        return log!("[tls] HTTPS GET example.com failed (no internet route, blocked :443, or handshake error)\n");
+        let reason = peer.problem.map_or("the connection ended", Problem::text);
+        return log!("[tls] HTTPS GET example.com failed (no internet route, blocked :443, or {reason})\n");
     };
     log!("[tls] HTTPS GET example.com -> {len} bytes, status: {}", first_line(&page[..len]));
     log!(
-        "[tls] cert CN={} expires {} | chain={} host={} certverify={}\n",
+        "[tls] cert CN={} expires {}: certificate and proof ok\n",
         peer.common_name.bytes().escape_ascii(),
-        peer.not_after.bytes().escape_ascii(),
-        if peer.anchored { "trusted-root" } else { "UNVERIFIED" },
-        match peer.host {
-            Some(HostMatch::Yes) => "match",
-            Some(HostMatch::No) => "MISMATCH",
-            _ => "n/a",
-        },
-        if matches!(peer.signature, Some(Ok(()))) { "ok" } else { "FAIL" }
+        peer.not_after.bytes().escape_ascii()
     );
 }
 

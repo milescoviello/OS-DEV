@@ -1,16 +1,16 @@
 use std::path::Path;
 
 use testkit::{Fold, Recording, Rng};
-use tls::certificate::{Certificate, DateTime, HostMatch, KeyKind};
+use tls::certificate::{Certificate, DateTime, KeyKind};
 use tls::https::Request;
-use tls::{Error, Peer, Transport, connect};
+use tls::{Error, Peer, Problem, Transport, Trust, connect};
 
 const NOW: DateTime = DateTime { year: 2026, month: 12, day: 25, hour: 12, minute: 0, second: 0 };
 const SESSIONS: [(&str, &str); 5] = [
-    ("ec-aes", "ec.test:9441"),
-    ("rsa-chacha", "rsa.test:9442"),
-    ("wrong-host", "other.test:9443"),
-    ("out-of-date", "old.test:9444"),
+    ("ec-aes", "site.test"),
+    ("rsa-chacha", "site.test"),
+    ("wrong-host", "site.test"),
+    ("out-of-date", "site.test"),
     ("example-com", "example.com"),
 ];
 
@@ -18,7 +18,7 @@ fn load(name: &str) -> Vec<u8> {
     std::fs::read(Path::new(env!("CARGO_MANIFEST_DIR")).join("../../tests/recorded/tls").join(name)).unwrap()
 }
 
-/// The generator of the C client, which the recorded servers answered.
+/// `tests/make-tls-cases.py` has the same numbers.
 fn entropy(mut state: u32) -> [u8; 96] {
     std::array::from_fn(|_| {
         state ^= state << 13;
@@ -49,9 +49,15 @@ impl Transport for Replay<'_> {
     fn log(&mut self, _: std::fmt::Arguments) {}
 }
 
-fn get(authority: &str, from_server: &[u8], sent: &mut Vec<u8>, peer: &mut Peer) -> Result<Vec<u8>, Error> {
+fn get(
+    authority: &str,
+    from_server: &[u8],
+    trust: &Trust,
+    sent: &mut Vec<u8>,
+    peer: &mut Peer,
+) -> Result<Vec<u8>, Error> {
     let host = authority.split(':').next().unwrap().as_bytes();
-    let mut session = connect(Replay { from_server, sent }, host, &entropy(12345), Some(NOW), peer)?;
+    let mut session = connect(Replay { from_server, sent }, host, &entropy(12345), trust, peer)?;
     let mut out = vec![0; 8000];
     let request = Request { host: authority.as_bytes(), path: b"/", cookie: b"", body: None };
     let len = request.send(&mut session, false, &mut out)?;
@@ -60,16 +66,9 @@ fn get(authority: &str, from_server: &[u8], sent: &mut Vec<u8>, peer: &mut Peer)
     Ok(out)
 }
 
-fn host_number(host: HostMatch) -> i32 {
-    match host {
-        HostMatch::Yes => 1,
-        HostMatch::No => 0,
-        HostMatch::Unknown => -1,
-    }
-}
-
 fn sessions(rng: &mut Rng, recording: &mut Recording) {
     let mut fold = Fold::default();
+    let trust = Trust { accepts_unknown_root: true, ..Trust::usual(Some(NOW)) };
     for (name, authority) in SESSIONS {
         let original = load(&format!("{name}.server"));
         for change in 0..40 {
@@ -79,7 +78,7 @@ fn sessions(rng: &mut Rng, recording: &mut Recording) {
                 stream[at] ^= 1 + rng.below(255) as u8;
             }
             let (mut sent, mut peer) = (Vec::new(), Peer::default());
-            let result = get(authority, &stream, &mut sent, &mut peer);
+            let result = get(authority, &stream, &trust, &mut sent, &mut peer);
             fold.number(result.as_ref().map_or(-1, |out| out.len() as i64));
             if let Ok(out) = result.as_ref()
                 && !out.is_empty()
@@ -88,9 +87,16 @@ fn sessions(rng: &mut Rng, recording: &mut Recording) {
             }
             fold.bytes(&sent);
             if change == 0 {
-                fold.number(peer.signature.map_or(-2, |valid| if valid.is_ok() { 0 } else { -1 }));
-                fold.number(peer.host.map_or(-2, host_number));
-                fold.number(i32::from(peer.anchored));
+                let expected = match name {
+                    "wrong-host" => Some(Problem::OtherHost),
+                    "out-of-date" => Some(Problem::OutOfDate),
+                    "example-com" => None,
+                    _ => Some(Problem::UnknownRoot),
+                };
+                assert_eq!(peer.problem, expected, "{name}");
+                let is_whole =
+                    result.is_ok_and(|page| name == "example-com" || page.ends_with(b"line 149 of the page</p>\n"));
+                assert_eq!(is_whole, expected.is_none_or(|problem| problem == Problem::UnknownRoot), "{name}");
                 fold.bytes(peer.common_name.bytes());
                 fold.bytes(peer.not_after.bytes());
             }
@@ -100,7 +106,7 @@ fn sessions(rng: &mut Rng, recording: &mut Recording) {
 }
 
 fn certificates(rng: &mut Rng, recording: &mut Recording) {
-    let hosts = ["ec.test", "a.wild.test", "a.b.wild.test", "wild.test", "RSA.test", "", "Test Intermediate"];
+    let hosts = ["site.test", "www.site.test", "a.www.site.test", "SITE.test", "other.test", "", "Test Middle"];
     let mut fold = Fold::default();
     for file in ["ec.der", "rsa.der", "mid.der"] {
         let original = load(file);
@@ -121,9 +127,8 @@ fn certificates(rng: &mut Rng, recording: &mut Recording) {
             });
             fold.bytes(certificate.key.bytes);
             for host in hosts {
-                fold.number(i32::from(certificate.matches_host(host.as_bytes()) == HostMatch::Yes));
+                fold.number(i32::from(certificate.is_for_host(host.as_bytes())));
             }
-            fold.number(i32::from(certificate.names().1));
             fold.number(i32::from(certificate.has_started(&NOW)));
             fold.number(i32::from(certificate.has_ended(&NOW)));
         }
@@ -132,7 +137,7 @@ fn certificates(rng: &mut Rng, recording: &mut Recording) {
 }
 
 #[test]
-fn matches_the_c() {
+fn sessions_go_as_recorded() {
     let mut recording = Recording::open("tls");
     let mut rng = Rng::new(0x7715);
     sessions(&mut rng, &mut recording);
@@ -140,10 +145,41 @@ fn matches_the_c() {
     recording.finish();
 }
 
+fn answers() -> Vec<(String, Vec<u8>)> {
+    let all = load("answers.bin");
+    let (mut rest, mut answers) = (&all[..], Vec::new());
+    while let [len, more @ ..] = rest {
+        let (name, more) = more.split_at(usize::from(*len));
+        let [high, low, more @ ..] = more else { panic!("cut off") };
+        let (answer, more) = more.split_at(u16::from_be_bytes([*high, *low]).into());
+        answers.push((String::from_utf8(name.to_vec()).unwrap(), answer.to_vec()));
+        rest = more;
+    }
+    answers
+}
+
 #[test]
-fn a_certificate_for_another_host_or_out_of_date_is_refused() {
-    for (name, authority) in &SESSIONS[2..4] {
-        let result = get(authority, &load(&format!("{name}.server")), &mut Vec::new(), &mut Peer::default());
-        assert_eq!(result.err(), Some(Error::Refused), "{name}");
+fn only_a_server_that_proves_a_known_certificate_is_accepted() {
+    let root = load("root.der");
+    let refused = |problem| Some((Error::Refused, Some(problem)));
+    let expected = |name: &str, accepts_unknown_root: bool| match name {
+        "good-ec" | "good-rsa" | "good-p384" => None,
+        "itself" | "broken-link" if accepts_unknown_root => None,
+        "itself" | "broken-link" => refused(Problem::UnknownRoot),
+        "wrong-proof" | "wrong-proof-itself" => refused(Problem::NoProof),
+        "no-proof" | "swapped-first" => Some((Error::Failed, None)),
+        "no-certificate" => Some((Error::Failed, Some(Problem::NoCertificate))),
+        "swapped" => refused(Problem::OtherHost),
+        _ => panic!("{name}"),
+    };
+    for (name, answer) in answers() {
+        for accepts_unknown_root in [false, true] {
+            let trust = Trust { now: Some(NOW), roots: &root, accepts_unknown_root };
+            let (mut sent, mut peer) = (Vec::new(), Peer::default());
+            let transport = Replay { from_server: &answer, sent: &mut sent };
+            let result = connect(transport, b"site.test", &entropy(12345), &trust, &mut peer);
+            let found = result.err().map(|error| (error, peer.problem));
+            assert_eq!(found, expected(&name, accepts_unknown_root), "{name}");
+        }
     }
 }

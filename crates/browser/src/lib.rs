@@ -27,7 +27,7 @@ mod tag;
 mod token;
 mod value;
 
-pub use browser::{Browser, Certificate};
+pub use browser::{Browser, Certificate, Wanted};
 pub use network::{Loaded, load};
 pub use platform::{HttpRequest, Platform, Post};
 pub use surface::Surface;

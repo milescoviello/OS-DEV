@@ -57,8 +57,7 @@ The system was written in C first and then moved to Rust, one part at a time.
 
 - It is a learning project. Do not keep data on it that matters.
 - It is developed under QEMU. One laptop has booted it; see [bare metal](docs/bare-metal.md).
-- The TLS client checks the certificate's host name and dates. It reports an unknown root certificate but does not
-  refuse it ([#82](https://github.com/milescoviello/OS-DEV/issues/82)).
+- The TLS client speaks only TLS 1.3 and does not ask whether a certificate was revoked.
 - Typing into a page does not work in Firefox ([#63](https://github.com/milescoviello/OS-DEV/issues/63)).
 - Programs that need OpenGL do not work in a window yet.
 
