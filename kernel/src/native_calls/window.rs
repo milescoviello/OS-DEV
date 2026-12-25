@@ -3,10 +3,10 @@ use core::ffi::c_int;
 
 use super::{Arguments, calls};
 use crate::audio::{self, Frame};
-use crate::bindings::{desktop_load_image, desktop_set_wallpaper, fb_save_bmp, fb_save_bmp_buf, fb_save_png, termios};
+use crate::bindings::{desktop_load_image, desktop_set_wallpaper, termios};
 use crate::processes::{screen, waiting_windows};
 use crate::window::{self, reading, settings};
-use crate::{speaker, user};
+use crate::{display, speaker, user};
 
 const PIXEL: usize = 4;
 
@@ -26,21 +26,20 @@ fn sound(a: &Arguments) -> Option<Vec<Frame>> {
     Some(frames)
 }
 
-fn save_screen(a: &Arguments) -> Option<c_int> {
+fn save_screen(a: &Arguments) -> Option<()> {
     let path = a.path(0)?;
     let is_png = path.bytes().last_chunk().is_some_and(|end: &[u8; 4]| end.eq_ignore_ascii_case(b".png"));
-    let name = path.as_c().as_ptr();
-    // SAFETY: the name is a C string.
-    Some(unsafe { if is_png { fb_save_png(name) } else { fb_save_bmp(name) } })
+    display::save_screen(path.bytes(), is_png)
 }
 
-fn save_picture(a: &Arguments) -> Option<c_int> {
+fn save_picture(a: &Arguments) -> Option<()> {
     const MOST_PIXELS: usize = 4_000_000;
     let size = |at| a.small_len(at).filter(|&size| size > 0);
-    let pixels = size(2)?.checked_mul(size(3)?).filter(|&pixels| pixels <= MOST_PIXELS)?;
-    let (path, picture) = (a.path(0)?, a.input(1, pixels * PIXEL)?);
-    // SAFETY: the name is a C string, and the program has this many pixels there.
-    Some(unsafe { fb_save_bmp_buf(path.as_c().as_ptr(), picture.as_ptr().cast(), a.int(2), a.int(3)) })
+    let (width, height) = (size(2)?, size(3)?);
+    let pixels = width.checked_mul(height).filter(|&pixels| pixels <= MOST_PIXELS)?;
+    let path = a.path(0)?;
+    let picture = a.input(1, pixels * PIXEL)?.as_chunks().0;
+    display::save_picture(path.bytes(), [width, height], |x, y| u32::from_le_bytes(picture[y * width + x]))
 }
 
 /// The room is one number: the columns in its upper half and the rows in the lower one.

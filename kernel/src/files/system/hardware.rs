@@ -1,8 +1,9 @@
 use core::fmt::{self, Write};
 
 use super::window::Window;
-use crate::bindings::{nvgpu_drm_ok, nvgpu_pci_bdf, nvgpu_pci_cfg, virtio_gpu_has_3d};
+use crate::bindings::{nvgpu_drm_ok, nvgpu_pci_bdf, nvgpu_pci_cfg};
 use crate::cpu;
+use crate::display::virtio_gpu;
 
 pub const GRAPHICS_NODE: &[u8] = b"renderD128";
 const GRAPHICS_NUMBER: u64 = 226 << 8 | 128;
@@ -49,11 +50,11 @@ pub struct Card {
 pub const VIRTIO: Card = Card { is_virtio: true, ids: 0x1050_1AF4, subsystem: 0x1100_1AF4, class: 0, place: (0, 0, 0) };
 
 fn card() -> Option<Card> {
-    // SAFETY: these only read what the drivers found out when they started.
+    if virtio_gpu::has_3d() {
+        return Some(VIRTIO);
+    }
+    // SAFETY: these only read what the driver found out when it started.
     unsafe {
-        if virtio_gpu_has_3d() != 0 {
-            return Some(VIRTIO);
-        }
         if nvgpu_drm_ok() == 0 {
             return None;
         }

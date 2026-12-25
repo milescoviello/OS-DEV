@@ -9,7 +9,7 @@ use super::embedded::find;
 use super::exec::{first_registers, texts};
 use super::load::{self, File, Loaded, copy};
 use super::{Process, Stage, end, names, rights, threads, waiting_windows};
-use crate::bindings::virtio_gpu_has_3d;
+use crate::display::virtio_gpu;
 use crate::files::{Path, directory};
 use crate::lock::Lock;
 use crate::{descriptors, log, measure};
@@ -142,8 +142,8 @@ fn has_graphics_card() -> bool {
     unsafe extern "C" {
         static g_wl_drm_enable: AtomicI32;
     }
-    // SAFETY: a switch from the kernel's command line, and a question that takes no arguments.
-    unsafe { virtio_gpu_has_3d() != 0 && g_wl_drm_enable.load(Relaxed) != 0 }
+    // SAFETY: a switch from the kernel's command line.
+    virtio_gpu::has_3d() && unsafe { g_wl_drm_enable.load(Relaxed) } != 0
 }
 
 fn start_linux(path: &[u8], arguments: &[&[u8]], argument: &[u8], caller: Caller) -> Option<Process> {

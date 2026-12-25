@@ -63,6 +63,11 @@ impl Ring {
         self.memory.address()
     }
 
+    /// Newer devices are told where each of the three tables is.
+    pub fn addresses(&self) -> [u64; 3] {
+        [0, Self::available(self.size), Self::used(self.size)].map(|offset| self.address() + offset as u64)
+    }
+
     /// The device must be done with the descriptors from `first` on.
     pub fn offer(&mut self, first: u16, parts: &[Part]) {
         assert!(!parts.is_empty() && usize::from(first) + parts.len() <= usize::from(self.size));

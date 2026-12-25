@@ -605,7 +605,7 @@ LXWAIT: reaped 40/40 children
     cleanup5() { [ -n "$QPID5" ] && { pkill -KILL -P "$QPID5" 2>/dev/null || true; kill -9 "$QPID5" 2>/dev/null || true; wait "$QPID5" 2>/dev/null || true; }; rm -f "$SLOG5"; }
     trap 'rc=$?; cleanup5; exit $rc' EXIT
 
-    echo "booting to compile OS-DEV's OWN kernel/fb.c with the in-guest gcc..."
+    echo "booting to compile DOOM's p_enemy.c with the in-guest gcc..."
     timeout -s KILL 2400 "$QEMU" -cpu max -snapshot -no-reboot -no-shutdown -m 2G -smp 4 -kernel "$KERNEL" \
         -append "lxgcctest nonetdemo" \
         -drive file="$DISK",format=raw,if=ide \
@@ -614,31 +614,31 @@ LXWAIT: reaped 40/40 children
     QPID5=$!
     i=0
     while [ $i -lt 4600 ]; do
-        grep -aqE "nm\(fb.o\) ->|KERNEL PANIC" "$SLOG5" 2>/dev/null && break
+        grep -aqE "nm\(enemy.o\) ->|KERNEL PANIC" "$SLOG5" 2>/dev/null && break
         sleep 0.5; i=$((i+1))
     done
 
     f5=0
     if grep -aq "\[lxtool\] as(big.s) -> 0" "$SLOG5"; then
-        echo "  ok: the in-guest assembler handled the assembly of a whole kernel file"
+        echo "  ok: the in-guest assembler handled the assembly of a large source file"
     else
         echo "  FAIL: as could not assemble the large file:"; grep -a "as(big.s)" "$SLOG5" | head -1; f5=1
     fi
-    if grep -aq "\[lxtool\] gcc(kernel/fb.c) -> 0" "$SLOG5"; then
-        echo "  ok: the real gcc driver compiled OS-DEV's own kernel/fb.c in-guest"
+    if grep -aq "\[lxtool\] gcc(p_enemy.c) -> 0" "$SLOG5"; then
+        echo "  ok: the real gcc driver compiled DOOM's p_enemy.c in-guest"
     else
-        echo "  FAIL: gcc could not compile kernel/fb.c:"
+        echo "  FAIL: gcc could not compile p_enemy.c:"
         cp "$SLOG5" /tmp/osdev-lxgcc-FAIL.log 2>/dev/null && \
             echo "  (the failing boot's serial log is at /tmp/osdev-lxgcc-FAIL.log)"
-        grep -aE "\[lxtool\] gcc\(kernel|error:|TRUNCATED" "$SLOG5" | head -4; f5=1
+        grep -aE "\[lxtool\] gcc\(p_enemy|error:|TRUNCATED" "$SLOG5" | head -4; f5=1
     fi
-    if grep -aq "T fb_init" "$SLOG5" && grep -aq "\[lxtool\] nm(fb.o) -> 0" "$SLOG5"; then
-        echo "  ok: nm read fb_init out of the object OS-DEV compiled"
+    if grep -aq "T A_BossDeath" "$SLOG5" && grep -aq "\[lxtool\] nm(enemy.o) -> 0" "$SLOG5"; then
+        echo "  ok: nm read A_BossDeath out of the object OS-DEV compiled"
     else
-        echo "  FAIL: the compiled object has no symbol table:"; grep -aE "nm\(fb.o\)|fb_init" "$SLOG5" | head -3; f5=1
+        echo "  FAIL: the compiled object has no symbol table:"; grep -aE "nm\(enemy.o\)|A_BossDeath" "$SLOG5" | head -3; f5=1
     fi
-    [ $f5 -eq 0 ] || { echo "FAIL: in-guest compile of OS-DEV's own source"; exit 1; }
-    echo "PASS: PHASE 5 -- OS-DEV compiled its OWN kernel source with the in-guest GCC"
+    [ $f5 -eq 0 ] || { echo "FAIL: in-guest compile of a large source file"; exit 1; }
+    echo "PASS: PHASE 5 -- the in-guest GCC compiled a source file of a real program"
 else
     echo "SKIP: XSAVE/AVX + toolchain tests (this QEMU has no -cpu max)"
 fi

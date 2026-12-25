@@ -3,7 +3,7 @@
 
 extern crate alloc;
 
-mod bmp;
+pub mod bmp;
 pub mod gif;
 mod jpeg;
 pub mod png;

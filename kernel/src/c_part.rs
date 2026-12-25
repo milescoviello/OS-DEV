@@ -25,7 +25,7 @@ extern "C" fn drm_is_node_path(_: *const c_char) -> c_int {
 }
 
 not_here! {
-    desktop_load_image desktop_set_wallpaper drm_open_node drm_close_node drm_ioctl drm_map_frame_ref drm_map_size fb_save_bmp fb_save_bmp_buf
-    fb_save_png
-    nvgpu_drm_ok nvgpu_pci_bdf nvgpu_pci_cfg virtio_gpu_has_3d
+    desktop_load_image desktop_set_wallpaper drm_open_node drm_close_node drm_ioctl drm_map_frame_ref drm_map_size
+
+    nvgpu_drm_ok nvgpu_pci_bdf nvgpu_pci_cfg
 }

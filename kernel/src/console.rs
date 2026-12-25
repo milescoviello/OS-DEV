@@ -1,4 +1,4 @@
-use core::ffi::{CStr, c_char, c_int};
+use core::ffi::{CStr, c_char};
 use core::fmt::{self, Write};
 use core::hint::spin_loop;
 use core::sync::atomic::{AtomicBool, AtomicI32, AtomicU8, AtomicU32, Ordering::*};
@@ -7,8 +7,7 @@ use capi::export;
 
 mod selftest;
 
-use crate::bindings::fbcon_putc;
-use crate::{printf, serial, task, text_screen};
+use crate::{display, printf, serial, task, text_screen};
 
 const LOG_SIZE: usize = 65536;
 const NOBODY: i32 = -1;
@@ -83,8 +82,7 @@ fn put(byte: u8) {
     if !USES_FRAMEBUFFER.load(Relaxed) {
         text_screen::put(byte);
     } else if !DESKTOP_OWNS_SCREEN.load(Relaxed) {
-        // SAFETY: takes a plain byte.
-        unsafe { fbcon_putc(byte.cast_signed()) };
+        display::console::put(byte);
     }
     log(byte);
     if byte == b'\n' {
@@ -153,7 +151,6 @@ export! {
     }
     fn console_enable_gfx() { USES_FRAMEBUFFER.store(true, Relaxed) }
     fn console_gfx_release() { DESKTOP_OWNS_SCREEN.store(true, Relaxed) }
-    fn console_in_panic() -> c_int { is_panicking().into() }
 }
 
 pub fn write(text: &[u8]) {

@@ -525,10 +525,16 @@ $(LXROOT)/ffnav2.html: tools/lx/ffnav2.html
 	@mkdir -p $(LXROOT)
 	@cp -f $< $@ && echo "  STAGE   $@ (link-navigation destination)"
 
-$(LXROOT)/big.s: kernel/desktop.c
+$(LXROOT)/big.s: user/quake/menu.c
 	@mkdir -p $(LXROOT)
-	@$(CC) $(filter-out -MMD -MP -g,$(CFLAGS)) -S $< -o $@ 2>/dev/null || true
+	@$(CC) $(QUAKE_CFLAGS) -S $< -o $@
 	@echo "  STAGE   $@ ($$(wc -c < $@) bytes of real assembly for the in-guest assembler)"
+
+$(LXROOT)/doom/p_enemy.c: user/doom/p_enemy.c $(wildcard user/doom/*.h user/doom/include/*.h)
+	@mkdir -p $(LXROOT)/doom
+	@cp -r user/doom/*.h user/doom/include $(LXROOT)/doom/
+	@cp $< $@
+	@echo "  STAGE   $@ (a source file of a real program for the in-guest compiler)"
 
 $(LXROOT)/Makefile.guest: tools/lx/Makefile.guest
 	@mkdir -p $(LXROOT)
@@ -618,7 +624,7 @@ $(LXROOT)/.fw-staged: $(LXROOT)/.tools-staged
 	fi
 	@touch $@
 
-EXT2_DEPS := $(BUILD)/guest-options $(if $(CLAUDE_CREDS),$(GUEST_LOGIN)) $(FFURL_DST) $(LXBINS) $(LXROOT)/.tools-staged $(if $(MESA_SRC),$(LXROOT)/.mesa-staged) $(LXROOT)/hello.s $(LXROOT)/hello.c $(LXROOT)/Makefile.guest $(LXROOT)/big.s $(LXROOT)/ffpage.html $(LXROOT)/ffinput.html $(LXROOT)/ffnav.html $(LXROOT)/ffnav2.html $(LXROOT)/.src-staged $(LXROOT)/.fw-staged $(LXROOT)/.jdk-staged $(LXROOT)/opt/lxjava/LxJava.class
+EXT2_DEPS := $(BUILD)/guest-options $(if $(CLAUDE_CREDS),$(GUEST_LOGIN)) $(FFURL_DST) $(LXBINS) $(LXROOT)/.tools-staged $(if $(MESA_SRC),$(LXROOT)/.mesa-staged) $(LXROOT)/hello.s $(LXROOT)/hello.c $(LXROOT)/Makefile.guest $(LXROOT)/big.s $(LXROOT)/doom/p_enemy.c $(LXROOT)/ffpage.html $(LXROOT)/ffinput.html $(LXROOT)/ffnav.html $(LXROOT)/ffnav2.html $(LXROOT)/.src-staged $(LXROOT)/.fw-staged $(LXROOT)/.jdk-staged $(LXROOT)/opt/lxjava/LxJava.class
 MKE2FS_FLAGS := -F -q -b 4096 -O ^resize_inode,^dir_index,^ext_attr,^has_journal,^extent
 
 .PHONY: lxroot-ready

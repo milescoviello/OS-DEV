@@ -239,9 +239,6 @@ unsafe fn start(info: *const multiboot_info, reserved_end: *mut u8) {
 export! {
     fn pmm_alloc_frame() -> u64 { Frame::new().map_or(0, Frame::into_address) }
     fn pmm_free_frame(address: u64) { release(address) }
-    fn pmm_alloc_contiguous(len: u64, align: u64) -> u64 {
-        if len == 0 { 0 } else { FRAMES.lock().take_run(len, align.max(1)).map_or(0, |frame| frame * PAGE) }
-    }
     fn pmm_addref(address: u64) { share(address) }
     fn pmm_refcountable(address: u64) -> c_int { is_counted(address).into() }
     fn pmm_total_bytes() -> u64 { bytes_of_ram() }

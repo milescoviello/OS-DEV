@@ -10,6 +10,5 @@ void kprintf(const char *fmt, ...) __attribute__((format(printf, 1, 2)));
 
 void console_selftest(void);
 void console_panic_mode(void);
-int  console_in_panic(void);
 unsigned console_panic_lock_attempts(void);
 void console_panic_selftest(void);

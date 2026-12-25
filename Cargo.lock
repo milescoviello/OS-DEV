@@ -56,6 +56,15 @@ dependencies = [
 ]
 
 [[package]]
+name = "draw"
+version = "0.0.0"
+dependencies = [
+ "font",
+ "image",
+ "testkit",
+]
+
+[[package]]
 name = "elf"
 version = "0.0.0"
 dependencies = [
@@ -101,8 +110,10 @@ dependencies = [
  "codec",
  "crypto",
  "disk",
+ "draw",
  "elf",
  "font",
+ "image",
  "net",
  "terminal",
  "testkit",
