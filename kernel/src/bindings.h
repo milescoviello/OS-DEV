@@ -15,7 +15,6 @@
 #include "ehci.h"
 #include "e1000.h"
 #include "eventfd.h"
-#include "ext2.h"
 #include "fanfs.h"
 #include "fat32.h"
 #include "fb.h"

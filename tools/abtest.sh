@@ -2,7 +2,7 @@
 set -e
 cd "$(dirname "$0")/.."
 
-ARM=${ARM:?set ARM to the -append flag under test, e.g. ARM=nopathcache}
+ARM=${ARM:?set ARM to the -append flag under test, e.g. ARM=nodma}
 N=${N:-3}
 CORES=${CORES:-8}
 CAP=${CAP:-380}

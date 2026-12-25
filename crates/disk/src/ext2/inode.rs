@@ -1,0 +1,222 @@
+use core::num::NonZero;
+
+use super::{BlockNumber, Error, Result, Volume};
+use crate::{Disk, SECTOR, put_u16, put_u32, u16_at, u32_at};
+
+const LARGEST_INODE: usize = 256;
+const MAP: usize = 40;
+pub(super) const MAP_LEN: usize = 60;
+const KIND: u16 = 0xF000;
+const HAS_EXTENTS: u32 = 0x8_0000;
+const HAS_INDEX: u32 = 0x1000;
+
+pub(super) const DIRECTORY: u16 = 0x4000;
+pub(super) const FILE: u16 = 0x8000;
+pub(super) const SYMLINK: u16 = 0xA000;
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct InodeNumber(pub(super) NonZero<u32>);
+
+impl InodeNumber {
+    pub(super) const ROOT: Self = Self(NonZero::new(2).unwrap());
+
+    pub fn new(number: u32) -> Option<Self> {
+        NonZero::new(number).map(Self)
+    }
+
+    pub fn get(self) -> u32 {
+        self.0.get()
+    }
+}
+
+#[derive(Clone)]
+pub struct Inode(pub(super) [u8; LARGEST_INODE]);
+
+#[derive(Clone)]
+pub struct Node {
+    pub number: InodeNumber,
+    pub inode: Inode,
+}
+
+impl Inode {
+    pub(super) fn new(mode: u16, now: u32) -> Self {
+        let mut inode = Self([0; LARGEST_INODE]);
+        put_u16(&mut inode.0, 0, mode);
+        inode.set_links(1);
+        inode.stamp(now);
+        inode
+    }
+
+    fn u32_at(&self, at: usize) -> u32 {
+        u32_at(&self.0, at)
+    }
+
+    fn put(&mut self, at: usize, value: u32) {
+        put_u32(&mut self.0, at, value);
+    }
+
+    pub fn mode(&self) -> u16 {
+        u16_at(&self.0, 0)
+    }
+
+    pub fn set_permissions(&mut self, permissions: u16) {
+        let mode = self.mode() & KIND | permissions & !KIND;
+        put_u16(&mut self.0, 0, mode);
+    }
+
+    pub fn is_directory(&self) -> bool {
+        self.mode() & KIND == DIRECTORY
+    }
+
+    pub fn is_symlink(&self) -> bool {
+        self.mode() & KIND == SYMLINK
+    }
+
+    pub fn set_user(&mut self, user: u16) {
+        put_u16(&mut self.0, 2, user);
+    }
+
+    pub fn set_group(&mut self, group: u16) {
+        put_u16(&mut self.0, 24, group);
+    }
+
+    pub fn size(&self) -> u32 {
+        self.u32_at(4)
+    }
+
+    pub(super) fn set_size(&mut self, size: u32) {
+        self.put(4, size);
+    }
+
+    pub fn set_time_read(&mut self, time: u32) {
+        self.put(8, time);
+    }
+
+    pub fn time_modified(&self) -> u32 {
+        self.u32_at(16)
+    }
+
+    pub fn set_time_modified(&mut self, time: u32) {
+        self.put(16, time);
+    }
+
+    pub(super) fn stamp(&mut self, now: u32) {
+        self.set_time_read(now);
+        self.set_time_changed(now);
+        self.set_time_modified(now);
+    }
+
+    pub(super) fn set_time_changed(&mut self, now: u32) {
+        self.put(12, now);
+    }
+
+    pub fn links(&self) -> u16 {
+        u16_at(&self.0, 26)
+    }
+
+    pub(super) fn set_links(&mut self, links: u16) {
+        put_u16(&mut self.0, 26, links);
+    }
+
+    pub(super) fn sectors(&self) -> u32 {
+        self.u32_at(28)
+    }
+
+    pub(super) fn add_blocks<D: Disk>(&mut self, volume: &Volume<D>, count: u32) {
+        self.put(28, self.sectors().wrapping_add(count * volume.sectors_per_block() as u32));
+    }
+
+    pub(super) fn subtract_blocks<D: Disk>(&mut self, volume: &Volume<D>, count: u32) {
+        self.put(28, self.sectors().saturating_sub(count * volume.sectors_per_block() as u32));
+    }
+
+    pub(super) fn has_extents(&self) -> bool {
+        self.u32_at(32) & HAS_EXTENTS != 0
+    }
+
+    pub(super) fn set_has_extents(&mut self, has_extents: bool) {
+        let others = self.u32_at(32) & !HAS_EXTENTS;
+        self.put(32, if has_extents { others | HAS_EXTENTS } else { others });
+    }
+
+    pub(super) fn has_index(&self) -> bool {
+        self.u32_at(32) & HAS_INDEX != 0
+    }
+
+    pub(super) fn drop_index(&mut self) {
+        self.put(32, self.u32_at(32) & !HAS_INDEX);
+    }
+
+    pub(super) fn map(&self) -> &[u8] {
+        &self.0[MAP..MAP + MAP_LEN]
+    }
+
+    pub(super) fn map_mut(&mut self) -> &mut [u8] {
+        &mut self.0[MAP..MAP + MAP_LEN]
+    }
+
+    pub(super) fn attribute_block(&self) -> u32 {
+        self.u32_at(104)
+    }
+
+    pub(super) fn set_attribute_block(&mut self, block: Option<BlockNumber>) {
+        self.put(104, block.map_or(0, BlockNumber::get));
+    }
+
+    fn mark_deleted(&mut self, now: u32) {
+        self.set_links(0);
+        self.put(20, now);
+        self.put(28, 0);
+        self.map_mut().fill(0);
+    }
+}
+
+impl<D: Disk> Volume<D> {
+    fn inode_place(&self, number: InodeNumber) -> Result<(u64, usize)> {
+        let (group, index) = self.group_and_index(number);
+        let byte = u64::from(index) * self.inode_size as u64;
+        let first = self.sector_of(self.inode_table(group)?);
+        Ok((first + byte / SECTOR as u64, (byte % SECTOR as u64) as usize))
+    }
+
+    pub(super) fn read_inode(&self, number: InodeNumber) -> Result<Inode> {
+        let (at, offset) = self.inode_place(number)?;
+        let sector = self.read_sector(at)?;
+        let mut inode = Inode([0; LARGEST_INODE]);
+        inode.0[..self.inode_size].copy_from_slice(&sector[offset..offset + self.inode_size]);
+        Ok(inode)
+    }
+
+    pub(super) fn write_inode(&self, number: InodeNumber, inode: &Inode) -> Result<()> {
+        let (at, offset) = self.inode_place(number)?;
+        let mut sector = self.read_sector(at)?;
+        sector[offset..offset + self.inode_size].copy_from_slice(&inode.0[..self.inode_size]);
+        self.write_sectors(at, &sector)
+    }
+
+    /// A short target is where other files have their map. A longer one has a block, and the size alone does not tell.
+    pub(super) fn has_target_in_inode(&self, inode: &Inode) -> bool {
+        let for_attributes = if inode.attribute_block() == 0 { 0 } else { self.sectors_per_block() };
+        inode.is_symlink() && u64::from(inode.sectors()) <= for_attributes
+    }
+
+    pub fn target<'a>(&self, inode: &'a Inode) -> Result<&'a [u8]> {
+        if !inode.is_symlink() {
+            return Err(Error::NotSymlink);
+        }
+        let target = inode.map().get(..inode.size() as usize).filter(|_| self.has_target_in_inode(inode));
+        target.ok_or(Error::Unsupported)
+    }
+
+    pub fn node(&self, number: InodeNumber) -> Result<Node> {
+        Ok(Node { number, inode: self.read_inode(number)? })
+    }
+
+    pub(super) fn delete_inode(&self, number: InodeNumber, inode: &mut Inode, now: u32) -> Result<()> {
+        self.free_map(inode)?;
+        self.leave_attribute_block(inode)?;
+        inode.mark_deleted(now);
+        self.write_inode(number, inode)?;
+        self.free_inode_number(number)
+    }
+}

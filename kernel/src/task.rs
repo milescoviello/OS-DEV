@@ -8,7 +8,7 @@ mod switch;
 #[cfg(test)]
 mod tests;
 mod thread_pointer;
-mod threads;
+pub mod threads;
 
 use core::ffi::{CStr, c_char, c_int, c_long};
 use core::ptr::null_mut;

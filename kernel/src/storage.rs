@@ -9,7 +9,9 @@ mod floppy;
 mod list;
 mod mount;
 mod nvme;
+mod paths;
 mod raid;
+mod readers;
 mod refusal;
 
 use core::ffi::{CStr, c_char, c_int, c_void};
@@ -170,6 +172,16 @@ impl Device {
         Some(())
     }
 
+    fn read_directly(&self, first: u64, out: &mut [u8]) -> Option<()> {
+        let count = (out.len() / SECTOR) as u64;
+        cache::forget(self.cache_owner(), first, count as u32);
+        self.check(first, count).ok()?;
+        match self.driver {
+            Driver::Ata(drive) => ata::read_directly(drive, first, out),
+            _ => self.read_batch(first, out),
+        }
+    }
+
     fn write(&self, first: u64, data: &[u8]) -> Option<()> {
         let count = (data.len() / SECTOR) as u64;
         self.check(first, count).ok()?;
@@ -195,6 +207,10 @@ impl Disk for &'static Device {
 
     fn write(&self, first: u64, data: &[u8]) -> Option<()> {
         Device::write(self, first, data)
+    }
+
+    fn read_again(&self, first: u64, out: &mut [u8]) -> Option<()> {
+        self.read_directly(first, out)
     }
 }
 
@@ -267,11 +283,6 @@ export! {
     fn blockdev_get(index: c_int) -> *mut blockdev_t {
         device(index).map_or(null_mut(), |device| (&raw const device.shown).cast_mut().cast())
     }
-    fn blockdev_drop_cache(index: c_int, first: u64, count: u32) {
-        if let Some(device) = device(index) {
-            cache::forget(device.cache_owner(), first, count);
-        }
-    }
     fn blockdev_selftest() { self_test() }
 }
 
@@ -285,16 +296,5 @@ export! {
     }
     unsafe fn blockdev_write(index: c_int, first: u64, count: u32, data: *const c_void) -> c_int {
         status(device(index).and_then(|device| device.write(first, sectors_at(data.cast_mut(), count)?)))
-    }
-    unsafe fn blockdev_read_raw(index: c_int, first: u64, count: u32, out: *mut c_void) -> c_int {
-        let read = || {
-            let (device, sectors) = (device(index)?, sectors_at(out, count)?);
-            device.check(first, count.into()).ok()?;
-            match device.driver {
-                Driver::Ata(drive) => ata::read_directly(drive, first, sectors),
-                _ => device.read_batch(first, sectors),
-            }
-        };
-        status(read())
     }
 }

@@ -61,7 +61,7 @@ ASM_SRCS:= $(shell find boot kernel -name '*.asm')
 OBJS    := $(patsubst %.c,$(BUILD)/%.o,$(C_SRCS)) \
            $(patsubst %.asm,$(BUILD)/%.o,$(ASM_SRCS))
 
-.PHONY: all stackusagetest guestlogintest nodetest selfhosttest linuxabitest run run-rtl8139 run-virtio-net run-hda test rtl8139test virtionettest virtioblktest virtiorngtest virtioconsoletest nvmetest floppytest parttest blockdevtest raidtest nodisktest ahcitest atapitest atalba48test idedmatest virtiogputest svgatest usbstoragetest usbkbdtest ehcitest xhcitest desktoptest ipctest hdatest httpdtest lxinettest claudetest waylandtest firefoxtest firefoxpagetest lanreachabletest claudebashtest firefoxonscreentest faultvaddrtest ext2racetest check check-all clean
+.PHONY: all stackusagetest guestlogintest nodetest selfhosttest linuxabitest run run-rtl8139 run-virtio-net run-hda test rtl8139test virtionettest virtioblktest virtiorngtest virtioconsoletest nvmetest floppytest parttest blockdevtest raidtest nodisktest ahcitest atapitest atalba48test idedmatest virtiogputest svgatest usbstoragetest usbkbdtest ehcitest xhcitest desktoptest ipctest hdatest httpdtest lxinettest claudetest waylandtest firefoxtest firefoxpagetest lanreachabletest claudebashtest firefoxonscreentest faultvaddrtest readerstest check check-all clean
 
 all: $(KERNEL) $(DISK)
 
@@ -1006,9 +1006,6 @@ linuxabitest: $(KERNEL) $(DISK) $(EXT2IMG)
 ext2test:
 	@tests/run-ext2-tests.sh
 
-xattrtest:
-	@tests/run-xattr-tests.sh
-
 kattest:
 	@$(CARGO_BUILD) test -p crypto --test published --test recorded
 
@@ -1078,8 +1075,8 @@ wsframetest:
 desktoptest: $(KERNEL) $(DISK)
 	@tests/run-desktop-tests.sh
 
-ext2racetest: $(KERNEL) $(DISK) $(EXT2IMG)
-	@tests/run-ext2-race-test.sh
+readerstest: $(KERNEL) $(DISK) $(EXT2IMG)
+	@tests/run-readers-tests.sh
 
 faultvaddrtest: $(KERNEL) $(DISK) $(EXT2IMG)
 	@tests/run-fault-vaddr-test.sh
@@ -1223,7 +1220,7 @@ firefoxconsistencytest:
 	@tests/run-firefox-consistency-test.sh
 
 HOST_SUITES := xkbtest x509test tlsfuzztest nettest tcpreliabletest ext2test \
-	xattrtest kattest bignumfuzztest barrettfuzztest deflatetest ziptest \
+	kattest bignumfuzztest barrettfuzztest deflatetest ziptest \
 	tartest heaptest elftest \
 	urltest shgreptest shsedtest \
 	shmathtest shsplittest shbracetest shexpandtest shquotetest shtesttest lsfmttest shsorttest shtxttest wsframetest \
@@ -1232,7 +1229,7 @@ HOST_SUITES := xkbtest x509test tlsfuzztest nettest tcpreliabletest ext2test \
 GUEST_SUITES := stackusagetest guestlogintest waylandtest lxinettest boottest kstacktest ustacktest wxtest smeptest smpthreadtest smpschedtest \
 	journalguesttest fatjournaltest netcontest gdbstubtest rtl8139test virtionettest virtioblktest virtiorngtest \
 	virtioconsoletest nvmetest floppytest parttest blockdevtest raidtest nodisktest ahcitest atapitest atalba48test idedmatest \
-	virtiogputest svgatest usbstoragetest ehcitest xhcitest hdatest ipctest faultvaddrtest ext2racetest linuxabitest
+	virtiogputest svgatest usbstoragetest ehcitest xhcitest hdatest ipctest faultvaddrtest readerstest linuxabitest
 
 .PHONY: check-host
 check-host: $(HOST_SUITES)

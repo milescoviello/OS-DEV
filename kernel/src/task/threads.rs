@@ -23,6 +23,29 @@ unsafe extern "C" fn run(thread: *mut c_void) {
     }
 }
 
+struct Part<'a> {
+    work: &'a (dyn Fn(usize) + Sync),
+    index: usize,
+}
+
+unsafe extern "C" fn run_part(part: *mut c_void) {
+    // SAFETY: `run_in_parallel` passes a part, and keeps it until this thread has ended.
+    let part = unsafe { &*part.cast::<Part>() };
+    (part.work)(part.index);
+}
+
+pub fn run_in_parallel<const THREADS: usize>(work: &(dyn Fn(usize) + Sync)) {
+    let parts: [Part; THREADS] = core::array::from_fn(|index| Part { work, index });
+    let threads = parts.each_ref().map(|part| {
+        // SAFETY: `run_part` takes a part.
+        unsafe { smp_thread_spawn(Some(run_part), (&raw const *part).cast_mut().cast()) }
+    });
+    for thread in threads {
+        // SAFETY: the thread was just made, and nobody else knows it.
+        unsafe { smp_thread_join(thread) };
+    }
+}
+
 /// The threads go round every CPU but the first, so that a test with several of them really runs in parallel.
 fn spawn(work: smp_thread_fn, argument: *mut c_void) -> Option<Box<Thread>> {
     static NEXT: AtomicUsize = AtomicUsize::new(0);

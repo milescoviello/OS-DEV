@@ -41,16 +41,13 @@ while [ "$i" -le "$N" ]; do
         tools/pve-run.sh >/dev/null 2>&1
     L=$LOGS/claude-$MODE-c$CORES-r$i.log
     scp -q root@"${PVE_HOST:?set PVE_HOST to the Proxmox host}":/root/osdev/boot.log "$L"
-    printf '%s r%s: exit=%-4s t=%-5s bashok=%s crashed=%s | %s\n' "$MODE" "$i" \
+    printf '%s r%s: exit=%-4s t=%-5s bashok=%s crashed=%s\n' "$MODE" "$i" \
       "$(grep -aqiE "hit your (session|usage) limit|usage limit reached" "$L" && echo LIMIT \
          || grep -ao 'claude -p -> -\?[0-9]*' "$L" | tail -1 | awk '{print $NF}')" \
       "$(tr -d '\0' < "$L" | awk '/claude -p ->/{print (last==""?"<60s":last); exit} /runsync\] t=/{match($0,/t=[0-9]+s/); last=substr($0,RSTART+2,RLENGTH-2)}')" \
       "$(grep -aq 'OSDEV-BASH-OK' "$L" && echo YES || echo no)" \
       "$(grep -aq 'CRASHED with signal' "$L" && echo YES || echo no)" \
-      "$(grep -a '^\[fs\] superblock' "$L" | tail -1 | sed -E 's/^\[fs\] //; s/\| refused.*//' \
-         | grep . || echo 'NO [fs] LINE -- that health line is printed by the ffshow watcher, which these modes do not start')" \
       | tee -a "$OUT"
-    grep -a 'ext2 GDT self-test' "$L" | tail -1 | sed 's/^/  /' | tee -a "$OUT"
     grep -aE '^\[lxask\]|^\[lxclaude\]' "$L" | tail -4 | sed 's/^/  /' | tee -a "$OUT"
     i=$((i+1))
 done

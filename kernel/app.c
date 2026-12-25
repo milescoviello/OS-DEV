@@ -29,6 +29,7 @@
 #include "string.h"
 #include "random.h"
 #include "vfs.h"
+#include "blockdev.h"
 #include "kheap.h"
 #include "tmpfs.h"
 #include "swap.h"
@@ -2374,42 +2375,14 @@ static int fault_file_compare(const char *path, uint64_t fo, uint64_t addr, cons
     long got = vfs_pread(path, disk, sizeof(disk), fo);
     flt_io_end(fl);
     if (got != (long)sizeof(disk)) {
-        extern const char *ext2_pread_why(void);
-        extern const char *blockdev_fail_why(void);
         extern const char *ata_fail_stage_name(void);
-        extern void blockdev_fail_operands(int *dev, uint64_t *lba, uint32_t *count, uint64_t *cap);
-        extern unsigned long g_e2_bad_ptrs, g_ata_drained_sectors;
-        extern unsigned int  g_e2_bad_ptr_val, g_e2_blocks_count;
-        extern int           g_e2_bad_ptr_level;
-        extern unsigned long g_e2_vstart, g_e2_bad_itable, g_e2_bad_groups;
-        extern unsigned int  g_e2_bad_itable_val;
-        extern unsigned long g_e2_itable_reread, g_e2_itable_differed, g_e2_itable_secondgood;
-        extern unsigned int  g_e2_bad_itable_2nd;
-        extern unsigned long g_e2_sb_readfail, g_e2_sb_badmagic, g_e2_sb_badfield;
-        extern unsigned long g_e2_sb_retried, g_e2_sb_retry_ok;
-        extern unsigned int  g_e2_sb_sawmagic;
         int bdev = -1; uint64_t bdlba = 0, bdcap = 0; uint32_t bdcnt = 0;
         blockdev_fail_operands(&bdev, &bdlba, &bdcnt, &bdcap);
         kprintf("[fault] %s check at %lx: THE READ FAILED -- %s at offset %lx returned %ld.\n"
-                "[fault]   ext2: %s | block: %s (dev %d lba %lu count %u cap %lu) | ata: %s\n"
-                "[fault]   bad block pointers rejected %lu (last %lu at indirect level %d; the "
-                "filesystem has %lu blocks; the volume's start LBA was %lu), stale sectors "
-                "drained %lu\n"
-                "[fault]   inode tables rejected %lu (last %lu), out-of-range groups %lu\n"
-                "[fault]   THE RE-READ (M2219): %lu rejection(s) read the same sector again, %lu "
-                "came back DIFFERENT, %lu came back VALID (last second value %lu). Different "
-                "means the storage path handed back another sector's bytes; same means the "
-                "block number we computed was wrong.\n",
+                "[fault]   file: %s | block: %s (dev %d lba %lu count %u cap %lu) | ata: %s\n",
                 what, addr, path, (unsigned long)fo, got,
-                ext2_pread_why(), blockdev_fail_why(), bdev, (unsigned long)bdlba, bdcnt,
-                (unsigned long)bdcap, ata_fail_stage_name(),
-                g_e2_bad_ptrs, (unsigned long)g_e2_bad_ptr_val, g_e2_bad_ptr_level,
-                (unsigned long)g_e2_blocks_count, g_e2_vstart, g_ata_drained_sectors,
-                g_e2_bad_itable, (unsigned long)g_e2_bad_itable_val, g_e2_bad_groups,
-                g_e2_itable_reread, g_e2_itable_differed, g_e2_itable_secondgood,
-                (unsigned long)g_e2_bad_itable_2nd,
-                g_e2_sb_readfail, g_e2_sb_badmagic, (unsigned)g_e2_sb_sawmagic, g_e2_sb_badfield,
-                g_e2_sb_retried, g_e2_sb_retry_ok);
+                blockdev_mount_last_error(), blockdev_fail_why(), bdev, (unsigned long)bdlba, bdcnt,
+                (unsigned long)bdcap, ata_fail_stage_name());
         return 0;
     }
     const unsigned char *mem = (const unsigned char *)addr;
@@ -5086,8 +5059,7 @@ static int app_fault_handle_inner(uint64_t cr2, uint64_t err) {
                 if (want) {
                     __asm__ volatile("sti");
                     const char *fp = (v.fidx >= 0 && v.fidx < g_vma_npath) ? g_vma_paths[v.fidx] : "";
-                    extern unsigned long ext2_distrust_events(void);
-                    unsigned long dt0 = ext2_distrust_events();
+                    unsigned long dt0 = blockdev_mount_errors();
                     long got = vfs_pread(fp, z, want, fileoff);
                     for (int rt = 0; rt < 2 && got < 0; rt++)
                         got = vfs_pread(fp, z, want, fileoff);
@@ -5102,11 +5074,11 @@ static int app_fault_handle_inner(uint64_t cr2, uint64_t err) {
                     if (got <= 0 && v.fvalid && voff < v.fvalid)
                         kprintf("[fault] EMPTY READ filling %lx from %s+%lx: wanted %lu, got %ld -- the page is a HOLE\n",
                                 page, fp, (unsigned long)fileoff, (unsigned long)want, got);
-                    if (got < 0 && ext2_distrust_events() != dt0 && fp && fp[0] &&
+                    if (got < 0 && blockdev_mount_errors() != dt0 && fp && fp[0] &&
                         g_fill_cachedrop < 16) {
                         g_fill_cachedrop++;
                         vfs_drop_caches_for(fp);
-                        unsigned long dt1 = ext2_distrust_events();
+                        unsigned long dt1 = blockdev_mount_errors();
                         got = vfs_pread(fp, z, want, fileoff);
                         if (got >= 0) {
                             g_fill_cachedrop_ok++;
@@ -5123,15 +5095,11 @@ static int app_fault_handle_inner(uint64_t cr2, uint64_t err) {
                         struct statx probe;
                         int gone = (vfs_stat(fp, &probe) != 0);
                         if (gone) {
-                            extern const char *ext2_pread_why(void);
-                            extern unsigned long g_e2pc_neg_hits, g_e2pc_hits, g_e2pc_races;
                             static int whytold;
                             if (whytold++ < 6)
-                                kprintf("[fault]   the lookup's reason: %s (path cache: %lu hit(s), "
-                                        "%lu NEGATIVE hit(s), %lu race(s))\n",
-                                        ext2_pread_why(), g_e2pc_hits, g_e2pc_neg_hits, g_e2pc_races);
+                                kprintf("[fault]   the lookup's reason: %s\n", blockdev_mount_last_error());
                         }
-                        if (gone && ext2_distrust_events() != dt0) {
+                        if (gone && blockdev_mount_errors() != dt0) {
                             gone = 0;
                             g_fill_distrust++;
                             static int dtold;
@@ -5142,7 +5110,7 @@ static int app_fault_handle_inner(uint64_t cr2, uint64_t err) {
                                         "unlinked file. Refusing rather than zero-filling code. "
                                         "(M2213)\n",
                                         page, fp, (unsigned long)fileoff,
-                                        ext2_distrust_events() - dt0);
+                                        blockdev_mount_errors() - dt0);
                         }
                         if (gone && (v.prot & VMA_PROT_EXEC)) {
                             gone = 0;
@@ -5169,18 +5137,9 @@ static int app_fault_handle_inner(uint64_t cr2, uint64_t err) {
                         }
                     }
                     if (got < 0) {
-                        extern const char *ext2_pread_why(void);
-                        extern unsigned long g_e2pc_races, g_e2pc_neg_hits, g_e2pc_hits, g_e2pc_ioerrs;
                         extern void ata_error_counts(uint64_t *retries, uint64_t *failures);
                         extern void ata_last_failure(unsigned *stage, unsigned *status, unsigned *error);
                         extern const char *ata_fail_stage_name(void);
-                        extern const char *blockdev_fail_why(void);
-                        extern unsigned long g_ata_drained_sectors, g_ata_drain_stuck;
-                        extern unsigned long g_e2_bad_ptrs;
-                        extern unsigned int  g_e2_bad_ptr_val;
-                        extern int           g_e2_bad_ptr_level;
-                        extern void blockdev_fail_operands(int *dev, uint64_t *lba,
-                                                           uint32_t *count, uint64_t *cap);
                         int bdev = -1; uint64_t bdlba = 0, bdcap = 0; uint32_t bdcnt = 0;
                         blockdev_fail_operands(&bdev, &bdlba, &bdcnt, &bdcap);
                         uint64_t artry = 0, afail = 0; ata_error_counts(&artry, &afail);
@@ -5189,26 +5148,17 @@ static int app_fault_handle_inner(uint64_t cr2, uint64_t err) {
                                 "refusing to map a zero page over code. This is a filesystem "
                                 "error, not a bad access, and mapping it anyway is how an "
                                 "executable page of a shared library became zeros.\n"
-                                "[fault]   ext2 says: %s (path-cache hits %lu, negative hits %lu, "
-                                "slot races %lu, lookups spoiled by a device error %lu; "
-                                "ATA read retries %lu, ATA reads that failed all retries %lu)\n"
-                                "[fault]   the last ATA failure: %s (status %x, error %x)\n"
+                                "[fault]   the file system says: %s\n"
                                 "[fault]   the last BLOCK read refusal: %s\n"
                                 "[fault]     blockdev %d, lba %lu, count %u, device capacity %lu "
                                 "sectors (%lu MiB)\n"
-                                "[fault]   ext2 block pointers rejected as out of range: %lu "
-                                "(last was %lu at indirect level %d)\n"
-                                "[fault]   stale sectors drained off a drive after an abandoned "
-                                "transfer: %lu (%lu drive(s) refused to drain)\n",
+                                "[fault]   the last ATA failure: %s (status %x, error %x), "
+                                "%lu retries, %lu reads that failed all retries\n",
                                 page, fp, (unsigned long)fileoff, (unsigned long)want, got,
-                                ext2_pread_why(), g_e2pc_hits, g_e2pc_neg_hits, g_e2pc_races,
-                                g_e2pc_ioerrs, (unsigned long)artry, (unsigned long)afail,
-                                ata_fail_stage_name(), asr, aer, blockdev_fail_why(),
+                                blockdev_mount_last_error(), blockdev_fail_why(),
                                 bdev, (unsigned long)bdlba, bdcnt, (unsigned long)bdcap,
-                                (unsigned long)(bdcap >> 11),
-                                g_e2_bad_ptrs, (unsigned long)g_e2_bad_ptr_val,
-                                g_e2_bad_ptr_level,
-                                g_ata_drained_sectors, g_ata_drain_stuck);
+                                (unsigned long)(bdcap >> 11), ata_fail_stage_name(), asr, aer,
+                                (unsigned long)artry, (unsigned long)afail);
                         fill_note(page, FILL_FILE, fileoff, v.fvalid, (unsigned long)want, got);
                         pmm_free_frame(frame);
                         return 0;
