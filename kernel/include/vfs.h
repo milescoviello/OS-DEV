@@ -29,7 +29,6 @@ long vfs_link(const char *oldpath, const char *newpath);
 long vfs_rename_path(const char *oldpath, const char *newpath);
 long vfs_rename2(const char *oldpath, const char *newpath, int flags);
 long vfs_truncate(const char *path, uint64_t newlen);
-long vfs_seek_data_hole(const char *path, long off, int find_hole);
 long vfs_utimes(const char *path, long atime, long mtime);
 long vfs_chmod(const char *path, uint32_t mode);
 long vfs_chown(const char *path, long uid, long gid);

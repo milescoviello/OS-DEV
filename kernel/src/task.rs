@@ -101,6 +101,11 @@ pub fn current() -> *mut Task {
     this_cpu().current.load(Relaxed)
 }
 
+#[cfg(test)]
+pub fn set_current(task: *mut Task) {
+    this_cpu().current.store(task, Relaxed);
+}
+
 fn with_current<T>(or: T, read: impl FnOnce(&mut Task) -> T) -> T {
     // SAFETY: the running task stays while it runs, and only it changes the fields that these callers use.
     unsafe { current().as_mut() }.map_or(or, read)

@@ -1,5 +1,5 @@
 mod clipboard;
-mod console;
+pub mod console;
 mod reading;
 mod settings;
 mod show;
@@ -228,13 +228,17 @@ export! {
             window.change(|terminal| terminal.set_color(color));
         }
     }
-    fn window_keys(program: *mut app) -> c_int {
-        window(program).map_or(0, |window| window.input.lock().keys.len()) as c_int
-    }
     fn window_press(program: *mut app, key: c_char) {
         if let Some(window) = window(program) && window.press(key.cast_unsigned()) {
             wake(program);
         }
+    }
+}
+
+pub fn write_to(program: *mut app, text: &[u8]) {
+    if let Some(window) = window(program) {
+        show::report_output(program, &window.is_announced, text);
+        window.write(program, text);
     }
 }
 
@@ -243,10 +247,6 @@ export! {
         if let Some(window) = own_window() { window.write(current(), bytes(text, len as c_int)); }
     }
     unsafe fn app_write_to(program: *mut app, text: *const c_char, len: u32) {
-        if let Some(window) = window(program) {
-            let text = bytes(text, len as c_int);
-            show::report_output(program, &window.is_announced, text);
-            window.write(program, text);
-        }
+        write_to(program, bytes(text, len as c_int))
     }
 }

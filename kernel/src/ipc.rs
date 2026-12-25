@@ -1,7 +1,7 @@
 pub mod board;
 pub mod file_lock;
-mod named_pipe;
-mod pipe;
+pub mod named_pipe;
+pub mod pipe;
 pub mod queue;
 mod ring;
 #[cfg(test)]
@@ -10,12 +10,10 @@ mod semaphore;
 pub mod shared_memory;
 pub mod socket;
 pub mod system_v;
-mod terminal;
+pub mod terminal;
 #[cfg(test)]
 mod tests;
-mod watch;
-
-pub use watch::inotify_feed;
+pub mod watch;
 
 use core::ffi::{CStr, c_char};
 
@@ -64,6 +62,7 @@ unsafe fn bytes<'a>(text: *const c_char) -> &'a [u8] {
 
 pub fn forget(task: *mut Task) {
     board::forget(task);
+    crate::descriptors::forget(task);
     file_lock::forget(task);
     pipe::forget(task);
     queue::forget(task);

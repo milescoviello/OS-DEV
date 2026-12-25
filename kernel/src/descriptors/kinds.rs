@@ -1,0 +1,142 @@
+use core::ffi::{c_int, c_long};
+use core::fmt::{self, Write};
+
+use super::channels::{Pipe, Terminal, Watches};
+use super::epoll::Epoll;
+use super::event::{Event, Timer};
+use super::file::{MemoryFile, RegularFile};
+use super::handles::{Buffer, Console, Node, Program};
+use super::sockets::Socket;
+use super::transfer::Slow;
+use crate::processes::Process;
+use crate::wait::Wait;
+
+pub type Outcome = Result<usize, Refusal>;
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Refusal {
+    Failed,
+    TryAgain,
+    IsDirectory,
+    PeerIsGone,
+}
+
+pub enum Step {
+    Done(Outcome),
+    /// The task has joined those that are woken when it can go on.
+    Blocked {
+        moved: usize,
+    },
+    /// Nothing wakes a task that waits for this.
+    LookAgain {
+        after_ms: u64,
+    },
+    Slow(Slow),
+}
+
+pub const FAILED: Step = Step::Done(Err(Refusal::Failed));
+
+#[derive(Clone, Copy)]
+pub struct Caller {
+    pub process: Process,
+    pub wait: Wait,
+}
+
+pub enum NoCount {
+    NotKept,
+    NotConnected,
+}
+
+impl Refusal {
+    pub fn code(self) -> c_long {
+        match self {
+            Self::Failed => -1,
+            Self::TryAgain => -11,
+            Self::IsDirectory => -21,
+            Self::PeerIsGone => -32,
+        }
+    }
+}
+
+pub trait File {
+    fn read(&self, _by: Caller, _out: &mut [u8]) -> Step {
+        FAILED
+    }
+
+    fn write(&self, _by: Caller, _data: &[u8]) -> Step {
+        FAILED
+    }
+
+    fn is_polled(&self) -> bool {
+        true
+    }
+
+    fn can_read(&self, _process: Process) -> bool {
+        false
+    }
+
+    fn can_write(&self, _process: Process) -> bool {
+        false
+    }
+
+    fn unread(&self, _process: Process) -> Result<usize, NoCount> {
+        Err(NoCount::NotKept)
+    }
+
+    fn print(&self, out: &mut dyn Write) -> fmt::Result;
+}
+
+pub enum Kind {
+    Pipe(Pipe),
+    File(RegularFile),
+    Memory(MemoryFile),
+    Timer(Timer),
+    Event(Event),
+    Epoll(Epoll),
+    Program(Program),
+    Watches(Watches),
+    Socket(Socket),
+    Terminal(Terminal),
+    Console(Console),
+    Node(Node),
+    Buffer(Buffer),
+}
+
+impl Kind {
+    pub fn file(&self) -> &dyn File {
+        match self {
+            Self::Pipe(file) => file,
+            Self::File(file) => file,
+            Self::Memory(file) => file,
+            Self::Timer(file) => file,
+            Self::Event(file) => file,
+            Self::Epoll(file) => file,
+            Self::Program(file) => file,
+            Self::Watches(file) => file,
+            Self::Socket(file) => file,
+            Self::Terminal(file) => file,
+            Self::Console(file) => file,
+            Self::Node(file) => file,
+            Self::Buffer(file) => file,
+        }
+    }
+
+    /// The C callers know these numbers.
+    pub fn number(&self) -> c_int {
+        match self {
+            Self::Pipe(_) => 1,
+            Self::File(_) => 2,
+            Self::Memory(_) => 3,
+            Self::Timer(_) => 4,
+            Self::Event(_) => 5,
+            Self::Epoll(_) => 6,
+            Self::Program(_) => 7,
+            Self::Watches(_) => 8,
+            Self::Socket(socket) => socket.kind_number(),
+            Self::Terminal(_) => 11,
+            Self::Console(_) => 14,
+            Self::Node(_) => 17,
+            Self::Buffer(_) => 18,
+        }
+    }
+}

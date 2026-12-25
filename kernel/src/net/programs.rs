@@ -1,4 +1,4 @@
-use core::ffi::{c_char, c_int, c_long, c_void};
+use core::ffi::{c_char, c_int, c_void};
 
 use capi::export;
 use capi::memory::{bytes, text};
@@ -68,8 +68,6 @@ export! {
     fn net_ping_gateway() -> c_int {
         ping_three_times(settings(|settings| settings.gateway)).map_or(-1, |count| count as c_int)
     }
-    fn net_udp_readable(port: u16) -> c_int { datagrams::next_len(port).is_some().into() }
-    fn net_udp_nread(port: u16) -> c_long { datagrams::next_len(port).unwrap_or(0) as c_long }
 }
 
 export! {

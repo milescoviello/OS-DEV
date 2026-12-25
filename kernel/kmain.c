@@ -762,6 +762,7 @@ void kmain(uint64_t mb_info, uint64_t magic) {
     kstack_selftest();
 
     sched_init();
+    memory_files_start();
 
     {
         struct multiboot_info *fbi = (struct multiboot_info *)(uintptr_t)mb_info;
@@ -1306,7 +1307,7 @@ void kmain(uint64_t mb_info, uint64_t magic) {
                                                 for (int j = 0; j < np; j++)
                                                     if (app_thread_count(pids[j]) > 2) {
                                                         app_wait_summary(pids[j]);
-                                                        app_unix_fds_report(pids[j]);
+                                                        descriptors_report(pids[j], "no progress");
                                                         lx_trace_dump_pid("this process", 8, pids[j]);
                                                     }
                                             }
@@ -1802,8 +1803,7 @@ void kmain(uint64_t mb_info, uint64_t magic) {
         app_pendq_selftest();
         console_panic_selftest();
     }
-    app_memfd_selftest();
-    { extern void app_memfd_start_reclaimer(void); app_memfd_start_reclaimer(); }
+    memory_files_selftest();
     { extern void vmm_hhdm_selftest(void); vmm_hhdm_selftest(); }
     { extern void app_fault_vaddr_selftest(void); app_fault_vaddr_selftest(); }
     if (g_readers) blockdev_readers_check();

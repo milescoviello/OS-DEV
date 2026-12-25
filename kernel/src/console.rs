@@ -156,13 +156,17 @@ export! {
     fn console_in_panic() -> c_int { is_panicking().into() }
 }
 
+pub fn write(text: &[u8]) {
+    let _turn = Turn::take();
+    text.iter().copied().for_each(put);
+}
+
 export! {
     unsafe fn console_write(text: *const c_char) {
         let _turn = Turn::take();
         CStr::from_ptr(text).to_bytes().iter().copied().for_each(put);
     }
     unsafe fn console_write_n(text: *const c_char, len: u64) {
-        let _turn = Turn::take();
-        capi::memory::slice(text.cast(), len as usize).iter().copied().for_each(put);
+        write(capi::memory::slice(text.cast(), len as usize))
     }
 }

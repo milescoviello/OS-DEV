@@ -13,7 +13,6 @@
 #include "random.h"
 #include "vfs.h"
 #include "blockdev.h"
-#include "pipe.h"
 #include "timer.h"
 #include "pmm.h"
 #include "kheap.h"
@@ -314,7 +313,7 @@ static const char *lx_fd_prefix_rewrite(const char *p, char *out, int max) {
     int fd = 0, k = 3, any = 0;
     while (pp[k] >= '0' && pp[k] <= '9') { fd = fd * 10 + (pp[k] - '0'); k++; any = 1; }
     if (!any || pp[k] != '/') return 0;
-    const char *base = app_fd_path_of(fd);
+    const char *base = app_fd_path(fd);
     if (!base || !base[0]) return 0;
     int n = 0;
     while (base[n] && n < max - 1) { out[n] = base[n]; n++; }
@@ -444,7 +443,7 @@ static const char *lx_xlate_at(long dirfd, const char *up, char *out, int max) {
     lx_resolver_watch(up);
     if (!up) return lx_xlate(up, out, max);
     if (up[0] == '/' || dirfd == LX_AT_FDCWD) return lx_xlate(up, out, max);
-    const char *base = app_fd_path_of((int)dirfd);
+    const char *base = app_fd_path((int)dirfd);
     if (!base) return lx_xlate(up, out, max);
     int p = 0;
     while (base[p] && p < max - 2) { out[p] = base[p]; p++; }
@@ -1331,7 +1330,7 @@ static void lx_dispatch_body(struct registers *r) {
         if (of_fd) {
             if ((long)a1 == LX_AT_FDCWD) { r->rax = (uint64_t)-(long)LX_EFAULT; break; }
             if (!app_fd_is_open((int)a1)) { r->rax = (uint64_t)-(long)LX_EBADF; break; }
-            up2 = app_fd_path((int)a1);
+            up2 = descriptor_path((int)a1, xu);
         } else {
             up2 = lx_xlate_at((long)a1, (const char *)r->rsi, xu, sizeof xu);
         }
@@ -2153,7 +2152,7 @@ static void lx_dispatch_body(struct registers *r) {
                 told = 1;
                 kprintf("[nettrace] epoll fd %ld has answered %ld the same way 400 times "
                         "-- this loop is spinning. Its fds:\n", a1, lastk);
-                app_epoll_dump((int)a1);
+                descriptors_report_one((int)a1);
             }
         }
         long k = 0;
@@ -2169,7 +2168,7 @@ static void lx_dispatch_body(struct registers *r) {
                 etold = 1; g_poll_reports++;
                 kprintf("[poll] pid %d tid %d STALLED in epoll_wait(%d), timeout %ld:\n",
                         app_current_pid(), task_current_id(), (int)a1, timeout);
-                app_epoll_dump((int)a1);
+                descriptors_report_one((int)a1);
             }
             { int nms = lx_poll_nap(espins); if (nms) lx_poll_nap_sleep(nms); }
         }
@@ -2228,12 +2227,7 @@ static void lx_dispatch_body(struct registers *r) {
                     kprintf("[poll]   fd %d type %d want %x -> %x\n", fd, fty,
                             (unsigned)(want & 0xffff),
                             fd < 0 ? 0 : app_fd_ready(app_current(), fd, want));
-                    if (fty == 1) {
-                        int ro = 0, wo = 0, q = 0, hw = 0;
-                        pipe_state(app_fd_obj(fd), &ro, &wo, &q, &hw);
-                        kprintf("[poll]     pipe #%d: %d reader(s), %d writer(s), %d byte(s) queued, had_writer=%d\n",
-                                app_fd_obj(fd), ro, wo, q, hw);
-                    }
+                    if (fty == 1) descriptors_report_one(fd);
                 }
             }
             { int nms = lx_poll_nap(spins); if (nms) lx_poll_nap_sleep(nms); }
@@ -2770,7 +2764,7 @@ static void lx_dispatch_body(struct registers *r) {
             else if (pp[0] == 'f' && pp[1] == 'd' && pp[2] == '/') {
                 int fd = 0, k = 3, any = 0;
                 while (pp[k] >= '0' && pp[k] <= '9') { fd = fd * 10 + (pp[k] - '0'); k++; any = 1; }
-                if (any && !pp[k]) vis = app_fd_path(fd);
+                if (any && !pp[k]) vis = descriptor_path(fd, lbuf);
             }
             if (!vis) { r->rax = (uint64_t)-(long)LX_ENOENT; break; }
         } else {
@@ -2882,7 +2876,7 @@ static void lx_dispatch_body(struct registers *r) {
                     break;
                 }
                 if (ty == 2) {
-                    const char *fpath = app_fd_path_of(pfd);
+                    const char *fpath = app_fd_path(pfd);
                     if (fpath && fpath[0]) {
                         long rl = (long)r->rdx; int rf = 0;
                         if (rl & (LXO_WRONLY | LXO_RDWR)) rf |= O_WRONLY;
@@ -3519,7 +3513,7 @@ static void lx_dispatch_body(struct registers *r) {
                 r->rax = (uint64_t)-(long)LX_EBADF; break;
             }
             if (i1 == i2) { r->rax = 0; break; }
-            const char *p1 = app_fd_path_of(i1), *p2 = app_fd_path_of(i2);
+            const char *p1 = app_fd_path(i1), *p2 = app_fd_path(i2);
             int same = (p1 && p2 && p1[0] && p2[0]);
             if (same) { for (int k = 0;; k++) { if (p1[k] != p2[k]) { same = 0; break; }
                                                 if (!p1[k]) break; } }
@@ -3567,7 +3561,7 @@ static void lx_dispatch_body(struct registers *r) {
                           ? g_lxring[ring_slot & (LXRING_N - 1)].nr : 0xffffffffu;
             kprintf("[linuxabi] EBADF from %s(fd %lu) in pid %d tid %d -- so:\n",
                     lx_syscall_name(nr_e), (unsigned long)a1, pid_e, task_current_id());
-            app_fd_dump("after an EBADF");
+            descriptors_report(0, "after an EBADF");
         }
     }
     if ((long)r->rax == -(long)LX_EAGAIN) {
@@ -3580,16 +3574,12 @@ static void lx_dispatch_body(struct registers *r) {
             spin.n++;
             if (spin.n == 1000 || spin.n == 10000 || spin.n == 100000) {
                 long nrd = -1; int rdy = app_fd_ready((app_t *)app_current(), (int)a1, POLLIN);
-                int ty = app_fd_type((int)a1);
                 (void)app_fd_nread((int)a1, &nrd);
                 kprintf("[linuxabi] SPINNING: pid %d tid %d has had EAGAIN from %s(fd %lu) "
-                        "%lu times in a row -- poll says %s, FIONREAD says %ld, and the fd is: ",
+                        "%lu times in a row -- poll says %s, FIONREAD says %ld, and the fd is:\n",
                         app_current_pid(), tid_s, lx_syscall_name(nr_s), (unsigned long)a1, spin.n,
                         (rdy & POLLIN) ? "READABLE" : "not readable", nrd);
-                (void)ty;
-                app_fd_print((int)a1);
-                kprintf("\n");
-                if (app_fd_type((int)a1) == 1) app_pipe_peers(app_fd_obj((int)a1));
+                descriptors_report_one((int)a1);
                 if (spin.n == 1000) lx_user_backtrace(r);
             }
         } else { spin.tid = tid_s; spin.nr = nr_s; spin.fd = a1; spin.n = 1; }

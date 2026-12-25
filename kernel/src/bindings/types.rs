@@ -1,4 +1,3 @@
-pub const APP_FD_EAGAIN: i32 = -11;
 pub const MAX_APPS: u32 = 32;
 pub const USER_CS: u32 = 27;
 pub const USER_DS: u32 = 35;
@@ -16,6 +15,18 @@ pub const ENETUNREACH: u32 = 101;
 pub const ENOBUFS: u32 = 105;
 pub const ETIMEDOUT: u32 = 110;
 pub const ECONNREFUSED: u32 = 111;
+pub const EPOLL_CTL_ADD: u32 = 1;
+pub const EPOLL_CTL_DEL: u32 = 2;
+pub const EPOLL_CTL_MOD: u32 = 3;
+pub const O_CLOEXEC: u32 = 16;
+pub const F_DUPFD: u32 = 0;
+pub const F_GETFD: u32 = 1;
+pub const F_SETFD: u32 = 2;
+pub const F_DUPFD_CLOEXEC: u32 = 1030;
+pub const O_WRONLY: u32 = 1;
+pub const O_APPEND: u32 = 2;
+pub const O_TRUNC: u32 = 4;
+pub const O_CREAT: u32 = 8;
 pub const ISIG: u32 = 1;
 pub const ICANON: u32 = 2;
 pub const ECHO: u32 = 8;
@@ -281,7 +292,6 @@ pub struct app {
     pub trace_stepping: core::ffi::c_int,
     pub cowq: [u64; 64usize],
     pub ncowq: core::ffi::c_int,
-    pub fd: [app_fdent; 1024usize],
     pub seccomp_prog: [bpf_insn; 64usize],
     pub seccomp_n: core::ffi::c_int,
 }
@@ -308,24 +318,6 @@ pub struct app__bindgen_ty_1 {
 pub struct app__bindgen_ty_2 {
     pub path: [core::ffi::c_char; 48usize],
     pub perms: u8,
-}
-#[repr(C)]
-#[derive(Debug, Copy, Clone)]
-pub struct app_fdent {
-    pub used: u8,
-    pub type_: u8,
-    pub write_end: u8,
-    pub obj: core::ffi::c_int,
-    pub path: [core::ffi::c_char; 256usize],
-    pub off: core::ffi::c_long,
-    pub cloexec: u8,
-    pub nonblock: u8,
-    pub peer_ip: [u8; 4usize],
-    pub peer_port: u16,
-    pub epwatch: u8,
-    pub sndbuf: core::ffi::c_int,
-    pub rcvbuf: core::ffi::c_int,
-    pub sockflags: u32,
 }
 #[repr(C)]
 #[derive(Debug, Copy, Clone)]
@@ -436,6 +428,12 @@ pub struct rtc_time {
     pub hour: core::ffi::c_int,
     pub min: core::ffi::c_int,
     pub sec: core::ffi::c_int,
+}
+#[repr(C)]
+#[derive(Debug, Copy, Clone)]
+pub struct epoll_event {
+    pub events: core::ffi::c_uint,
+    pub data: core::ffi::c_ulong,
 }
 #[repr(C)]
 #[derive(Debug, Copy, Clone)]

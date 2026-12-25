@@ -14,6 +14,7 @@ use core::sync::atomic::{AtomicU64, Ordering::*};
 use crate::lock::Lock;
 use crate::processes::{MOST as MOST_PROCESSES, Process};
 use crate::task::Task;
+pub use send::send;
 
 const COUNT: usize = 65;
 const IGNORE: u64 = 1;
@@ -23,6 +24,8 @@ const KILL: Signal = Signal(9);
 const CONTINUE: Signal = Signal(18);
 const STOP: Signal = Signal(19);
 const STOP_FROM_TERMINAL: Signal = Signal(20);
+pub const BROKEN_PIPE: Signal = Signal(13);
+pub const FILE_TOO_LARGE: Signal = Signal(25);
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Signal(u8);
@@ -67,7 +70,7 @@ static SIGNALS: [Lock<Signals>; MOST_PROCESSES] = [const { Lock::new(Signals::NO
 static PENDING: [AtomicU64; MOST_PROCESSES] = [const { AtomicU64::new(0) }; MOST_PROCESSES];
 
 impl Signal {
-    fn new(number: c_int) -> Option<Self> {
+    pub fn new(number: c_int) -> Option<Self> {
         u8::try_from(number).ok().filter(|&number| (1..COUNT).contains(&usize::from(number))).map(Self)
     }
 

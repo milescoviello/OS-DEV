@@ -3,11 +3,8 @@
 #include "flock.h"
 #include "drm.h"
 #include "virtio_gpu.h"
-#include "inotify.h"
 #include "net.h"
 #include "pty.h"
-#include "pipe.h"
-#include "fifo.h"
 #include "bpf.h"
 #include "task.h"
 #include "smp.h"
@@ -15,7 +12,6 @@
 #include "interrupts.h"
 #include "gdt.h"
 #include "vmm.h"
-#include "unixsock.h"
 #include "mqueue.h"
 #include "sem.h"
 #include "sysvipc.h"
@@ -42,11 +38,8 @@
 
 unsigned long g_readahead_pages;
 int g_net_trace;
-static unsigned long g_net_calls;
+extern unsigned long g_net_calls;
 struct app apps[MAX_APPS];
-static long file_off(struct app *a, int fd);
-static void ofd_ref(int h);
-static void ofd_unref(int h);
 void app_cow_quarantine_flush(struct app *a);
 static int app_msync_of(struct app *a, uint64_t addr, uint64_t len);
 
@@ -377,7 +370,6 @@ const char *app_arg(app_t *a) { return a ? a->launch_arg : ""; }
 void       *app_task(app_t *a) { return a ? (void *)a->task : 0; }
 uint64_t    app_cr3(app_t *a) { return a ? a->cr3 : 0; }
 uint64_t    app_heap_bytes(app_t *a) { return (a && a->heap_end) ? a->heap_end - UHEAP_BASE : 0; }
-int         app_nfd_max(void)  { return APP_NFD; }
 uint64_t    app_stack_bytes(void) { return (uint64_t)(USTACK_PAGES - 1) * PAGE_SIZE; }
 int         app_proc_max(void) { return MAX_APPS; }
 int         app_vma_count(app_t *a) { return a ? a->nvma : 0; }
@@ -495,29 +487,6 @@ static int app_smaps_region(char *b, int p, int max, app_t *a, uint64_t start, u
     p = smaps_kv(b, p, max, "Swap:",       swap  * PAGE_SIZE / 1024);
     return p;
 }
-int app_format_fds(app_t *a, char *b, int max) {
-    if (!a || max <= 0) return 0;
-    int p = 0;
-    for (int i = 0; i < APP_NFD; i++) {
-        if (!a->fd[i].used) continue;
-        p = maps_dec(b, p, max, (uint64_t)i); p = maps_str(b, p, max, ": ");
-        if (a->fd[i].type == 1) {
-            p = maps_str(b, p, max, a->fd[i].write_end ? "pipe [write] #" : "pipe [read] #");
-            p = maps_dec(b, p, max, (uint64_t)a->fd[i].obj);
-        } else if (a->fd[i].type == 2) {
-            p = maps_str(b, p, max, "file ");
-            p = maps_str(b, p, max, a->fd[i].path);
-            p = maps_str(b, p, max, " @");
-            p = maps_dec(b, p, max, (uint64_t)file_off(a, i));
-        } else {
-            p = maps_str(b, p, max, "?");
-        }
-        p = maps_str(b, p, max, "\n");
-    }
-    if (p == 0) p = maps_str(b, p, max, "(no open fds)\n");
-    if (p < max) b[p] = 0;
-    return p;
-}
 int app_format_smaps(app_t *a, char *b, int max) {
     if (!a || max <= 0) return 0;
     int p = 0;
@@ -565,159 +534,6 @@ int app_format_pagemap(app_t *a, char *b, int max) {
 }
 
 static struct app *cur(void) { return (struct app *)task_self()->proc; }
-
-static void memfd_ref(int idx);
-static void memfd_unref(int idx);
-
-extern int unix_ep_conn(int ep);
-#define NSCM_INFLIGHT 1024
-#define SCM_SLOTS 128
-static void epoll_ref(int idx);
-static void epoll_unref(int idx);
-struct scment { struct fdent fe; short next; };
-static struct scment g_scmpool[NSCM_INFLIGHT];
-static short g_scmfree = -1;
-struct scmq { short head, tail; };
-static struct scmq g_scm[SCM_SLOTS][2];
-static volatile int g_scm_lock;
-static inline uint64_t scm_lock_take(void) {
-    uint64_t f; __asm__ volatile("pushfq; pop %0; cli" : "=r"(f) :: "memory");
-    while (__atomic_exchange_n(&g_scm_lock, 1, __ATOMIC_ACQUIRE)) __asm__ volatile("pause");
-    return f;
-}
-static inline void scm_lock_give(uint64_t f) {
-    __atomic_store_n(&g_scm_lock, 0, __ATOMIC_RELEASE);
-    __asm__ volatile("push %0; popfq" : : "r"(f) : "memory", "cc");
-}
-static void scm_pool_init(void) {
-    if (g_scmfree != -1) return;
-    for (int i = 0; i < NSCM_INFLIGHT - 1; i++) g_scmpool[i].next = (short)(i + 1);
-    g_scmpool[NSCM_INFLIGHT - 1].next = -1;
-    g_scmfree = 0;
-    for (int c = 0; c < SCM_SLOTS; c++) { g_scm[c][0].head = g_scm[c][0].tail = -1;
-                                          g_scm[c][1].head = g_scm[c][1].tail = -1; }
-}
-static int scmq_empty(struct scmq *q) { return q->head < 0; }
-static struct scmq *scm_out(int ep) {
-    int ci = unix_ep_conn(ep); if (ci < 0 || ci >= SCM_SLOTS) return 0;
-    return &g_scm[ci][ep & 1];
-}
-static struct scmq *scm_in(int ep) {
-    int ci = unix_ep_conn(ep); if (ci < 0 || ci >= SCM_SLOTS) return 0;
-    return &g_scm[ci][(ep & 1) ^ 1];
-}
-int app_scm_capacity(void) {
-    uint64_t f = scm_lock_take();
-    scm_pool_init();
-    int n = 0;
-    for (short i = g_scmfree; i >= 0; i = g_scmpool[i].next) if (++n >= 64) break;
-    scm_lock_give(f);
-    return n;
-}
-
-int app_scm_send(int ep, int fd) {
-    struct app *a = cur(); if (!a) return -1;
-    if (fd < 0 || fd >= APP_NFD || !a->fd[fd].used) return -1;
-    struct scmq *q = scm_out(ep); if (!q) return -1;
-    uint64_t sfl = scm_lock_take();
-    scm_pool_init();
-    short e = g_scmfree;
-    if (e < 0) { scm_lock_give(sfl); return -1; }
-    g_scmfree = g_scmpool[e].next;
-    g_scmpool[e].next = -1;
-    g_scmpool[e].fe = a->fd[fd];
-    g_scmpool[e].fe.cloexec = 0;
-    switch (g_scmpool[e].fe.type) {
-    case 1:  pipe_open_end(g_scmpool[e].fe.obj, g_scmpool[e].fe.write_end); break;
-    case 3:  memfd_ref(g_scmpool[e].fe.obj); break;
-    case 6:  epoll_ref(g_scmpool[e].fe.obj); break;
-    case 8:  inotify_ref(g_scmpool[e].fe.obj); break;
-    case 10: net_tcp_sock_ref(g_scmpool[e].fe.obj); break;
-    case 12: if (g_scmpool[e].fe.obj >= 0) unix_ref(g_scmpool[e].fe.obj); break;
-    case 11: pty_ref(g_scmpool[e].fe.obj); break;
-    case 17: drm_node_ref(g_scmpool[e].fe.obj); break;
-    case 2:  ofd_ref(g_scmpool[e].fe.obj); break;
-    default: break;
-    }
-    if (q->tail < 0) { q->head = q->tail = e; }
-    else { g_scmpool[q->tail].next = e; q->tail = e; }
-    scm_lock_give(sfl);
-    return 0;
-}
-
-static void fdt_take(void);
-static void app_fd_claims_reset(struct app *a);
-static void fdt_give(void);
-static int  app_fd_claim(struct app *a);
-static void app_fd_unclaim(struct app *a, int fd);
-void app_fd_unclaim_mark(struct app *a, int fd);
-
-int app_scm_recv(int ep) {
-    struct app *a = cur(); if (!a) return -1;
-    struct scmq *q = scm_in(ep); if (!q) return -1;
-    int fd = -1;
-    fd = app_fd_claim(a);
-    if (fd < 0) return -1;
-    uint64_t sfl = scm_lock_take();
-    scm_pool_init();
-    if (scmq_empty(q)) {
-        scm_lock_give(sfl);
-        app_fd_unclaim(a, fd);
-        return -1;
-    }
-    short e = q->head;
-    q->head = g_scmpool[e].next;
-    if (q->head < 0) q->tail = -1;
-    a->fd[fd] = g_scmpool[e].fe;
-    g_scmpool[e].next = g_scmfree; g_scmfree = e;
-    scm_lock_give(sfl);
-    return fd;
-}
-
-void app_scm_drop_conn(int ci) {
-    if (ci < 0 || ci >= SCM_SLOTS) return;
-    struct { int obj; uint8_t type, write_end; } doomed[32]; int n = 0;
-    uint64_t f = scm_lock_take();
-    scm_pool_init();
-    for (int side = 0; side < 2; side++) {
-        struct scmq *q = &g_scm[ci][side];
-        while (q->head >= 0 && n < 32) {
-            short e = q->head;
-            q->head = g_scmpool[e].next;
-            doomed[n].obj        = g_scmpool[e].fe.obj;
-            doomed[n].type       = g_scmpool[e].fe.type;
-            doomed[n].write_end  = g_scmpool[e].fe.write_end;
-            n++;
-            g_scmpool[e].next = g_scmfree; g_scmfree = e;
-        }
-        if (q->head < 0) q->tail = -1;
-    }
-    scm_lock_give(f);
-    for (int i = 0; i < n; i++) {
-        switch (doomed[i].type) {
-        case 1:  pipe_close_end(doomed[i].obj, doomed[i].write_end); break;
-        case 3:  memfd_unref(doomed[i].obj); break;
-        case 6:  epoll_unref(doomed[i].obj); break;
-        case 8:  inotify_free(doomed[i].obj); break;
-        case 10: net_tcp_sock_close(doomed[i].obj); break;
-        case 12: if (doomed[i].obj >= 0) unix_close(doomed[i].obj); break;
-        case 11: pty_close(doomed[i].obj); break;
-        case 17: drm_close_node(doomed[i].obj); break;
-        case 2:  ofd_unref(doomed[i].obj); break;
-        default: break;
-        }
-    }
-    if (n) kprintf("[scm] connection %d died with %d descriptor(s) still in flight; released them\n", ci, n);
-}
-
-int app_scm_peek(int ep) {
-    struct scmq *q = scm_in(ep); if (!q) return -1;
-    uint64_t f = scm_lock_take();
-    scm_pool_init();
-    int r = scmq_empty(q) ? -1 : 0;
-    scm_lock_give(f);
-    return r;
-}
 
 static void app_norm_abs(const char *in, char *out, int max) {
     int st[64], ln[64], nc = 0, i = 0;
@@ -869,13 +685,6 @@ int app_unveil_ok(app_t *a, const char *path, int need_write) {
     return 0;
 }
 
-
-
-
-
-
-
-
 int app_alive(app_t *a) { return a && a->used && !a->exited; }
 
 int app_slot_max(void) { return MAX_APPS; }
@@ -885,7 +694,6 @@ app_t *app_exited_slot(int i) {
     if (!a->used || !a->exited || a->zombie) return 0;
     return (app_t *)a;
 }
-
 
 static struct app *app_by_pid(int pid) {
     for (int i = 0; i < MAX_APPS; i++) if (apps[i].used && apps[i].pid == pid) return &apps[i];
@@ -1111,8 +919,8 @@ long app_waitid(int idtype, int id, struct siginfo *si, int options) {
     struct app *me = cur(); if (!me) return -1;
     int want = id;
     if (idtype == P_PIDFD) {
-        if (id < 0 || id >= APP_NFD || !me->fd[id].used || me->fd[id].type != 7) return -1;
-        want = me->fd[id].obj; idtype = P_PID;
+        want = app_pidfd_process(id); idtype = P_PID;
+        if (want < 0) return -1;
     }
     for (;;) {
         app_reap_children_of(me);
@@ -1142,7 +950,6 @@ long app_waitid(int idtype, int id, struct siginfo *si, int options) {
 }
 
 void app_task_forget_everywhere(void *t);
-static void app_fd_release(struct app *a);
 static int app_task_reapable(task_t *t) {
     if (!t) return 1;
     if (t->state == TASK_DEAD)
@@ -1181,7 +988,7 @@ int app_reap(app_t *a) {
         }
         flock_release_pid(a->pid);
         pty_release_pid(a->pid);
-        app_fd_release(a);
+        descriptors_end(a);
         if (a->task) {
             task_t *mt = a->task;
             app_task_forget_everywhere(mt);
@@ -1208,7 +1015,7 @@ int app_reap(app_t *a) {
             __asm__ volatile("push %0; popfq" : : "r"(flags2) : "memory", "cc");
         }
         for (int vi = 0; vi < a->nvma; vi++)
-            if (a->vma[vi].mfd >= 0) { memfd_unref(a->vma[vi].mfd); a->vma[vi].mfd = -1; }
+            if (a->vma[vi].mfd >= 0) { app_memfd_obj_unref(a->vma[vi].mfd); a->vma[vi].mfd = -1; }
         app_cow_quarantine_flush(a);
         if (!a->cr3_borrowed) vmm_destroy_address_space(a->cr3);
         a->cr3_borrowed = 0;
@@ -1289,30 +1096,9 @@ void app_key(app_t *a, char c) {
     window_press(a, c);
 }
 
-
-
-
-
-
-
 void app_arm_next_spawn(app_t *dest, int ppid) {
     g_pend_out_to = (struct app *)dest;
     g_pend_parent = ppid;
-}
-
-int app_open_console_alias(void) {
-    struct app *a = cur();
-    if (!a) return -1;
-    fdt_take();
-    for (int fd = 0; fd < APP_NFD; fd++) {
-        if (a->fd[fd].used) continue;
-        a->fd[fd].used = 1; a->fd[fd].type = 14; a->fd[fd].obj = 0;
-        a->fd[fd].off = 0; a->fd[fd].cloexec = 0; a->fd[fd].nonblock = 0;
-        fdt_give();
-        return fd;
-    }
-    fdt_give();
-    return -1;
 }
 
 void app_count_lx_syscall(unsigned long nr) {
@@ -1353,17 +1139,13 @@ void app_net_stall_watch(void) {
     if (told) return;
     for (int i = 0; i < MAX_APPS; i++) {
         if (!apps[i].used || apps[i].exited || !apps[i].lxcalls) continue;
-        int nsock = 0;
-        for (int fd = 0; fd < APP_NFD; fd++)
-            if (apps[i].fd[fd].used && apps[i].fd[fd].type == 10) nsock++;
+        int nsock = descriptors_streams(&apps[i]);
         if (!nsock) continue;
         told = 1;
         kprintf("[nettrace] pid %d has %d open socket(s) and has not touched one in 5s "
                 "-- what it is doing instead:\n", apps[i].pid, nsock);
         lx_trace_dump_last("the quiet socket", 0);
-        for (int fd = 0; fd < APP_NFD; fd++)
-            if (apps[i].fd[fd].used && apps[i].fd[fd].type == 6)
-                app_epoll_dump_of((app_t *)&apps[i], fd);
+        descriptors_report(apps[i].pid, "no network traffic for 5 s");
         app_dump_threads(apps[i].pid);
         return;
     }
@@ -1945,17 +1727,6 @@ app_t *app_out_to(void) {
     struct app *a = cur();
     return a ? (app_t *)a->out_to : 0;
 }
-
-
-
-
-
-
-
-
-
-
-
 
 uint64_t app_heap_base(void) { return UHEAP_BASE; }
 static int app_tlb_sync(struct app *a);
@@ -2611,7 +2382,7 @@ static int app_vma_carve_ex(struct app *a, uint64_t addr, uint64_t len, int exce
         }
 
         if (cs == s0 && ce == e0) {
-            if (a->vma[i].mfd >= 0) memfd_unref(a->vma[i].mfd);
+            if (a->vma[i].mfd >= 0) app_memfd_obj_unref(a->vma[i].mfd);
             uint64_t tfl = vma_alloc_lock(a);
             a->vma[i].start = 0;
             a->vma[i].fidx = -1; a->vma[i].mfd = -1;
@@ -2638,7 +2409,7 @@ static int app_vma_carve_ex(struct app *a, uint64_t addr, uint64_t len, int exce
             int ns = vma_pick_slot(a);
             if (ns < 0) { vma_alloc_unlock(a, cfl); return -1; }
             a->vma[ns] = a->vma[i];
-            if (a->vma[i].mfd >= 0) memfd_ref(a->vma[i].mfd);
+            if (a->vma[i].mfd >= 0) app_memfd_obj_ref(a->vma[i].mfd);
             a->vma[ns].start = ce;
             a->vma[ns].len   = e0 - ce;
             if (vma_has_offset(a->vma[ns])) a->vma[ns].foff += ce - s0;
@@ -3005,8 +2776,7 @@ int app_madvise(uint64_t addr, uint64_t len, int advice) {
 
 int app_process_madvise(int pidfd, uint64_t addr, uint64_t len, int advice) {
     struct app *me = cur(); if (!me || len == 0) return -1;
-    if (pidfd < 0 || pidfd >= APP_NFD || !me->fd[pidfd].used || me->fd[pidfd].type != 7) return -1;
-    struct app *t = app_by_pid(me->fd[pidfd].obj);
+    struct app *t = app_by_pid(app_pidfd_process(pidfd));
     if (!t || t->exited) return -1;
     if (t != me && t->parent != me->pid && me->parent != t->pid) return -1;
     if (advice != MADV_COLD) return -1;
@@ -3962,8 +3732,6 @@ int app_swap_out(uint64_t addr, uint64_t len) {
     return n;
 }
 
-
-
 int app_owns_address(app_t *a, uint64_t addr) {
     int in = 0;
     uint64_t fl = vma_lock(a);
@@ -3972,22 +3740,6 @@ int app_owns_address(app_t *a, uint64_t addr) {
     vma_unlock(a, fl);
     return in;
 }
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
 
 void app_jail_next(uint32_t promises, const char *path) {
     g_jail_promises = promises;
@@ -3998,8 +3750,6 @@ void app_jail_next(uint32_t promises, const char *path) {
 
 void app_set_traced(app_t *a, int on) { struct app *ap = (struct app *)a; if (ap) ap->traced = on ? 1 : 0; }
 int  app_is_traced(app_t *a)          { struct app *ap = (struct app *)a; return ap ? ap->traced : 0; }
-
-
 
 #define GFX_MAX_W 1024
 #define GFX_MAX_H 768
@@ -4036,12 +3786,6 @@ int app_gfx_get(app_t *a, uint32_t **buf, int *w, int *h) {
 
 void app_set_rawkb(int on) { struct app *a = cur(); if (a) a->rawkb = on ? 1 : 0; }
 int  app_get_rawkb(app_t *a) { return a && a->rawkb; }
-
-
-
-
-
-
 
 void app_key_raw(app_t *a, unsigned short ev) {
     int n = (a->rqh + 1) % 64;
@@ -4100,7 +3844,7 @@ void app_sys_exit(int code) {
     struct app *a = cur();
     a->exit_code = code; a->exited = 1;
     app_futex_forget(task_self());
-    app_fd_release(a);
+    descriptors_end(a);
     app_stop_siblings(a);
     app_vfork_release((app_t *)a);
     task_exit();
@@ -4242,7 +3986,6 @@ long app_oom_score_of(app_t *a) { return oom_score((struct app *)a); }
 int  app_oom_adj_get(app_t *a) { struct app *p = (struct app *)a; return p ? p->oom_adj : 0; }
 void app_oom_adj_set(app_t *a, int v) { struct app *p = (struct app *)a; if (p) { if (v < -1000) v = -1000; if (v > 1000) v = 1000; p->oom_adj = v; } }
 
-
 static void app_trampoline(void) {
     task_finish_switch();
     struct app *a = cur();
@@ -4302,17 +4045,13 @@ app_t *app_spawn(const void *elf, const char *title, uint64_t elfsz) {
     memset(a, 0, sizeof(*a));
     a->used = 1;
     app_slot_publish(a);
-        app_fd_claims_reset(a);
+    descriptors_start(a, g_pend_linux);
     a->pid = app_new_pid();
     a->pgid = a->sid = a->pid;
     if (g_pend_out_to || g_pend_parent) {
         a->out_to = g_pend_out_to;
         if (g_pend_parent) a->parent = g_pend_parent;
         g_pend_out_to = 0; g_pend_parent = 0;
-    }
-    if (g_pend_linux) for (int q = 0; q < 3; q++) {
-        a->fd[q].used = 1; a->fd[q].type = 14; a->fd[q].obj = 0;
-        a->fd[q].off = 0; a->fd[q].cloexec = 0; a->fd[q].nonblock = 0;
     }
     int ti = 0; if (title) while (title[ti] && ti < 23) { a->titlebuf[ti] = title[ti]; ti++; }
     a->titlebuf[ti] = 0;
@@ -4525,247 +4264,6 @@ static void thread_trampoline(void) {
     iret_to_user(&f);
 }
 
-static int fd_pipe_idx(struct app *a, int fd, int want_write) {
-    if (fd < 0 || fd >= APP_NFD || !a->fd[fd].used || a->fd[fd].type != 1) return -1;
-    if (a->fd[fd].write_end != (want_write ? 1 : 0)) return -1;
-    return a->fd[fd].obj;
-}
-
-#define NMEMFD 256
-#define MEMFD_MAX (16ul * 1024 * 1024)
-#define MEMFD_WIN_BASE 0xFFFF903000000000ull
-#define MEMFD_WIN(idx) (MEMFD_WIN_BASE + (uint64_t)(idx) * MEMFD_MAX)
-unsigned long g_memfd_grown;
-unsigned long g_memfd_reclaimed;
-unsigned long g_memfd_leaked;
-
-static struct memfd { int used, refs; unsigned seals; unsigned long size, cap;
-                      char *buf; int mapped; char name[64];
-                      int npg;
-                      int drain;
-                      volatile int glk;
-                      int named; } memfds[NMEMFD];
-static volatile int g_memfd_draining;
-
-static void memfd_glk_take(struct memfd *m) {
-    uint32_t spins = 0;
-    while (__atomic_exchange_n(&m->glk, 1, __ATOMIC_ACQUIRE))
-        if (++spins >= 1000) { spins = 0; task_yield(); }
-}
-static void memfd_glk_give(struct memfd *m) { __atomic_store_n(&m->glk, 0, __ATOMIC_RELEASE); }
-
-static inline uint64_t memfd_lock_take(void);
-static inline void memfd_lock_give(uint64_t f);
-static int memfd_claim_nl(const char *name, int *live_out) {
-    int got = -1, live = 0;
-    for (int i = 0; i < NMEMFD; i++) if (!memfds[i].used && !memfds[i].drain) {
-        struct memfd *m = &memfds[i];
-        m->used = 1; m->refs = 1; m->seals = 0; m->size = 0; m->cap = 0;
-        m->buf = 0; m->mapped = 0; m->npg = 0; m->named = 0;
-        int j = 0; if (name) while (name[j] && j < (int)sizeof m->name - 1) { m->name[j] = name[j]; j++; }
-        m->name[j] = 0;
-        got = i;
-        break;
-    }
-    if (got >= 0) for (int k = 0; k < NMEMFD; k++) if (memfds[k].used) live++;
-    if (live_out) *live_out = live;
-    return got;
-}
-static void memfd_claim_note(int got, int live, const char *name) {
-    if (got < 0) {
-        static int moaned;
-        if (!moaned) { moaned = 1;
-            kprintf("[memfd] TABLE FULL: all %d shared-memory objects are in use, "
-                    "refusing to create '%s'. Something is not giving references back.\n",
-                    NMEMFD, name ? name : "(anon)");
-        }
-        return;
-    }
-    static int peak;
-    if (live > peak) {
-        peak = live;
-        kprintf("[memfd] %d of %d shared-memory objects live (new peak) -- '%s'\n",
-                live, NMEMFD, name ? name : "(anon)");
-    }
-}
-static void memfd_reclaim(void);
-static int memfd_alloc(const char *name) {
-    int live = 0;
-    uint64_t f = memfd_lock_take();
-    int got = memfd_claim_nl(name, &live);
-    memfd_lock_give(f);
-    if (got < 0 && __atomic_load_n(&g_memfd_draining, __ATOMIC_ACQUIRE)) {
-        memfd_reclaim();
-        f = memfd_lock_take();
-        got = memfd_claim_nl(name, &live);
-        memfd_lock_give(f);
-    }
-    memfd_claim_note(got, live, name);
-    return got;
-}
-static volatile int g_memfd_lock;
-static inline uint64_t memfd_lock_take(void) {
-    uint64_t f; __asm__ volatile("pushfq; pop %0; cli" : "=r"(f) :: "memory");
-    while (__atomic_exchange_n(&g_memfd_lock, 1, __ATOMIC_ACQUIRE)) __asm__ volatile("pause");
-    return f;
-}
-static inline void memfd_lock_give(uint64_t f) {
-    __atomic_store_n(&g_memfd_lock, 0, __ATOMIC_RELEASE);
-    __asm__ volatile("push %0; popfq" : : "r"(f) : "memory", "cc");
-}
-static void memfd_ref(int idx) {
-    if (idx < 0 || idx >= NMEMFD) return;
-    uint64_t f = memfd_lock_take();
-    if (memfds[idx].used) memfds[idx].refs++;
-    memfd_lock_give(f);
-}
-
-long app_memfd_size(int fd) {
-    struct app *a = cur();
-    if (!a || fd < 0 || fd >= APP_NFD || !a->fd[fd].used || a->fd[fd].type != 3) return -1;
-    int idx = a->fd[fd].obj;
-    if (idx < 0 || idx >= NMEMFD || !memfds[idx].used) return -1;
-    return (long)memfds[idx].size;
-}
-static void memfd_unref(int idx) {
-    if (idx < 0 || idx >= NMEMFD) return;
-    uint64_t f = memfd_lock_take();
-    struct memfd *m = &memfds[idx];
-    if (m->used && --m->refs <= 0) {
-        m->used = 0; m->buf = 0; m->mapped = 0; m->size = m->cap = 0;
-        if (m->npg) { m->drain = 1; __atomic_fetch_add(&g_memfd_draining, 1, __ATOMIC_ACQ_REL); }
-    }
-    memfd_lock_give(f);
-}
-#define MEMFD_RECLAIM_BATCH 128
-static void memfd_reclaim(void) {
-    if (!__atomic_load_n(&g_memfd_draining, __ATOMIC_ACQUIRE)) return;
-    for (int idx = 0; idx < NMEMFD; idx++) {
-        struct memfd *m = &memfds[idx];
-        uint64_t f = memfd_lock_take();
-        int mine = (m->drain == 1);
-        if (mine) m->drain = 2;
-        int npg = m->npg;
-        memfd_lock_give(f);
-        if (!mine) continue;
-        uint64_t fr[MEMFD_RECLAIM_BATCH]; int nf = 0;
-        for (int p = 0; p < npg || nf; ) {
-            if (p < npg) {
-                uint64_t va = MEMFD_WIN(idx) + (uint64_t)p * PAGE_SIZE;
-                uint64_t ph = vmm_translate(va);
-                p++;
-                if (ph) { vmm_unmap(va); fr[nf++] = ph & ~(uint64_t)(PAGE_SIZE - 1); }
-                if (nf < MEMFD_RECLAIM_BATCH && p < npg) continue;
-            }
-            if (!nf) break;
-            if (vmm_tlb_shootdown()) {
-                for (int k = 0; k < nf; k++) pmm_free_frame(fr[k]);
-                __atomic_fetch_add(&g_memfd_reclaimed, (unsigned long)nf, __ATOMIC_RELAXED);
-            } else {
-                __atomic_fetch_add(&g_memfd_leaked, (unsigned long)nf, __ATOMIC_RELAXED);
-                static int told;
-                if (!told) { told = 1;
-                    kprintf("[memfd] %d page(s) of a dead object KEPT rather than freed: the "
-                            "shootdown was not acknowledged, so another core may still map them\n", nf); }
-            }
-            nf = 0;
-        }
-        f = memfd_lock_take();
-        m->npg = 0; m->drain = 0;
-        __atomic_fetch_sub(&g_memfd_draining, 1, __ATOMIC_ACQ_REL);
-        memfd_lock_give(f);
-    }
-}
-static void memfd_reclaimer(void) {
-    for (;;) { memfd_reclaim(); task_sleep_ms(200); }
-}
-void app_memfd_start_reclaimer(void) { task_create(memfd_reclaimer, 0, 0); }
-
-static int memfd_grow(struct memfd *m, unsigned long need) {
-    if (need <= m->cap) return 0;
-    if (need > MEMFD_MAX) return -1;
-    int idx = (int)(m - memfds);
-    int want = (int)((need + PAGE_SIZE - 1) / PAGE_SIZE);
-    while (m->npg < want) {
-        uint64_t ph = pmm_alloc_frame();
-        if (!ph) return -1;
-        memset(hhdm(ph), 0, PAGE_SIZE);
-        if (vmm_map(MEMFD_WIN(idx) + (uint64_t)m->npg * PAGE_SIZE, ph, PTE_WRITABLE | PTE_NX) != 0) {
-            pmm_free_frame(ph);
-            return -1;
-        }
-        uint64_t f = memfd_lock_take();
-        m->npg++;
-        m->cap = (unsigned long)m->npg * PAGE_SIZE;
-        m->buf = (char *)MEMFD_WIN(idx);
-        memfd_lock_give(f);
-        __atomic_fetch_add(&g_memfd_grown, 1, __ATOMIC_RELAXED);
-    }
-    return 0;
-}
-
-static int memfd_st_pass, memfd_st_fail;
-static void memfd_ck(int cond, const char *what) {
-    if (cond) { memfd_st_pass++; kprintf("[ ok ] memfd: %s\n", what); }
-    else      { memfd_st_fail++; kprintf("[FAIL] memfd: %s\n", what); }
-}
-void app_memfd_selftest(void) {
-    const unsigned long first = 2304, second = 6912;
-    const char PAT = (char)0xA5;
-    int idx = memfd_alloc("memfdselftest");
-    if (idx < 0) { memfd_ck(0, "a memfd object was available"); goto summary; }
-    struct memfd *m = &memfds[idx];
-    memfd_glk_take(m);
-
-    if (memfd_grow(m, first) != 0) { memfd_ck(0, "a fresh memfd grew to a cursor pool's size"); goto cleanup; }
-    memfd_ck(1, "a fresh memfd grew to a cursor pool's size");
-    m->size = first;
-    for (unsigned long i = 0; i < first; i++) m->buf[i] = PAT;
-
-    unsigned long cap0 = m->cap;
-    char *old = m->buf;
-    uint64_t ph0 = vmm_translate((uint64_t)(uintptr_t)old);
-    memfd_ck(second > cap0, "the second resize really is past the capacity, so it must add pages");
-
-    m->mapped = 1;
-    int grew = memfd_grow(m, second);
-    memfd_ck(grew == 0, "growing a MAPPED memfd past its capacity SUCCEEDS");
-    if (grew != 0) goto cleanup;
-    memfd_ck(m->cap >= second, "the capacity really did grow to hold the request");
-
-    int intact = 1;
-    for (unsigned long i = 0; i < first; i++) if (m->buf[i] != PAT) { intact = 0; break; }
-    memfd_ck(intact, "the bytes written before the grow survived it");
-    memfd_ck(m->buf == old, "the object did not move, so every pointer into it is still valid");
-    memfd_ck(ph0 && vmm_translate((uint64_t)(uintptr_t)m->buf) == ph0,
-             "its first page is still the same frame, so a live mapping still shares it");
-    int zero = 1;
-    for (unsigned long i = cap0; i < m->cap; i++) if (m->buf[i]) { zero = 0; break; }
-    memfd_ck(zero, "the pages the grow added read as zeros");
-
-    char *stable = m->buf;
-    int again = memfd_grow(m, second + PAGE_SIZE);
-    memfd_ck(again == 0 && m->buf == stable && m->cap >= second + PAGE_SIZE,
-             "a further grow moves nothing either");
-
-  cleanup:
-    memfd_glk_give(m);
-    m->mapped = 0;
-    {   int npg = m->npg;
-        memfd_unref(idx);
-        memfd_ck(!memfds[idx].used && (npg == 0 || memfds[idx].drain == 1),
-                 "a dead object's slot is held until its frames are reclaimed");
-        memfd_reclaim();
-        int gone = 1;
-        for (int p = 0; p < npg; p++)
-            if (vmm_translate(MEMFD_WIN(idx) + (uint64_t)p * PAGE_SIZE)) { gone = 0; break; }
-        memfd_ck(gone && !memfds[idx].drain && !memfds[idx].npg,
-                 "teardown unmapped and freed every page the object owned");
-    }
-  summary:
-    kprintf("memfd self-test: %d passed, %d failed\n", memfd_st_pass, memfd_st_fail);
-}
-
 static unsigned long g_memfd_mmap_fail;
 static uint64_t memfd_mmap_no(const char *why, int fd, uint64_t len, uint64_t off) {
     g_memfd_mmap_fail++;
@@ -4779,15 +4277,16 @@ unsigned long app_memfd_mmap_failures(void) { return g_memfd_mmap_fail; }
 
 static uint64_t app_mmap_memfd_nl(int fd, uint64_t len, uint64_t off, int prot, int priv) {
     struct app *a = cur(); if (!a || !len) return 0;
-    if (fd < 0 || fd >= APP_NFD || !a->fd[fd].used || a->fd[fd].type != 3)
+    if (app_fd_type(fd) != 3)
         return memfd_mmap_no("that descriptor is not a memfd", fd, len, off);
-    struct memfd *m = &memfds[a->fd[fd].obj];
-    if (!m->used || !m->buf)
+    int file = app_fd_obj(fd);
+    unsigned long room = 0;
+    if (app_memfd_obj_info(file, 0, 0, &room) != 0)
         return memfd_mmap_no("the object has no buffer", fd, len, off);
     len = (len + PAGE_SIZE - 1) & ~(uint64_t)(PAGE_SIZE - 1);
     if (off & (PAGE_SIZE - 1))
         return memfd_mmap_no("the offset is not page-aligned", fd, len, off);
-    if (off + len > m->cap)
+    if (off + len > room)
         return memfd_mmap_no("the range runs past the object's capacity", fd, len, off);
     if (vma_full(a))
         return memfd_mmap_no("the VMA table is full", fd, len, off);
@@ -4801,7 +4300,7 @@ static uint64_t app_mmap_memfd_nl(int fd, uint64_t len, uint64_t off, int prot, 
     uint64_t pflags = PTE_USER | ((prot & 4) ? 0 : PTE_NX);
     if (prot & 2) pflags |= priv ? PTE_COW : PTE_WRITABLE;
     for (uint64_t i = 0; i < len; i += PAGE_SIZE) {
-        uint64_t phys = vmm_translate((uint64_t)(uintptr_t)(m->buf + off + i));
+        uint64_t phys = memory_file_frame(file, off + i);
         if (!phys || !pmm_refcountable(phys)) goto unwind;
         if (vmm_map(base + i, phys, pflags) != 0) goto unwind;
         pmm_addref(phys);
@@ -4815,9 +4314,8 @@ static uint64_t app_mmap_memfd_nl(int fd, uint64_t len, uint64_t off, int prot, 
         return memfd_mmap_no("a page of the object is unbacked or not refcountable, so the "
                              "mapping would have had a hole in it", fd, len, off);
     }
-    m->mapped = 1;
-    memfd_ref(a->fd[fd].obj);
-    a->vma[vs11].mfd = (short)a->fd[fd].obj;
+    app_memfd_obj_ref(file);
+    a->vma[vs11].mfd = (short)file;
     a->vma[vs11].foff = off;
     a->vma[vs11].prot = (uint8_t)(VMA_PROT_READ | ((prot & 2) ? VMA_PROT_WRITE : 0) | ((prot & 4) ? VMA_PROT_EXEC : 0));
 
@@ -4825,8 +4323,8 @@ static uint64_t app_mmap_memfd_nl(int fd, uint64_t len, uint64_t off, int prot, 
 }
 static uint64_t app_mmap_drm_nl(int fd, uint64_t len, uint64_t off) {
     struct app *a = cur(); if (!a || !len) return 0;
-    if (fd < 0 || fd >= APP_NFD || !a->fd[fd].used || a->fd[fd].type != 17) return 0;
-    int node = a->fd[fd].obj;
+    if (app_fd_type(fd) != 17) return 0;
+    int node = app_fd_obj(fd);
     uint64_t have = drm_map_size(node, off);
     if (!have) return 0;
     len = (len + PAGE_SIZE - 1) & ~(uint64_t)(PAGE_SIZE - 1);
@@ -4866,1682 +4364,28 @@ uint64_t app_mmap_drm(int fd, uint64_t len, uint64_t off) {
     return r_;
 }
 
-uint64_t app_mmap_memfd(int fd, uint64_t len, uint64_t off) { return app_mmap_memfd_ex(fd, len, off, 3, 0); }
 uint64_t app_mmap_memfd_ex(int fd, uint64_t len, uint64_t off, int prot, int priv) {
     struct app *a_ = cur();
-    if (a_ && fd >= 0 && fd < APP_NFD && a_->fd[fd].used && a_->fd[fd].type == 3 && len &&
-        !(off & (PAGE_SIZE - 1)) && off + len <= MEMFD_MAX) {
-        struct memfd *m = &memfds[a_->fd[fd].obj];
-        memfd_glk_take(m);
-        if (m->used && m->buf) (void)memfd_grow(m, off + ((len + PAGE_SIZE - 1) & ~(uint64_t)(PAGE_SIZE - 1)));
-        memfd_glk_give(m);
-    }
+    if (len && !(off & (PAGE_SIZE - 1)) && app_fd_type(fd) == 3 && app_memfd_obj_info(app_fd_obj(fd), 0, 0, 0) == 0)
+        memory_file_reserve(app_fd_obj(fd), off + len);
     uint64_t f_ = vma_lock(a_);
     uint64_t r_ = app_mmap_memfd_nl(fd, len, off, prot, priv);
     vma_unlock(a_, f_);
     return r_;
 }
 
-int app_scm_take_memfd_idx(int ep, void **base, unsigned long *size, int *idx_out) {
-    static int told;
-    struct scmq *q = scm_in(ep);
-    if (!q) {
-        if (told++ < 8)
-            kprintf("[scm] ep %d (conn %d) has NO QUEUE: the connection index is past "
-                    "SCM_SLOTS (%d) -- this connection can never pass a descriptor\n",
-                    ep, unix_ep_conn(ep), SCM_SLOTS);
-        return -1;
-    }
-    if (scmq_empty(q)) {
-        if (told++ < 8)
-            kprintf("[scm] ep %d (conn %d) queue is EMPTY -- the sender either never "
-                    "queued one or an earlier take consumed it\n", ep, unix_ep_conn(ep));
-        return -1;
-    }
-    if (g_scmpool[q->head].fe.type != 3) {
-        if (told++ < 8)
-            kprintf("[scm] ep %d queue head is fd type %d, not a memfd\n",
-                    ep, g_scmpool[q->head].fe.type);
-        return -1;
-    }
-    int idx = g_scmpool[q->head].fe.obj;
-    if (idx < 0 || idx >= NMEMFD || !memfds[idx].used || !memfds[idx].buf) {
-        if (told++ < 8)
-            kprintf("[scm] ep %d queue head names memfd %d, which is %s\n", ep, idx,
-                    (idx < 0 || idx >= NMEMFD) ? "out of range"
-                      : !memfds[idx].used ? "not in use" : "in use but has no buffer");
-        return -1;
-    }
-    if (base) *base = memfds[idx].buf;
-    if (size) *size = memfds[idx].size ? memfds[idx].size : memfds[idx].cap;
-    if (idx_out) *idx_out = idx;
-    memfd_ref(idx);
-    memfd_unref(idx);
-    {   uint64_t sfl = scm_lock_take();
-        short e = q->head;
-        if (e >= 0) {
-            q->head = g_scmpool[e].next;
-            if (q->head < 0) q->tail = -1;
-            g_scmpool[e].next = g_scmfree; g_scmfree = e;
-        }
-        scm_lock_give(sfl);
-    }
-    return 0;
-}
-int app_scm_take_memfd(int ep, void **base, unsigned long *size) {
-    return app_scm_take_memfd_idx(ep, base, size, 0);
-}
-
-unsigned long g_memfd_share_bad, g_memfd_share_ok;
 extern unsigned long g_flt_cow_shared;
-unsigned long app_memfd_share_audit(int verbose) {
-    unsigned long bad = 0, okc = 0, maps = 0;
-    for (int mi = 0; mi < NMEMFD; mi++) {
-        struct memfd *m = &memfds[mi];
-        if (!m->used || !m->buf || !m->mapped) continue;
-        for (int pi = 0; pi < MAX_APPS; pi++) {
-            struct app *a = &apps[pi];
-            if (!a->used || !a->cr3) continue;
-            for (int i = 0; i < a->nvma; i++) {
-                uint64_t vstart = 0, vlen = 0, vfoff = 0;
-                uint64_t fl = vma_lock(a);
-                if (a->vma[i].len && a->vma[i].mfd == mi && a->vma[i].shared) {
-                    vstart = a->vma[i].start; vlen = a->vma[i].len; vfoff = a->vma[i].foff;
-                }
-                vma_unlock(a, fl);
-                if (!vlen) continue;
-                maps++;
-                uint64_t npg = vlen / PAGE_SIZE;
-                if (!npg) continue;
-                uint64_t stride = npg > 16 ? npg / 16 : 1;
-                for (uint64_t pg = 0; pg < npg; pg += stride) {
-                    uint64_t off = pg * PAGE_SIZE;
-                    uint64_t ooff = vfoff + off;
-                    if (ooff >= m->cap) break;
-                    uint64_t want = vmm_translate((uint64_t)(uintptr_t)(m->buf + ooff));
-                    uint64_t got  = vmm_translate_in(a->cr3, vstart + off);
-                    if (!want) continue;
-                    if (got == want) { okc++; continue; }
-                    bad++;
-                    if (bad <= 4)
-                        kprintf("[share] ** memfd %d ('%s') is NOT SHARED with pid %d: object offset "
-                                "%lu is phys %lx, but the process's mapping at %lx resolves to %lx "
-                                "-- %s **\n",
-                                mi, m->name[0] ? m->name : "?", a->pid, (unsigned long)ooff,
-                                (unsigned long)want, (unsigned long)(vstart + off),
-                                (unsigned long)got,
-                                got ? "a DIFFERENT frame, so whatever that process writes there "
-                                      "nobody else sees"
-                                    : "NOT MAPPED AT ALL, though a memfd mapping is eager: "
-                                      "something unmapped it and left the VMA behind");
-                }
-            }
-        }
-    }
-    g_memfd_share_bad += bad;
-    g_memfd_share_ok  += okc;
-    if (verbose)
-        kprintf("[share] %lu mapping(s) of mapped memfds, %lu sampled page(s) agree, %lu do NOT "
-                "(sampled 16 per mapping, so the pages between are not proven); %lu COW fault(s) "
-                "on a shared page were answered WITHOUT copying (M2209)\n",
-                maps, okc, bad, g_flt_cow_shared);
-    if (verbose) {
-        int listed = 0;
-        for (int mi = 0; mi < NMEMFD && listed < 12; mi++) {
-            struct memfd *m = &memfds[mi];
-            if (!m->used || !m->buf) continue;
-            const char *n = m->name;
-            if (!(n[0]=='o' && n[1]=='r' && n[2]=='g' && n[3]=='.')) continue;
-            int pids[8], np2 = 0;
-            for (int pi = 0; pi < MAX_APPS && np2 < 8; pi++) {
-                struct app *a2 = &apps[pi];
-                if (!a2->used || !a2->cr3) continue;
-                int has = 0;
-                uint64_t fl2 = vma_lock(a2);
-                for (int i = 0; i < a2->nvma; i++)
-                    if (a2->vma[i].len && a2->vma[i].mfd == mi) { has = 1; break; }
-                vma_unlock(a2, fl2);
-                if (has) pids[np2++] = a2->pid;
-            }
-            listed++;
-            if (np2 == 0)
-                kprintf("[share]   '%s' (%lu bytes) is mapped by NOBODY -- whoever created it "
-                        "has not mmap'd it and no peer has either\n", n, m->size);
-            else {
-                kprintf("[share]   '%s' (%lu bytes) mapped by %d process(es):", n, m->size, np2);
-                for (int i = 0; i < np2; i++) kprintf(" pid %d", pids[i]);
-                kprintf("%s\n", np2 == 1 ? "  -- ONE side only, so nothing is being shared "
-                                            "through it" : "");
-            }
-        }
-    }
-    return bad;
-}
 
-int app_memfd_obj_info(int idx, void **base, unsigned long *size, unsigned long *cap) {
-    if (idx < 0 || idx >= NMEMFD) return -1;
-    uint64_t f = memfd_lock_take();
-    int ok = memfds[idx].used && memfds[idx].buf;
-    if (ok) {
-        if (base) *base = memfds[idx].buf;
-        if (size) *size = memfds[idx].size;
-        if (cap)  *cap  = memfds[idx].cap;
-    }
-    memfd_lock_give(f);
-    return ok ? 0 : -1;
-}
-
-void app_memfd_obj_ref(int idx)   { memfd_ref(idx); }
-void app_memfd_obj_unref(int idx) { memfd_unref(idx); }
-int app_memfd_inuse(void) {
-    int n = 0;
-    uint64_t f = memfd_lock_take();
-    for (int i = 0; i < NMEMFD; i++) if (memfds[i].used) n++;
-    memfd_lock_give(f);
-    return n;
-}
-
-int app_scm_give_kernel_memfd(int ep, const char *name, const void *data, unsigned long len) {
-    struct scmq *q = scm_out(ep); if (!q) return -1;
-    if (app_scm_capacity() < 1) return -1;
-    int idx = memfd_alloc(name); if (idx < 0) return -1;
-    struct memfd *m = &memfds[idx];
-    memfd_glk_take(m);
-    int grew = memfd_grow(m, len);
-    memfd_glk_give(m);
-    if (grew != 0) { memfd_unref(idx); return -1; }
-    for (unsigned long i = 0; i < len; i++) m->buf[i] = ((const char *)data)[i];
-    m->size = len;
-    struct fdent fe;
-    for (unsigned long i = 0; i < sizeof fe; i++) ((char *)&fe)[i] = 0;
-    fe.used = 1; fe.type = 3 ; fe.obj = idx; fe.off = 0;
-    {   uint64_t sfl = scm_lock_take();
-        scm_pool_init();
-        short e = g_scmfree;
-        if (e < 0) { scm_lock_give(sfl); memfd_unref(idx); return -1; }
-        g_scmfree = g_scmpool[e].next;
-        g_scmpool[e].next = -1;
-        g_scmpool[e].fe = fe;
-        if (q->tail < 0) { q->head = q->tail = e; }
-        else { g_scmpool[q->tail].next = e; q->tail = e; }
-        scm_lock_give(sfl);
-    }
-    return 0;
-}
-
-#define APP_FD_FIRST 3
-static int app_fd_over_limit(struct app *a) {
-    if (!a->rlim_nofile) return 0;
-    int used = 0;
-    for (int i = APP_FD_FIRST; i < APP_NFD; i++) if (a->fd[i].used) used++;
-    return used >= (int)a->rlim_nofile;
-}
-
-static volatile int fdt_lock;
-static void fdt_take(void) {
-    uint32_t spins = 0;
-    while (__atomic_exchange_n(&fdt_lock, 1, __ATOMIC_ACQUIRE))
-        if (++spins >= 1000) { spins = 0; task_yield(); }
-}
-static void fdt_give(void) { __atomic_store_n(&fdt_lock, 0, __ATOMIC_RELEASE); }
-
-static void *g_fd_owner[APP_NFD];
-
-static uint8_t g_fd_claimed[MAX_APPS][APP_NFD];
 static int app_slot(struct app *a) {
     long i = a - apps;
     return (i >= 0 && i < MAX_APPS) ? (int)i : -1;
 }
 int app_slot_of(app_t *a) { return a ? app_slot(a) : -1; }
 int app_is_killed(app_t *a) { return a->kill; }
-static void app_fd_claims_reset(struct app *a) {
-    int ai = app_slot(a);
-    if (ai < 0) return;
-    for (int i = 0; i < APP_NFD; i++) g_fd_claimed[ai][i] = 0;
-}
-static void app_fd_mark(struct app *a, int fd, int v) {
-    int ai = app_slot(a);
-    if (ai >= 0 && fd >= 0 && fd < APP_NFD) g_fd_claimed[ai][fd] = (uint8_t)v;
-}
-void app_fd_unclaim_mark(struct app *a, int fd) {
-    if (fd >= 0 && fd < APP_NFD && g_fd_owner[fd] == (void *)a) g_fd_owner[fd] = 0;
-}
-static int app_fd_claim(struct app *a) {
-    if (!a) return -1;
-    fdt_take();
-    int fd = -1;
-    {   int ai = app_slot(a);
-        if (!app_fd_over_limit(a))
-            for (int i = APP_FD_FIRST; i < APP_NFD; i++)
-                if (!a->fd[i].used && !(ai >= 0 && g_fd_claimed[ai][i])) { fd = i; break; }
-        if (fd < 0) {
-            static int shown;
-            if (++shown <= 4) {
-                int nused = 0, nclaim = 0, nboth = 0;
-                for (int i = APP_FD_FIRST; i < APP_NFD; i++) {
-                    int u = a->fd[i].used ? 1 : 0;
-                    int c = (ai >= 0 && g_fd_claimed[ai][i]) ? 1 : 0;
-                    nused += u; nclaim += c; nboth += (u && c);
-                }
-                kprintf("[fd] pid %d OUT OF DESCRIPTORS: %d held, %d claimed, %d both -- "
-                        "%d slot(s) blocked by a CLAIM WITH NO OWNER%s\n",
-                        app_current_pid(), nused, nclaim, nboth, nclaim - nboth,
-                        app_fd_over_limit(a) ? " (RLIMIT_NOFILE reached)" : "");
-                {   int byt[20]; for (int k = 0; k < 20; k++) byt[k] = 0;
-                    for (int i = APP_FD_FIRST; i < APP_NFD; i++)
-                        if (a->fd[i].used) {
-                            int t = a->fd[i].type; if (t < 0 || t > 19) t = 19;
-                            byt[t]++;
-                        }
-                    static const char *tn[20] = { "free","pipe","file","memfd","timerfd",
-                        "eventfd","epoll","pidfd","inotify","udp","tcp","pty","unix",
-                        "unix-listen","console","inet-listen","inet-accepted","?17","?18","other" };
-                    kprintf("[fd]   by type:");
-                    for (int k = 0; k < 20; k++) if (byt[k]) kprintf(" %s=%d", tn[k], byt[k]);
-                    kprintf("\n");
-                }
-            }
-        }
-    }
-    if (fd >= 0) {
-        { void **owner = g_fd_owner;
-          if (owner[fd] == (void *)a) {
-              static int shown;
-              if (++shown <= 8)
-                  kprintf("[fdrace] ** fd %d handed to tid %d while pid %d STILL HOLDS IT -- "
-                          "two owners, one descriptor **\n", fd,
-                          task_self() ? (int)task_self()->id : -1, app_current_pid());
-          }
-          owner[fd] = (void *)a; }
-        app_fd_mark(a, fd, 1);
-        a->fd[fd] = (struct fdent){ 0 };
-        a->fd[fd].used = 1;
-    }
-    fdt_give();
-    return fd;
-}
-static void app_fd_unclaim(struct app *a, int fd) {
-    if (!a || fd < 0 || fd >= APP_NFD) return;
-    fdt_take();
-    a->fd[fd] = (struct fdent){ 0 };
-    app_fd_mark(a, fd, 0);
-    fdt_give();
-}
 
-int app_pipe(int *out) {
-    struct app *a = cur(); if (!a) return -1;
-    int idx = pipe_new(); if (idx < 0) return -1;
-    int rfd = -1, wfd = -1;
-    int nofile_used = 0;
-    for (int i = APP_FD_FIRST; i < APP_NFD; i++) if (a->fd[i].used) nofile_used++;
-    if (!a->rlim_nofile || nofile_used + 2 <= (int)a->rlim_nofile) {
-        rfd = app_fd_claim(a);
-        wfd = app_fd_claim(a);
-    }
-    if (rfd < 0 || wfd < 0) {
-        app_fd_unclaim(a, rfd); app_fd_unclaim(a, wfd);
-        pipe_close_end(idx, 0); pipe_close_end(idx, 1); return -1;
-    }
-    a->fd[rfd] = (struct fdent){ 1, 1, 0, idx, {0}, 0 };
-    a->fd[wfd] = (struct fdent){ 1, 1, 1, idx, {0}, 0 };
-    out[0] = rfd; out[1] = wfd; return 0;
-}
-int app_pipe2(int *out, int flags) {
-    if (app_pipe(out) < 0) return -1;
-    if (flags & O_CLOEXEC) { struct app *a = cur(); if (a) { a->fd[out[0]].cloexec = 1; a->fd[out[1]].cloexec = 1; } }
-    return 0;
-}
-#define FILEFD_CAP (1u << 20)
-#define EVFD_NWAIT 16
-static struct { struct app *a; int fd; void *task; int used; } g_evfd_wait[EVFD_NWAIT];
-static void eof_spin_watch(struct app *a, int fd, long n) {
-    static int lastfd = -1; static unsigned long run; static int told;
-    if (n != 0) { if (fd == lastfd) run = 0; return; }
-    if (fd != lastfd) { lastfd = fd; run = 0; }
-    if (++run == 200 && !told) {
-        told = 1;
-        kprintf("[nettrace] pid %d fd %d (type %d) has read EOF 200 times in a row -- "
-                "this thread is spinning on a descriptor that will never have data\n",
-                a->pid, fd, a->fd[fd].used ? a->fd[fd].type : -1);
-        if (a->fd[fd].used && a->fd[fd].type == 2)
-            kprintf("[nettrace]   it is the file '%s' at offset %ld\n",
-                    a->fd[fd].path, file_off(a, fd));
-    }
-}
-#define NET_BLOCKING(expr) ({                                             \
-    uint64_t _nf; __asm__ volatile("pushfq; pop %0" : "=r"(_nf));          \
-    __asm__ volatile("sti");                                               \
-    __typeof__(expr) _nr = (expr);                                         \
-    if (!(_nf & (1u << 9))) __asm__ volatile("cli");                       \
-    _nr; })
-
-static long app_fd_read_inner(int fd, void *buf, unsigned long max);
-static void epoll_note_drain(struct app *a, int fd);
-static void epoll_note_post(struct app *a, int fd);
-static void epoll_note_peer_ready(int fdtype, int obj);
-void app_wake_pollers(struct app *a);
-long app_fd_read(int fd, void *buf, unsigned long max) {
-    long n = app_fd_read_inner(fd, buf, max);
-    if (g_net_trace) { struct app *a = cur(); if (a) eof_spin_watch(a, fd, n); }
-    if (n > 0) { struct app *a = cur(); if (a) epoll_note_drain(a, fd); }
-    return n;
-}
-#define APP_NOFD 1024
-static struct { int refs; long off; uint8_t append; } g_ofd[APP_NOFD];
-static volatile int g_ofd_lk;
-static int ofd_new(long off, int append) {
-    uint64_t f;
-    __asm__ volatile("pushfq; pop %0; cli" : "=r"(f) :: "memory");
-    while (__atomic_exchange_n(&g_ofd_lk, 1, __ATOMIC_ACQUIRE)) __asm__ volatile("pause");
-    int h = 0;
-    for (int i = 0; i < APP_NOFD; i++)
-        if (!g_ofd[i].refs) { g_ofd[i].refs = 1; g_ofd[i].off = off; g_ofd[i].append = (uint8_t)append; h = i + 1; break; }
-    __atomic_store_n(&g_ofd_lk, 0, __ATOMIC_RELEASE);
-    __asm__ volatile("push %0; popfq" : : "r"(f) : "memory", "cc");
-    return h;
-}
-static void ofd_ref(int h)   { if (h > 0 && h <= APP_NOFD) __atomic_fetch_add(&g_ofd[h - 1].refs, 1, __ATOMIC_ACQ_REL); }
-static void ofd_unref(int h) { if (h > 0 && h <= APP_NOFD && g_ofd[h - 1].refs > 0) __atomic_fetch_sub(&g_ofd[h - 1].refs, 1, __ATOMIC_ACQ_REL); }
-static long file_off(struct app *a, int fd) {
-    int h = a->fd[fd].obj;
-    return (h > 0 && h <= APP_NOFD) ? g_ofd[h - 1].off : a->fd[fd].off;
-}
-static void file_off_set(struct app *a, int fd, long v) {
-    int h = a->fd[fd].obj;
-    if (h > 0 && h <= APP_NOFD) g_ofd[h - 1].off = v; else a->fd[fd].off = v;
-}
-static int file_append(struct app *a, int fd) {
-    int h = a->fd[fd].obj;
-    return (h > 0 && h <= APP_NOFD) ? g_ofd[h - 1].append : 0;
-}
-
-static long app_fd_read_inner(int fd, void *buf, unsigned long max) {
-    struct app *a = cur(); if (!a) return -1;
-    if (fd >= 0 && fd < APP_NFD && a->fd[fd].used && a->fd[fd].type == 2) {
-        long off = file_off(a, fd);
-        if (off < 0) return -1;
-        { struct statx st;
-          if (vfs_stat(a->fd[fd].path, &st) == 0 && (st.stx_mode & S_IFMT) == S_IFDIR)
-              return APP_FD_EISDIR; }
-        long n = vfs_pread(a->fd[fd].path, buf, max, (uint64_t)off);
-        if (n > 0) file_off_set(a, fd, off + n);
-        if (n < 0) {
-            static int told;
-            if (++told <= 12)
-                kprintf("[app] read(fd %d) FAILED on an open regular file: \"%s\" off=%ld max=%lu\n",
-                        fd, a->fd[fd].path, off, max);
-        }
-        return n;
-    }
-    if (fd >= 0 && fd < APP_NFD && a->fd[fd].used && a->fd[fd].type == 3) {
-        struct memfd *m = &memfds[a->fd[fd].obj];
-        long off = a->fd[fd].off; if (off < 0) return -1;
-        if ((unsigned long)off >= m->size) return 0;
-        unsigned long n = m->size - (unsigned long)off; if (n > max) n = max;
-        for (unsigned long i = 0; i < n; i++) ((char *)buf)[i] = m->buf[off + i];
-        a->fd[fd].off = off + (long)n;
-        return (long)n;
-    }
-    if (fd >= 0 && fd < APP_NFD && a->fd[fd].used && a->fd[fd].type == 4) {
-        if (max < 8) return -1;
-        for (;;) {
-            uint64_t f = irq_save();
-            long exp = a->fd[fd].off;
-            uint64_t now = timer_ms();
-            if (exp != 0 && now >= (uint64_t)exp) {
-                long interval = a->fd[fd].obj;
-                uint64_t count = 1;
-                if (interval > 0) {
-                    count += (now - (uint64_t)exp) / (uint64_t)interval;
-                    a->fd[fd].off = exp + (long)(count * (uint64_t)interval);
-                } else {
-                    a->fd[fd].off = 0;
-                }
-                irq_restore(f);
-                for (int i = 0; i < 8; i++) ((char *)buf)[i] = (char)(count >> (i * 8));
-                return 8;
-            }
-            irq_restore(f);
-            if (app_fd_nonblock(fd)) return APP_FD_EAGAIN;
-            if (a->kill || a->exited) return -1;
-            uint64_t wait = exp ? (uint64_t)exp - now : 10;
-            if (wait > 10) wait = 10;
-            task_sleep_ms(wait ? (int)wait : 1);
-            if (!a->fd[fd].used || a->fd[fd].type != 4) return -1;
-        }
-    }
-    if (fd >= 0 && fd < APP_NFD && a->fd[fd].used && a->fd[fd].type == 5) {
-        if (max < 8) return -1;
-        for (;;) {
-            uint64_t f = irq_save();
-            if (a->fd[fd].off > 0) {
-                long cnt = a->fd[fd].off;
-                uint64_t val = a->fd[fd].write_end ? 1u : (uint64_t)cnt;
-                a->fd[fd].off = a->fd[fd].write_end ? cnt - 1 : 0;
-                irq_restore(f);
-                for (int i = 0; i < 8; i++) ((char *)buf)[i] = (char)(val >> (i * 8));
-                return 8;
-            }
-            if (a->fd[fd].obj || app_fd_nonblock(fd)) { irq_restore(f); return APP_FD_EAGAIN; }
-            int slot = -1;
-            for (int i = 0; i < EVFD_NWAIT; i++) if (!g_evfd_wait[i].used) { slot = i; break; }
-            if (slot < 0) { irq_restore(f); return -1; }
-            g_evfd_wait[slot].a = a; g_evfd_wait[slot].fd = fd; g_evfd_wait[slot].task = task_self(); g_evfd_wait[slot].used = 1;
-            irq_restore(f);
-            task_block();
-            g_evfd_wait[slot].used = 0;
-            if (a->kill || a->exited) return -1;
-        }
-    }
-    if (fd >= 0 && fd < APP_NFD && a->fd[fd].used && a->fd[fd].type == 8) {
-        for (;;) {
-            long n = inotify_read(a->fd[fd].obj, buf, max);
-            if (n != 0) return n;
-            if (app_fd_nonblock(fd)) return APP_FD_EAGAIN;
-            if (a->kill || a->exited) return 0;
-            task_sleep_ms(10);
-            if (!a->fd[fd].used || a->fd[fd].type != 8) return -1;
-        }
-    }
-    if (fd >= 0 && fd < APP_NFD && a->fd[fd].used && a->fd[fd].type == 16) {
-        long n = NET_BLOCKING(net_tcp_accept_recv((uint8_t *)buf, (int)max, app_fd_nonblock(fd) ? 0 : 20));
-        if (n < 0) return 0;
-        if (n == 0 && app_fd_nonblock(fd)) return APP_FD_EAGAIN;
-        return n;
-    }
-    if (fd >= 0 && fd < APP_NFD && a->fd[fd].used && a->fd[fd].type == 14) {
-        return window_read(a, buf, max, !app_fd_nonblock(fd));
-    }
-    if (fd >= 0 && fd < APP_NFD && a->fd[fd].used && a->fd[fd].type == 9) {
-        if (!a->fd[fd].peer_port) return -1;
-        return app_recvfrom(fd, buf, (int)max, 0, 0);
-    }
-    if (fd >= 0 && fd < APP_NFD && a->fd[fd].used && a->fd[fd].type == 10) {
-        net_tcp_sock_set_nonblock(a->fd[fd].obj, a->fd[fd].nonblock);
-        long n = NET_BLOCKING(net_tcp_sock_recv(a->fd[fd].obj, buf, max));
-        g_net_calls++;
-        if (g_net_trace)
-            kprintf("[nettrace] t=%lums pid %d fd %d recv(%lu) -> %ld%s\n",
-                    (unsigned long)timer_ms(), a->pid, fd, max, n,
-                    (n == NET_SOCK_EAGAIN) ? " (EAGAIN)" : "");
-        return (n == NET_SOCK_EAGAIN) ? APP_FD_EAGAIN : n;
-    }
-    if (fd >= 0 && fd < APP_NFD && a->fd[fd].used && a->fd[fd].type == 11) {
-        if (app_fd_nonblock(fd) && !pty_ready(a->fd[fd].obj)) return APP_FD_EAGAIN;
-        return pty_read(a->fd[fd].obj, buf, max);
-    }
-    if (fd >= 0 && fd < APP_NFD && a->fd[fd].used && a->fd[fd].type == 12) {
-        if (a->fd[fd].obj < 0) return -1;
-        if (app_fd_nonblock(fd) && !unix_readable(a->fd[fd].obj)) return APP_FD_EAGAIN;
-        return unix_recv(a->fd[fd].obj, buf, max);
-    }
-    if (fd >= 0 && fd < APP_NFD && a->fd[fd].used && a->fd[fd].type == 13) return -1;
-    int idx = fd_pipe_idx(a, fd, 0); if (idx < 0) return -1;
-    if (app_fd_nonblock(fd) && !pipe_readable(idx)) return APP_FD_EAGAIN;
-    return pipe_read(idx, buf, max);
-}
-static long app_file_write_at(struct app *a, int fd, const void *buf, unsigned long len, long off) {
-    if (!a->fd[fd].write_end) return -1;
-    if (off < 0) return -1;
-    if (a->rlim_fsize && (unsigned long)off + len > a->rlim_fsize) {
-        app_request_signal(a, SIGXFSZ);
-        return -1;
-    }
-
-    long pw = vfs_pwrite(a->fd[fd].path, buf, len, (uint64_t)off);
-    if (pw != VFS_PWRITE_UNSUPPORTED) return pw;
-
-    if ((unsigned long)off + len > FILEFD_CAP) return -1;
-    struct statx st; long sz = (vfs_stat(a->fd[fd].path, &st) == 0) ? (long)st.stx_size : 0;
-    unsigned long need = (unsigned long)off + len;
-    if ((unsigned long)sz > need) need = (unsigned long)sz;
-    char *tmp = kmalloc(need ? need : 1); if (!tmp) return -1;
-    long got = vfs_read(a->fd[fd].path, tmp, need);
-    if (got < 0) got = 0;
-    for (long i = got; i < off; i++) tmp[i] = 0;
-    for (unsigned long i = 0; i < len; i++) tmp[off + i] = ((const char *)buf)[i];
-    long w = vfs_write(a->fd[fd].path, tmp, need);
-    kfree(tmp);
-    if (w < 0) return -1;
-    return (long)len;
-}
-#define SIGPIPE 13
-static long app_fd_write_inner(int fd, const void *buf, unsigned long len);
-long app_fd_write(int fd, const void *buf, unsigned long len) {
-    long n = app_fd_write_inner(fd, buf, len);
-    if (n > 0) { struct app *a = cur(); if (a) epoll_note_drain(a, fd); }
-    return n;
-}
-static long app_fd_write_inner(int fd, const void *buf, unsigned long len) {
-    struct app *a = cur(); if (!a) return -1;
-    if (fd >= 0 && fd < APP_NFD && a->fd[fd].used && a->fd[fd].type == 2) {
-        long off = file_off(a, fd);
-        if (file_append(a, fd)) {
-            struct statx st;
-            if (vfs_stat(a->fd[fd].path, &st) == 0) off = (long)st.stx_size;
-        }
-        long n = app_file_write_at(a, fd, buf, len, off);
-        if (n > 0) file_off_set(a, fd, off + n);
-        return n;
-    }
-    if (fd >= 0 && fd < APP_NFD && a->fd[fd].used && a->fd[fd].type == 3) {
-        struct memfd *m = &memfds[a->fd[fd].obj];
-        if (m->seals & F_SEAL_WRITE) return -1;
-        long off = a->fd[fd].off; if (off < 0) return -1;
-        unsigned long end = (unsigned long)off + len;
-        if (end < (unsigned long)off) return -1;
-        if (end > m->size) {
-            if (m->seals & F_SEAL_GROW) return -1;
-            memfd_glk_take(m);
-            if (end > m->size) {
-                if (memfd_grow(m, end) != 0) { memfd_glk_give(m); return -1; }
-                for (unsigned long i = m->size; i < (unsigned long)off; i++) m->buf[i] = 0;
-                m->size = end;
-            }
-            memfd_glk_give(m);
-        }
-        if (end > m->cap) return -1;
-        for (unsigned long i = 0; i < len; i++) m->buf[off + i] = ((const char *)buf)[i];
-        a->fd[fd].off = off + (long)len;
-        return (long)len;
-    }
-    if (fd >= 0 && fd < APP_NFD && a->fd[fd].used && a->fd[fd].type == 5) {
-        if (len < 8) return -1;
-        uint64_t add = 0;
-        for (int i = 0; i < 8; i++) add |= (uint64_t)(unsigned char)((const char *)buf)[i] << (i * 8);
-        if (add == 0xFFFFFFFFFFFFFFFFull) return -1;
-        uint64_t f = irq_save();
-        long nc = a->fd[fd].off + (long)add;
-        if (nc < a->fd[fd].off) { irq_restore(f); return -1; }
-        a->fd[fd].off = nc;
-        for (int i = 0; i < EVFD_NWAIT; i++)
-            if (g_evfd_wait[i].used && g_evfd_wait[i].a == a && g_evfd_wait[i].fd == fd) {
-                g_evfd_wait[i].used = 0;
-                task_wake((task_t *)g_evfd_wait[i].task);
-            }
-        irq_restore(f);
-        epoll_note_post(a, fd);
-        app_wake_pollers(a);
-        return 8;
-    }
-    if (fd >= 0 && fd < APP_NFD && a->fd[fd].used && a->fd[fd].type == 16) {
-        int w = NET_BLOCKING(net_tcp_accept_send((const uint8_t *)buf, (int)len));
-        return (w < 0) ? APP_FD_EPIPE : (long)len;
-    }
-    if (fd >= 0 && fd < APP_NFD && a->fd[fd].used && a->fd[fd].type == 14) {
-        if (a->out_to) { app_write_to((app_t *)a->out_to, (const char *)buf, (unsigned)len); return (long)len; }
-        console_write_n((const char *)buf, len);
-        return (long)len;
-    }
-    if (fd >= 0 && fd < APP_NFD && a->fd[fd].used && a->fd[fd].type == 9) {
-        if (!a->fd[fd].peer_port) return -1;
-        return app_sendto(fd, a->fd[fd].peer_ip, a->fd[fd].peer_port, buf, (int)len);
-    }
-    if (fd >= 0 && fd < APP_NFD && a->fd[fd].used && a->fd[fd].type == 10) {
-        long w = NET_BLOCKING(net_tcp_sock_send(a->fd[fd].obj, buf, (int)len));
-        g_net_calls++;
-        if (g_net_trace)
-            kprintf("[nettrace] t=%lums pid %d fd %d send(%u) -> %ld\n",
-                    (unsigned long)timer_ms(), a->pid, fd, len, w);
-        return w;
-    }
-    if (fd >= 0 && fd < APP_NFD && a->fd[fd].used && a->fd[fd].type == 11) {
-        long ptw = pty_write(a->fd[fd].obj, buf, len);
-        if (ptw > 0) epoll_note_peer_ready(11, a->fd[fd].obj ^ 1);
-        return ptw;
-    }
-    if (fd >= 0 && fd < APP_NFD && a->fd[fd].used && a->fd[fd].type == 12) {
-        if (a->fd[fd].obj < 0) return -1;
-        long w = unix_send_ex(a->fd[fd].obj, buf, len, app_fd_nonblock(fd));
-        if (w > 0) epoll_note_peer_ready(12, a->fd[fd].obj ^ 1);
-        if (w == UNIX_EAGAIN) return APP_FD_EAGAIN;
-        if (w < 0) { app_request_signal(a, SIGPIPE); return APP_FD_EPIPE; }
-        return w;
-    }
-    int idx = fd_pipe_idx(a, fd, 1); if (idx < 0) return -1;
-    long pw = pipe_write_ex(idx, buf, len, app_fd_nonblock(fd));
-    if (pw > 0) app_wake_pollers(a);
-    if (pw == PIPE_EAGAIN) return APP_FD_EAGAIN;
-    if (pw == -1) app_request_signal(a, SIGPIPE);
-    return pw;
-}
-long app_pread(int fd, void *buf, unsigned long max, long off) {
-    struct app *a = cur(); if (!a) return -1;
-    if (fd < 0 || fd >= APP_NFD || !a->fd[fd].used || a->fd[fd].type != 2 || off < 0) return -1;
-    return vfs_pread(a->fd[fd].path, buf, max, (uint64_t)off);
-}
-long app_pwrite(int fd, const void *buf, unsigned long len, long off) {
-    struct app *a = cur(); if (!a) return -1;
-    if (fd < 0 || fd >= APP_NFD || !a->fd[fd].used || a->fd[fd].type != 2) return -1;
-    return app_file_write_at(a, fd, buf, len, off);
-}
-static void epoll_ref(int idx);
-static void epoll_unref(int idx);
-static void epoll_forget_fd(struct app *a, int fd);
-int app_fd_nonblock(int fd) {
-    struct app *a = cur(); if (!a || fd < 0 || fd >= APP_NFD || !a->fd[fd].used) return 0;
-    return a->fd[fd].nonblock ? 1 : 0;
-}
-int app_fd_set_nonblock(int fd, int on) {
-    struct app *a = cur(); if (!a || fd < 0 || fd >= APP_NFD || !a->fd[fd].used) return -1;
-    a->fd[fd].nonblock = on ? 1 : 0;
-    return 0;
-}
-int app_fd_set_cloexec(int fd, int on) {
-    struct app *a = cur(); if (!a || fd < 0 || fd >= APP_NFD || !a->fd[fd].used) return -1;
-    a->fd[fd].cloexec = on ? 1 : 0;
-    return 0;
-}
 int app_current_pid(void) { struct app *a = cur(); return a ? a->pid : -1; }
 
-int app_fd_obj(int fd) {
-    struct app *a = cur();
-    if (!a || fd < 0 || fd >= APP_NFD || !a->fd[fd].used) return -1;
-    return a->fd[fd].obj;
-}
-
-int app_fd_type(int fd) {
-    struct app *a = cur(); if (!a || fd < 0 || fd >= APP_NFD || !a->fd[fd].used) return -1;
-    return a->fd[fd].type;
-}
-
-int app_fd_close(int fd) {
-    struct app *a = cur(); if (!a || fd < 0 || fd >= APP_NFD || !a->fd[fd].used) return -1;
-    epoll_forget_fd(a, fd);
-    if (a->fd[fd].type == 1) pipe_close_end(a->fd[fd].obj, a->fd[fd].write_end);
-    else if (a->fd[fd].type == 3) memfd_unref(a->fd[fd].obj);
-    else if (a->fd[fd].type == 6) epoll_unref(a->fd[fd].obj);
-    else if (a->fd[fd].type == 8) inotify_free(a->fd[fd].obj);
-    else if (a->fd[fd].type == 10) {
-        net_tcp_sock_close(a->fd[fd].obj);
-    }
-    else if (a->fd[fd].type == 11) pty_close(a->fd[fd].obj);
-    else if (a->fd[fd].type == 2) ofd_unref(a->fd[fd].obj);
-    else if (a->fd[fd].type == 12) { if (a->fd[fd].obj >= 0) unix_close(a->fd[fd].obj); }
-    else if (a->fd[fd].type == 13) unix_unlisten(a->fd[fd].obj);
-    else if (a->fd[fd].type == 16) net_tcp_accept_close();
-    else if (a->fd[fd].type == 17) drm_close_node(a->fd[fd].obj);
-    fdt_take();
-    a->fd[fd] = (struct fdent){ 0 };
-    app_fd_mark(a, fd, 0);
-    fdt_give();
-    app_fd_unclaim_mark(a, fd);
-    return 0;
-}
-long app_pts_number(int fd) {
-    struct app *a = cur(); if (!a || fd < 0 || fd >= APP_NFD || !a->fd[fd].used) return -1;
-    if (a->fd[fd].type != 11 || (a->fd[fd].obj & 1)) return -1;
-    return a->fd[fd].obj >> 1;
-}
-int app_dup2(int oldfd, int newfd) {
-    struct app *a = cur(); if (!a || oldfd < 0 || oldfd >= APP_NFD || !a->fd[oldfd].used) return -1;
-    if (newfd < 0 || newfd >= APP_NFD) return -1;
-    if (oldfd == newfd) return newfd;
-    if (a->fd[newfd].used) epoll_forget_fd(a, newfd);
-    if (a->fd[newfd].used && a->fd[newfd].type == 1) pipe_close_end(a->fd[newfd].obj, a->fd[newfd].write_end);
-    else if (a->fd[newfd].used && a->fd[newfd].type == 3) memfd_unref(a->fd[newfd].obj);
-    else if (a->fd[newfd].used && a->fd[newfd].type == 6) epoll_unref(a->fd[newfd].obj);
-    else if (a->fd[newfd].used && a->fd[newfd].type == 8) inotify_free(a->fd[newfd].obj);
-    else if (a->fd[newfd].used && a->fd[newfd].type == 10) net_tcp_sock_close(a->fd[newfd].obj);
-    else if (a->fd[newfd].used && a->fd[newfd].type == 12 && a->fd[newfd].obj >= 0) unix_close(a->fd[newfd].obj);
-    else if (a->fd[newfd].used && a->fd[newfd].type == 11) pty_close(a->fd[newfd].obj);
-    else if (a->fd[newfd].used && a->fd[newfd].type == 17) drm_close_node(a->fd[newfd].obj);
-    else if (a->fd[newfd].used && a->fd[newfd].type == 2) ofd_unref(a->fd[newfd].obj);
-    fdt_take();
-    app_fd_mark(a, newfd, 1);
-    a->fd[newfd] = a->fd[oldfd];
-    a->fd[newfd].used = 1;
-    fdt_give();
-    a->fd[newfd].cloexec = 0;
-    if (a->fd[newfd].type == 1) pipe_open_end(a->fd[newfd].obj, a->fd[newfd].write_end);
-    else if (a->fd[newfd].type == 3) memfd_ref(a->fd[newfd].obj);
-    else if (a->fd[newfd].type == 6) epoll_ref(a->fd[newfd].obj);
-    else if (a->fd[newfd].type == 8) inotify_ref(a->fd[newfd].obj);
-    else if (a->fd[newfd].type == 10) net_tcp_sock_ref(a->fd[newfd].obj);
-    else if (a->fd[newfd].type == 12 && a->fd[newfd].obj >= 0) unix_ref(a->fd[newfd].obj);
-    else if (a->fd[newfd].type == 11) pty_ref(a->fd[newfd].obj);
-    else if (a->fd[newfd].type == 17) drm_node_ref(a->fd[newfd].obj);
-    else if (a->fd[newfd].type == 2) ofd_ref(a->fd[newfd].obj);
-    return newfd;
-}
-int app_mkfifo(const char *path) { return fifo_make(path); }
-int app_fifo_open(const char *path, int write) {
-    struct app *a = cur(); if (!a) return -1;
-    int idx = fifo_pipe(path); if (idx < 0) return -1;
-    int fd = -1;
-    fd = app_fd_claim(a);
-    if (fd < 0) return -1;
-    pipe_open_end(idx, write ? 1 : 0);
-    a->fd[fd] = (struct fdent){ 1, 1, (uint8_t)(write ? 1 : 0), idx, {0}, 0 };
-    return fd;
-}
-
-static void app_open_gl_watch(const char *path) {
-    static const char *pats[] = { "dri/", "libEGL", "libgallium", "libGLESv2", "libgbm", "libdrm" };
-    static const char *seen[16]; static int nseen;
-    if (!path) return;
-    int hit = 0;
-    for (unsigned k = 0; k < sizeof pats / sizeof pats[0] && !hit; k++) {
-        for (int i = 0; path[i]; i++) {
-            int j = 0; while (pats[k][j] && path[i + j] == pats[k][j]) j++;
-            if (!pats[k][j]) { hit = 1; break; }
-        }
-    }
-    if (!hit) return;
-    for (int i = 0; i < nseen; i++) if (strcmp(seen[i], path) == 0) return;
-    if (nseen < 16) {
-        static char store[16][192];
-        int k = 0; while (path[k] && k < 191) { store[nseen][k] = path[k]; k++; }
-        store[nseen][k] = 0;
-        seen[nseen] = store[nseen];
-        nseen++;
-        kprintf("[glwatch] pid %d opened \"%s\"\n", app_current_pid(), path);
-    }
-}
-
-int app_drm_prime_fd(uint32_t bo_handle) {
-    struct app *a = cur(); if (!a || !bo_handle) return -1;
-    int fd = app_fd_claim(a);
-    if (fd < 0) return -1;
-    a->fd[fd] = (struct fdent){ 1, 18, 1, (int)bo_handle, {0}, 0 };
-    return fd;
-}
-int app_drm_prime_handle_of(int fd) {
-    struct app *a = cur();
-    if (!a || fd < 0 || fd >= APP_NFD || !a->fd[fd].used || a->fd[fd].type != 18) return -1;
-    return a->fd[fd].obj;
-}
-
-int app_open(const char *path, int flags) {
-    struct app *a = cur(); if (!a) return -1;
-    app_open_gl_watch(path);
-    if (drm_is_node_path(path)) {
-        int id = drm_open_node();
-        if (id < 0) return -1;
-        int fd = app_fd_claim(a);
-        if (fd < 0) { drm_close_node(id); return -1; }
-        a->fd[fd] = (struct fdent){ 1, 17, 1, id, {0}, 0 };
-        int j = 0; while (path[j] && j < (int)sizeof a->fd[fd].path - 1) { a->fd[fd].path[j] = path[j]; j++; }
-        a->fd[fd].path[j] = 0;
-        a->fd[fd].cloexec = (flags & O_CLOEXEC) ? 1 : 0;
-        return fd;
-    }
-    int is_pts = 1; { const char *pfx = "/dev/pts/"; for (int k = 0; pfx[k]; k++) if (path[k] != pfx[k]) { is_pts = 0; break; } }
-    if (strcmp(path, "/dev/ptmx") == 0 || is_pts) {
-        int id;
-        if (strcmp(path, "/dev/ptmx") == 0) {
-            id = pty_open(); if (id < 0) return -1;
-        } else {
-            int n = 0; const char *q = path + 9;
-            if (*q < '0' || *q > '9') return -1;
-            while (*q >= '0' && *q <= '9') n = n * 10 + (*q++ - '0');
-            if (*q) return -1;
-            if (!pty_pts_valid(n)) return -1;
-            id = (n << 1) | 1;
-            if (pty_ref(id) < 0) return -1;
-        }
-        int fd = -1;
-        fd = app_fd_claim(a);
-        if (fd < 0) { pty_close(id); return -1; }
-        if (!(id & 1)) pty_disown(id);
-        a->fd[fd] = (struct fdent){ 1, 11, 1, id, {0}, 0 };
-        int j = 0; while (path[j] && j < (int)sizeof a->fd[fd].path - 1) { a->fd[fd].path[j] = path[j]; j++; }
-        a->fd[fd].path[j] = 0;
-        a->fd[fd].cloexec = (flags & O_CLOEXEC) ? 1 : 0;
-        return fd;
-    }
-    struct statx st;
-    int exists = (vfs_stat(path, &st) == 0);
-    if (!exists) {
-        if (!(flags & O_CREAT)) return -1;
-        if (vfs_write(path, "", 0) < 0) return -1;
-        st.stx_size = 0;
-    } else if ((flags & O_TRUNC) && (flags & O_WRONLY)) {
-        if (vfs_write(path, "", 0) < 0) return -1;
-        st.stx_size = 0;
-    }
-    int fd = -1;
-    fd = app_fd_claim(a);
-    if (fd < 0) return -1;
-    uint8_t wr = (flags & O_WRONLY) ? 1 : 0;
-    a->fd[fd] = (struct fdent){ 1, 2, wr, 0, {0}, 0 };
-    int j = 0; while (path[j] && j < (int)sizeof a->fd[fd].path - 1) { a->fd[fd].path[j] = path[j]; j++; }
-    a->fd[fd].path[j] = 0;
-    a->fd[fd].off = (flags & O_APPEND) ? (long)st.stx_size : 0;
-    a->fd[fd].obj = ofd_new(a->fd[fd].off, (flags & O_APPEND) ? 1 : 0);
-    a->fd[fd].cloexec = (flags & O_CLOEXEC) ? 1 : 0;
-    return fd;
-}
-long app_lseek(int fd, long off, int whence) {
-    struct app *a = cur(); if (!a) return -1;
-    if (fd < 0 || fd >= APP_NFD || !a->fd[fd].used || (a->fd[fd].type != 2 && a->fd[fd].type != 3)) return -1;
-    if (whence == SEEK_DATA || whence == SEEK_HOLE) {
-        int find_hole = (whence == SEEK_HOLE);
-        long r;
-        if (a->fd[fd].type == 3) {
-            long size = (long)memfds[a->fd[fd].obj].size;
-            if (off < 0 || off >= size) return -1;
-            r = find_hole ? size : off;
-        } else r = vfs_seek_data_hole(a->fd[fd].path, off, find_hole);
-        if (r < 0) return -1;
-        if (a->fd[fd].type == 2) file_off_set(a, fd, r); else a->fd[fd].off = r;
-        return r;
-    }
-    long base = 0;
-    if (whence == 1) base = (a->fd[fd].type == 2) ? file_off(a, fd) : a->fd[fd].off;
-    else if (whence == 2) {
-        if (a->fd[fd].type == 3) base = (long)memfds[a->fd[fd].obj].size;
-        else { struct statx st; if (vfs_stat(a->fd[fd].path, &st) != 0) return -1; base = (long)st.stx_size; }
-    }
-    long n = base + off;
-    if (n < 0) return -1;
-    if (a->fd[fd].type == 2) file_off_set(a, fd, n); else a->fd[fd].off = n;
-    return n;
-}
-
-long app_utimens(const char *path, long atime, long mtime) {
-    long now = (long)rtc_unix();
-    if (atime == UTIME_NOW) atime = now;
-    if (mtime == UTIME_NOW) mtime = now;
-    return vfs_utimes(path, atime, mtime);
-}
-
-long app_futimens(int fd, long atime, long mtime) {
-    const char *p = app_fd_path(fd);
-    if (!p) return -1;
-    return app_utimens(p, atime, mtime);
-}
-int app_memfd_create(const char *name, int flags) {
-    (void)flags;
-    struct app *a = cur(); if (!a) return -1;
-    int idx = memfd_alloc(name); if (idx < 0) return -1;
-    int fd = -1;
-    fd = app_fd_claim(a);
-    if (fd < 0) { memfd_unref(idx); return -1; }
-    a->fd[fd] = (struct fdent){ 1, 3, 1, idx, {0}, 0 };
-    return fd;
-}
-int app_shm_fd(const char *name, int o_creat, int o_excl) {
-    struct app *a = cur();
-    if (!a || !name || !name[0]) return -22;
-    int nlen = 0; while (name[nlen]) nlen++;
-    if (nlen >= (int)sizeof memfds[0].name) return -36;
-    int idx = -1, live = 0, created = 0, tried = 0;
-  again:;
-    uint64_t f = memfd_lock_take();
-    for (int i = 0; i < NMEMFD; i++) {
-        if (!memfds[i].used || !memfds[i].named) continue;
-        int k = 0;
-        while (memfds[i].name[k] && memfds[i].name[k] == name[k]) k++;
-        if (!memfds[i].name[k] && !name[k]) { idx = i; break; }
-    }
-    if (idx >= 0 && o_creat && o_excl) { memfd_lock_give(f); return -17; }
-    if (idx >= 0) memfds[idx].refs++;
-    else if (o_creat) {
-        idx = memfd_claim_nl(name, &live);
-        if (idx >= 0) {
-            created = 1;
-            memfds[idx].named = 1;
-            memfds[idx].refs++;
-        }
-    }
-    memfd_lock_give(f);
-    if (idx < 0 && o_creat && !tried && __atomic_load_n(&g_memfd_draining, __ATOMIC_ACQUIRE)) {
-        tried = 1; memfd_reclaim(); goto again;
-    }
-    if (o_creat && (created || idx < 0)) memfd_claim_note(idx, live, name);
-    if (idx < 0) return o_creat ? -28 : -2;
-    int fd = -1;
-    fd = app_fd_claim(a);
-    if (fd < 0) { memfd_unref(idx); return -24; }
-    a->fd[fd] = (struct fdent){ 1, 3, 1, idx, {0}, 0 };
-    return fd;
-}
-
-int app_shm_unlink(const char *name) {
-    if (!name || !name[0]) return -22;
-    int idx = -1;
-    uint64_t f = memfd_lock_take();
-    for (int i = 0; i < NMEMFD; i++) {
-        if (!memfds[i].used || !memfds[i].named) continue;
-        int k = 0;
-        while (memfds[i].name[k] && memfds[i].name[k] == name[k]) k++;
-        if (!memfds[i].name[k] && !name[k]) { memfds[i].named = 0; idx = i; break; }
-    }
-    memfd_lock_give(f);
-    if (idx < 0) return -2;
-    memfd_unref(idx);
-    return 0;
-}
-
-long app_memfd_seal(int fd, unsigned add) {
-    struct app *a = cur();
-    if (!a || fd < 0 || fd >= APP_NFD || !a->fd[fd].used || a->fd[fd].type != 3) return -1;
-    struct memfd *m = &memfds[a->fd[fd].obj];
-    if (add && (m->seals & F_SEAL_SEAL)) return -1;
-    m->seals |= add;
-    return (long)m->seals;
-}
-long app_ftruncate(int fd, long len) {
-    struct app *a = cur();
-    if (!a || fd < 0 || fd >= APP_NFD || !a->fd[fd].used || len < 0) return -1;
-    if (a->fd[fd].type == 2) return vfs_truncate(a->fd[fd].path, (uint64_t)len);
-    if (a->fd[fd].type != 3) return -1;
-    struct memfd *m = &memfds[a->fd[fd].obj];
-    unsigned long n = (unsigned long)len;
-    memfd_glk_take(m);
-    long r = 0;
-    if (n == m->size) goto out;
-    if (n < m->size) {
-        if (m->seals & (F_SEAL_SHRINK | F_SEAL_WRITE)) { r = -1; goto out; }
-        m->size = n; goto out;
-    }
-    if (m->seals & (F_SEAL_GROW | F_SEAL_WRITE)) { r = -1; goto out; }
-    if (memfd_grow(m, n) != 0) { r = -1; goto out; }
-    for (unsigned long i = m->size; i < n; i++) m->buf[i] = 0;
-    m->size = n;
-  out:
-    memfd_glk_give(m);
-    return r;
-}
-long app_fsync(int fd) {
-    struct app *a = cur();
-    if (!a || fd < 0 || fd >= APP_NFD || !a->fd[fd].used) return -1;
-    return a->fd[fd].type == 2 ? 0 : -1;
-}
-long app_sync_file_range(int fd, uint64_t offset, uint64_t nbytes, unsigned flags) {
-    (void)offset; (void)nbytes; (void)flags;
-    return app_fsync(fd);
-}
 void app_sync(void) { }
-int app_timerfd_create(void) {
-    struct app *a = cur(); if (!a) return -1;
-    int fd = -1;
-    fd = app_fd_claim(a);
-    if (fd < 0) return -1;
-    a->fd[fd] = (struct fdent){ 1, 4, 0, 0, {0}, 0 };
-    return fd;
-}
-long app_timerfd_remaining_ms(int fd) {
-    struct app *a = cur();
-    if (!a || fd < 0 || fd >= APP_NFD || !a->fd[fd].used || a->fd[fd].type != 4) return -1;
-    if (!a->fd[fd].off) return 0;
-    uint64_t now = timer_ms(), due = (uint64_t)a->fd[fd].off;
-    return (due > now) ? (long)(due - now) : 0;
-}
-void app_timerfd_set_realtime(int fd, int on) {
-    struct app *a = cur();
-    if (!a || fd < 0 || fd >= APP_NFD || !a->fd[fd].used || a->fd[fd].type != 4) return;
-    a->fd[fd].write_end = on ? 1 : 0;
-}
-int app_timerfd_is_realtime(int fd) {
-    struct app *a = cur();
-    if (!a || fd < 0 || fd >= APP_NFD || !a->fd[fd].used || a->fd[fd].type != 4) return 0;
-    return a->fd[fd].write_end;
-}
-long app_timerfd_interval_ms(int fd) {
-    struct app *a = cur();
-    if (!a || fd < 0 || fd >= APP_NFD || !a->fd[fd].used || a->fd[fd].type != 4) return 0;
-    return (long)a->fd[fd].obj;
-}
-
-long app_timerfd_settime(int fd, long delay_ms, long interval_ms) {
-    struct app *a = cur();
-    if (!a || fd < 0 || fd >= APP_NFD || !a->fd[fd].used || a->fd[fd].type != 4) return -1;
-    if (interval_ms > 0x7fffffffl) interval_ms = 0x7fffffffl;
-    uint64_t f = irq_save();
-    a->fd[fd].off = (delay_ms <= 0) ? 0 : (long)(timer_ms() + (uint64_t)delay_ms);
-    a->fd[fd].obj = (delay_ms > 0 && interval_ms > 0) ? (int)interval_ms : 0;
-    irq_restore(f);
-    return 0;
-}
-int app_eventfd_create(unsigned int initval, int flags) {
-    struct app *a = cur(); if (!a) return -1;
-    int fd = -1;
-    fd = app_fd_claim(a);
-    if (fd < 0) return -1;
-    a->fd[fd] = (struct fdent){ 1, 5, (flags & EFD_SEMAPHORE) ? (uint8_t)1 : (uint8_t)0,
-                                (flags & EFD_NONBLOCK) ? 1 : 0, {0}, (long)initval, (flags & EFD_CLOEXEC) ? (uint8_t)1 : (uint8_t)0 };
-    return fd;
-}
-
-int app_inotify_init(void) {
-    struct app *a = cur(); if (!a) return -1;
-    int idx = inotify_new(); if (idx < 0) return -1;
-    int fd = -1;
-    fd = app_fd_claim(a);
-    if (fd < 0) { inotify_free(idx); return -1; }
-    a->fd[fd] = (struct fdent){ 1, 8, 0, idx, {0}, 0, 0 };
-    return fd;
-}
-int app_inotify_add(int fd, const char *path, unsigned int mask) {
-    struct app *a = cur(); if (!a) return -1;
-    if (fd < 0 || fd >= APP_NFD || !a->fd[fd].used || a->fd[fd].type != 8) return -1;
-    return inotify_add(a->fd[fd].obj, path, mask);
-}
-int app_inotify_rm(int fd, int wd) {
-    struct app *a = cur(); if (!a) return -1;
-    if (fd < 0 || fd >= APP_NFD || !a->fd[fd].used || a->fd[fd].type != 8) return -1;
-    return inotify_rm(a->fd[fd].obj, wd);
-}
-
-static uint16_t g_ephemeral = 49152;
-
-static volatile int ephem_lock;
-static void ephem_take(void) {
-    uint32_t spins = 0;
-    while (__atomic_exchange_n(&ephem_lock, 1, __ATOMIC_ACQUIRE))
-        if (++spins >= 1000) { spins = 0; task_yield(); }
-}
-static void ephem_give(void) { __atomic_store_n(&ephem_lock, 0, __ATOMIC_RELEASE); }
-
-static uint16_t udp_bind_ephemeral(struct app *a, int fd) {
-    ephem_take();
-    uint16_t got = 0;
-    for (int pass = 0; pass < 256 && !got; pass++) {
-        if (g_ephemeral < 49152 || g_ephemeral > 65472) g_ephemeral = 49152;
-        uint16_t base = g_ephemeral;
-        uint64_t used = 0;
-        for (int i = 0; i < MAX_APPS; i++) {
-            if (!apps[i].used) continue;
-            for (int f = 0; f < APP_NFD; f++) {
-                if (!apps[i].fd[f].used) continue;
-                int t = apps[i].fd[f].type;
-                if (t != 9 && t != 15) continue;
-                uint16_t d = (uint16_t)((uint16_t)apps[i].fd[f].off - base);
-                if (d < 64) used |= 1ull << d;
-            }
-        }
-        for (int d = 0; d < 64; d++)
-            if (!(used & (1ull << d))) { got = (uint16_t)(base + d); break; }
-        if (!got) g_ephemeral = (uint16_t)(base + 64);
-    }
-    if (got) {
-        a->fd[fd].off = got;
-        g_ephemeral = (uint16_t)(got + 1);
-        if (g_ephemeral < 49152 || g_ephemeral > 65472) g_ephemeral = 49152;
-    }
-    ephem_give();
-    return got;
-}
-static uint16_t g_inet_next_ephemeral = 45000;
-static int inet_port_taken(uint16_t port) {
-    for (int i = 0; i < MAX_APPS; i++) {
-        if (!apps[i].used) continue;
-        for (int f = 0; f < APP_NFD; f++)
-            if (apps[i].fd[f].used && (apps[i].fd[f].type == 15) &&
-                (uint16_t)apps[i].fd[f].off == port) return 1;
-    }
-    return 0;
-}
-long app_fd_port(int fd) {
-    struct app *a = cur();
-    if (!a || fd < 0 || fd >= APP_NFD || !a->fd[fd].used) return 0;
-    return a->fd[fd].off;
-}
-int app_inet_bind(int fd, uint16_t port) {
-    struct app *a = cur();
-    if (!a || fd < 0 || fd >= APP_NFD || !a->fd[fd].used) return -1;
-    if (a->fd[fd].type != 10 && a->fd[fd].type != 9) return -1;
-    if (port == 0) {
-        ephem_take();
-        for (int tries = 0; tries < 1000; tries++) {
-            uint16_t p = g_inet_next_ephemeral++;
-            if (g_inet_next_ephemeral > 60000) g_inet_next_ephemeral = 45000;
-            if (!inet_port_taken(p)) { port = p; break; }
-        }
-        if (port) { a->fd[fd].off = port; ephem_give(); return 0; }
-        ephem_give();
-        return -1;
-    } else if (inet_port_taken(port)) {
-        return -2;
-    }
-    a->fd[fd].off = (long)port;
-    return (int)port;
-}
-int app_inet_listen(int fd, int backlog) {
-    (void)backlog;
-    struct app *a = cur();
-    if (!a || fd < 0 || fd >= APP_NFD || !a->fd[fd].used) return -1;
-    if (a->fd[fd].type != 10) return -1;
-    if (!a->fd[fd].off) {
-        int p = app_inet_bind(fd, 0);
-        if (p < 0) return -1;
-    }
-    if (a->fd[fd].obj >= 0) net_tcp_sock_close(a->fd[fd].obj);
-    a->fd[fd].obj = -1;
-    a->fd[fd].type = 15;
-    return 0;
-}
-int app_inet_accept(int fd) {
-    struct app *a = cur();
-    if (!a || fd < 0 || fd >= APP_NFD || !a->fd[fd].used || a->fd[fd].type != 15) return -1;
-    uint16_t port = (uint16_t)a->fd[fd].off;
-    if (net_tcp_accept_open(port, 1) != 0) return APP_FD_EAGAIN;
-    int nfd = -1;
-    nfd = app_fd_claim(a);
-    if (nfd < 0) { net_tcp_accept_close(); return -1; }
-    a->fd[nfd] = (struct fdent){ 1, 16, 0, -1, {0}, (long)port, 0 };
-    return nfd;
-}
-
-int app_socket(int domain, int type) {
-    struct app *a = cur(); if (!a) return -1;
-    int nb = (type & 0x800) ? 1 : 0, coe = (type & 0x80000) ? 1 : 0;
-    type &= 0xF;
-    if (domain != 2 && domain != 1 ) return -1;
-    if (type != 2 && type != 1 ) return -2;
-    int fd = -1;
-    fd = app_fd_claim(a);
-    if (fd < 0) return -3;
-    if (domain == 1) {
-        a->fd[fd] = (struct fdent){ 1, 12, 0, -1, {0}, 0, 0, 0 };
-        a->fd[fd].nonblock = (uint8_t)nb; a->fd[fd].cloexec = (uint8_t)coe;
-        return fd;
-    }
-    if (type == 1) {
-        int idx = net_tcp_sock_open();
-        if (idx < 0) { app_fd_unclaim(a, fd); return -4; }
-        a->fd[fd] = (struct fdent){ 1, 10, 0, idx, {0}, 0, 0 };
-    } else {
-        a->fd[fd] = (struct fdent){ 1, 9, 0, 0, {0}, 0, 0 };
-    }
-    a->fd[fd].nonblock = (uint8_t)nb; a->fd[fd].cloexec = (uint8_t)coe;
-    return fd;
-}
-int app_unix_bind(int fd, const char *path) {
-    struct app *a = cur(); if (!a) return -1;
-    if (fd < 0 || fd >= APP_NFD || !a->fd[fd].used || a->fd[fd].type != 12) return -1;
-    int i = 0; for (; path[i] && i < (int)sizeof a->fd[fd].path - 1; i++) a->fd[fd].path[i] = path[i];
-    a->fd[fd].path[i] = 0;
-    return path[i] ? -1 : 0;
-}
-int app_unix_listen(int fd) {
-    struct app *a = cur(); if (!a) return -1;
-    if (fd < 0 || fd >= APP_NFD || !a->fd[fd].used || a->fd[fd].type != 12) return -1;
-    if (!a->fd[fd].path[0]) return -1;
-    int lid = unix_listen(a->fd[fd].path);
-    if (lid < 0) return -1;
-    a->fd[fd].type = 13; a->fd[fd].obj = lid;
-    return 0;
-}
-int app_unix_accept(int fd) {
-    struct app *a = cur(); if (!a) return -1;
-    if (fd < 0 || fd >= APP_NFD || !a->fd[fd].used || a->fd[fd].type != 13) return -1;
-    int ep = unix_accept_nb(a->fd[fd].obj);
-    if (ep < 0) return APP_FD_EAGAIN;
-    int nf = -1;
-    nf = app_fd_claim(a);
-    if (nf < 0) { unix_close(ep); return -1; }
-    a->fd[nf] = (struct fdent){ 1, 12, 0, ep, {0}, 0, 0 };
-    a->fd[nf].nonblock = a->fd[fd].nonblock;
-    return nf;
-}
-int app_unix_connect(int fd, const char *path) {
-    struct app *a = cur(); if (!a) return -1;
-    if (fd < 0 || fd >= APP_NFD || !a->fd[fd].used || a->fd[fd].type != 12) return -1;
-    int ep = unix_connect(path);
-    if (ep < 0) return -1;
-    a->fd[fd].obj = ep;
-    return 0;
-}
-int app_unix_send_fd(int sockfd, int fd) {
-    struct app *a = cur(); if (!a) return -1;
-    if (sockfd < 0 || sockfd >= APP_NFD || !a->fd[sockfd].used || a->fd[sockfd].type != 12) return -1;
-    if (a->fd[sockfd].obj < 0) return -1;
-    return app_scm_send(a->fd[sockfd].obj, fd);
-}
-int app_unix_txroom(int sockfd) {
-    struct app *a = cur(); if (!a) return -1;
-    if (sockfd < 0 || sockfd >= APP_NFD || !a->fd[sockfd].used || a->fd[sockfd].type != 12) return -1;
-    if (a->fd[sockfd].obj < 0) return -1;
-    return unix_txroom(a->fd[sockfd].obj);
-}
-int app_unix_recv_fd(int sockfd) {
-    struct app *a = cur(); if (!a) return -1;
-    if (sockfd < 0 || sockfd >= APP_NFD || !a->fd[sockfd].used || a->fd[sockfd].type != 12) return -1;
-    if (a->fd[sockfd].obj < 0) return -1;
-    return app_scm_recv(a->fd[sockfd].obj);
-}
-
-int app_unix_peek_fd(int sockfd) {
-    struct app *a = cur(); if (!a) return -1;
-    if (sockfd < 0 || sockfd >= APP_NFD || !a->fd[sockfd].used || a->fd[sockfd].type != 12) return -1;
-    if (a->fd[sockfd].obj < 0) return -1;
-    return app_scm_peek(a->fd[sockfd].obj);
-}
-
-int app_unix_shutdown(int fd, int how) {
-    struct app *a = cur(); if (!a) return -1;
-    if (fd < 0 || fd >= APP_NFD || !a->fd[fd].used || a->fd[fd].type != 12) return -1;
-    if (a->fd[fd].obj < 0) return -1;
-    return unix_shutdown(a->fd[fd].obj, how);
-}
-int app_unix_socketpair(int *out) {
-    struct app *a = cur(); if (!a || !out) return -1;
-    int x = -1, y = -1;
-    if (unix_socketpair(&x, &y) != 0) return -1;
-    int f0 = -1, f1 = -1;
-    f0 = app_fd_claim(a);
-    if (f0 >= 0) { a->fd[f0] = (struct fdent){ 1, 12, 0, x, {0}, 0, 0 }; }
-    f1 = app_fd_claim(a);
-    if (f0 < 0 || f1 < 0) {
-        app_fd_unclaim(a, f0); app_fd_unclaim(a, f1);
-        unix_close(x); unix_close(y);
-        return -1;
-    }
-    a->fd[f1] = (struct fdent){ 1, 12, 0, y, {0}, 0, 0 };
-    out[0] = f0; out[1] = f1;
-    return 0;
-}
-
-int app_sock_localaddr(int fd, uint8_t ip[4], uint16_t *port) {
-    struct app *a = cur(); if (!a) return -1;
-    if (fd < 0 || fd >= APP_NFD || !a->fd[fd].used) return -1;
-    net_settings_t ns = net_settings();
-    for (int i = 0; i < 4; i++) ip[i] = ns.ip[i];
-    if (a->fd[fd].type == 9) { *port = (uint16_t)a->fd[fd].off; return 0; }
-    if (a->fd[fd].type == 10) {
-        uint8_t na[6];
-        if (net_tcp_sock_getname(a->fd[fd].obj, na) == 0) {
-            for (int i = 0; i < 4; i++) ip[i] = na[i];
-            *port = (uint16_t)(na[4] | (na[5] << 8));
-            return 0;
-        }
-        *port = 0; return 0;
-    }
-    return -1;
-}
-
-int app_sock_peeraddr(int fd, uint8_t ip[4], uint16_t *port) {
-    struct app *a = cur(); if (!a) return -1;
-    if (fd < 0 || fd >= APP_NFD || !a->fd[fd].used) return -1;
-    if (a->fd[fd].type != 9 && a->fd[fd].type != 10) return -1;
-    for (int i = 0; i < 4; i++) ip[i] = a->fd[fd].peer_ip[i];
-    *port = a->fd[fd].peer_port;
-    return 0;
-}
-
-int app_connect(int fd, const uint8_t ip[4], int port) {
-    struct app *a = cur(); if (!a) return -1;
-    if (fd < 0 || fd >= APP_NFD || !a->fd[fd].used) return -1;
-    if (a->fd[fd].type == 9) {
-        for (int i = 0; i < 4; i++) a->fd[fd].peer_ip[i] = ip[i];
-        a->fd[fd].peer_port = (uint16_t)port;
-        if (a->fd[fd].off == 0) {
-            if (!udp_bind_ephemeral(a, fd)) return -1;
-        }
-        return 0;
-    }
-    if (a->fd[fd].type != 10) {
-        kprintf("[tcp] connect REFUSED before any SYN: fd %d is type %d, not an "
-                "AF_INET stream socket\n", fd, a->fd[fd].type);
-        return -1;
-    }
-    return net_tcp_sock_connect(a->fd[fd].obj, ip, (uint16_t)port);
-}
-int app_setsockopt(int fd, int level, int optname, int val) {
-    struct app *a = cur(); if (!a) return -1;
-    if (fd < 0 || fd >= APP_NFD || !a->fd[fd].used || a->fd[fd].type != 10) return -1;
-    return net_tcp_sock_setopt(a->fd[fd].obj, level, optname, val);
-}
-int app_getsockopt(int fd, int level, int optname, int *val) {
-    struct app *a = cur(); if (!a) return -1;
-    if (fd < 0 || fd >= APP_NFD || !a->fd[fd].used || a->fd[fd].type != 10) return -1;
-    return net_tcp_sock_getopt(a->fd[fd].obj, level, optname, val);
-}
-int app_getsockname(int fd, unsigned char out[6]) {
-    struct app *a = cur(); if (!a) return -1;
-    if (fd < 0 || fd >= APP_NFD || !a->fd[fd].used || a->fd[fd].type != 10) return -1;
-    return net_tcp_sock_getname(a->fd[fd].obj, out);
-}
-int app_getpeername(int fd, unsigned char out[6]) {
-    struct app *a = cur(); if (!a) return -1;
-    if (fd < 0 || fd >= APP_NFD || !a->fd[fd].used || a->fd[fd].type != 10) return -1;
-    return net_tcp_sock_getpeer(a->fd[fd].obj, out);
-}
-int app_sock_bind(int fd, int port) {
-    struct app *a = cur(); if (!a) return -1;
-    if (fd < 0 || fd >= APP_NFD || !a->fd[fd].used || a->fd[fd].type != 9) return -1;
-    if (port <= 0 || port > 65535) return -1;
-    a->fd[fd].off = port;
-    return 0;
-}
-long app_sendto(int fd, const uint8_t ip[4], int port, const void *buf, int len) {
-    struct app *a = cur(); if (!a) return -1;
-    if (fd < 0 || fd >= APP_NFD || !a->fd[fd].used || a->fd[fd].type != 9) return -1;
-    if (a->fd[fd].off == 0 && !udp_bind_ephemeral(a, fd)) return -1;
-    return net_udp_send(ip, (uint16_t)port, (uint16_t)a->fd[fd].off, buf, len) == 0 ? len : -1;
-}
-long app_recvfrom(int fd, void *buf, int max, uint8_t srcip[4], uint16_t *srcport) {
-    struct app *a = cur(); if (!a) return -1;
-    if (fd < 0 || fd >= APP_NFD || !a->fd[fd].used || a->fd[fd].type != 9) return -1;
-    if (a->fd[fd].off == 0) return -1;
-    int tmo = a->fd[fd].nonblock ? 0 : 2000;
-    long n = net_udp_recv((uint16_t)a->fd[fd].off, buf, max, srcip, srcport, tmo);
-    if (n < 0 && a->fd[fd].nonblock) return APP_FD_EAGAIN;
-    return n;
-}
-static int app_fd_claim_from(struct app *a, int lo) {
-    int ai = app_slot(a), nf = -1;
-    fdt_take();
-    for (int i = lo; i < APP_NFD; i++)
-        if (!a->fd[i].used && !(ai >= 0 && g_fd_claimed[ai][i])) { nf = i; app_fd_mark(a, i, 1); break; }
-    fdt_give();
-    return nf;
-}
-
-long app_fcntl(int fd, int cmd, long arg) {
-    struct app *a = cur();
-    if (!a || fd < 0 || fd >= APP_NFD) return -1;
-    if (!a->fd[fd].used) {
-        if (fd > 2) return -1;
-        if (cmd == F_GETFD) return 0;
-        if (cmd == F_SETFD) return 0;
-        if (cmd == F_DUPFD || cmd == F_DUPFD_CLOEXEC) {
-            int lo = (int)arg; if (lo < APP_FD_FIRST) lo = APP_FD_FIRST;
-            if (lo >= APP_NFD) return -1;
-            int nf = app_fd_claim_from(a, lo);
-            if (nf < 0) return -1;
-            a->fd[nf] = (struct fdent){ 1, 14, 1, fd, {0}, 0, 0 };
-            a->fd[nf].cloexec = (cmd == F_DUPFD_CLOEXEC) ? 1 : 0;
-            return nf;
-        }
-        return -1;
-    }
-    if (cmd == F_GETFD) return a->fd[fd].cloexec ? FD_CLOEXEC : 0;
-    if (cmd == F_SETFD) { a->fd[fd].cloexec = (arg & FD_CLOEXEC) ? 1 : 0; return 0; }
-    if (cmd == F_DUPFD || cmd == F_DUPFD_CLOEXEC) {
-        int lo = (int)arg; if (lo < APP_FD_FIRST) lo = APP_FD_FIRST;
-        int nf = app_fd_claim_from(a, lo);
-        if (nf < 0) return -1;
-        if (app_dup2(fd, nf) != nf) { app_fd_mark(a, nf, 0); return -1; }
-        a->fd[nf].cloexec = (cmd == F_DUPFD_CLOEXEC) ? 1 : 0;
-        return nf;
-    }
-    return -1;
-}
-int app_dup3(int oldfd, int newfd, int flags) {
-    struct app *a = cur(); if (!a) return -1;
-    if (oldfd == newfd) return -1;
-    if (app_dup2(oldfd, newfd) != newfd) return -1;
-    a->fd[newfd].cloexec = (flags & O_CLOEXEC) ? 1 : 0;
-    return newfd;
-}
-long app_close_range(unsigned lo, unsigned hi, int flags) {
-    struct app *a = cur(); if (!a) return -1;
-    if (lo > hi) return -2;
-    if (hi >= APP_NFD) hi = APP_NFD - 1;
-    for (unsigned i = lo; i <= hi && i < APP_NFD; i++) {
-        if (!a->fd[i].used) continue;
-        if (flags & 4) a->fd[i].cloexec = 1;
-        else app_fd_close((int)i);
-    }
-    return 0;
-}
-int app_fd_is_open(int fd) {
-    struct app *a = cur();
-    return (a && fd >= 0 && fd < APP_NFD && a->fd[fd].used) ? 1 : 0;
-}
-
-const char *app_fd_path_of(int fd) {
-    struct app *a = cur();
-    if (!a || fd < 0 || fd >= APP_NFD || !a->fd[fd].used) return 0;
-    if (a->fd[fd].type != 2) return 0;
-    return a->fd[fd].path[0] ? a->fd[fd].path : 0;
-}
-const char *app_fd_path(int fd) {
-    struct app *a = cur();
-    if (!a || fd < 0 || fd >= APP_NFD || !a->fd[fd].used || a->fd[fd].type != 2) return 0;
-    return a->fd[fd].path;
-}
-long app_sendfile(int out_fd, int in_fd, long *off, unsigned long count) {
-    struct app *a = cur(); if (!a) return -1;
-    if (in_fd  < 0 || in_fd  >= APP_NFD || !a->fd[in_fd].used)  return -1;
-    if (out_fd < 0 || out_fd >= APP_NFD || !a->fd[out_fd].used) return -1;
-    char buf[4096]; long total = 0;
-    while ((unsigned long)total < count) {
-        unsigned long chunk = count - (unsigned long)total;
-        if (chunk > sizeof buf) chunk = sizeof buf;
-        long got;
-        if (*off >= 0) {
-            if (a->fd[in_fd].type != 2) return total ? total : -1;
-            got = vfs_pread(a->fd[in_fd].path, buf, chunk, (uint64_t)*off);
-            if (got > 0) *off += got;
-        } else {
-            got = app_fd_read(in_fd, buf, chunk);
-        }
-        if (got <= 0) break;
-        long w = app_fd_write(out_fd, buf, (unsigned long)got);
-        if (w < 0) return total ? total : -1;
-        total += w;
-        if (w < got) break;
-    }
-    return total;
-}
-
-#define NEPOLL 32
-#define EP_MAX 256
-static struct epollobj { int used, refs, n; volatile int lk;
-                         struct { int fd, events, last_ready, disarmed, owner; unsigned long data; } items[EP_MAX]; } epolls[NEPOLL];
-static volatile int g_ep_lk;
-static inline uint64_t ep_tab_take(void) {
-    uint64_t f; __asm__ volatile("pushfq; pop %0; cli" : "=r"(f) :: "memory");
-    while (__atomic_exchange_n(&g_ep_lk, 1, __ATOMIC_ACQUIRE)) __asm__ volatile("pause");
-    return f;
-}
-static inline void ep_tab_give(uint64_t f) {
-    __atomic_store_n(&g_ep_lk, 0, __ATOMIC_RELEASE);
-    __asm__ volatile("push %0; popfq" : : "r"(f) : "memory", "cc");
-}
-static void ep_lk_take(struct epollobj *e) {
-    uint32_t spins = 0;
-    while (__atomic_exchange_n(&e->lk, 1, __ATOMIC_ACQUIRE))
-        if (++spins >= 1000) { spins = 0; task_yield(); }
-}
-static void ep_lk_give(struct epollobj *e) { __atomic_store_n(&e->lk, 0, __ATOMIC_RELEASE); }
-static void epoll_ref(int idx) {
-    if (idx < 0 || idx >= NEPOLL) return;
-    uint64_t f = ep_tab_take();
-    if (epolls[idx].used) epolls[idx].refs++;
-    ep_tab_give(f);
-}
-static void epoll_unref(int idx) {
-    if (idx < 0 || idx >= NEPOLL) return;
-    uint64_t f = ep_tab_take();
-    if (epolls[idx].used && --epolls[idx].refs <= 0) epolls[idx].used = 0;
-    ep_tab_give(f);
-}
-static void epoll_forget_fd(struct app *a, int fd) {
-    if (!a || fd < 0 || fd >= APP_NFD || !a->fd[fd].epwatch) return;
-    for (int f = 0; f < APP_NFD; f++) {
-        if (!a->fd[f].used || a->fd[f].type != 6) continue;
-        int idx = a->fd[f].obj;
-        if (idx < 0 || idx >= NEPOLL) continue;
-        struct epollobj *e = &epolls[idx];
-        ep_lk_take(e);
-        for (int i = 0; i < e->n; ) {
-            if (e->items[i].fd == fd && e->items[i].owner == a->pid) e->items[i] = e->items[--e->n];
-            else i++;
-        }
-        ep_lk_give(e);
-    }
-}
-
-int app_epoll_create(void) {
-    struct app *a = cur(); if (!a) return -1;
-    int idx = -1;
-    uint64_t tf = ep_tab_take();
-    for (int i = 0; i < NEPOLL; i++) if (!epolls[i].used) { idx = i; break; }
-    if (idx >= 0) { epolls[idx].used = 1; epolls[idx].refs = 1; epolls[idx].n = 0; }
-    ep_tab_give(tf);
-    if (idx < 0) return -1;
-    int fd = -1; fd = app_fd_claim(a);
-    if (fd < 0) { epoll_unref(idx); return -1; }
-    a->fd[fd] = (struct fdent){ 1, 6, 0, idx, {0}, 0, 0 };
-    return fd;
-}
-int app_epoll_ctl(int epfd, int op, int fd, unsigned events, unsigned long data) {
-    struct app *a = cur();
-    if (!a || epfd < 0 || epfd >= APP_NFD || !a->fd[epfd].used || a->fd[epfd].type != 6) return -9;
-    if (fd < 0 || fd >= APP_NFD) return -9;
-    if (op != EPOLL_CTL_DEL && !a->fd[fd].used) return -9;
-    if (fd == epfd) return -22;
-    struct epollobj *e = &epolls[a->fd[epfd].obj];
-    int rc = -22;
-    ep_lk_take(e);
-    if (op == EPOLL_CTL_ADD) {
-        rc = 0;
-        for (int i = 0; i < e->n; i++) if (e->items[i].fd == fd) { rc = -17; break; }
-        if (!rc && e->n >= EP_MAX) rc = -28;
-        if (!rc) {
-            e->items[e->n].fd = fd; e->items[e->n].events = (int)events; e->items[e->n].data = data;
-            e->items[e->n].last_ready = 0;
-            e->items[e->n].disarmed = 0;
-            e->items[e->n].owner = a->pid;
-            e->n++;
-            a->fd[fd].epwatch = 1;
-        }
-    } else if (op == EPOLL_CTL_MOD) {
-        rc = -2;
-        for (int i = 0; i < e->n; i++) if (e->items[i].fd == fd) {
-            e->items[i].events = (int)events; e->items[i].data = data;
-            e->items[i].last_ready = 0;
-            e->items[i].disarmed = 0;
-            a->fd[fd].epwatch = 1;
-            rc = 0;
-            break;
-        }
-    } else if (op == EPOLL_CTL_DEL) {
-        rc = -2;
-        for (int i = 0; i < e->n; i++) if (e->items[i].fd == fd) { e->items[i] = e->items[--e->n]; rc = 0; break; }
-    }
-    ep_lk_give(e);
-    return rc;
-}
-void app_epoll_dump_of(app_t *ap, int epfd) {
-    struct app *a = (struct app *)ap;
-    if (!a || epfd < 0 || epfd >= APP_NFD || !a->fd[epfd].used || a->fd[epfd].type != 6) return;
-    struct epollobj *e = &epolls[a->fd[epfd].obj];
-    for (int i = 0; i < e->n; i++)
-        kprintf("[poll]   epfd %d: fd %d type %d want %x -> %x%s%s%s\n", epfd, e->items[i].fd,
-                a->fd[e->items[i].fd].used ? a->fd[e->items[i].fd].type : -1,
-                (unsigned)e->items[i].events,
-                app_fd_ready(ap, e->items[i].fd,
-                             e->items[i].events & ~(int)(EPOLLET | EPOLLONESHOT)),
-                e->items[i].last_ready ? " (edge reported)" : "",
-                (e->items[i].events & EPOLLONESHOT) ? " oneshot" : "",
-                e->items[i].disarmed ? " DISARMED" : "");
-}
-void app_epoll_dump(int epfd) {
-    struct app *a = cur();
-    if (!a || epfd < 0 || epfd >= APP_NFD || !a->fd[epfd].used || a->fd[epfd].type != 6) {
-        kprintf("[poll]   (fd %d is not an epoll instance)\n", epfd);
-        return;
-    }
-    struct epollobj *e = &epolls[a->fd[epfd].obj];
-    for (int i = 0; i < e->n; i++)
-        kprintf("[poll]   fd %d type %d want %x -> %x%s%s%s\n", e->items[i].fd,
-                app_fd_type(e->items[i].fd), (unsigned)e->items[i].events,
-                app_fd_ready((app_t *)a, e->items[i].fd,
-                             e->items[i].events & ~(int)(EPOLLET | EPOLLONESHOT)),
-                e->items[i].last_ready ? " (edge already reported)" : "",
-                (e->items[i].events & EPOLLONESHOT) ? " oneshot" : "",
-                e->items[i].disarmed ? " DISARMED" : "");
-}
-
-int app_epoll_check(int epfd, struct epoll_event *out, int maxevents) {
-    struct app *a = cur();
-    if (!a || epfd < 0 || epfd >= APP_NFD || !a->fd[epfd].used || a->fd[epfd].type != 6) return -1;
-    struct epollobj *e = &epolls[a->fd[epfd].obj];
-    int k = 0;
-    ep_lk_take(e);
-    for (int i = 0; i < e->n && k < maxevents; i++) {
-        if (e->items[i].disarmed) continue;
-        int want = e->items[i].events & ~(int)(EPOLLET | EPOLLONESHOT);
-        int re = app_fd_ready((app_t *)a, e->items[i].fd, want);
-        int fire = (re > 0) && (!(e->items[i].events & EPOLLET) || !e->items[i].last_ready);
-        e->items[i].last_ready = (re > 0);
-        if (fire) {
-            out[k].events = (unsigned)re; out[k].data = e->items[i].data; k++;
-            if (e->items[i].events & EPOLLONESHOT) e->items[i].disarmed = 1;
-        }
-    }
-    ep_lk_give(e);
-    return k;
-}
-
-static void epoll_rearm_edge(struct app *a, int fd) {
-    if (!a || fd < 0 || fd >= APP_NFD || !a->fd[fd].epwatch) return;
-    for (int j = 0; j < APP_NFD; j++) {
-        if (!a->fd[j].used || a->fd[j].type != 6) continue;
-        struct epollobj *e = &epolls[a->fd[j].obj];
-        for (int i = 0; i < e->n; i++) {
-            if (e->items[i].fd != fd || !e->items[i].last_ready) continue;
-            if (!(e->items[i].events & EPOLLET)) continue;
-            int want = e->items[i].events & ~(int)(EPOLLET | EPOLLONESHOT);
-            if (!app_fd_ready((app_t *)a, fd, want)) continue;
-            static int told;
-            if (!told) {
-                told = 1;
-                kprintf("[poll] a post to fd %d found epfd %d's edge for it ALREADY REPORTED "
-                        "(tid %d) -- re-arming; before M2062 this wake-up was dropped\n",
-                        fd, j, task_current_id());
-            }
-            e->items[i].last_ready = 0;
-        }
-    }
-}
-
-unsigned long g_peerready_calls, g_peerready_hits;
-void app_unix_peer_ready(int obj) {
-    g_peerready_calls++;
-    for (int i = 0; i < MAX_APPS; i++) {
-        if (!apps[i].used) continue;
-        for (int fd = 0; fd < APP_NFD; fd++)
-            if (apps[i].fd[fd].used && apps[i].fd[fd].type == 12 &&
-                apps[i].fd[fd].obj == obj) { g_peerready_hits++; goto found; }
-    }
-found:
-    epoll_note_peer_ready(12, obj);
-}
-
-static void epoll_note_peer_ready(int fdtype, int obj) {
-    {   extern volatile int g_lx_nappers;
-        if (g_lx_nappers <= 0) return; }
-    if (obj < 0) return;
-    for (int k = 0; k < MAX_APPS; k++) {
-        struct app *pa = &apps[k];
-        if (!pa->used || pa->exited) continue;
-        int holds = 0;
-        for (int f = 0; f < APP_NFD; f++) {
-            if (!pa->fd[f].used || pa->fd[f].type != fdtype) continue;
-            if (pa->fd[f].obj != obj) continue;
-            holds = 1;
-            if (pa->fd[f].epwatch) epoll_rearm_edge(pa, f);
-        }
-        if (holds) app_wake_pollers(pa);
-    }
-}
-
-void app_note_unix_peer_ready(int peer_ep) { epoll_note_peer_ready(12, peer_ep); }
-
-static void epoll_note_post(struct app *a, int fd) { epoll_rearm_edge(a, fd); }
-static void epoll_note_drain(struct app *a, int fd) {
-    if (!a || fd < 0 || fd >= APP_NFD) return;
-    if (!a->fd[fd].epwatch) return;
-    for (int j = 0; j < APP_NFD; j++) {
-        if (!a->fd[j].used || a->fd[j].type != 6) continue;
-        struct epollobj *e = &epolls[a->fd[j].obj];
-        for (int i = 0; i < e->n; i++) {
-            if (e->items[i].fd != fd) continue;
-            if (!e->items[i].last_ready) continue;
-            if (!(e->items[i].events & EPOLLET)) continue;
-            int want = e->items[i].events & ~(int)(EPOLLET | EPOLLONESHOT);
-            if (!app_fd_ready((app_t *)a, fd, want)) e->items[i].last_ready = 0;
-        }
-    }
-}
 
 int app_seccomp_filter_install(const void *progv, int n) {
     struct app *a = cur(); if (!a) return -1;
@@ -6550,327 +4394,6 @@ int app_seccomp_filter_install(const void *progv, int n) {
     for (int i = 0; i < n; i++) a->seccomp_prog[i] = prog[i];
     a->seccomp_n = n;
     return 0;
-}
-int app_fd_is_redirected(app_t *ap, int fd) {
-    struct app *a = (struct app *)ap;
-    return a && fd >= 0 && fd < APP_NFD && a->fd[fd].used &&
-           (a->fd[fd].type == 1 || a->fd[fd].type == 2 || a->fd[fd].type == 3);
-}
-int app_fd_ready(app_t *ap, int fd, int events) {
-    struct app *a = (struct app *)ap;
-    if (!a || fd < 0 || fd >= APP_NFD || !a->fd[fd].used) return POLLNVAL;
-    int re = 0;
-    if (a->fd[fd].type == 2) {
-        if (events & POLLIN)  re |= POLLIN;
-        if (events & POLLOUT) re |= POLLOUT;
-    } else if (a->fd[fd].type == 1) {
-        if (a->fd[fd].write_end) {
-            if ((events & POLLOUT) && pipe_writable(a->fd[fd].obj)) re |= POLLOUT;
-        } else {
-            if ((events & POLLIN) && pipe_readable(a->fd[fd].obj)) re |= POLLIN;
-        }
-    } else if (a->fd[fd].type == 4) {
-        if ((events & POLLIN) && a->fd[fd].off != 0 && (uint64_t)timer_ms() >= (uint64_t)a->fd[fd].off) re |= POLLIN;
-    } else if (a->fd[fd].type == 5) {
-        if ((events & POLLIN) && a->fd[fd].off > 0) re |= POLLIN;
-        if ((events & POLLOUT) && (uint64_t)a->fd[fd].off < 0xfffffffffffffffeULL) re |= POLLOUT;
-    } else if (a->fd[fd].type == 7) {
-        if ((events & POLLIN) && !app_pid_alive(a->fd[fd].obj)) re |= POLLIN;
-    } else if (a->fd[fd].type == 8) {
-        if ((events & POLLIN) && inotify_ready(a->fd[fd].obj)) re |= POLLIN;
-    } else if (a->fd[fd].type == 11) {
-        if ((events & POLLIN) && pty_ready(a->fd[fd].obj)) re |= POLLIN;
-        if ((events & POLLOUT) && pty_writable(a->fd[fd].obj)) re |= POLLOUT;
-    } else if (a->fd[fd].type == 12) {
-        if ((events & POLLIN) && a->fd[fd].obj >= 0 && unix_readable(a->fd[fd].obj)) re |= POLLIN;
-        if ((events & POLLOUT) && a->fd[fd].obj >= 0 && unix_writable(a->fd[fd].obj)) re |= POLLOUT;
-    } else if (a->fd[fd].type == 13) {
-        if ((events & POLLIN) && unix_pending(a->fd[fd].obj)) re |= POLLIN;
-    } else if (a->fd[fd].type == 15) {
-        if ((events & POLLIN) && net_tcp_accept_ready((uint16_t)a->fd[fd].off)) re |= POLLIN;
-    } else if (a->fd[fd].type == 16) {
-        if ((events & POLLIN) && net_tcp_accept_readable()) re |= POLLIN;
-        if (events & POLLOUT) re |= POLLOUT;
-    } else if (a->fd[fd].type == 14) {
-        if ((events & POLLIN) && window_keys(a->out_to ? a->out_to : a)) re |= POLLIN;
-        if (events & POLLOUT) re |= POLLOUT;
-    } else if (a->fd[fd].type == 9) {
-        if ((events & POLLIN) && a->fd[fd].off != 0 && net_udp_readable((uint16_t)a->fd[fd].off)) re |= POLLIN;
-        if (events & POLLOUT) re |= POLLOUT;
-    } else if (a->fd[fd].type == 10) {
-        if ((events & POLLIN)  && net_tcp_sock_readable(a->fd[fd].obj)) re |= POLLIN;
-        if ((events & POLLOUT) && net_tcp_sock_writable(a->fd[fd].obj)) re |= POLLOUT;
-    } else {
-        return POLLNVAL;
-    }
-    return re;
-}
-int app_fd_nread(int fd, long *out) {
-    struct app *a = cur();
-    if (!a || fd < 0 || fd >= APP_NFD || !a->fd[fd].used || !out) return APP_NREAD_ENOTTY;
-    long n = -1;
-    int ty = a->fd[fd].type;
-    switch (ty) {
-    case 1: {
-        int q = -1;
-        pipe_state(a->fd[fd].obj, 0, 0, &q, 0);
-        n = q;
-        break;
-    }
-    case 2: {
-        struct statx st;
-        if (vfs_stat(a->fd[fd].path, &st) != 0) return APP_NREAD_ENOTTY;
-        if ((st.stx_mode & 0xF000) == 0x4000) return APP_NREAD_ENOTTY;
-        long sz = (long)st.stx_size, off = file_off(a, fd);
-        n = sz > off ? sz - off : 0;
-        break;
-    }
-    case 3: {
-        long sz = (long)memfds[a->fd[fd].obj].size, off = a->fd[fd].off;
-        n = sz > off ? sz - off : 0;
-        break;
-    }
-    case 8:
-        n = inotify_nread(a->fd[fd].obj);
-        break;
-    case 9:
-        n = a->fd[fd].off ? net_udp_nread((uint16_t)a->fd[fd].off) : 0;
-        break;
-    case 10:
-        n = net_tcp_sock_nread(a->fd[fd].obj);
-        if (n < 0) return APP_NREAD_EINVAL;
-        break;
-    case 11:
-        n = pty_nread(a->fd[fd].obj);
-        break;
-    case 12:
-        n = unix_nread(a->fd[fd].obj);
-        if (n < 0) return APP_NREAD_EINVAL;
-        break;
-    case 13: case 15:
-        return APP_NREAD_EINVAL;
-    case 14: {
-        n = window_keys(a->out_to ? a->out_to : a);
-        break;
-    }
-    default: {
-        static uint32_t moaned;
-        if (ty < 32 && !(moaned & (1u << ty))) {
-            moaned |= (1u << ty);
-            kprintf("[linuxabi] FIONREAD: fd type %d keeps no byte count; answering ENOTTY\n", ty);
-        }
-        return APP_NREAD_ENOTTY;
-    }
-    }
-    if (n < 0) return APP_NREAD_ENOTTY;
-    *out = n;
-    return 0;
-}
-
-#define SOCKF_REUSEADDR  (1u << 0)
-#define SOCKF_KEEPALIVE  (1u << 1)
-#define SOCKF_BROADCAST  (1u << 2)
-#define SOCKF_PASSCRED   (1u << 3)
-#define SOCKF_NODELAY    (1u << 4)
-#define SOCKF_OOBINLINE  (1u << 5)
-#define SOCKF_DONTROUTE  (1u << 6)
-#define SOCKF_REUSEPORT  (1u << 7)
-#define SOCKF_IP_RECVERR  (1u << 8)
-#define SOCKF_IP_PKTINFO  (1u << 9)
-#define SOCKF_IP_FREEBIND (1u << 10)
-
-static int fd_is_sock(int ty) {
-    return ty == 9 || ty == 10 || ty == 12 || ty == 13 || ty == 15 || ty == 16;
-}
-static int fd_sock_type(int ty)   { return ty == 9 ? 2 : 1 ; }
-static int fd_sock_domain(int ty) { return (ty == 12 || ty == 13) ? 1 : 2 ; }
-static int fd_sock_listening(int ty) { return ty == 13 || ty == 15; }
-static int fd_sock_capacity(int ty) {
-    if (ty == 12 || ty == 13) return unix_ring_bytes();
-    if (ty == 10 || ty == 15 || ty == 16) return net_tcp_sock_bufbytes();
-    return 8192;
-}
-
-static uint32_t sockopt_flagbit(int opt) {
-    switch (opt) {
-    case 2:  return SOCKF_REUSEADDR;
-    case 5:  return SOCKF_DONTROUTE;
-    case 6:  return SOCKF_BROADCAST;
-    case 9:  return SOCKF_KEEPALIVE;
-    case 10: return SOCKF_OOBINLINE;
-    case 15: return SOCKF_REUSEPORT;
-    case 16: return SOCKF_PASSCRED;
-    default: return 0;
-    }
-}
-
-int app_sock_getopt(int fd, int level, int opt, void *out, int max) {
-    struct app *a = cur();
-    if (!a || fd < 0 || fd >= APP_NFD || !a->fd[fd].used) return -9;
-    int ty = a->fd[fd].type;
-    if (!fd_is_sock(ty)) return -88;
-    if (!out || max < 4) return -14;
-    int32_t v;
-    if (level == 6 ) {
-        if (opt == 1 ) { v = (a->fd[fd].sockflags & SOCKF_NODELAY) ? 1 : 0; goto give4; }
-        return -92;
-    }
-    if (level == 0 ) {
-        switch (opt) {
-        case 11: v = (a->fd[fd].sockflags & SOCKF_IP_RECVERR)  ? 1 : 0; break;
-        case 8:  v = (a->fd[fd].sockflags & SOCKF_IP_PKTINFO)  ? 1 : 0; break;
-        case 15: v = (a->fd[fd].sockflags & SOCKF_IP_FREEBIND) ? 1 : 0; break;
-        case 1:  v = 0;  break;
-        case 2:  v = 64; break;
-        default: return -92;
-        }
-        *(int32_t *)out = v;
-        return 4;
-    }
-    if (level != 1 ) return -92;
-    switch (opt) {
-    case 3:  v = fd_sock_type(ty); break;
-    case 4:  v = 0; break;
-    case 7:  v = a->fd[fd].sndbuf ? a->fd[fd].sndbuf : fd_sock_capacity(ty); break;
-    case 8:  v = a->fd[fd].rcvbuf ? a->fd[fd].rcvbuf : fd_sock_capacity(ty); break;
-    case 17: {
-        if (max < 12) return -14;
-        int pid = (ty == 12) ? unix_peer_pid(a->fd[fd].obj) : 0;
-        if (pid < 0) pid = 0;
-        int32_t *u = (int32_t *)out;
-        u[0] = pid; u[1] = 0; u[2] = 0;
-        return 12;
-    }
-    case 18: case 19: v = 1; break;
-    case 20: case 21: {
-        if (max < 16) return -14;
-        int64_t *t = (int64_t *)out;
-        t[0] = 0; t[1] = 0;
-        return 16;
-    }
-    case 13: {
-        if (max < 8) return -14;
-        int32_t *l = (int32_t *)out;
-        l[0] = 0; l[1] = 0;
-        return 8;
-    }
-    case 30: v = fd_sock_listening(ty) ? 1 : 0; break;
-    case 38: v = 0; break;
-    case 39: v = fd_sock_domain(ty); break;
-    default: {
-        uint32_t bit = sockopt_flagbit(opt);
-        if (!bit) {
-            static uint32_t moaned[8];
-            if (opt >= 0 && opt < 256 && !(moaned[opt >> 5] & (1u << (opt & 31)))) {
-                moaned[opt >> 5] |= 1u << (opt & 31);
-                kprintf("[sock] getsockopt(level %d, option %d) is not implemented -- "
-                        "answering ENOPROTOOPT rather than 0\n", level, opt);
-            }
-            return -92;
-        }
-        v = (a->fd[fd].sockflags & bit) ? 1 : 0;
-        break;
-    }
-    }
-give4:
-    *(int32_t *)out = v;
-    return 4;
-}
-
-int app_sock_setopt(int fd, int level, int opt, const void *in, int len) {
-    struct app *a = cur();
-    if (!a || fd < 0 || fd >= APP_NFD || !a->fd[fd].used) return -9;
-    int ty = a->fd[fd].type;
-    if (!fd_is_sock(ty)) return -88;
-    int32_t v = 0;
-    if (in && len >= 4) v = *(const int32_t *)in;
-    if (level == 6 ) {
-        if (opt == 1) { if (v) a->fd[fd].sockflags |= SOCKF_NODELAY; else a->fd[fd].sockflags &= ~SOCKF_NODELAY; return 0; }
-        return -92;
-    }
-    if (level == 0 ) {
-        switch (opt) {
-        case 11: if (v) a->fd[fd].sockflags |= SOCKF_IP_RECVERR;  else a->fd[fd].sockflags &= ~SOCKF_IP_RECVERR;  return 0;
-        case 8:  if (v) a->fd[fd].sockflags |= SOCKF_IP_PKTINFO;  else a->fd[fd].sockflags &= ~SOCKF_IP_PKTINFO;  return 0;
-        case 15: if (v) a->fd[fd].sockflags |= SOCKF_IP_FREEBIND; else a->fd[fd].sockflags &= ~SOCKF_IP_FREEBIND; return 0;
-        case 1: case 2: case 10:
-            return 0;
-        default: {
-            static uint32_t moaned_ip[8];
-            if (opt >= 0 && opt < 256 && !(moaned_ip[opt >> 5] & (1u << (opt & 31)))) {
-                moaned_ip[opt >> 5] |= 1u << (opt & 31);
-                kprintf("[sock] setsockopt(SOL_IP, option %d) is not implemented -- "
-                        "answering ENOPROTOOPT rather than pretending it took\n", opt);
-            }
-            return -92;
-        }
-        }
-    }
-    if (level != 1 ) {
-        static uint32_t moaned_lv;
-        if (level >= 0 && level < 32 && !(moaned_lv & (1u << level))) {
-            moaned_lv |= 1u << level;
-            kprintf("[sock] setsockopt(level %d, option %d): this level is not implemented -- "
-                    "answering ENOPROTOOPT\n", level, opt);
-        }
-        return -92;
-    }
-    switch (opt) {
-    case 7: case 8: {
-        if (len < 4) return -14;
-        if (v < 0) return -22;
-        int cap = fd_sock_capacity(ty);
-        int got = v * 2;
-        if (got < 2048) got = 2048;
-        if (got > cap) got = cap;
-        if (opt == 7) a->fd[fd].sndbuf = got; else a->fd[fd].rcvbuf = got;
-        return 0;
-    }
-    case 13: case 20: case 21:
-        return 0;
-    case 4: return -92;
-    case 3: case 30: case 38: case 39: return -92;
-    default: {
-        uint32_t bit = sockopt_flagbit(opt);
-        if (!bit) {
-            static uint32_t moaned[8];
-            if (opt >= 0 && opt < 256 && !(moaned[opt >> 5] & (1u << (opt & 31)))) {
-                moaned[opt >> 5] |= 1u << (opt & 31);
-                kprintf("[sock] setsockopt(level %d, option %d) is not implemented -- "
-                        "answering ENOPROTOOPT rather than pretending it took\n", level, opt);
-            }
-            return -92;
-        }
-        if (v) a->fd[fd].sockflags |= bit; else a->fd[fd].sockflags &= ~bit;
-        return 0;
-    }
-    }
-}
-
-void app_fd_print(int fd) {
-    struct app *a = cur();
-    if (!a || fd < 0 || fd >= APP_NFD || !a->fd[fd].used) { kprintf("fd %d: not open", fd); return; }
-    int ty = a->fd[fd].type, obj = a->fd[fd].obj;
-    int nb = a->fd[fd].nonblock, cx = a->fd[fd].cloexec;
-    switch (ty) {
-    case 1: {
-        int ro = -1, wo = -1, q = -1, hw = -1;
-        pipe_state(obj, &ro, &wo, &q, &hw);
-        kprintf("pipe %d %s-end readers=%d writers=%d queued=%d ever_had_writer=%d nonblock=%d cloexec=%d",
-                obj, a->fd[fd].write_end ? "write" : "read", ro, wo, q, hw, nb, cx);
-        break;
-    }
-    case 2: kprintf("file '%s' off=%ld nonblock=%d cloexec=%d", a->fd[fd].path, file_off(a, fd), nb, cx); break;
-    case 3: kprintf("memfd obj %d off=%ld nonblock=%d cloexec=%d", obj, a->fd[fd].off, nb, cx); break;
-    case 12: kprintf("AF_UNIX ep %d rx_queued=%ld readable=%d TX_queued=%ld tx_room=%d "
-                     "peer_reader_waiting=%d nonblock=%d cloexec=%d",
-                     obj, unix_nread(obj), unix_readable(obj), unix_txqueued(obj),
-                     unix_txroom(obj), unix_peer_reader_waiting(obj), nb, cx); break;
-    case 10: kprintf("AF_INET stream sock %d queued=%ld nonblock=%d cloexec=%d",
-                     obj, net_tcp_sock_nread(obj), nb, cx); break;
-    case 14: kprintf("console alias, %d key(s) queued, nonblock=%d", window_keys(a->out_to ? a->out_to : a), nb); break;
-    default: kprintf("fd type %d obj %d nonblock=%d cloexec=%d", ty, obj, nb, cx); break;
-    }
 }
 
 int app_live_pids(int *out, int max) {
@@ -6890,38 +4413,6 @@ int app_thread_count(int pid) {
         if (tk && task_state_of(tk) != TASK_DEAD) n++;
     }
     return n;
-}
-
-void app_wake_pollers(struct app *a) {
-    extern volatile unsigned char g_lx_pollnap[64];
-    if (!a) return;
-    for (int t = 0; t <= APP_MAXTHREAD; t++) {
-        task_t *tk = (t == APP_MAXTHREAD) ? a->task : a->thr[t];
-        if (!tk) continue;
-        if (task_state_of(tk) != TASK_BLOCKED) continue;
-        if (!g_lx_pollnap[tk->id & 63]) continue;
-        task_wake(tk);
-    }
-}
-
-void app_unix_fds_report(int pid) {
-    struct app *a = app_by_pid(pid); if (!a) { kprintf("[fds] pid %d: gone\n", pid); return; }
-    int shown = 0;
-    for (int i = 0; i < APP_NFD; i++) {
-        if (!a->fd[i].used || a->fd[i].type != 12) continue;
-        int ep = a->fd[i].obj;
-        if (shown++ == 0) kprintf("[fds] pid %d AF_UNIX descriptors:\n", pid);
-        kprintf("[fds]   fd %d = ep %d  readable=%d rx_queued=%ld  tx_queued=%ld tx_room=%d\n",
-                i, ep, unix_readable(ep), unix_nread(ep), unix_txqueued(ep), unix_txroom(ep));
-        if (shown >= 12) { kprintf("[fds]   (more, not shown)\n"); break; }
-    }
-    if (!shown) kprintf("[fds] pid %d holds NO AF_UNIX descriptor at all\n", pid);
-
-    for (int i = 0; i < APP_NFD; i++) {
-        if (!a->fd[i].used || a->fd[i].type != 6) continue;
-        kprintf("[fds] pid %d epoll instance fd %d:\n", pid, i);
-        app_epoll_dump_of((app_t *)a, i);
-    }
 }
 
 int app_biggest_pid(void) {
@@ -6969,79 +4460,6 @@ void app_wait_summary(int pid) {
                 g[i].n, stname[g[i].st], (void *)g[i].wchan, g[i].name);
 }
 
-void app_pipe_peers(int idx) {
-    kprintf("[pipe] who else holds pipe object %d:\n", idx);
-    int found = 0;
-    for (int i = 0; i < MAX_APPS; i++) {
-        struct app *a = &apps[i];
-        if (!a->used) continue;
-        for (int f = 0; f < APP_NFD; f++) {
-            if (!a->fd[f].used || a->fd[f].type != 1 || a->fd[f].obj != idx) continue;
-            found++;
-            kprintf("[pipe]   pid %d fd %d = %s end%s%s\n",
-                    a->pid, f, a->fd[f].write_end ? "WRITE" : "read",
-                    a->exited ? " (process EXITED)" : "",
-                    a->zombie ? " (zombie)" : "");
-            if (a->fd[f].write_end) {
-                for (int t = 0; t < APP_MAXTHREAD; t++) {
-                    task_t *tk = a->thr[t];
-                    if (!tk) continue;
-                    kprintf("[pipe]     thread %d '%s' state=%d wchan=%p\n",
-                            tk->id, task_name_of(tk), (int)task_state_of(tk),
-                            (void *)tk->wchan);
-                }
-                if (a->task)
-                    kprintf("[pipe]     main %d '%s' state=%d wchan=%p\n",
-                            a->task->id, task_name_of(a->task),
-                            (int)task_state_of(a->task), (void *)a->task->wchan);
-            }
-        }
-    }
-    if (!found) kprintf("[pipe]   NOBODY -- the object has no descriptors at all, which cannot be\n");
-}
-
-void app_fd_dump(const char *why) {
-    struct app *a = cur(); if (!a) return;
-    int n = 0;
-    kprintf("[fd] pid %d open descriptors (%s):\n", a->pid, why ? why : "");
-    for (int i = 0; i < APP_NFD; i++) {
-        if (!a->fd[i].used) continue;
-        kprintf("[fd]   %d = ", i);
-        app_fd_print(i);
-        kprintf("\n");
-        n++;
-        if (n >= 48) { kprintf("[fd]   ... (stopping at 48)\n"); break; }
-    }
-    if (!n) kprintf("[fd]   NONE -- not one descriptor is open, so 0/1/2 are the console alias\n");
-}
-
-int app_pidfd_open(int pid) {
-    struct app *a = cur(); if (!a) return -1;
-    if (!app_pid_alive(pid)) return -1;
-    int fd = -1; fd = app_fd_claim(a);
-    if (fd < 0) return -1;
-    a->fd[fd] = (struct fdent){ 1, 7, 0, pid, {0}, 0, 0 };
-    return fd;
-}
-int app_pidfd_send_signal(int pidfd, int sig) {
-    struct app *a = cur();
-    if (!a || pidfd < 0 || pidfd >= APP_NFD || !a->fd[pidfd].used || a->fd[pidfd].type != 7) return -1;
-    struct app *t = app_by_pid(a->fd[pidfd].obj);
-    if (!t || t->exited) return -1;
-    app_request_signal(t, sig);
-    return 0;
-}
-int app_pidfd_getfd(int pidfd, int targetfd) {
-    struct app *a = cur();
-    if (!a || pidfd < 0 || pidfd >= APP_NFD || !a->fd[pidfd].used || a->fd[pidfd].type != 7) return -1;
-    struct app *t = app_by_pid(a->fd[pidfd].obj);
-    if (!t || t->exited || targetfd < 0 || targetfd >= APP_NFD || !t->fd[targetfd].used) return -1;
-    int fd = -1; fd = app_fd_claim(a);
-    if (fd < 0) return -1;
-    a->fd[fd] = t->fd[targetfd];
-    a->fd[fd].cloexec = 0;
-    return fd;
-}
 long app_getdents64(void *buf, unsigned long max, int start) {
     vfs_dirent *ents = kmalloc(128 * sizeof *ents);
     if (!ents) return -1;
@@ -7089,54 +4507,11 @@ long app_prctl(int option, uint64_t arg2) {
     }
     return -1;
 }
-long app_splice(int in_fd, int out_fd, unsigned long len) {
-    struct app *a = cur(); if (!a) return -1;
-    int i = fd_pipe_idx(a, in_fd, 0), o = fd_pipe_idx(a, out_fd, 1);
-    if (i < 0 || o < 0) return -1;
-    return pipe_splice(i, o, len);
-}
-long app_tee(int in_fd, int out_fd, unsigned long len) {
-    struct app *a = cur(); if (!a) return -1;
-    int i = fd_pipe_idx(a, in_fd, 0), o = fd_pipe_idx(a, out_fd, 1);
-    if (i < 0 || o < 0) return -1;
-    return pipe_tee(i, o, len);
-}
 int app_seccomp_filter_active(app_t *ap) { return ap && ((struct app *)ap)->seccomp_n > 0; }
 long app_seccomp_filter_check(app_t *ap, uint64_t nr, uint64_t a0, uint64_t a1, uint64_t a2) {
     struct app *a = (struct app *)ap;
     struct bpf_ctx ctx = { (uint32_t)nr, (uint32_t)a0, (uint32_t)a1, (uint32_t)a2, 0 };
     return bpf_run_prog(a->seccomp_prog, a->seccomp_n, &ctx);
-}
-static void app_fd_fork(struct app *child, struct app *parent) {
-    for (int i = 0; i < APP_NFD; i++) {
-        child->fd[i] = parent->fd[i];
-        if (parent->fd[i].used && parent->fd[i].type == 1) pipe_open_end(parent->fd[i].obj, parent->fd[i].write_end);
-        else if (parent->fd[i].used && parent->fd[i].type == 3) memfd_ref(parent->fd[i].obj);
-        else if (parent->fd[i].used && parent->fd[i].type == 6) epoll_ref(parent->fd[i].obj);
-        else if (parent->fd[i].used && parent->fd[i].type == 8) inotify_ref(parent->fd[i].obj);
-        else if (parent->fd[i].used && parent->fd[i].type == 10) net_tcp_sock_ref(parent->fd[i].obj);
-        else if (parent->fd[i].used && parent->fd[i].type == 12) unix_ref(parent->fd[i].obj);
-        else if (parent->fd[i].used && parent->fd[i].type == 11) pty_ref(parent->fd[i].obj);
-        else if (parent->fd[i].used && parent->fd[i].type == 17) drm_node_ref(parent->fd[i].obj);
-        else if (parent->fd[i].used && parent->fd[i].type == 2) ofd_ref(parent->fd[i].obj);
-    }
-}
-static void app_fd_release(struct app *a) {
-    for (int i = 0; i < APP_NFD; i++) if (a->fd[i].used) {
-        if (a->fd[i].type == 1) pipe_close_end(a->fd[i].obj, a->fd[i].write_end);
-        else if (a->fd[i].type == 3) memfd_unref(a->fd[i].obj);
-        else if (a->fd[i].type == 6) epoll_unref(a->fd[i].obj);
-        else if (a->fd[i].type == 8) inotify_free(a->fd[i].obj);
-        else if (a->fd[i].type == 10) net_tcp_sock_close(a->fd[i].obj);
-        else if (a->fd[i].type == 12) { if (a->fd[i].obj >= 0) unix_close(a->fd[i].obj); }
-        else if (a->fd[i].type == 13) unix_unlisten(a->fd[i].obj);
-        else if (a->fd[i].type == 11) pty_close(a->fd[i].obj);
-        else if (a->fd[i].type == 17) drm_close_node(a->fd[i].obj);
-        else if (a->fd[i].type == 2) ofd_unref(a->fd[i].obj);
-        a->fd[i].used = 0;
-        app_fd_mark(a, i, 0);
-        app_fd_unclaim_mark(a, i);
-    }
 }
 
 void app_set_next_env(const char *e) {
@@ -7162,7 +4537,6 @@ static long app_fork_common(struct registers *r, uint64_t child_rsp, int share_v
     memset(a, 0, sizeof(*a));
     a->used = 1;
     app_slot_publish(a);
-        app_fd_claims_reset(a);
     a->pid = app_new_pid();
     int ti = 0; const char *pt = p->title ? p->title : "app";
     while (pt[ti] && ti < 16) { a->titlebuf[ti] = pt[ti]; ti++; }
@@ -7173,13 +4547,14 @@ static long app_fork_common(struct registers *r, uint64_t child_rsp, int share_v
     a->cr3 = vmm_create_address_space();
     if (!a->cr3) { a->used = 0; return -1; }
     if (vmm_fork_cow(a->cr3) != 0) { vmm_destroy_address_space(a->cr3); a->used = 0; return -1; }
+    if (descriptors_fork(a, p) != 0) { vmm_destroy_address_space(a->cr3); a->used = 0; return -1; }
     app_tlb_sync(p);
     if (share_vm) a->vfork_parent = p->pid;
 
     a->entry = p->entry; a->ustack = p->ustack; a->heap_end = p->heap_end;
     a->mmap_next = p->mmap_next; a->nvma = p->nvma; a->aslr_mmap_base = p->aslr_mmap_base;
     for (int i = 0; i < APP_MAXVMA; i++) a->vma[i] = p->vma[i];
-    for (int i = 0; i < a->nvma; i++) if (a->vma[i].mfd >= 0) memfd_ref(a->vma[i].mfd);
+    for (int i = 0; i < a->nvma; i++) if (a->vma[i].mfd >= 0) app_memfd_obj_ref(a->vma[i].mfd);
     signals_fork(a, p);
     a->lxabi = p->lxabi;
     window_take_color(a, p);
@@ -7202,7 +4577,6 @@ static long app_fork_common(struct registers *r, uint64_t child_rsp, int share_v
     vfs_cwd_inherit(a);
     { int ci = 0; for (; p->cwd_path[ci] && ci < (int)sizeof a->cwd_path - 1; ci++) a->cwd_path[ci] = p->cwd_path[ci];
       a->cwd_path[ci] = 0; }
-    app_fd_fork(a, p);
     a->seccomp_n = p->seccomp_n;
     for (int i = 0; i < p->seccomp_n && i < BPF_MAXINSN; i++) a->seccomp_prog[i] = p->seccomp_prog[i];
     { task_t *pt = task_self();
@@ -7217,6 +4591,7 @@ static long app_fork_common(struct registers *r, uint64_t child_rsp, int share_v
     if (a->task) ((task_t *)a->task)->sig_blocked = a->fork_sig_blocked;
     if (!a->task) {
         if (!a->cr3_borrowed) vmm_destroy_address_space(a->cr3);
+        descriptors_end(a);
         a->used = 0; return -1;
     }
     task_copy_fpu(a->task, p->task);
@@ -7500,7 +4875,7 @@ long app_exec(struct registers *r, const char *name, const char *arg) {
     }
     int was_borrowed = a->cr3_borrowed;
     a->cr3_borrowed = 0;
-    for (int k = 0; k < n_old_mfd; k++) memfd_unref(old_mfd[k]);
+    for (int k = 0; k < n_old_mfd; k++) app_memfd_obj_unref(old_mfd[k]);
     if (lost_mfd) kprintf("[exec] %d memfd mapping reference(s) beyond 64 could not be released\n", lost_mfd);
     if (!was_borrowed) vmm_destroy_address_space(old_cr3);
     a->cr3 = new_cr3; a->task->cr3 = new_cr3;
@@ -7538,7 +4913,7 @@ long app_exec(struct registers *r, const char *name, const char *arg) {
     a->exe_path[ei] = 0;
     int li = 0; if (arg) while (arg[li] && li < 127) { a->launch_arg[li] = arg[li]; li++; }
     a->launch_arg[li] = 0;
-    for (int i = 0; i < APP_NFD; i++) if (a->fd[i].used && a->fd[i].cloexec) app_fd_close(i);
+    descriptors_exec(a);
 
     r->r15 = r->r14 = r->r13 = r->r12 = r->r11 = r->r10 = r->r9 = r->r8 = 0;
     r->rbp = r->rdi = r->rsi = r->rdx = r->rcx = r->rbx = r->rax = 0;

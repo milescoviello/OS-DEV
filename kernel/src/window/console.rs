@@ -5,10 +5,8 @@ use capi::export;
 use terminal::keys::sequence_of;
 
 use super::{Window, current, own_window, window};
-use crate::bindings::{APP_FD_EAGAIN, app, app_is_killed, app_out_to_of, app_pid_of, g_lx_keytrace};
-use crate::{log, task};
-
-const LOOK_AGAIN_MS: u64 = 10;
+use crate::bindings::{app, app_out_to_of, app_pid_of, g_lx_keytrace};
+use crate::log;
 
 /// A process that a shell started reads and writes in the window of that shell.
 fn shown_in(program: *mut app) -> *mut app {
@@ -59,37 +57,24 @@ impl Window {
     }
 }
 
-fn read(program: *mut app, out: &mut [u8], waits: bool) -> Option<c_long> {
-    let (own, shown) = (window(program)?, window(shown_in(program))?);
-    let mut copy = [0; 8];
-    let room = out.len().min(copy.len());
-    if room == 0 {
+pub fn read_waiting_keys(program: *mut app, out: &mut [u8]) -> Option<usize> {
+    let (Some(own), Some(shown)) = (window(program), window(shown_in(program))) else { return Some(0) };
+    let mut keys = [0; 8];
+    let keys = &mut keys[..out.len().min(8)];
+    if keys.is_empty() {
         return Some(0);
     }
-    let len = loop {
-        if let Some(len) = own.take_sequence(&mut copy[..room]) {
-            break len;
-        }
-        if let Some(key) = shown.take_key() {
-            break own.read_key(program, key, &mut copy[..room]);
-        }
-        if !waits {
-            return Some(APP_FD_EAGAIN.into());
-        }
-        // SAFETY: the caller's process is on the table.
-        if unsafe { app_is_killed(program) } != 0 {
-            return Some(0);
-        }
-        task::sleep_ms(LOOK_AGAIN_MS);
-    };
-    out[..len].copy_from_slice(&copy[..len]);
-    Some(len as c_long)
+    let len = own.take_sequence(keys).or_else(|| Some(own.read_key(program, shown.take_key()?, keys)))?;
+    out[..len].copy_from_slice(&keys[..len]);
+    Some(len)
+}
+
+pub fn waiting_keys(program: *mut app) -> usize {
+    window(shown_in(program)).map_or(0, |window| window.input.lock().keys.len())
 }
 
 export! {
-    fn app_console_nread() -> c_long {
-        window(shown_in(current())).map_or(0, |window| window.input.lock().keys.len()) as c_long
-    }
+    fn app_console_nread() -> c_long { waiting_keys(current()) as c_long }
 }
 
 export! {
@@ -102,8 +87,5 @@ export! {
             }
         }
         1
-    }
-    unsafe fn window_read(program: *mut app, out: *mut core::ffi::c_void, size: u64, waits: c_int) -> c_long {
-        read(program, core::slice::from_raw_parts_mut(out.cast(), size as usize), waits != 0).unwrap_or(0)
     }
 }

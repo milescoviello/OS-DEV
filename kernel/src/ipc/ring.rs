@@ -30,27 +30,13 @@ impl<const ROOM: usize> Ring<ROOM> {
         len
     }
 
-    /// # Safety
-    /// `out` has room for `most` bytes.
-    pub unsafe fn take(&mut self, out: *mut u8, most: usize) -> usize {
-        // SAFETY: passed on to the caller.
-        let len = unsafe { self.copy(out, most) };
-        self.0.drain(..len);
-        len
-    }
-
-    /// # Safety
-    /// As for `take`.
-    pub unsafe fn copy(&self, out: *mut u8, most: usize) -> usize {
-        let len = most.min(self.len());
+    pub fn take(&mut self, out: &mut [u8]) -> usize {
+        let len = out.len().min(self.len());
         let (first, second) = self.0.as_slices();
-        let first = &first[..first.len().min(len)];
-        let second = &second[..len - first.len()];
-        // SAFETY: passed on to the caller. The memory of the ring is the kernel's own.
-        unsafe {
-            out.copy_from_nonoverlapping(first.as_ptr(), first.len());
-            out.add(first.len()).copy_from_nonoverlapping(second.as_ptr(), second.len());
-        }
+        let (start, rest) = out[..len].split_at_mut(first.len().min(len));
+        start.copy_from_slice(&first[..start.len()]);
+        rest.copy_from_slice(&second[..rest.len()]);
+        self.0.drain(..len);
         len
     }
 

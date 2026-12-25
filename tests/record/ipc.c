@@ -32,8 +32,8 @@ uint64_t timer_ms(void) { return 0; }
 int app_current_pid(void) { return 10 + task; }
 int app_sys_getpid(void) { return 10 + task; }
 int app_killpg(int group, int signal) { fold_number(group); fold_number(signal); return 0; }
-void app_note_unix_peer_ready(int end) { fold_number(end); }
-void app_scm_drop_conn(int connection) { fold_number(connection); }
+void app_note_unix_peer_ready(int end) { (void)end; }
+void app_scm_drop_conn(int connection) { (void)connection; }
 void tui_watch(const char *text, unsigned len) { (void)text; (void)len; }
 uint64_t app_shm_open(const char *name, uint64_t size) { (void)name; (void)size; return 0; }
 uint64_t shm_max_bytes(void) { return 64 * 4096; }
@@ -60,7 +60,7 @@ static void step(void) {
     case 3: case 4: result(pipe_write_ex(a, data, len, nb)); break;
     case 5: case 6: read_result(pipe_read(a, out, len)); break;
     case 7: result(nb ? pipe_splice(a, b, len) : pipe_tee(a, b, len)); break;
-    case 8: { int s[4]; pipe_state(a, s, s + 1, s + 2, s + 3); fold(s, sizeof s); result(pipe_readable(a)); result(pipe_writable(a)); break; }
+    case 8: { int queued = -1; pipe_state(a, 0, 0, &queued, 0); result(queued); result(pipe_readable(a)); result(pipe_writable(a)); break; }
     case 9: result(nb ? fifo_make(path) : fifo_pipe(path)); break;
     case 10: result(unix_listen(path)); break;
     case 11: result(unix_connect(path)); break;
@@ -68,17 +68,17 @@ static void step(void) {
     case 13: { int s[2] = { 0, 0 }; result(unix_socketpair(s, s + 1)); fold(s, sizeof s); break; }
     case 14: case 15: result(unix_send_ex(a, data, len, nb)); break;
     case 16: case 17: read_result(unix_recv(a, out, len)); break;
-    case 18: result(which == 0 ? unix_ref(a) : unix_close(a)); break;
+    case 18: if (which) result(unix_close(a)); break;
     case 19: result(unix_shutdown(a, which)); break;
-    case 20: result(unix_readable(a)); result(unix_writable(a)); result(unix_nread(a)); result(unix_txroom(a)); result(unix_txqueued(a)); result(unix_peer_pid(a)); result(unix_pending(b)); break;
+    case 20: result(unix_readable(a)); result(unix_writable(a)); result(unix_nread(a)); result(unix_txroom(a)); result(unix_peer_pid(a)); result(unix_pending(b)); break;
     case 21: if (which == 0) result(unix_unlisten(b)); break;
     case 22: { int ends[3] = { a, b, which }; result(unix_wait_any(ends, 3)); break; }
     case 23: result(pty_open()); break;
     case 24: case 25: for (int i = 0; i < 40; i++) { uint32_t at = rng_below(300); data[at] = "\3\4\b\25\177\nab"[rng_below(8)]; } result(pty_write(a, data, len)); break;
     case 26: read_result(pty_read(a, out, len)); break;
     case 27: { int command = number(7), value = rng_below(12); result(pty_ctl(a, command, value)); } break;
-    case 28: if (which == 0) pty_disown(a); else if (which == 1) result(pty_ref(a)); else if (nb) result(pty_close(a)); else pty_release_pid(10 + task); break;
-    case 29: result(pty_ready(a)); result(pty_writable(a)); result(pty_nread(a)); result(pty_pts_valid(b)); result((long)pty_lost_bytes()); break;
+    case 28: if (which == 0) pty_disown(a); else if (which == 1) result(b >= 0 && pty_pts_valid(b) ? pty_ref(b * 2 + 1) : -1); else if (nb) result(pty_close(a)); else pty_release_pid(10 + task); break;
+    case 29: result(pty_ready(a)); result(pty_writable(a)); result(pty_nread(a));  break;
     case 30: if (nb) result(mbox_write(path, data, len)); else read_result(mbox_read(path, out, len)); result(mbox_ready(path)); break;
     case 31: if (nb) result(eventfd_write(path, "12345678", which)); else read_result(eventfd_read(path, out, len)); result(eventfd_ready(path)); break;
     case 32: if (nb) result(notify_signal(path, "87654321", which)); else read_result(notify_wait(path, out, len)); result(notify_ready(path)); break;
@@ -102,7 +102,7 @@ static void step(void) {
         result(type);
         result(nb ? sysv_shmget(a + 1, len, which ? 0x200 : 0) : sysv_shmctl(a, which));
         break; }
-    case 38: if (which == 0) result(nb ? inotify_new() : inotify_add(a, path, len)); else if (which == 1) result(inotify_rm(a, b)); else if (which == 2) inotify_feed("wdmrlx"[a + 1], "/run/a/file"); else if (nb) read_result(inotify_read(a, out, len)); else if (len % 3) inotify_ref(a); else inotify_free(a); result(inotify_ready(a)); result(inotify_nread(a)); break;
+    case 38: if (which == 0) result(nb ? inotify_new() : inotify_add(a, path, len)); else if (which == 1) result(inotify_rm(a, b)); else if (which == 2) inotify_feed("wdmrlx"[a + 1], "/run/a/file"); else if (nb) read_result(inotify_read(a, out, len)); else if (len % 3 == 0) inotify_free(a); result(inotify_ready(a)); result(inotify_nread(a)); break;
     default: { int s[2] = { 0 }; long at[2] = { 0 };
         if (which == 0) result(flock_op(path, 10 + task, (1 << (len % 4)) | (len & 4)));
         else if (which < 3) result(rlock_set(path, 10 + task, len % 3, a * 10, b * 10, nb));

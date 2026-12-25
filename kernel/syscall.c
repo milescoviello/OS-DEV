@@ -1509,7 +1509,7 @@ static void syscall_dispatch_body(struct registers *r) {
     case SYS_pipe: {
         if (!ubuf(r->rdi, 2 * sizeof(int))) { r->rax = (uint64_t)-1; break; }
         int fds[2];
-        long rc = app_pipe(fds);
+        long rc = app_pipe2(fds, 0);
         if (rc == 0) { ((int *)r->rdi)[0] = fds[0]; ((int *)r->rdi)[1] = fds[1]; }
         r->rax = (uint64_t)(int64_t)rc;
         break;
@@ -2127,7 +2127,7 @@ static void syscall_dispatch_body(struct registers *r) {
         r->rax = (uint64_t)app_fsync((int)r->rdi);
         break;
     case SYS_sync_file_range:
-        r->rax = (uint64_t)app_sync_file_range((int)r->rdi, (uint64_t)r->rsi, (uint64_t)r->rdx, (unsigned)r->r10);
+        r->rax = (uint64_t)app_fsync((int)r->rdi);
         break;
     case SYS_sync:
         app_sync();

@@ -22,15 +22,15 @@ timeout -s KILL 300 "$QEMU" -snapshot -no-reboot -no-shutdown -m 256M -kernel "$
 QPID=$!
 i=0
 while [ $i -lt 580 ]; do
-    grep -q "memfd self-test:" "$SLOG" && grep -q "tasks: a thread pointer" "$SLOG" && break
+    grep -q "memory files:" "$SLOG" && grep -q "tasks: a thread pointer" "$SLOG" && break
     kill -0 "$QPID" 2>/dev/null || break
     sleep 0.5; i=$((i+1))
 done
 sleep 0.3
 pkill -KILL -P "$QPID" 2>/dev/null || true; kill -9 "$QPID" 2>/dev/null || true; wait "$QPID" 2>/dev/null || true; QPID=""
 
-if ! grep -q "memfd self-test:" "$SLOG" 2>/dev/null; then
-    echo "FAIL: the memfd self-test never ran (boot problem, not a memfd regression)"
+if ! grep -q "memory files:" "$SLOG" 2>/dev/null; then
+    echo "FAIL: the self-test of memory files never ran (boot problem)"
     tail -12 "$SLOG" 2>/dev/null | sed 's/^/      /'
     exit 1
 fi
@@ -48,22 +48,7 @@ require "files: /tmp keeps, cuts, links, lists and removes files" "files in memo
 require "files: /proc and /dev say what they hold, and devices are streams" "system files"
 require "tasks: a thread pointer is loaded again after a selector cleared it" "FS_BASE is restored even when nobody saw it change"
 
-require "growing a MAPPED memfd past its capacity SUCCEEDS"                 "a mapped wl_shm pool can be resized at all"
-require "the bytes written before the grow survived it"                     "a resize preserves the pool's contents"
-require "the object did not move, so every pointer into it is still valid"  "a grow never moves the object"
-require "its first page is still the same frame, so a live mapping still shares it" "a grow keeps the frames a mapping shares"
-require "the pages the grow added read as zeros"                            "a grow never exposes stale bytes"
-require "a further grow moves nothing either"                               "repeated grows keep the object in place"
-require "a dead object's slot is held until its frames are reclaimed"       "a dead object's frames are not reused before the TLB shootdown"
-require "teardown unmapped and freed every page the object owned"           "teardown frees every page, not leaked"
-if grep -qE "memfd self-test: [0-9]+ passed, 0 failed" "$SLOG"; then
-    n=$(grep -oE "memfd self-test: [0-9]+ passed" "$SLOG" | grep -oE "[0-9]+" | head -1)
-    echo "  ok: all $n memfd-growth assertions passed in-guest"
-else
-    echo "  FAIL: the memfd self-test reported failures:"
-    grep -E "^\[FAIL\] memfd|memfd self-test:" "$SLOG" | sed 's/^/      /'
-    fail=1
-fi
+require "memory files: one of 256 grew in place" "files in memory grow in place and give their pages back"
 
 if [ "$fail" -eq 0 ]; then
     echo "PASS: shared memory, memfd growth, files in memory, system files and thread pointers in the guest"

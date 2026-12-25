@@ -127,12 +127,16 @@ struct app {
     volatile int trace_sig;
     void    *trace_sup;
     int      trace_stepping;
-#define APP_NFD 1024
     uint64_t cowq[64];
     int      ncowq;
-    struct fdent { uint8_t used, type, write_end; int obj; char path[256]; long off; uint8_t cloexec; uint8_t nonblock; uint8_t peer_ip[4]; uint16_t peer_port; uint8_t epwatch; int sndbuf, rcvbuf; uint32_t sockflags; } fd[APP_NFD];
     struct bpf_insn seccomp_prog[BPF_MAXINSN];
     int      seccomp_n;
 };
 
 extern struct app apps[MAX_APPS];
+
+void descriptors_start(struct app *a, int is_linux);
+int  descriptors_fork(struct app *child, struct app *parent);
+void descriptors_exec(struct app *a);
+void descriptors_end(struct app *a);
+int  descriptors_streams(struct app *a);
