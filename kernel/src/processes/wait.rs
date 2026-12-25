@@ -92,6 +92,9 @@ pub fn wait(process: Process, wanted: &Wanted) -> Result<Option<Outcome>, NoChil
         for child in process.children() {
             end::clean(child);
         }
+        if process.is_killed() {
+            return Ok(None);
+        }
         match look(process, wanted) {
             Found::Outcome(result) => return Ok(Some(result)),
             Found::Nobody => return Err(NoChild),

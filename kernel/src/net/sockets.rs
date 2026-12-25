@@ -81,7 +81,7 @@ pub fn receive(index: c_int, out: &mut [u8], wait: Wait) -> Outcome {
 }
 
 pub fn send(index: c_int, data: &[u8]) -> Outcome {
-    stream(index).and_then(|stream| stream.write(data)).map(|()| data.len()).ok_or(Refusal::Failed)
+    stream(index).and_then(|stream| stream.write(data)).map(|()| data.len()).ok_or(Refusal::PeerIsGone)
 }
 
 pub fn close(index: c_int) {

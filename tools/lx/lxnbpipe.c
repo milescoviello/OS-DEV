@@ -1,22 +1,5 @@
-/* lxnbpipe -- O_NONBLOCK on a pipe, which is how every event loop wakes up.
- *
- * A program of this shape owns a SELF-PIPE: any thread that wants the main
- * loop to notice something writes one byte into it, and the loop -- which is
- * sitting in poll() on the read end -- wakes, then DRAINS the pipe by reading
- * until it gets EAGAIN. The last read of that drain is *expected* to find the
- * pipe empty. That is the terminating condition.
- *
- * Firefox's main thread hung there forever (M2009). Every other descriptor
- * type in this kernel honoured O_NONBLOCK; the pipe, which was the original fd
- * type, did not, so the drain's final read blocked inside the kernel. The
- * symptom was not "a read hung" -- it was 33 threads futex-waiting on work
- * that only the wedged thread could ever post, and a process making zero
- * syscalls for five minutes.
- *
- * Every call here that WOULD have blocked before the fix is made in a forked
- * child with the parent timing it out, so this probe reports a verdict instead
- * of becoming the hang it is testing for.
- */
+/* An event loop wakes itself through a pipe and empties it until EAGAIN. When O_NONBLOCK gets lost, that last read
+ * waits for ever. */
 #define _GNU_SOURCE
 #include <stdio.h>
 #include <string.h>
@@ -30,9 +13,6 @@
 
 static int fails;
 
-/* Run `fn` in a child and give it `ms` to finish. Returns the child's exit
- * status, or -1 if it had to be killed -- which is what "the kernel blocked"
- * looks like from out here. */
 static int timed(int (*fn)(int *), int *fds, int ms)
 {
     pid_t k = fork();
@@ -46,31 +26,26 @@ static int timed(int (*fn)(int *), int *fds, int ms)
     }
     kill(k, SIGKILL);
     waitpid(k, 0, 0);
-    return -1;                       /* still running: it blocked */
-}
+    return -1;}
 
-/* The drain: read an empty non-blocking pipe. 0 = EAGAIN as it should be. */
 static int kid_empty_read(int *fds)
 {
     char c;
     ssize_t n = read(fds[0], &c, 1);
     if (n < 0 && errno == EAGAIN) return 0;
     if (n < 0) return 4 + (errno & 15);
-    return 3;                        /* returned data from an empty pipe */
-}
+    return 3;}
 
-/* The post: write to a pipe whose ring is already full. */
 static int kid_full_write(int *fds)
 {
     char buf[4096];
     memset(buf, 'x', sizeof buf);
-    for (int i = 0; i < 4096; i++) {                 /* bounded: 16 MB of tries */
+    for (int i = 0; i < 4096; i++) {
         ssize_t n = write(fds[1], buf, sizeof buf);
-        if (n < 0 && errno == EAGAIN) return 0;      /* full, and it said so */
+        if (n < 0 && errno == EAGAIN) return 0;
         if (n < 0) return 4 + (errno & 15);
     }
-    return 3;                                        /* never filled: no back-pressure at all */
-}
+    return 3;}
 
 int main(void)
 {
@@ -82,8 +57,6 @@ int main(void)
     if (rc == 0) printf("LXNB: reading an EMPTY non-blocking pipe returns EAGAIN\n");
     else { printf("LXNB: an empty non-blocking read did not return EAGAIN (rc=%d%s)\n", rc, rc == -1 ? ": IT BLOCKED" : ""); fails++; }
 
-    /* O_NONBLOCK must not cost a read its DATA -- the drain has to actually
-     * drain, or the loop spins forever on a byte it can never consume. */
     if (write(fds[1], "A", 1) != 1) { printf("LXNB: write of one byte FAILED errno=%d\n", errno); fails++; }
     else {
         char c = 0;
@@ -92,8 +65,6 @@ int main(void)
         else { printf("LXNB: non-blocking read lost the byte (n=%ld c=%d)\n", (long)n, c); fails++; }
     }
 
-    /* Three wakeups posted, then the full drain loop, exactly as an event loop
-     * runs it: read until EAGAIN and count what came out. */
     if (write(fds[1], "123", 3) != 3) { printf("LXNB: posting three wakeups FAILED errno=%d\n", errno); fails++; }
     else {
         int got = 0; char c;
@@ -111,9 +82,6 @@ int main(void)
     if (rc == 0) printf("LXNB: writing a FULL non-blocking pipe returns EAGAIN\n");
     else { printf("LXNB: a full non-blocking write did not return EAGAIN (rc=%d%s)\n", rc, rc == -1 ? ": IT BLOCKED" : ""); fails++; }
 
-    /* Drain whatever the child managed to leave behind, then prove that EOF is
-     * still EOF: a closed writer must read as 0, NOT as EAGAIN. Conflating the
-     * two makes a reader loop forever on a pipe nobody will ever write again. */
     { char buf[4096]; while (read(fds[0], buf, sizeof buf) > 0) ; }
     close(fds[1]);
     { char c; ssize_t n = read(fds[0], &c, 1);
@@ -121,10 +89,6 @@ int main(void)
       else { printf("LXNB: EOF on a non-blocking pipe read as n=%ld errno=%d\n", (long)n, errno); fails++; } }
     close(fds[0]);
 
-    /* THE OTHER ROUTE to the same property: a plain pipe() plus the
-     * F_GETFL/F_SETFL read-modify-write that libuv and glibc's stdio both do.
-     * pipe2's flags and fcntl's flags are separate code paths here, and only
-     * one of them was dropping the bit. */
     int p2[2];
     if (pipe(p2) != 0) { printf("LXNB: pipe() FAILED errno=%d\n", errno); fails++; }
     else {
@@ -141,15 +105,6 @@ int main(void)
         close(p2[0]); close(p2[1]);
     }
 
-    /* ...AND THE SAME PROPERTY ON A SOCKETPAIR (M2012). Firefox's IPC channel
-     * asks for it in the socket TYPE rather than with a separate fcntl --
-     *   socketpair(AF_UNIX, SOCK_STREAM|SOCK_CLOEXEC|SOCK_NONBLOCK, 0)
-     * -- and then relies on what it asked for. Granting the request in name
-     * only is worse than refusing it: the channel aborted at
-     * ipc_channel_posix.cc:128 rather than reporting anything about flags.
-     * Both flags are checked through a descriptor QUERY, not by remembering
-     * what was requested, because the request is exactly the part that was
-     * being dropped. */
     int sp[2];
     if (socketpair(AF_UNIX, SOCK_STREAM | SOCK_NONBLOCK | SOCK_CLOEXEC, 0, sp) != 0) {
         printf("LXNB: socketpair(SOCK_NONBLOCK|SOCK_CLOEXEC) FAILED errno=%d\n", errno); fails++;
@@ -160,15 +115,25 @@ int main(void)
             if (fl < 0 || !(fl & O_NONBLOCK)) { printf("LXNB: socketpair end %d is not O_NONBLOCK (flags 0x%x)\n", i, fl); ok = 0; }
             if (fd_fl < 0 || !(fd_fl & FD_CLOEXEC)) { printf("LXNB: socketpair end %d is not FD_CLOEXEC (flags 0x%x)\n", i, fd_fl); ok = 0; }
         }
-        /* ...and the behaviour, not just the bit: an empty non-blocking socket
-         * must answer EAGAIN rather than block, which is what the event loop
-         * on the other side of that channel depends on. */
         int rc3 = timed(kid_empty_read, sp, 3000);
         if (rc3 != 0) { printf("LXNB: an empty non-blocking socketpair read did not return EAGAIN (rc=%d%s)\n", rc3, rc3 == -1 ? ": IT BLOCKED" : ""); ok = 0; }
         if (ok) printf("LXNB: socketpair(SOCK_NONBLOCK|SOCK_CLOEXEC) HONOURS BOTH FLAGS, and an empty read is EAGAIN\n");
         else fails++;
         close(sp[0]); close(sp[1]);
     }
+
+    int closed[2], status = 0;
+    if (pipe(closed) != 0) { printf("LXNB: pipe FAILED errno=%d\n", errno); return 1; }
+    close(closed[0]);
+    pid_t kid = fork();
+    if (kid == 0) _exit(write(closed[1], "x", 1) == 1 ? 1 : 2);
+    waitpid(kid, &status, 0);
+    if (WIFSIGNALED(status) && WTERMSIG(status) == SIGPIPE)
+        printf("LXNB: a write to a pipe without readers ends the program with SIGPIPE\n");
+    else { printf("LXNB: a write to a pipe without readers ended with status %#x\n", status); fails++; }
+    signal(SIGPIPE, SIG_IGN);
+    if (write(closed[1], "x", 1) == -1 && errno == EPIPE) printf("LXNB: ...and is EPIPE when the signal is ignored\n");
+    else { printf("LXNB: ...and is not EPIPE when the signal is ignored (errno=%d)\n", errno); fails++; }
 
     printf("LXNB: %d failure(s)\n", fails);
     return fails ? 1 : 0;

@@ -1,7 +1,7 @@
 use core::fmt::{self, Write};
 
 use super::ring::Ring;
-use crate::descriptors::{FAILED, Step};
+use crate::descriptors::{FAILED, Refusal, Step};
 use crate::lock::Lock;
 use crate::task::Task;
 use crate::wait::{Wait, Waiters};
@@ -111,7 +111,7 @@ pub fn write(index: usize, bytes: &[u8], wait: Wait) -> Step {
             return Step::Done(Ok(0));
         }
         if pipe.read_ends == 0 {
-            return FAILED;
+            return Step::Done(Err(Refusal::PeerIsGone));
         }
         let moved = pipe.bytes.put(bytes);
         if moved > 0 {

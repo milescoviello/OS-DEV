@@ -2,7 +2,7 @@ use core::ffi::c_int;
 use core::sync::atomic::{AtomicI32, Ordering::Relaxed};
 
 use super::Signal;
-use super::send::send;
+use super::send::send_or_end;
 use crate::processes::Process;
 
 /// The one that keys like Ctrl+C reach.
@@ -13,7 +13,7 @@ pub fn foreground() -> Option<c_int> {
 }
 
 pub fn send_to_group(group: c_int, signal: Signal) -> usize {
-    Process::alive().filter(|process| process.group() == group).map(|process| send(process, signal)).count()
+    Process::alive().filter(|process| process.group() == group).map(|process| send_or_end(process, signal)).count()
 }
 
 pub fn setpgid(id: c_int, group: c_int) -> c_int {

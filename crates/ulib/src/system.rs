@@ -323,6 +323,7 @@ calls! {
     limit_of(process: u32, resource: u32, value: u64, is_change: i32) = SYS_prlimit;
     set_group(process: u32, group: u32) = SYS_setpgid;
     signal_group(group: u32, signal: u32) = SYS_killpg;
+    signal_process(process: i32, signal: u32) = SYS_pidfd_send_signal;
     new_session() = SYS_setsid;
     session_of(process: u32) = SYS_getsid;
     foreground_group() = SYS_tcgetpgrp;

@@ -187,7 +187,7 @@ pub fn move_between_pipes(from: c_int, to: c_int, most: c_ulong, removes: bool) 
 
 pub fn send_signal(number: c_int, signal: c_int) -> Option<()> {
     let process = program(number).filter(|process| !process.has_ended())?;
-    signals::send(process, Signal::new(signal)?);
+    signals::send_or_end(process, Signal::new(signal)?);
     Some(())
 }
 

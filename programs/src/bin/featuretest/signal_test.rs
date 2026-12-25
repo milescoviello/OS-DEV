@@ -1,13 +1,13 @@
 use core::sync::atomic::Ordering::Relaxed;
 use core::sync::atomic::{AtomicI32, AtomicU32, AtomicU64};
 
-use ulib::process::end;
+use ulib::process::{end, wait_for};
 use ulib::signal::{Details, Interrupted, handle, seen, watch};
 use ulib::system::*;
 use ulib::{files, sleep_ms, uptime_ms};
 
 use super::descriptor_test::{is_ready, new_pipe, next};
-use super::process_test::{Child, start_check, start_to_end_it, went_well};
+use super::process_test::{Child, start, start_check, start_to_end_it, went_well};
 use super::{Outcome, Test, check, expect};
 
 pub const TESTS: &[Test] = &[
@@ -18,6 +18,8 @@ pub const TESTS: &[Test] = &[
     ("process group: a signal reaches all", group_gets_signal),
     ("process group: stop and continue", group_stops),
     ("kill: a program that only computes", computing_program_ends),
+    ("kill: a program that waits for its child", waiting_program_ends),
+    ("signals that nobody handles end the program", unhandled_signals_end),
     ("a child's end: signals to both sides", ends_are_signaled),
     ("sigprocmask: a blocked signal waits", blocked_signal_waits),
     ("sigaction: a handler with details", handler_gets_details),
@@ -118,6 +120,62 @@ fn group_stops() -> Outcome {
     let process = expect(open_process(child), "process file")? as i32;
     end(task);
     check(is_ready(process, POLLIN, 2000), "a stopped process does not end")
+}
+
+fn waiting_program_ends() -> Outcome {
+    const CHILD_SLEEPS_MS: u32 = 2000;
+    let waiting = start_to_end_it(|| {
+        let child = start(|| {
+            sleep_ms(CHILD_SLEEPS_MS);
+            0
+        });
+        child.ok().and_then(wait_for).unwrap_or(1)
+    })?;
+    let process = expect(open_process(waiting.process), "process file")? as i32;
+    sleep_ms(100);
+    end(waiting.task);
+    check(is_ready(process, POLLIN, 500), "it goes on until its child ends")
+}
+
+fn unhandled_signals_end() -> Outcome {
+    const ENDED_BY: i32 = 128;
+    const KILL: u32 = 9;
+    const BROKEN_PIPE: i32 = 13;
+    const ALARM: i32 = 14;
+    const TERMINATE: u32 = 15;
+    let sleep = || {
+        sleep_ms(3000);
+        0
+    };
+    let ends_by = |child: u32, signal: i32| wait_for(child) == Some(ENDED_BY + signal);
+
+    let waiting = start(|| {
+        alarm(50);
+        sleep()
+    })?;
+    check(ends_by(waiting, ALARM), "an alarm does not end a program that waits")?;
+    let computing = start(|| {
+        alarm(50);
+        let start = uptime_ms();
+        while uptime_ms() - start < 3000 {}
+        0
+    })?;
+    check(ends_by(computing, ALARM), "an alarm does not end a program that computes")?;
+    let member = start(sleep)?;
+    set_group(member, member);
+    signal_group(member, TERMINATE);
+    check(ends_by(member, TERMINATE as i32), "a signal to the group does not end a member")?;
+    let watched = start(sleep)?;
+    let process = expect(open_process(watched), "process file")? as i32;
+    signal_process(process, KILL);
+    check(ends_by(watched, KILL as i32), "a signal through the process file does not end it")?;
+    let writing = start(|| {
+        let Ok([reader, writer]) = new_pipe() else { return 0 };
+        close(reader);
+        write(writer, b"x");
+        0
+    })?;
+    check(ends_by(writing, BROKEN_PIPE), "a write that nobody can read does not end the program")
 }
 
 fn computing_program_ends() -> Outcome {

@@ -49,8 +49,21 @@ pub fn send(process: Process, signal: Signal) {
     });
 }
 
+/// A signal that the process neither handles nor ignores does what it does by default.
+pub fn send_or_end(process: Process, signal: Signal) {
+    if signal.ends_the_process() && !with(process, |signals| signals.is_wanted(signal)) {
+        process.kill_by(signal.number());
+    } else {
+        send(process, signal);
+    }
+}
+
 pub fn send_with_value(process: Process, sent: Sent) -> Option<()> {
     if stop_or_continue(process, sent.signal, " (queued)") {
+        return Some(());
+    }
+    if sent.signal.ends_the_process() && !with(process, |signals| signals.is_wanted(sent.signal)) {
+        process.kill_by(sent.signal.number());
         return Some(());
     }
     let is_taken = with(process, |signals| match signals.action(sent.signal).handler {

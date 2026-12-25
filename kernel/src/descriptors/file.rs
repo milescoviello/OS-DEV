@@ -125,7 +125,7 @@ impl RegularFile {
             return None;
         }
         if at.saturating_add(data.len() as u64) > limits::get(process, Limit::FileSize) {
-            signals::send(process, FILE_TOO_LARGE);
+            signals::send_or_end(process, FILE_TOO_LARGE);
             return None;
         }
         match files::write_at(self.path.bytes(), at, data) {

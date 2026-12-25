@@ -1,7 +1,7 @@
 use core::ffi::{c_int, c_long};
 use core::sync::atomic::{AtomicU32, Ordering::Relaxed};
 
-use super::send::{send, send_with_value};
+use super::send::{send_or_end, send_with_value};
 use super::{Sent, Signal, with};
 use crate::processes::Process;
 use crate::processes::limits::{self, Limit};
@@ -31,6 +31,7 @@ pub struct Timers {
 
 /// One bit for each process that has a timer, so that a tick looks at no other.
 static HAVE_TIMERS: AtomicU32 = AtomicU32::new(0);
+static HAVE_ALARMS: AtomicU32 = AtomicU32::new(0);
 
 impl Timers {
     pub const NONE: Self = Self { all: [None; MOST], alarm_at: None, alarm_interval: 0, next_reminder: 0 };
@@ -57,6 +58,7 @@ fn set_alarm(delay: u64, interval: u64) {
             signals.timers.alarm_at = (delay > 0).then(|| timer::ticks() + delay);
             signals.timers.alarm_interval = if delay > 0 { interval } else { 0 };
         });
+        HAVE_ALARMS.fetch_or(1 << process.slot(), Relaxed);
     }
 }
 
@@ -86,16 +88,24 @@ pub fn tick() {
 }
 
 pub fn tick_alarm() {
-    let Some(process) = Process::current() else { return };
+    let have = HAVE_ALARMS.load(Relaxed);
+    if have == 0 {
+        return;
+    }
     let now = timer::ticks();
-    let is_due = with(process, |signals| {
-        let timers = &mut signals.timers;
-        let due = timers.alarm_at.filter(|&at| now >= at)?;
-        timers.alarm_at = (timers.alarm_interval > 0).then(|| due + timers.alarm_interval);
-        Some(())
-    });
-    if is_due.is_some() {
-        send(process, ALARM);
+    for process in Process::all().filter(|process| have >> process.slot() & 1 != 0) {
+        let is_due = with(process, |signals| {
+            let timers = &mut signals.timers;
+            if timers.alarm_at.is_none() {
+                HAVE_ALARMS.fetch_and(!(1 << process.slot()), Relaxed);
+            }
+            let due = timers.alarm_at.filter(|&at| now >= at)?;
+            timers.alarm_at = (timers.alarm_interval > 0).then(|| due + timers.alarm_interval);
+            Some(())
+        });
+        if is_due.is_some() {
+            send_or_end(process, ALARM);
+        }
     }
 }
 
@@ -108,7 +118,7 @@ pub fn tick_limit() {
     let used_ms = unsafe { task::current().as_ref() }.map_or(0, |task| task.utime_ms + task.stime_ms);
     if used_ms >= limit.saturating_mul(MS_PER_SECOND) && timer::ticks() >= next {
         with(process, |signals| signals.timers.next_reminder = timer::ticks() + REMIND_AFTER_TICKS);
-        send(process, OUT_OF_TIME);
+        send_or_end(process, OUT_OF_TIME);
     }
 }
 
