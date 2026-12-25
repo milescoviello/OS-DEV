@@ -1,14 +1,13 @@
-use core::ffi::{CStr, c_char, c_int};
-
 use capi::export;
+use tls::Peer;
+use tls::certificate::HostMatch;
 
 use super::neighbours::route_to;
 use super::programs::ping;
-use super::{ShownMac, http, mac, names, settings, zeroed};
-use crate::bindings::{tls_cert_status, tls_chain_anchored, tls_get, tls_host_match, tls_leaf_cn, tls_leaf_expiry};
+use super::{ShownMac, http, mac, names, secure, settings, zeroed};
 use crate::{cards, log};
 
-const SITE: &CStr = c"example.com";
+const SITE: &[u8] = b"example.com";
 const PAGE: usize = 4096;
 
 fn first_line(page: &[u8]) -> impl core::fmt::Display {
@@ -16,11 +15,10 @@ fn first_line(page: &[u8]) -> impl core::fmt::Display {
 }
 
 fn check_http(page: &mut [u8]) {
-    let site = SITE.to_bytes();
-    if let Some(len) = http::get(site, b"/", page).filter(|&len| len > 0) {
+    if let Some(len) = http::get(SITE, b"/", page).filter(|&len| len > 0) {
         return log!("[net] HTTP GET example.com -> {len} bytes, status: {}\n", first_line(&page[..len]));
     }
-    match names::find(site) {
+    match names::find(SITE) {
         Some(address) => log!(
             "[net] HTTP GET example.com failed: the name resolved to {address} but the HTTP exchange did not complete\n"
         ),
@@ -32,28 +30,22 @@ fn check_http(page: &mut [u8]) {
 }
 
 fn check_https(page: &mut [u8]) {
-    // SAFETY: both names are C strings, and the page is as long as the size passed with it.
-    let len = unsafe { tls_get(SITE.as_ptr(), c"/".as_ptr(), page.as_mut_ptr(), page.len() as c_int) };
-    let Some(page) = usize::try_from(len).ok().filter(|&len| len > 0).map(|len| &page[..len]) else {
+    let mut peer = Peer::default();
+    let Some(len) = secure::get(SITE, b"/", page, &mut peer).filter(|&len| len > 0) else {
         return log!("[tls] HTTPS GET example.com failed (no internet route, blocked :443, or handshake error)\n");
     };
-    // SAFETY: these return C strings that are never freed.
-    let shown = |text: *const c_char| unsafe { CStr::from_ptr(text) }.to_bytes().escape_ascii();
-    // SAFETY: these only read what the last connection left.
-    let (name, expiry, is_known, host, signature) =
-        unsafe { (tls_leaf_cn(), tls_leaf_expiry(), tls_chain_anchored() != 0, tls_host_match(), tls_cert_status()) };
-    log!("[tls] HTTPS GET example.com -> {len} bytes, status: {}", first_line(page));
+    log!("[tls] HTTPS GET example.com -> {len} bytes, status: {}", first_line(&page[..len]));
     log!(
         "[tls] cert CN={} expires {} | chain={} host={} certverify={}\n",
-        shown(name),
-        shown(expiry),
-        if is_known { "trusted-root" } else { "UNVERIFIED" },
-        match host {
-            1 => "match",
-            0 => "MISMATCH",
+        peer.common_name.bytes().escape_ascii(),
+        peer.not_after.bytes().escape_ascii(),
+        if peer.anchored { "trusted-root" } else { "UNVERIFIED" },
+        match peer.host {
+            Some(HostMatch::Yes) => "match",
+            Some(HostMatch::No) => "MISMATCH",
             _ => "n/a",
         },
-        if signature == 0 { "ok" } else { "FAIL" }
+        if matches!(peer.signature, Some(Ok(()))) { "ok" } else { "FAIL" }
     );
 }
 

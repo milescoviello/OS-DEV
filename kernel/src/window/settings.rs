@@ -75,6 +75,14 @@ fn report_change(before: &Settings, now: &Settings) {
     );
 }
 
+pub fn line_mode() -> termios {
+    *LINE_MODE.lock()
+}
+
+pub fn set_line_mode(mode: termios) {
+    *LINE_MODE.lock() = mode;
+}
+
 pub fn wants_signals(process: Process) -> bool {
     window_of(process).settings.lock().wants_signals()
 }
@@ -83,15 +91,16 @@ fn status(is_done: bool) -> c_int {
     if is_done { 0 } else { -1 }
 }
 
-export! {
-    fn app_tcflush(which: c_int) -> c_int {
-        let (which, Some(window)) = (which as u32, own_window()) else { return -1 };
-        if matches!(which, TCIFLUSH | TCIOFLUSH) {
-            window.input.lock().keys.forget_typed();
-        }
-        status(matches!(which, TCIFLUSH | TCOFLUSH | TCIOFLUSH))
+pub fn tcflush(which: c_int) -> c_int {
+    let (which, Some(window)) = (which as u32, own_window()) else { return -1 };
+    if matches!(which, TCIFLUSH | TCIOFLUSH) {
+        window.input.lock().keys.forget_typed();
     }
-    fn app_tcdrain() -> c_int { status(own_window().is_some()) }
+    status(matches!(which, TCIFLUSH | TCOFLUSH | TCIOFLUSH))
+}
+
+pub fn tcdrain() -> c_int {
+    status(own_window().is_some())
 }
 
 export! {
@@ -120,17 +129,6 @@ export! {
         let now = Settings { input, output, control, local, keys };
         report_change(&before, &now);
         *window.settings.lock() = now;
-        0
-    }
-    unsafe fn app_tcgetattr(out: *mut termios) -> c_int {
-        let Some(out) = out.as_mut() else { return -1 };
-        let mode = *LINE_MODE.lock();
-        *out = mode;
-        0
-    }
-    unsafe fn app_tcsetattr(mode: *const termios) -> c_int {
-        let Some(mode) = mode.as_ref().copied() else { return -1 };
-        *LINE_MODE.lock() = mode;
         0
     }
 }

@@ -32,6 +32,7 @@ mod measure;
 mod memory;
 mod memory_files;
 mod module;
+mod native_calls;
 mod net;
 mod once;
 #[cfg(not(test))]

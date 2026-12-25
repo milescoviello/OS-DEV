@@ -1,18 +1,14 @@
-use core::ffi::{c_char, c_int, c_long, c_void};
-
-use capi::export;
-use capi::memory::{text, zeroed};
 use net::Address;
 use net::tftp::{self, FULL_BLOCK, LARGEST_REQUEST, Message};
 
 use super::datagrams::{self, unused_port};
-use super::{names, settings, wait};
+use super::{names, wait};
 use crate::timer::clock_chip;
 
 const BLOCK_TRIES: u32 = 6;
 const BLOCK_MS: u64 = 1000;
 
-fn fetch_file(server: Address, name: &[u8], out: &mut [u8]) -> Option<usize> {
+pub fn fetch_file(server: Address, name: &[u8], out: &mut [u8]) -> Option<usize> {
     let mut request = [0; LARGEST_REQUEST];
     let len = tftp::write_request(&mut request, name)?;
     let own_port = unused_port();
@@ -50,7 +46,7 @@ fn fetch_file(server: Address, name: &[u8], out: &mut [u8]) -> Option<usize> {
     }
 }
 
-fn set_clock() -> Option<()> {
+pub fn set_clock() -> Option<()> {
     const PORT: u16 = 123;
     const ASKS_AS_VERSION_4: u8 = 0x23;
     const SECONDS_SENT: usize = 40;
@@ -64,15 +60,4 @@ fn set_clock() -> Option<()> {
     })?;
     clock_chip::set(seconds);
     Some(())
-}
-
-export! {
-    fn net_sntp() -> c_int { if set_clock().is_some() { 0 } else { -1 } }
-}
-
-export! {
-    unsafe fn net_tftp_get(name: *const c_char, out: *mut c_void, max: u32) -> c_long {
-        let server = settings(|settings| settings.gateway);
-        fetch_file(server, text(name), zeroed(out.cast(), max as usize)).map_or(-1, |len| len as c_long)
-    }
 }

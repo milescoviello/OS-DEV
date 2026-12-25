@@ -1,6 +1,4 @@
-use core::ffi::c_void;
 use core::ops::Range;
-use core::ptr::null_mut;
 use core::sync::atomic::{AtomicU64, Ordering::Relaxed};
 
 use capi::export;
@@ -77,13 +75,5 @@ fn test() {
 }
 
 export! {
-    fn kstack_alloc(size: u64) -> *mut c_void {
-        new(size).map_or(null_mut(), |start| core::ptr::with_exposed_provenance_mut(start as usize))
-    }
-    fn kstack_free(start: *mut c_void, size: u64) {
-        if !start.is_null() {
-            free(start.addr() as u64, size);
-        }
-    }
     fn kstack_selftest() { test() }
 }

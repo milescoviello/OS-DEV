@@ -209,6 +209,15 @@ fn join(process: Process, id: c_int) -> Option<()> {
     }
 }
 
+pub fn start_native(process: Process, caller: &registers, function: u64, stack: u64, argument: u64) -> Option<c_int> {
+    (function != 0 && stack != 0).then_some(())?;
+    start(process, registers { rip: function, rsp: stack, rdi: argument, ..*caller }, |_| {})
+}
+
+pub fn app_join(id: c_int) -> c_long {
+    Process::current().and_then(|process| join(process, id)).map_or(-1, |()| 0)
+}
+
 export! {
     fn app_thread_exit() { exit() }
     fn app_gettid() -> c_int { task::id() }
@@ -219,15 +228,9 @@ export! {
     fn app_is_main_thread() -> c_int {
         Process::current().is_none_or(|process| process.main_task() == task::current()).into()
     }
-    fn app_join(id: c_int) -> c_long { Process::current().and_then(|process| join(process, id)).map_or(-1, |()| 0) }
 }
 
 export! {
-    unsafe fn app_clone(caller: *mut registers, function: u64, stack: u64, argument: u64) -> c_long {
-        let Some(process) = Process::current().filter(|_| function != 0 && stack != 0) else { return -1 };
-        let registers = registers { rip: function, rsp: stack, rdi: argument, ..caller.read() };
-        start(process, registers, |_| {}).map_or(-1, c_long::from)
-    }
     unsafe fn app_clone_linux(
         caller: *mut registers, flags: c_ulong, stack: u64, id_for_parent: u64, id_for_child: u64, thread_pointer: u64,
     ) -> c_long {

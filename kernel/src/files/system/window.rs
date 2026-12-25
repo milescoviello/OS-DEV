@@ -1,5 +1,4 @@
 use alloc::vec::Vec;
-use core::ffi::{c_char, c_int};
 use core::fmt;
 
 /// Collects the part of a text that a program asked for. What prints often holds a lock, and the program's memory may
@@ -30,15 +29,6 @@ impl Window {
         self.kept.try_reserve(part.len()).map_err(|_| fmt::Error)?;
         self.kept.extend_from_slice(part);
         if part.len() == rest.len() { Ok(()) } else { Err(fmt::Error) }
-    }
-
-    pub fn add_from_c(&mut self, format: impl FnOnce(*mut c_char, c_int) -> c_int) -> fmt::Result {
-        const ROOM: usize = 64 * 1024;
-        let mut text: Vec<u8> = Vec::new();
-        text.try_reserve_exact(ROOM).map_err(|_| fmt::Error)?;
-        text.resize(ROOM, 0);
-        let len = format(text.as_mut_ptr().cast(), ROOM as c_int);
-        self.add(&text[..usize::try_from(len).unwrap_or(0).min(ROOM)])
     }
 }
 

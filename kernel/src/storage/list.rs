@@ -1,4 +1,3 @@
-use core::ffi::{c_char, c_int};
 use core::fmt::{self, Write};
 
 use capi::export;
@@ -8,7 +7,6 @@ use disk::{Disk, SECTOR, has_boot_signature};
 
 use super::{Device, ata, devices, find_all_once, mount};
 use crate::log;
-use crate::text::print_to;
 
 const MOST_STARTS: usize = 16;
 const MOST_LISTED: usize = 32;
@@ -107,7 +105,7 @@ fn log_all() {
     log!("[ ok ] blockdev browse: {volumes} volume(s) listed across {count} device(s).");
 }
 
-pub fn print_all(out: &mut impl Write) -> fmt::Result {
+pub fn print_all(out: &mut dyn Write) -> fmt::Result {
     writeln!(out, "block devices: {} present", find_all_once())?;
     for device in devices() {
         match device.sectors() {
@@ -183,11 +181,4 @@ fn log_ata_drives() {
 export! {
     fn blockdev_enumerate() { log_all() }
     fn partition_enumerate() { log_ata_drives() }
-}
-
-export! {
-    unsafe fn blockdev_format(out: *mut c_char, size: c_int) -> c_int { print_to(out, size, |out| print_all(out)) }
-    unsafe fn blockdev_mounts_format(out: *mut c_char, size: c_int) -> c_int {
-        print_to(out, size, |out| mount::print_all(out))
-    }
 }

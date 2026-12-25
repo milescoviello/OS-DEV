@@ -1,5 +1,3 @@
-use capi::export;
-
 use crate::port::Port;
 
 pub const FIRST_VECTOR: usize = 0x20;
@@ -61,9 +59,4 @@ pub fn mask(line: u8) {
 
 pub fn unmask(line: u8) {
     change_mask(line, |masked, bit| masked & !bit);
-}
-
-export! {
-    fn pic_mask(line: u8) { mask(line) }
-    fn pic_unmask(line: u8) { unmask(line) }
 }

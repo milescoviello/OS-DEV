@@ -32,15 +32,13 @@ fn tone(hz: u32) {
     pit::SPEAKER_GATE.write(pit::SPEAKER_GATE.read() | GATE_AND_SPEAKER);
 }
 
-fn play(hz: u32, ms: u32) {
+pub fn play(hz: u32, ms: u32) {
     tone(hz);
     task::sleep_ms(wait_ticks(ms) * timer::TICK_MS);
     off();
 }
 
 export! {
-    fn speaker_tone(hz: u32) { tone(hz) }
-    fn speaker_off() { off() }
     fn beep(hz: u32, ms: u32) { play(hz, ms) }
     fn speaker_chime() { CHIME_HZ.iter().for_each(|&hz| play(hz, CHIME_NOTE_MS)) }
 }

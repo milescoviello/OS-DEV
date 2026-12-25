@@ -1,4 +1,4 @@
-use core::ffi::{c_int, c_long, c_ulong};
+use core::ffi::c_ulong;
 use core::sync::atomic::{AtomicU32, AtomicU64, Ordering::Relaxed};
 
 use capi::export;
@@ -41,18 +41,21 @@ impl Activity {
         self.since_last_look.iter().for_each(|count| count.store(0, Relaxed));
     }
 
+    pub fn minor_and_major_faults(&self) -> [u64; 2] {
+        [&self.minor_faults, &self.major_faults].map(|count| count.load(Relaxed))
+    }
+
     pub fn faults(&self) -> u64 {
         self.minor_faults.load(Relaxed) + self.major_faults.load(Relaxed)
     }
 }
 
+pub fn count_transfer(process: Process, is_write: bool, len: u64) {
+    let activity = activity(process);
+    if is_write { &activity.written } else { &activity.read }.fetch_add(len, Relaxed);
+}
+
 export! {
-    fn app_io_account(is_write: c_int, len: c_long) {
-        if let (Some(process), Ok(len)) = (Process::current(), u64::try_from(len)) {
-            let activity = activity(process);
-            if is_write != 0 { &activity.written } else { &activity.read }.fetch_add(len, Relaxed);
-        }
-    }
     fn app_count_lx_syscall(number: c_ulong) {
         let Some(process) = Process::current() else { return };
         let activity = activity(process);
@@ -60,14 +63,5 @@ export! {
         if let Some(count) = activity.since_last_look.get(number as usize) {
             count.fetch_add(1, Relaxed);
         }
-    }
-}
-
-export! {
-    unsafe fn app_self_faults(minor: *mut u64, major: *mut u64) {
-        let counts = Process::current().map(activity);
-        let of = |count: fn(&Activity) -> &AtomicU64| counts.map_or(0, |counts| count(counts).load(Relaxed));
-        minor.write(of(|counts| &counts.minor_faults));
-        major.write(of(|counts| &counts.major_faults));
     }
 }

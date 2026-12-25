@@ -1810,6 +1810,7 @@ void kmain(uint64_t mb_info, uint64_t magic) {
     shm_selftest();
     task_fs_base_selftest();
     module_selftest();
+    native_calls_selftest();
 
     kmain_budget("the desktop is taking over");
 

@@ -1,10 +1,9 @@
-use core::ffi::{c_char, c_int};
 use core::fmt::{self, Write};
 
 use alloc::vec::Vec;
 use capi::export;
 
-use super::{NAME, Name, bytes};
+use super::{NAME, Name};
 use crate::lock::Lock;
 use crate::log;
 use crate::memory::PAGE;
@@ -74,7 +73,6 @@ fn test() {
 }
 
 export! {
-    fn shm_max_bytes() -> u64 { MOST_BYTES }
     fn shm_selftest() { test() }
 }
 
@@ -89,8 +87,4 @@ pub fn print(out: &mut impl Write) -> fmt::Result {
         writeln!(out, "  (none -- shm_open a name to create one)")?;
     }
     Ok(())
-}
-
-export! {
-    unsafe fn shm_unlink(name: *const c_char) -> c_int { if unlink(bytes(name)).is_some() { 0 } else { -1 } }
 }

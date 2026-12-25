@@ -1,5 +1,4 @@
-use super::{Kind, Result, Status, list, read_at, remove, status, write};
-use crate::bindings::{vfs_symlink, vfs_truncate};
+use super::{Kind, Result, Status, list, make_link, read_at, remove, resize, status, write};
 use crate::log;
 
 const FILE: &[u8] = b"/tmp/check.txt";
@@ -17,14 +16,8 @@ fn is(name: &[u8], kind: Kind) -> bool {
 fn check_memory() -> Result<bool> {
     write(FILE, b"0123456789")?;
     let mut works = holds(FILE, 0, b"0123456789") && holds(FILE, 7, b"789") && holds(FILE, 10, b"");
-    // SAFETY: the names are C strings.
-    let (cut, linked) = unsafe {
-        (
-            vfs_truncate(c"/tmp/check.txt".as_ptr(), 5),
-            vfs_symlink(c"/tmp/check.link".as_ptr(), c"/tmp/check.txt".as_ptr()),
-        )
-    };
-    works &= cut == 0 && linked == 0 && holds(FILE, 0, b"01234") && holds(LINK, 1, b"1234") && is(LINK, Kind::Link);
+    works &= resize(FILE, 5).is_ok() && make_link(LINK, FILE).is_ok();
+    works &= holds(FILE, 0, b"01234") && holds(LINK, 1, b"1234") && is(LINK, Kind::Link);
     let mut is_listed = false;
     list(b"/tmp", &mut |entry| {
         is_listed |= entry.name == b"check.txt" && entry.size == 5;

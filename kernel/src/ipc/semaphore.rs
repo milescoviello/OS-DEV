@@ -1,8 +1,6 @@
-use core::ffi::{c_char, c_int, c_uint};
+use core::ffi::c_int;
 
-use capi::export;
-
-use super::{NAME, Name, bytes};
+use super::{NAME, Name};
 use crate::lock::Lock;
 use crate::task::Task;
 use crate::wait::{Waiters, wait};
@@ -25,7 +23,7 @@ pub fn forget(task: *mut Task) {
     ALL.lock().iter_mut().flatten().for_each(|semaphore| semaphore.waiting.forget(task));
 }
 
-fn open(name: &[u8], flags: c_int, value: u32) -> Option<usize> {
+pub fn open(name: &[u8], flags: c_int, value: u32) -> Option<usize> {
     let name = Name::cut(name)?;
     let mut all = ALL.lock();
     let known = all.iter_mut().position(|slot| slot.as_ref().is_some_and(|slot| slot.name == Some(name)));
@@ -53,7 +51,7 @@ fn change(slot: &mut Option<Semaphore>, work: impl FnOnce(&mut Semaphore)) -> Op
     Some(())
 }
 
-fn unlink(name: &[u8]) -> Option<()> {
+pub fn unlink(name: &[u8]) -> Option<()> {
     let name = Name::cut(name)?;
     let mut all = ALL.lock();
     let slot = all.iter_mut().find(|slot| slot.as_ref().is_some_and(|slot| slot.name == Some(name)))?;
@@ -85,39 +83,31 @@ fn wait_for(index: c_int) -> c_int {
     })
 }
 
+pub fn value(index: c_int) -> Option<u32> {
+    with(index, |slot| Some(slot.as_ref()?.value))
+}
+
 fn status(result: Option<()>) -> c_int {
     if result.is_some() { 0 } else { -1 }
 }
 
-export! {
-    fn sem_named_close(index: c_int) -> c_int {
-        status(with(index, |slot| change(slot, |semaphore| semaphore.owners = semaphore.owners.saturating_sub(1))))
-    }
-    fn sem_named_wait(index: c_int) -> c_int { wait_for(index) }
-    fn sem_named_trywait(index: c_int) -> c_int { status(with(index, |slot| take(slot.as_mut()?))) }
-    fn sem_named_post(index: c_int) -> c_int {
-        status(with(index, |slot| {
-            change(slot, |semaphore| {
-                semaphore.value += 1;
-                semaphore.waiting.wake();
-            })
-        }))
-    }
+pub fn sem_named_close(index: c_int) -> c_int {
+    status(with(index, |slot| change(slot, |semaphore| semaphore.owners = semaphore.owners.saturating_sub(1))))
 }
 
-export! {
-    unsafe fn sem_named_open(name: *const c_char, flags: c_int, value: c_uint) -> c_int {
-        open(bytes(name), flags, value).map_or(-1, |index| index as c_int)
-    }
-    unsafe fn sem_named_unlink(name: *const c_char) -> c_int { status(unlink(bytes(name))) }
-    unsafe fn sem_named_getvalue(index: c_int, out: *mut c_int) -> c_int {
-        let value = with(index, |slot| Some(slot.as_ref()?.value));
-        match (value, out.as_mut()) {
-            (Some(value), Some(out)) => {
-                *out = value as c_int;
-                0
-            }
-            _ => -1,
-        }
-    }
+pub fn sem_named_wait(index: c_int) -> c_int {
+    wait_for(index)
+}
+
+pub fn sem_named_trywait(index: c_int) -> c_int {
+    status(with(index, |slot| take(slot.as_mut()?)))
+}
+
+pub fn sem_named_post(index: c_int) -> c_int {
+    status(with(index, |slot| {
+        change(slot, |semaphore| {
+            semaphore.value += 1;
+            semaphore.waiting.wake();
+        })
+    }))
 }

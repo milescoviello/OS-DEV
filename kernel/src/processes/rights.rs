@@ -1,20 +1,28 @@
 use alloc::vec::Vec;
-use core::ffi::{c_char, c_int, c_long, c_void};
 use core::fmt::{self, Write};
 
-use capi::export;
-use capi::memory::text;
-
 use super::{MOST, Process};
-use crate::bindings::{app, app_t, bpf_ctx, bpf_insn, bpf_run_prog, bpf_verify};
+use crate::bindings::{bpf_ctx, bpf_insn};
+use crate::bpf;
 use crate::files::Path;
 use crate::lock::Lock;
 
 const MOST_PATHS: usize = 8;
 const LONGEST_FILTER: usize = 64;
 
-const READ: u32 = 1 << 0;
-const WRITE: u32 = 1 << 1;
+pub const READ: u32 = 1 << 0;
+pub const WRITE: u32 = 1 << 1;
+
+pub const NOTHING: u32 = 0;
+pub const STDIO: u32 = 1 << 0;
+pub const RPATH: u32 = 1 << 1;
+pub const WPATH: u32 = 1 << 2;
+pub const INET: u32 = 1 << 3;
+pub const GFX: u32 = 1 << 4;
+pub const PROC: u32 = 1 << 5;
+pub const VM: u32 = 1 << 6;
+pub const POWER: u32 = 1 << 7;
+pub const THREAD: u32 = 1 << 8;
 
 const PROMISES: [&[u8]; 9] = [b"stdio", b"rpath", b"wpath", b"inet", b"gfx", b"proc", b"vm", b"power", b"thread"];
 
@@ -85,12 +93,12 @@ impl Visible {
     }
 }
 
-fn parse_promises(names: &[u8]) -> Option<u32> {
+pub fn parse_promises(names: &[u8]) -> Option<u32> {
     let words = names.split(|byte| matches!(byte, b' ' | b'\t')).filter(|word| !word.is_empty());
     words.map(|word| PROMISES.iter().position(|name| *name == word)).try_fold(0, |all, place| Some(all | 1 << place?))
 }
 
-fn parse_access(letters: &[u8]) -> u32 {
+pub fn parse_access(letters: &[u8]) -> u32 {
     letters.iter().fold(0, |all, letter| match letter.to_ascii_lowercase() {
         b'r' => all | READ,
         b'w' | b'c' => all | WRITE,
@@ -136,65 +144,45 @@ pub fn print(process: Process, out: &mut impl Write) -> fmt::Result {
     Ok(())
 }
 
-fn status(done: Option<()>) -> c_int {
-    if done.is_some() { 0 } else { -1 }
+pub fn has_promised(process: Process, needs: u32) -> bool {
+    needs == NOTHING || rights(process).lock().promises.is_none_or(|promises| promises & needs != 0)
 }
 
-fn of(program: *mut app_t) -> Option<Process> {
-    Process::of(program.cast::<app>())
+pub fn promise(process: Process, promises: u32) -> Option<()> {
+    rights(process).lock().promise(promises)
 }
 
-export! {
-    fn app_is_pledged(program: *mut app_t) -> c_int {
-        of(program).is_some_and(|process| rights(process).lock().promises.is_some()).into()
-    }
-    fn app_promises(program: *mut app_t) -> u32 {
-        of(program).and_then(|process| rights(process).lock().promises).unwrap_or(0)
-    }
-    fn app_pledge(program: *mut app_t, promises: u32) -> c_int {
-        status(of(program).and_then(|process| rights(process).lock().promise(promises)))
-    }
-    fn app_seccomp_filter_active(program: *mut app_t) -> c_int {
-        of(program).is_some_and(|process| !rights(process).lock().filter.is_empty()).into()
+pub fn unveil(process: Process, path: &[u8], access: u32) -> Option<()> {
+    rights(process).lock().unveil(path, access)
+}
+
+pub fn may_open(process: Process, path: &[u8], access: u32) -> bool {
+    rights(process).lock().may_open(path, access)
+}
+
+pub enum Verdict {
+    Allowed,
+    Refused,
+    Ends,
+}
+
+pub fn filter(process: Process, [call, a, b, c]: [u64; 4]) -> Verdict {
+    const REFUSED: i64 = 0;
+    const ENDS: i64 = 2;
+    let context = bpf_ctx { dir: call as u32, proto: a as u32, sport: b as u32, dport: c as u32, len: 0 };
+    let rights = rights(process).lock();
+    match if rights.filter.is_empty() { None } else { Some(bpf::run(&rights.filter, &context)) } {
+        Some(REFUSED) => Verdict::Refused,
+        Some(ENDS) => Verdict::Ends,
+        _ => Verdict::Allowed,
     }
 }
 
-export! {
-    unsafe fn app_pledge_parse(names: *const c_char, out: *mut u32) -> c_int {
-        status(parse_promises(text(names)).map(|promises| out.write(promises)))
-    }
-    unsafe fn app_unveil_parse(letters: *const c_char) -> u32 {
-        if letters.is_null() { 0 } else { parse_access(text(letters)) }
-    }
-    unsafe fn app_unveil(program: *mut app_t, path: *const c_char, access: u32) -> c_int {
-        let path = if path.is_null() { &[] } else { text(path) };
-        status(of(program).and_then(|process| rights(process).lock().unveil(path, access)))
-    }
-    unsafe fn app_unveil_ok(program: *mut app_t, path: *const c_char, writes: c_int) -> c_int {
-        let access = if writes != 0 { WRITE } else { READ };
-        of(program).is_none_or(|process| rights(process).lock().may_open(text(path), access)).into()
-    }
-    unsafe fn app_seccomp_filter_install(code: *const c_void, len: c_int) -> c_int {
-        let Some(process) = Process::current() else { return -1 };
-        let mut filter = Vec::new();
-        let is_right = (1..=LONGEST_FILTER as c_int).contains(&len) && filter.try_reserve_exact(len as usize).is_ok();
-        if !is_right || bpf_verify(code.cast(), len) != 0 {
-            return -1;
-        }
-        filter.extend((0..len as usize).map(|at| code.cast::<bpf_insn>().add(at).read()));
-        // The program can change its copy between the check and the use, so the kernel's copy is checked too.
-        if bpf_verify(filter.as_ptr(), len) != 0 {
-            return -1;
-        }
-        let before = core::mem::replace(&mut rights(process).lock().filter, filter);
-        drop(before);
-        0
-    }
-    unsafe fn app_seccomp_filter_check(program: *mut app_t, call: u64, a: u64, b: u64, c: u64) -> c_long {
-        const ALLOWED: c_long = 1;
-        let Some(process) = of(program) else { return ALLOWED };
-        let context = bpf_ctx { dir: call as u32, proto: a as u32, sport: b as u32, dport: c as u32, len: 0 };
-        let rights = rights(process).lock();
-        bpf_run_prog(rights.filter.as_ptr(), rights.filter.len() as c_int, &raw const context)
-    }
+/// The kernel's copy is what is checked, because the program can change its own at any time.
+pub fn install_filter(process: Process, code: &[u8]) -> Option<()> {
+    let filter = bpf::copy(code).filter(|filter| (1..=LONGEST_FILTER).contains(&filter.len()))?;
+    bpf::is_valid(&filter).then_some(())?;
+    let before = core::mem::replace(&mut rights(process).lock().filter, filter);
+    drop(before);
+    Some(())
 }

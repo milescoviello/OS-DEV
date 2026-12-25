@@ -2,7 +2,8 @@ use core::sync::atomic::{AtomicBool, Ordering::Relaxed};
 
 use capi::export;
 
-use crate::bindings::{irq_install_handler, registers};
+use crate::bindings::registers;
+use crate::cpu::interrupt::irq_install_handler;
 use crate::input;
 use crate::port::Port;
 
@@ -65,7 +66,6 @@ unsafe extern "C" fn receive(_: *mut registers) {
 export! {
     fn serial_enable_rx_irq() {
         INTERRUPTS.write(HAS_DATA);
-        // SAFETY: the handler stays for as long as the kernel runs.
-        unsafe { irq_install_handler(COM1_IRQ, Some(receive)) };
+        irq_install_handler(COM1_IRQ, Some(receive));
     }
 }

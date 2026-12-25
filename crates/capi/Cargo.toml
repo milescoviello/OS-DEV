@@ -11,7 +11,6 @@ doctest = false
 
 [features]
 tls = ["dep:tls"]
-cookies = []
 deflate = []
 js = ["dep:js"]
 browser = ["dep:browser", "js", "tls"]

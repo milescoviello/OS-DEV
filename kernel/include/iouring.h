@@ -37,4 +37,3 @@ struct io_ring {
     struct io_cqe cqe[IO_RING_N];
 };
 
-long io_uring_enter(uint64_t ring_uptr);

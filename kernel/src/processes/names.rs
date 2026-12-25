@@ -105,6 +105,15 @@ pub fn enter_directory(process: Process, name: &[u8]) -> Option<()> {
     Some(())
 }
 
+/// The room has to hold the zero behind it too.
+pub fn write_directory(process: Process, out: &mut [u8]) -> Option<usize> {
+    let directory = names(process).directory.get();
+    let (text, end) = out.split_at_mut_checked(directory.len())?;
+    *end.first_mut()? = 0;
+    text.copy_from_slice(&directory);
+    Some(directory.len())
+}
+
 /// The numbers are Linux's.
 fn control(process: Process, option: c_int, address: u64) -> Option<()> {
     const SET_SIGNAL_WHEN_PARENT_ENDS: c_int = 1;
@@ -147,13 +156,14 @@ fn name_of<const SIZE: usize>(
     Process::of(program).map_or(c"".as_ptr(), |process| name(names(process)).as_ptr())
 }
 
+pub fn prctl(option: c_int, address: u64) -> c_long {
+    Process::current().and_then(|process| control(process, option, address)).map_or(-1, |()| 0)
+}
+
 export! {
     fn app_title(program: *mut app) -> *const c_char { name_of(program, |names| &names.title) }
     fn app_exe_str(program: *mut app) -> *const c_char { name_of(program, |names| &names.path) }
     fn app_cwd_str(program: *mut app) -> *const c_char { name_of(program, |names| &names.directory) }
-    fn app_prctl(option: c_int, address: u64) -> c_long {
-        Process::current().and_then(|process| control(process, option, address)).map_or(-1, |()| 0)
-    }
 }
 
 /// # Safety
@@ -179,9 +189,5 @@ export! {
         let Some(process) = Process::current() else { return -1 };
         let directory = names(process).directory.get();
         if (directory.len() as u64) < room { copy_out(&directory, out, room as usize) as c_long } else { -1 }
-    }
-    unsafe fn app_getarg(out: *mut c_char, room: c_int) -> c_int {
-        let argument = Process::current().map(|process| names(process).argument.get());
-        copy_out(argument.as_deref().unwrap_or_default(), out, usize::try_from(room).unwrap_or(0)) as c_int
     }
 }

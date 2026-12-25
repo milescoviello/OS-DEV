@@ -5,10 +5,11 @@ use core::sync::atomic::{AtomicI32, Ordering::*};
 use capi::export;
 use capi::memory::text;
 
+use super::embedded::find;
 use super::exec::{first_registers, texts};
 use super::load::{self, File, Loaded, copy};
-use super::{Process, Stage, embedded, end, names, rights, threads, waiting_windows};
-use crate::bindings::{app, virtio_gpu_has_3d};
+use super::{Process, Stage, end, names, rights, threads, waiting_windows};
+use crate::bindings::virtio_gpu_has_3d;
 use crate::files::{Path, directory};
 use crate::lock::Lock;
 use crate::{descriptors, log, measure};
@@ -121,8 +122,8 @@ fn start_native(bytes: &[u8], plan: &Plan) -> Option<Process> {
     start(load::native(bytes)?, load::stored(bytes), plan)
 }
 
-fn start_embedded(name: &[u8], argument: &[u8], jail: Option<(u32, &[u8])>) -> Option<Process> {
-    let Some(program) = embedded::find(name) else {
+pub fn embedded(name: &[u8], argument: &[u8], jail: Option<(u32, &[u8])>) -> Option<Process> {
+    let Some(program) = find(name) else {
         log!("[app] no such program: '{}'", name.escape_ascii());
         return None;
     };
@@ -172,12 +173,17 @@ fn start_linux(path: &[u8], arguments: &[&[u8]], argument: &[u8], caller: Caller
     start(loaded, file.stored(), &Plan { caller, linux_directory: Some(directory), ..Plan::new(path, argument) })
 }
 
-pub fn linux(path: &[u8], arguments: &[&[u8]]) -> Option<Process> {
-    start_linux(path, arguments, b"", Caller::default())
+pub fn from_file(path: &[u8]) -> Option<()> {
+    start_native(&load::read_whole(path)?, &Plan::new(path, b"")).map(|_| ())
 }
 
-fn number(process: Option<Process>) -> c_int {
-    process.map_or(-1, Process::id)
+/// What the program prints goes to the window of the one that starts it.
+pub fn linux_for(path: &[u8], arguments: &[&[u8]], starter: Process) -> Option<Process> {
+    start_linux(path, arguments, b"", Caller { shown_in: Some(starter), parent: starter.id() })
+}
+
+pub fn linux(path: &[u8], arguments: &[&[u8]]) -> Option<Process> {
+    start_linux(path, arguments, b"", Caller::default())
 }
 
 fn status(process: Option<Process>) -> c_int {
@@ -195,18 +201,10 @@ export! {
 }
 
 export! {
-    unsafe fn app_spawn_named(name: *const c_char) -> c_int { status(start_embedded(text(name), b"", None)) }
+    unsafe fn app_spawn_named(name: *const c_char) -> c_int { status(embedded(text(name), b"", None)) }
     unsafe fn app_spawn_named_arg(name: *const c_char, argument: *const c_char) -> c_int {
         let argument = if argument.is_null() { b"" } else { text(argument) };
-        status(start_embedded(text(name), argument, None))
-    }
-    unsafe fn app_spawn_jailed(name: *const c_char, promises: u32, path: *const c_char) -> c_int {
-        let path = if path.is_null() { b"" } else { text(path) };
-        status(start_embedded(text(name), b"", Some((promises, path))))
-    }
-    unsafe fn app_spawn_from_file(path: *const c_char) -> c_int {
-        let path = text(path);
-        status(load::read_whole(path).and_then(|bytes| start_native(&bytes, &Plan::new(path, b""))))
+        status(embedded(text(name), argument, None))
     }
     unsafe fn app_spawn_linux_from_file(path: *const c_char) -> c_int {
         status(linux(text(path), &[]))
@@ -218,13 +216,6 @@ export! {
         path: *const c_char, arguments: *const *const c_char, count: c_int,
     ) -> c_int {
         status(linux(text(path), &texts(arguments, count).unwrap_or_default()))
-    }
-    unsafe fn app_spawn_linux_for(
-        program: *mut app, path: *const c_char, arguments: *const *const c_char, count: c_int,
-    ) -> c_int {
-        let shown_in = Process::of(program);
-        let caller = Caller { shown_in, parent: shown_in.map_or(0, Process::id) };
-        number(start_linux(text(path), &texts(arguments, count).unwrap_or_default(), b"", caller))
     }
     unsafe fn app_set_env(variable: *const c_char) { add_wish(text(variable), |wishes| &mut wishes.for_all) }
     unsafe fn app_set_next_env(variable: *const c_char) { add_wish(text(variable), |wishes| &mut wishes.for_next) }

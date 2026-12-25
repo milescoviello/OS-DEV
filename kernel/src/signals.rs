@@ -1,9 +1,9 @@
 mod deliver;
 mod frame;
-mod groups;
+pub mod groups;
 mod linux;
-mod send;
-mod settings;
+pub mod send;
+pub mod settings;
 #[cfg(test)]
 mod tests;
 pub mod timers;
@@ -14,9 +14,11 @@ use core::sync::atomic::{AtomicU64, Ordering::*};
 use crate::lock::Lock;
 use crate::processes::{MOST as MOST_PROCESSES, Process};
 use crate::task::Task;
-pub use deliver::deliver_for_fault;
+pub use deliver::{
+    deliver_for_fault, deliver_pending, is_any_deliverable, leave_handler, wait_for_one, wait_with_mask,
+};
 pub use groups::{foreground, send_to_group};
-pub use send::{first_for_descriptor, read_for_descriptor, send};
+pub use send::{first_for_descriptor, raise_own, read_for_descriptor, send};
 pub use settings::{fork, has_action, start, start_task};
 
 const COUNT: usize = 65;
@@ -50,7 +52,7 @@ struct Action {
 const DEFAULT: Action = Action { handler: 0, flags: 0, blocks: 0 };
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-struct Sent {
+pub struct Sent {
     signal: Signal,
     code: i32,
     value: u64,

@@ -61,11 +61,25 @@ pub fn has_action(process: Process, signal: Signal) -> bool {
     action_of(process, signal).handler != 0
 }
 
-export! {
-    fn app_signal_set(number: c_int, handler: u64, restorer: u64) { set_action(number, handler, restorer, 0, None) }
-    fn app_sigaction(number: c_int, handler: u64, restorer: u64, flags: u32) {
-        set_action(number, handler, restorer, flags, None);
+pub fn signal_set(number: c_int, handler: u64, restorer: u64) {
+    set_action(number, handler, restorer, 0, None)
+}
+
+pub fn sigaction(number: c_int, handler: u64, restorer: u64, flags: u32) {
+    set_action(number, handler, restorer, flags, None);
+}
+
+pub fn sigaltstack(start: u64, size: u64) -> c_long {
+    const SMALLEST: u64 = 2048;
+    let Some(task) = own_task() else { return -1 };
+    if size != 0 && (size < SMALLEST || !user::is_range_ready(start, size)) {
+        return -1;
     }
+    (task.sig_alt_base, task.sig_alt_size) = if size == 0 { (0, 0) } else { (start, size) };
+    0
+}
+
+export! {
     fn app_sigaction_full(number: c_int, handler: u64, restorer: u64, flags: u32, blocks: u64) {
         set_action(number, handler, restorer, flags, Some(blocks));
     }
@@ -77,14 +91,5 @@ export! {
     fn app_sigpending() -> u64 {
         let of_task = own_task().map_or(0, |task| task.sig_pending);
         Process::current().map_or(0, |process| pending(process).load(super::Acquire) | of_task)
-    }
-    fn app_sigaltstack(start: u64, size: u64) -> c_long {
-        const SMALLEST: u64 = 2048;
-        let Some(task) = own_task() else { return -1 };
-        if size != 0 && (size < SMALLEST || !user::is_range_ready(start, size)) {
-            return -1;
-        }
-        (task.sig_alt_base, task.sig_alt_size) = if size == 0 { (0, 0) } else { (start, size) };
-        0
     }
 }

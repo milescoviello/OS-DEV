@@ -1,3 +1,4 @@
+use alloc::vec::Vec;
 use core::ffi::c_int;
 
 use capi::export;
@@ -95,6 +96,41 @@ pub fn has_end(start: u64, most: u64) -> bool {
         at = next_page;
     }
     false
+}
+
+/// Another thread of the program can still change these bytes, so whoever checks one uses its own copy of it.
+pub fn slice<'a>(start: u64, len: usize) -> Option<&'a [u8]> {
+    is_range_ready(start, len as u64).then_some(())?;
+    let start = if len == 0 { core::ptr::dangling() } else { core::ptr::with_exposed_provenance(start as usize) };
+    // SAFETY: the program may use this range, so it is mapped.
+    Some(unsafe { core::slice::from_raw_parts(start, len) })
+}
+
+pub fn slice_mut<'a>(start: u64, len: usize) -> Option<&'a mut [u8]> {
+    is_range_ready(start, len as u64).then_some(())?;
+    let start =
+        if len == 0 { core::ptr::dangling_mut() } else { core::ptr::with_exposed_provenance_mut(start as usize) };
+    // SAFETY: as in `slice`.
+    Some(unsafe { core::slice::from_raw_parts_mut(start, len) })
+}
+
+/// The text up to its zero, or nothing if that does not come within `most` bytes.
+pub fn text(start: u64, most: usize) -> Option<Vec<u8>> {
+    let mut text = Vec::new();
+    let mut at = start;
+    while text.len() < most {
+        let len = ((PAGE - at % PAGE) as usize).min(most - text.len());
+        let part = slice(at, len)?;
+        let end = part.iter().position(|&byte| byte == 0);
+        let part = &part[..end.unwrap_or(len)];
+        text.try_reserve(part.len()).ok()?;
+        text.extend_from_slice(part);
+        if end.is_some() {
+            return Some(text);
+        }
+        at += len as u64;
+    }
+    None
 }
 
 export! {

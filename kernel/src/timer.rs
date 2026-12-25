@@ -1,5 +1,5 @@
 pub mod clock_chip;
-mod hpet;
+pub mod hpet;
 pub mod pit;
 
 use core::hint::spin_loop;
@@ -155,7 +155,6 @@ export! {
     fn timer_calibrate_tsc() { calibrate() }
     fn timer_ticks() -> u64 { ticks() }
     fn timer_hz() -> u32 { HZ as u32 }
-    fn timer_tick_ms() -> u32 { TICK_MS as u32 }
     fn timer_ms() -> u64 { ms() }
     fn timer_ns() -> u64 { ns() }
     fn timer_res_ns() -> u64 { resolution_ns() }

@@ -1,4 +1,4 @@
-use core::ffi::{c_char, c_int, c_ulong};
+use core::ffi::{c_char, c_int};
 use core::ptr::null_mut;
 use core::sync::atomic::{AtomicPtr, AtomicU64, Ordering::Relaxed};
 
@@ -168,7 +168,6 @@ impl Files<'_> {
 }
 
 export! {
-    fn blockdev_mount_errors() -> c_ulong { DISK_ERRORS.load(Relaxed) }
     fn blockdev_mount_last_error() -> *const c_char {
         let last = LAST_ERROR.load(Relaxed);
         if last.is_null() { c"none".as_ptr() } else { last }

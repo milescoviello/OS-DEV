@@ -244,14 +244,6 @@ export! {
         let _ = HEAP.lock().extend(1);
     }
     fn kmalloc(size: usize) -> *mut c_void { allocate(size) }
-    fn kzalloc(size: usize) -> *mut c_void {
-        let block = allocate(size);
-        if !block.is_null() {
-            // SAFETY: the block has at least `size` bytes.
-            unsafe { block.cast::<u8>().write_bytes(0, size) };
-        }
-        block
-    }
 }
 
 pub fn overflows_and_checks() -> (u64, u64) {

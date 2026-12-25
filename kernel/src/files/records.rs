@@ -1,8 +1,6 @@
 use alloc::vec::Vec;
 use core::ffi::{c_int, c_long, c_ulong};
 
-use capi::export;
-
 use super::{Entry, Result, list};
 use crate::user;
 
@@ -40,12 +38,10 @@ fn records(name: &[u8], skip: u64, room: usize) -> Result<Vec<u8>> {
     Ok(records)
 }
 
-export! {
-    fn app_getdents64(out: u64, room: c_ulong, skip: c_int) -> c_long {
-        let found = records(b"", u64::try_from(skip).unwrap_or(0), room as usize);
-        let written = |records: &Vec<u8>| user::write(out, records);
-        found.ok().filter(written).map_or(-1, |records| records.len() as c_long)
-    }
+pub fn getdents64(out: u64, room: c_ulong, skip: c_int) -> c_long {
+    let found = records(b"", u64::try_from(skip).unwrap_or(0), room as usize);
+    let written = |records: &Vec<u8>| user::write(out, records);
+    found.ok().filter(written).map_or(-1, |records| records.len() as c_long)
 }
 
 #[cfg(test)]

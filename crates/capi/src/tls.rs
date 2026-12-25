@@ -169,51 +169,9 @@ fn fetch(authority: &[u8], path: &[u8], body: Option<Body>, first_event: bool, o
     let (host, port) = url::host_port(authority, 255, HTTPS_PORT);
     let path = url::request_path(path);
     let Some(mut session) = open(host, port) else { return -1 };
-    let mut cookie = [0; 1024];
-    let cookie = cookies::for_request(host, path, &mut cookie);
-    let received = Request { host: authority, path, cookie, body }.send(&mut session, first_event, out);
+    let received = Request { host: authority, path, cookie: b"", body }.send(&mut session, first_event, out);
     close(session);
-    let Ok(len) = received else { return -1 };
-    cookies::keep(host, path, &out[..len]);
-    len as c_int
-}
-
-#[cfg(feature = "cookies")]
-mod cookies {
-    use core::ffi::c_int;
-
-    use crate::bindings::{cookie_harvest_from, cookie_header_for};
-
-    fn c_string<const SIZE: usize>(text: &[u8]) -> [u8; SIZE] {
-        let mut out = [0; SIZE];
-        let len = text.len().min(SIZE - 1);
-        out[..len].copy_from_slice(&text[..len]);
-        out
-    }
-
-    pub fn for_request<'a>(host: &[u8], path: &[u8], out: &'a mut [u8; 1024]) -> &'a [u8] {
-        let (host, path) = (c_string::<256>(host), c_string::<1024>(path));
-        let (host, path, room) = (host.as_ptr().cast(), path.as_ptr().cast(), out.len() as c_int);
-        // SAFETY: both strings end in a zero byte, and `out` has the room given.
-        let len = unsafe { cookie_header_for(host, path, 1, out.as_mut_ptr().cast(), room) };
-        &out[..usize::try_from(len).unwrap_or(0).min(out.len())]
-    }
-
-    pub fn keep(host: &[u8], path: &[u8], response: &[u8]) {
-        let (host, path) = (c_string::<256>(host), c_string::<1024>(path));
-        let (host, path, len) = (host.as_ptr().cast(), path.as_ptr().cast(), response.len() as c_int);
-        // SAFETY: both strings end in a zero byte, and `response` has the length given.
-        unsafe { cookie_harvest_from(host, path, response.as_ptr().cast(), len) };
-    }
-}
-
-#[cfg(not(feature = "cookies"))]
-mod cookies {
-    pub fn for_request<'a>(_: &[u8], _: &[u8], _: &'a mut [u8; 1024]) -> &'a [u8] {
-        &[]
-    }
-
-    pub fn keep(_: &[u8], _: &[u8], _: &[u8]) {}
+    received.map_or(-1, |len| len as c_int)
 }
 
 /// The one WebSocket session. A second caller is turned away while one call runs.

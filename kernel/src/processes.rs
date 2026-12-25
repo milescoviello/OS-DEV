@@ -1,25 +1,25 @@
 mod activity;
 mod core_dump;
-mod embedded;
+pub mod embedded;
 mod end;
-mod exec;
-mod fork;
+pub mod exec;
+pub mod fork;
 pub mod limits;
 mod load;
 pub mod memory_use;
-mod names;
+pub mod names;
 mod report;
 pub mod rights;
 mod run;
-mod screen;
+pub mod screen;
 mod stack;
-mod start;
+pub mod start;
 #[cfg(test)]
 pub mod tests;
 pub mod threads;
 pub mod trace;
 pub mod wait;
-mod waiting_windows;
+pub mod waiting_windows;
 
 use core::ffi::c_int;
 use core::ptr::null_mut;
@@ -34,10 +34,12 @@ use crate::mappings::STACK;
 use crate::signals;
 use crate::task::{self, Task};
 
-pub use activity::activity;
+pub use activity::{activity, count_transfer};
 pub use end::{end_by_fault, end_if_killed};
-pub use names::{Title, names};
+pub use names::{Title, enter_directory, names, write_directory};
+pub use run::run_embedded;
 pub use screen::has_picture;
+pub use start::{from_file as start_from_file, linux_for as run_linux};
 
 pub const MOST: usize = 32;
 const MOST_THREADS: usize = 192;
@@ -375,7 +377,6 @@ export! {
     }
     fn app_out_to() -> *mut app { pointer(Process::current().and_then(Process::shown_in)) }
     fn app_out_to_of(program: *mut app) -> *mut app { pointer(Process::of(program).and_then(Process::shown_in)) }
-    fn app_cr3(program: *mut app) -> u64 { Process::of(program).map_or(0, Process::root) }
     fn app_request_kill(program: *mut app) {
         if let Some(process) = Process::of(program) { process.kill(); }
     }

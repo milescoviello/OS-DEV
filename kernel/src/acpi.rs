@@ -1,4 +1,4 @@
-use core::ffi::{c_char, c_int, c_long};
+use core::ffi::{c_int, c_long};
 
 use acpi::{
     ApicRecord, Fixed, Kind, Machine, Method, Namespace, Reset, Root, apic_records, hpet_address, table_addresses,
@@ -131,6 +131,10 @@ fn namespace() -> Option<&'static Namespace<'static>> {
     firmware()?.namespace.as_ref()
 }
 
+pub fn has_object(name: [u8; 4]) -> bool {
+    namespace().is_some_and(|namespace| namespace.objects.iter().any(|object| object.name == name))
+}
+
 pub fn print_objects(out: &mut impl Write) -> fmt::Result {
     let objects = namespace().map_or(&[][..], |namespace| &namespace.objects);
     let count = |wanted| objects.iter().filter(|object| object.kind == wanted).count();
@@ -212,21 +216,21 @@ fn packed([a, b]: [u8; 2]) -> c_long {
     c_long::from(a) | c_long::from(b) << 8
 }
 
+pub fn acpi_s5_values() -> c_int {
+    firmware().and_then(|firmware| firmware.sleep).map_or(-1, |values| packed(values) as c_int)
+}
+
+pub fn aml_eval_s5() -> c_long {
+    namespace().and_then(Namespace::sleep_values).map_or(-1, packed)
+}
+
+pub fn count_objects(kind: Option<Kind>) -> c_int {
+    let objects = namespace().map_or(&[][..], |namespace| &namespace.objects);
+    objects.iter().filter(|object| kind.is_none_or(|kind| object.kind == kind)).count() as c_int
+}
+
 export! {
     fn acpi_init() { firmware(); }
     fn acpi_poweroff() { power_off() }
     fn acpi_reboot() { restart() }
-    fn acpi_s5_values() -> c_int { firmware().and_then(|firmware| firmware.sleep).map_or(-1, |values| packed(values) as c_int) }
-    fn aml_eval_s5() -> c_long { namespace().and_then(Namespace::sleep_values).map_or(-1, packed) }
-    fn aml_count(kind: c_int) -> c_int {
-        let objects = namespace().map_or(&[][..], |namespace| &namespace.objects);
-        objects.iter().filter(|object| kind == 0 || object.kind as c_int == kind).count() as c_int
-    }
-}
-
-export! {
-    unsafe fn aml_has(name: *const c_char) -> c_int {
-        let name = *name.cast::<[u8; 4]>();
-        namespace().is_some_and(|namespace| namespace.objects.iter().any(|object| object.name == name)).into()
-    }
 }

@@ -1,10 +1,8 @@
 use core::ffi::{c_int, c_long};
 use core::sync::atomic::{AtomicBool, Ordering::Relaxed};
 
-use capi::export;
-
 use super::{MOST, Process};
-use crate::bindings::{app_t, registers};
+use crate::bindings::registers;
 use crate::lock::Lock;
 use crate::memory::PAGE;
 use crate::task::{self, Task};
@@ -16,7 +14,7 @@ const STEP: u64 = 1 << 8;
 const MOST_STEPS: usize = 64;
 const MOST_CALLS: usize = 128;
 
-type Call = [u64; 4];
+pub type Call = [u64; 4];
 
 #[derive(Clone, Copy)]
 struct Answer {
@@ -285,86 +283,76 @@ pub fn steps(process: Process, out: &mut [u64]) -> usize {
     len
 }
 
-fn of(program: *mut app_t) -> Option<Process> {
-    Process::of(program.cast())
+pub fn is_logged(process: Process) -> bool {
+    IS_LOGGED[process.slot()].load(Relaxed)
 }
 
-export! {
-    fn app_is_traced(program: *mut app_t) -> c_int {
-        of(program).is_some_and(|process| IS_LOGGED[process.slot()].load(Relaxed)).into()
+/// Says if somebody traces the process, who has now seen the signal and let the process go on.
+pub fn shows_signal(process: Process, signal: c_int) -> bool {
+    let is_traced = trace(process).lock().is_traced;
+    if is_traced {
+        stop(process, signal);
     }
-    fn app_trace_on_signal(program: *mut app_t, signal: c_int) -> c_int {
-        let traced = of(program).filter(|&process| trace(process).lock().is_traced);
-        traced.map(|process| stop(process, signal)).is_some().into()
+    is_traced
+}
+
+/// The supervisor's answer, if there is one and it did not leave the call to the kernel.
+pub fn ask_about(process: Process, call: Call) -> Option<i64> {
+    let is_supervised = trace(process).lock().supervised.get(call[0] as usize).copied().unwrap_or(false);
+    is_supervised.then_some(())?;
+    ask_supervisor(process, call).filter(|answer| !answer.runs_call).map(|answer| answer.result)
+}
+
+pub fn wait_for_call(id: c_int) -> Option<Option<Call>> {
+    let process = Process::find(id)?;
+    Some(watch(process, |trace| trace.call.filter(|_| trace.answer.is_none())))
+}
+
+pub fn start_steps(process: Process, registers: &mut registers, count: c_int) -> c_int {
+    let count = (count.max(1) as usize).min(MOST_STEPS);
+    let mut trace = trace(process).lock();
+    (trace.steps_taken, trace.steps_left) = (0, count);
+    registers.rflags |= STEP;
+    count as c_int
+}
+
+pub fn ptrace(request: c_long, id: c_int, address: u64, data: u64) -> c_long {
+    const TRACE_ME: c_long = 0;
+    const WAIT: c_long = 6;
+    let Some(current) = Process::current() else { return -1 };
+    if request == TRACE_ME {
+        trace(current).lock().is_traced = true;
+        return 0;
     }
-    fn app_ptrace(request: c_long, id: c_int, address: u64, data: u64) -> c_long {
-        const TRACE_ME: c_long = 0;
-        const WAIT: c_long = 6;
-        let Some(current) = Process::current() else { return -1 };
-        if request == TRACE_ME {
-            trace(current).lock().is_traced = true;
-            return 0;
-        }
-        let child = Process::find(id).filter(|child| child.parent() == current.id());
-        match child {
-            Some(child) if request == WAIT => watch(child, |trace| trace.stopped_by).map_or(-1, c_long::from),
-            Some(child) => control(child, request, address, data).unwrap_or(-1),
-            None => -1,
-        }
-    }
-    fn app_process_vm_read(id: c_int, address: u64, own: u64, len: u64) -> c_long {
-        exchange(id, address, own, len, false).map_or(-1, |len| len as c_long)
-    }
-    fn app_process_vm_write(id: c_int, address: u64, own: u64, len: u64) -> c_long {
-        exchange(id, address, own, len, true).map_or(-1, |len| len as c_long)
-    }
-    fn app_seccomp_arm(call: c_int) -> c_long {
-        let place = usize::try_from(call).ok().filter(|&call| call < MOST_CALLS);
-        let armed = place.zip(Process::current()).map(|(call, process)| trace(process).lock().supervised[call] = true);
-        if armed.is_some() { 0 } else { -1 }
-    }
-    fn app_seccomp_traps(program: *mut app_t, call: u64) -> c_int {
-        let is_supervised = |process| trace(process).lock().supervised.get(call as usize).copied().unwrap_or(false);
-        of(program).is_some_and(is_supervised).into()
-    }
-    fn app_seccomp_reply(id: c_int, runs_call: c_int, result: c_long) -> c_long {
-        let Some(process) = Process::find(id) else { return -1 };
-        let mut trace = trace(process).lock();
-        if trace.call.is_none() || trace.answer.is_some() {
-            return -1;
-        }
-        trace.answer = Some(Answer { runs_call: runs_call != 0, result });
-        trace.own.wake();
-        0
+    let child = Process::find(id).filter(|child| child.parent() == current.id());
+    match child {
+        Some(child) if request == WAIT => watch(child, |trace| trace.stopped_by).map_or(-1, c_long::from),
+        Some(child) => control(child, request, address, data).unwrap_or(-1),
+        None => -1,
     }
 }
 
-export! {
-    unsafe fn app_singlestep(registers: *mut registers, count: c_int) -> c_long {
-        let Some(process) = Process::current() else { return -1 };
-        let count = (count.max(1) as usize).min(MOST_STEPS);
-        let mut trace = trace(process).lock();
-        (trace.steps_taken, trace.steps_left) = (0, count);
-        (*registers).rflags |= STEP;
-        count as c_long
+pub fn process_vm_read(id: c_int, address: u64, own: u64, len: u64) -> c_long {
+    exchange(id, address, own, len, false).map_or(-1, |len| len as c_long)
+}
+
+pub fn process_vm_write(id: c_int, address: u64, own: u64, len: u64) -> c_long {
+    exchange(id, address, own, len, true).map_or(-1, |len| len as c_long)
+}
+
+pub fn seccomp_arm(call: c_int) -> c_long {
+    let place = usize::try_from(call).ok().filter(|&call| call < MOST_CALLS);
+    let armed = place.zip(Process::current()).map(|(call, process)| trace(process).lock().supervised[call] = true);
+    if armed.is_some() { 0 } else { -1 }
+}
+
+pub fn seccomp_reply(id: c_int, runs_call: c_int, result: c_long) -> c_long {
+    let Some(process) = Process::find(id) else { return -1 };
+    let mut trace = trace(process).lock();
+    if trace.call.is_none() || trace.answer.is_some() {
+        return -1;
     }
-    unsafe fn app_seccomp_notify(
-        program: *mut app_t, call: u64, a: u64, b: u64, c: u64, runs_call: *mut c_int,
-    ) -> c_long {
-        let answer = of(program).and_then(|process| ask_supervisor(process, [call, a, b, c]));
-        let Answer { runs_call: runs, result } = answer.unwrap_or(Answer { runs_call: true, result: 0 });
-        runs_call.write(runs.into());
-        result
-    }
-    unsafe fn app_seccomp_wait(id: c_int, out: *mut u64) -> c_long {
-        let Some(process) = Process::find(id) else { return -1 };
-        let waiting = |trace: &mut Trace| trace.call.filter(|_| trace.answer.is_none());
-        match watch(process, waiting) {
-            Some(call) => {
-                out.cast::<Call>().write(call);
-                1
-            }
-            None => 0,
-        }
-    }
+    trace.answer = Some(Answer { runs_call: runs_call != 0, result });
+    trace.own.wake();
+    0
 }

@@ -1,21 +1,19 @@
 mod object;
 
 use alloc::vec::Vec;
-use core::ffi::{CStr, c_char, c_int, c_long, c_ulong, c_void};
+use core::ffi::{c_int, c_long};
 use core::fmt::{self, Write};
 
 use capi::export;
-use capi::memory::slice;
 
-use crate::bindings::vfs_read;
 use crate::executable::Area;
 use crate::lock::Lock;
-use crate::{log, symbols};
+use crate::{files, log, symbols};
 
 const ROOM: usize = 65536;
 const MODULES: usize = 8;
 const NAME: usize = 31;
-const TEST_MODULE: &CStr = c"TESTMOD.KO";
+const TEST_MODULE: &[u8] = b"TESTMOD.KO";
 
 type Function = unsafe extern "C" fn() -> c_int;
 
@@ -67,12 +65,12 @@ fn install(image: &[u8], name: &[u8]) -> Option<Function> {
     Some(start)
 }
 
-fn load(image: &[u8], name: &[u8]) -> c_long {
+pub fn load(image: &[u8], name: &[u8]) -> c_long {
     // SAFETY: a module's start function takes nothing. Whoever may load modules may run code in the kernel.
     install(image, name).map_or(-1, |start| unsafe { start() }.into())
 }
 
-fn unload(name: &[u8]) -> Option<()> {
+pub fn unload(name: &[u8]) -> Option<()> {
     let mut modules = LOADED.lock();
     let module =
         modules.all.iter_mut().find(|slot| slot.as_ref().is_some_and(|module| name_of(module) == name))?.take()?;
@@ -86,15 +84,13 @@ fn unload(name: &[u8]) -> Option<()> {
     Some(())
 }
 
-fn load_from_disk(path: &CStr, name: &[u8]) -> c_long {
+fn load_from_disk(path: &[u8], name: &[u8]) -> c_long {
     let mut image = Vec::new();
     if image.try_reserve_exact(ROOM).is_err() {
         return -1;
     }
     image.resize(ROOM, 0);
-    // SAFETY: the path is a C string, and the buffer has the size passed with it.
-    let len = unsafe { vfs_read(path.as_ptr(), image.as_mut_ptr().cast(), ROOM as c_ulong) };
-    usize::try_from(len).map_or(-1, |len| load(&image[..len.min(ROOM)], name))
+    files::read_at(path, 0, &mut image).map_or(-1, |len| load(&image[..len], name))
 }
 
 fn test() {
@@ -104,22 +100,16 @@ fn test() {
     log!("[ {mark} ] modules: the test module returned {result} (want 42) and was unloaded: {is_unloaded}");
 }
 
+pub fn module_load_builtin() -> c_long {
+    load_from_disk(TEST_MODULE, b"testmod")
+}
+
 export! {
     fn module_selftest() { test() }
-    fn module_load_builtin() -> c_long { load_from_disk(TEST_MODULE, b"testmod") }
 }
 
 pub fn print(out: &mut impl Write) -> fmt::Result {
     let modules = LOADED.lock();
     let mut all = modules.all.iter().flatten();
     all.try_for_each(|module| writeln!(out, "{} {}", name_of(module).escape_ascii(), module.size))
-}
-
-export! {
-    unsafe fn module_load_named(image: *const c_void, len: c_ulong, name: *const c_char) -> c_long {
-        load(slice(image.cast(), len as usize), CStr::from_ptr(name).to_bytes())
-    }
-    unsafe fn module_unload(name: *const c_char) -> c_int {
-        if unload(CStr::from_ptr(name).to_bytes()).is_some() { 0 } else { -1 }
-    }
 }

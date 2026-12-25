@@ -14,10 +14,10 @@ use crate::processes::{self, memory_use, names};
 use crate::signals;
 
 use super::{Entry, Error, FileSystem, Kind, Path, Result, Status, binds};
-use crate::bindings::syscall_histogram_format;
 use crate::cpu::{self, interrupt};
 use crate::ipc::{board, file_lock, queue, shared_memory, socket, system_v};
 use crate::memory::{frames, heap, swap};
+use crate::native_calls;
 use crate::task::{account, new};
 use crate::timer::{self, clock_chip};
 use crate::{acpi, blobs, bpf, console, log, measure, module, net, parallel, profile, random, storage, symbols, trace};
@@ -66,7 +66,7 @@ const FILES: [(&[u8], Print); 37] = [
     (b"events", |out| board::print_counters(out)),
     (b"bpf", |out| bpf::print(out)),
     // SAFETY: the window passes room of the size that it says.
-    (b"syscalls", |out| out.add_from_c(|room, size| unsafe { syscall_histogram_format(room, size) })),
+    (b"syscalls", |out| native_calls::print_counts(out)),
 ];
 
 pub struct System;

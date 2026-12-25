@@ -35,10 +35,6 @@ fn on<T>(index: c_int, or: T, run: impl FnOnce(File) -> T) -> T {
     File::get(index).map_or(or, run)
 }
 
-fn status(done: Option<()>) -> c_int {
-    if done.is_some() { 0 } else { -1 }
-}
-
 /// # Safety
 /// `name` is null or a C string.
 unsafe fn name_of<'a>(name: *const c_char) -> &'a [u8] {
@@ -58,8 +54,6 @@ export! {
     fn app_memfd_obj_ref(index: c_int) { on(index, (), File::share); }
     fn app_memfd_obj_unref(index: c_int) { on(index, (), File::release); }
     fn memory_files_grown() -> c_ulong { PAGES_ADDED.load(Relaxed) }
-    fn memory_file_reserve(index: c_int, size: c_ulong) -> c_int { on(index, -1, |file| status(file.reserve(size))) }
-    fn memory_file_frame(index: c_int, offset: c_ulong) -> u64 { on(index, 0, |file| file.frame_at(offset).unwrap_or(0)) }
     fn memory_files_start() {
         // SAFETY: the task takes no argument.
         unsafe { task::new::create(end_files, core::ptr::null_mut(), task::new::Plan::KERNEL) };

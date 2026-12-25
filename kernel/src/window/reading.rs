@@ -1,7 +1,7 @@
 use alloc::vec::Vec;
-use core::ffi::{c_char, c_int};
+use core::ffi::c_int;
+use core::fmt::{self, Write};
 
-use capi::export;
 use terminal::Terminal;
 use terminal::editor::{Editor, Step};
 use terminal::keys::without_control_mark;
@@ -111,32 +111,22 @@ impl Window {
     }
 }
 
-export! {
-    fn app_sys_pollkey() -> c_int {
-        end_if_killed();
-        own_window().and_then(Window::take_key).map_or(-1, c_int::from)
-    }
+pub fn sys_pollkey() -> c_int {
+    end_if_killed();
+    own_window().and_then(Window::take_key).map_or(-1, c_int::from)
 }
 
-export! {
-    unsafe fn app_sys_read(out: *mut c_char, size: u32) -> c_int {
-        let Some(process) = Process::current() else { return 0 };
-        let window = window_of(process);
-        let out = core::slice::from_raw_parts_mut(out.cast(), size as usize);
-        let len = if reads_lines() { window.read_line(out) } else { window.read_keys(process, out) };
-        len as c_int
+pub fn read(process: Process, out: &mut [u8]) -> usize {
+    let window = window_of(process);
+    if reads_lines() { window.read_line(out) } else { window.read_keys(process, out) }
+}
+
+pub fn print_history(process: Process, out: &mut dyn Write) -> fmt::Result {
+    let line = window_of(process).line.lock();
+    for (number, line) in line.history.lines().enumerate() {
+        write!(out, "  {}  ", number + 1)?;
+        line.iter().try_for_each(|&byte| out.write_char(char::from(byte)))?;
+        out.write_str("\n")?;
     }
-    unsafe fn app_sys_history(out: *mut c_char, size: c_int) -> c_int {
-        let Some(window) = own_window() else { return 0 };
-        crate::text::print_to(out, size, |out| {
-            use core::fmt::Write;
-            let line = window.line.lock();
-            for (number, line) in line.history.lines().enumerate() {
-                write!(out, "  {}  ", number + 1)?;
-                line.iter().try_for_each(|&byte| out.write_char(char::from(byte)))?;
-                out.write_str("\n")?;
-            }
-            Ok(())
-        })
-    }
+    Ok(())
 }

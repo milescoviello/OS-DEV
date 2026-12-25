@@ -46,7 +46,7 @@ fn both_ends(port: u16) -> (Stream, Stream) {
         let route = network.wire.route_inside(here).unwrap();
         network.ask_for_connection(route, port, now).unwrap()
     });
-    (Stream::of(client), Stream::accept(port, 1000).unwrap())
+    (Stream(client), Stream::accept(port, 1000).unwrap())
 }
 
 /// The frames that the last look at the network leaves behind are not the task's.

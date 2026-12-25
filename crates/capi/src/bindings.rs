@@ -60,14 +60,6 @@ unsafe extern "C" {
     pub fn tcp_write(c: *mut tcp_conn, data: *const u8, len: core::ffi::c_int) -> core::ffi::c_int;
     pub fn tcp_read(c: *mut tcp_conn, out: *mut u8, max: core::ffi::c_int, ticks: u64) -> core::ffi::c_int;
     pub fn tcp_close(c: *mut tcp_conn);
-    pub fn cookie_header_for(
-        host: *const core::ffi::c_char, path: *const core::ffi::c_char, secure: core::ffi::c_int,
-        out: *mut core::ffi::c_char, max: core::ffi::c_int,
-    ) -> core::ffi::c_int;
-    pub fn cookie_harvest_from(
-        host: *const core::ffi::c_char, path: *const core::ffi::c_char, resp: *const core::ffi::c_char,
-        len: core::ffi::c_int,
-    ) -> core::ffi::c_int;
     pub fn random_bytes(buf: *mut core::ffi::c_void, len: usize) -> core::ffi::c_int;
     pub fn rtc_now(t: *mut rtc_time);
     pub fn sha1_hash(data: *const u8, len: usize, out: *mut u8);

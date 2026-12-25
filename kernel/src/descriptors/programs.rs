@@ -12,7 +12,7 @@ use super::kinds::{Kind, NoCount, Outcome};
 use super::*;
 use crate::bindings::{app_t, drm_is_node_path, epoll_event};
 use crate::files::{self, Path};
-use crate::ipc::named_pipe;
+use crate::ipc::{named_pipe, terminal};
 use crate::signals::Signal;
 use crate::{memory_files, signals};
 
@@ -65,7 +65,7 @@ fn open_file(path: &[u8], flags: c_int) -> Option<RegularFile> {
     Some(RegularFile::new(Path::new(&[path]).ok()?, if appends { size } else { 0 }, may_write, appends))
 }
 
-fn open(path: &CStr, flags: c_int) -> Option<c_int> {
+pub fn open(path: &CStr, flags: c_int) -> Option<c_int> {
     // SAFETY: the path is a C string.
     let is_node = unsafe { drm_is_node_path(path.as_ptr()) } != 0;
     let path = path.to_bytes();
@@ -156,7 +156,7 @@ fn dup2(from: c_int, to: c_int) -> Option<c_int> {
     if from == to { Some(to) } else { duplicate(process, from, place, false) }
 }
 
-fn control(number: c_int, command: c_int, argument: c_long) -> Option<c_int> {
+pub fn control(number: c_int, command: c_int, argument: c_long) -> Option<c_int> {
     let process = Process::current()?;
     let open = get(process, number).or_else(|| {
         let is_console = (0..FIRST_NEW as c_int).contains(&number);
@@ -217,6 +217,60 @@ fn open_shared(name: &[u8], creates: bool, is_new: bool) -> c_int {
     }
 }
 
+pub fn leads_elsewhere(process: Process, number: c_int) -> bool {
+    get(process, number).is_some_and(|open| matches!(open.kind, Kind::Pipe(_) | Kind::File(_) | Kind::Memory(_)))
+}
+
+pub fn ready(process: Process, number: c_int, wanted: u32) -> u32 {
+    const NOT_OPEN: u32 = 0x20;
+    get(process, number).map_or(NOT_OPEN, |open| open.ready(process, wanted))
+}
+
+pub fn path_of(number: c_int) -> Option<Path> {
+    on_file(number, |file| Path::new(&[file.path().to_bytes()]).ok()).flatten()
+}
+
+pub fn read_at(number: c_int, out: &mut [u8], offset: c_long) -> Option<c_long> {
+    let offset = u64::try_from(offset).ok()?;
+    on_file(number, |file| file.read_at(offset, out)).flatten().map(|len| len as c_long)
+}
+
+pub fn write_at(number: c_int, data: &[u8], offset: c_long) -> Option<c_long> {
+    let (process, offset) = (Process::current()?, u64::try_from(offset).ok()?);
+    on_file(number, |file| file.write_at(process, offset, data)).flatten().map(|len| len as c_long)
+}
+
+pub fn send_file(to: c_int, from: c_int, offset: Option<&mut u64>, most: usize) -> Option<c_long> {
+    let process = Process::current().filter(|_| own(from).is_some() && own(to).is_some())?;
+    Some(code(transfer::copy(process, to, from, offset, most)))
+}
+
+pub fn new_pipe(flags: c_int) -> Option<[c_int; 2]> {
+    let ends = Pipe::pair()?.map(Kind::Pipe);
+    add_pair(Process::current()?, ends, true, flags & O_CLOEXEC != 0)
+}
+
+pub fn open_named_pipe(path: &[u8], is_write_end: bool) -> Option<c_int> {
+    add_own(Kind::Pipe(Pipe::open(named_pipe::find(path)?, is_write_end)), true, false)
+}
+
+pub fn new_memory_file(name: &[u8]) -> Option<c_int> {
+    add_own(Kind::Memory(MemoryFile::new(memory_files::File::new(name)?)), true, false)
+}
+
+pub fn watch_path(number: c_int, path: &[u8], mask: u32) -> Option<c_int> {
+    on_watches(number, |watches| watches.add(path, mask)).flatten()
+}
+
+pub fn read_terminal(number: c_int, out: &mut [u8]) -> Option<usize> {
+    transfer::wait_until_done(|| terminal::read(number, out, Wait::Join)).ok()
+}
+
+pub fn epoll_events(number: c_int, out: &mut [epoll_event]) -> c_int {
+    let taken = Process::current().and_then(|process| on_epoll(number, |epoll| epoll.take_events(process, out)));
+    taken.map_or(-1, |count| count as c_int)
+}
+
 pub fn process_of(number: c_int) -> Option<c_int> {
     match own(number)?.kind {
         Kind::Program(Program(id)) => Some(id),
@@ -243,6 +297,30 @@ pub fn end(process: Process) {
     close_all(process, |_| true);
 }
 
+pub fn fsync(number: c_int) -> c_long {
+    status(on_file(number, |_| ())).into()
+}
+
+pub fn futimens(number: c_int, read: c_long, modified: c_long) -> c_long {
+    status(on_file(number, |file| set_times(file.path().to_bytes(), read, modified)).flatten()).into()
+}
+
+pub fn pidfd_send_signal(number: c_int, signal: c_int) -> c_int {
+    status(send_signal(number, signal))
+}
+
+pub fn pidfd_getfd(from: c_int, other: c_int) -> c_int {
+    number(take_from(from, other))
+}
+
+pub fn splice(from: c_int, to: c_int, most: c_ulong) -> c_long {
+    move_between_pipes(from, to, most, true)
+}
+
+pub fn tee(from: c_int, to: c_int, most: c_ulong) -> c_long {
+    move_between_pipes(from, to, most, false)
+}
+
 export! {
     fn app_nfd_max() -> c_int { MOST as c_int }
     fn app_fd_is_open(number: c_int) -> c_int { own(number).is_some().into() }
@@ -258,10 +336,6 @@ export! {
     fn app_fd_set_cloexec(number: c_int, is_on: c_int) -> c_int {
         let set = |process| change(process, number, |descriptor| descriptor.ends_at_exec = is_on != 0);
         status(Process::current().and_then(set))
-    }
-    fn app_fd_is_redirected(program: *mut app_t, number: c_int) -> c_int {
-        let open = Process::of(program.cast()).and_then(|process| get(process, number));
-        open.is_some_and(|open| matches!(open.kind, Kind::Pipe(_) | Kind::File(_) | Kind::Memory(_))).into()
     }
     fn app_fd_ready(program: *mut app_t, number: c_int, wanted: c_int) -> c_int {
         const NOT_OPEN: c_int = 0x20;
@@ -287,10 +361,6 @@ export! {
     }
     fn app_lseek(number: c_int, offset: c_long, from: c_int) -> c_long { seek(number, offset, from).unwrap_or(-1) }
     fn app_ftruncate(number: c_int, size: c_long) -> c_long { status(resize(number, size)).into() }
-    fn app_fsync(number: c_int) -> c_long { status(on_file(number, |_| ())).into() }
-    fn app_futimens(number: c_int, read: c_long, modified: c_long) -> c_long {
-        status(on_file(number, |file| set_times(file.path().to_bytes(), read, modified)).flatten()).into()
-    }
     fn app_memfd_size(number: c_int) -> c_long { on_memory(number, |file| file.file().info().size as c_long).unwrap_or(-1) }
     fn app_memfd_seal(number: c_int, more: u32) -> c_long {
         on_memory(number, |file| file.file().seal(more)).flatten().map_or(-1, c_long::from)
@@ -336,8 +406,6 @@ export! {
         let is_alive = Process::find(id).is_some_and(|process| !process.has_ended());
         number(is_alive.then(|| add_own(Kind::Program(Program(id)), true, false)).flatten())
     }
-    fn app_pidfd_send_signal(number: c_int, signal: c_int) -> c_int { status(send_signal(number, signal)) }
-    fn app_pidfd_getfd(from: c_int, other: c_int) -> c_int { number(take_from(from, other)) }
     fn app_pts_number(number: c_int) -> c_long {
         match own(number).as_deref() {
             Some(Open { kind: Kind::Terminal(terminal), .. }) if terminal.number() % 2 == 0 => (terminal.number() / 2).into(),
@@ -353,8 +421,6 @@ export! {
             _ => -1,
         }
     }
-    fn app_splice(from: c_int, to: c_int, most: c_ulong) -> c_long { move_between_pipes(from, to, most, true) }
-    fn app_tee(from: c_int, to: c_int, most: c_ulong) -> c_long { move_between_pipes(from, to, most, false) }
 }
 
 export! {
@@ -365,24 +431,7 @@ export! {
     unsafe fn app_fd_write(number: c_int, data: *const c_void, len: c_ulong) -> c_long {
         code(transfer::write(number, slice(data.cast(), len as usize)))
     }
-    unsafe fn app_pread(number: c_int, out: *mut c_void, most: c_ulong, offset: c_long) -> c_long {
-        let (out, Ok(offset)) = (slice_mut(out.cast(), most as usize), u64::try_from(offset)) else { return -1 };
-        on_file(number, |file| file.read_at(offset, out)).flatten().map_or(-1, |len| len as c_long)
-    }
-    unsafe fn app_pwrite(number: c_int, data: *const c_void, len: c_ulong, offset: c_long) -> c_long {
-        let (Some(process), Ok(offset)) = (Process::current(), u64::try_from(offset)) else { return -1 };
-        let data = slice(data.cast(), len as usize);
-        on_file(number, |file| file.write_at(process, offset, data)).flatten().map_or(-1, |len| len as c_long)
-    }
-    unsafe fn app_sendfile(to: c_int, from: c_int, offset: *mut c_long, most: c_ulong) -> c_long {
-        let Some(process) = Process::current().filter(|_| own(from).is_some() && own(to).is_some()) else { return -1 };
-        let mut at = u64::try_from(offset.read()).ok();
-        let copied = transfer::copy(process, to, from, at.as_mut(), most as usize);
-        if let Some(at) = at {
-            offset.write(at.cast_signed());
-        }
-        code(copied)
-    }
+    unsafe fn app_pread(number: c_int, out: *mut c_void, most: c_ulong, offset: c_long) -> c_long { read_at(number, slice_mut(out.cast(), most as usize), offset).unwrap_or(-1) }
     unsafe fn app_fd_nread(number: c_int, out: *mut c_long) -> c_int {
         let unread = Process::current().and_then(|process| Some(get(process, number)?.kind.file().unread(process)));
         match unread {
@@ -401,38 +450,18 @@ export! {
         });
         if is_written.is_some() { out } else { core::ptr::null() }
     }
-    unsafe fn app_utimens(path: *const c_char, read: c_long, modified: c_long) -> c_long {
-        status(set_times(text(path), read, modified)).into()
-    }
-    unsafe fn app_pipe2(out: *mut c_int, flags: c_int) -> c_int {
-        let pipe = || {
-            let ends = Pipe::pair()?.map(Kind::Pipe);
-            add_pair(Process::current()?, ends, true, flags & O_CLOEXEC != 0)
-        };
-        status(pipe().map(|numbers| out.cast::<[c_int; 2]>().write(numbers)))
-    }
-    unsafe fn app_mkfifo(path: *const c_char) -> c_int { status(named_pipe::make(text(path))) }
-    unsafe fn app_fifo_open(path: *const c_char, is_write_end: c_int) -> c_int {
-        let pipe = named_pipe::find(text(path)).map(|pipe| Kind::Pipe(Pipe::open(pipe, is_write_end != 0)));
-        number(pipe.and_then(|pipe| add_own(pipe, true, false)))
-    }
+    unsafe fn app_pipe2(out: *mut c_int, flags: c_int) -> c_int { status(new_pipe(flags).map(|numbers| out.cast::<[c_int; 2]>().write(numbers))) }
     unsafe fn app_memfd_create(name: *const c_char, _flags: c_int) -> c_int {
-        let name = if name.is_null() { &[] } else { text(name) };
-        let file = memory_files::File::new(name).map(|file| Kind::Memory(MemoryFile::new(file)));
-        number(file.and_then(|file| add_own(file, true, false)))
+        number(new_memory_file(if name.is_null() { &[] } else { text(name) }))
     }
     unsafe fn app_shm_fd(name: *const c_char, creates: c_int, is_new: c_int) -> c_int {
         open_shared(if name.is_null() { &[] } else { text(name) }, creates != 0, is_new != 0)
     }
-    unsafe fn app_inotify_add(number: c_int, path: *const c_char, mask: c_uint) -> c_int {
-        on_watches(number, |watches| watches.add(text(path), mask)).flatten().unwrap_or(-1)
-    }
+    unsafe fn app_inotify_add(number: c_int, path: *const c_char, mask: c_uint) -> c_int { watch_path(number, text(path), mask).unwrap_or(-1) }
     unsafe fn app_epoll_check(epoll: c_int, out: *mut epoll_event, most: c_int) -> c_int {
-        let Some(process) = Process::current() else { return -1 };
         let mut events = [epoll_event { events: 0, data: 0 }; MOST_EVENTS];
-        let events = &mut events[..(most.max(0) as usize).min(MOST_EVENTS)];
-        let Some(count) = on_epoll(epoll, |epoll| epoll.take_events(process, events)) else { return -1 };
-        out.copy_from_nonoverlapping(events.as_ptr(), count);
-        count as c_int
+        let count = epoll_events(epoll, &mut events[..(most.max(0) as usize).min(MOST_EVENTS)]);
+        out.copy_from_nonoverlapping(events.as_ptr(), count.max(0) as usize);
+        count
     }
 }

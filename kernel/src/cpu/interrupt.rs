@@ -8,7 +8,7 @@ use crate::bindings::{self, irq_handler_fn, registers};
 use crate::lock::NoInterrupts;
 use crate::memory::flush;
 use crate::signals::timers;
-use crate::{acpi, task, timer};
+use crate::{acpi, native_calls, task, timer};
 
 pub const SYSTEM_CALL: usize = 0x80;
 pub const WAKE: usize = 0x40;
@@ -136,7 +136,7 @@ pub unsafe extern "C" fn dispatch(registers: &mut registers) {
             task.uframe = registers;
         }
         match vector {
-            SYSTEM_CALL => bindings::syscall_dispatch(registers),
+            SYSTEM_CALL => native_calls::handle(registers),
             WAKE => local_apic::acknowledge(),
             FLUSH_MAPPINGS => {
                 flush::pay();
@@ -200,13 +200,15 @@ pub fn count_of_line(line: usize) -> u64 {
     LINE_SOURCES[line].count.load(Relaxed)
 }
 
+pub fn irq_install_handler(line: u8, handler: irq_handler_fn) {
+    install_line(line, handler)
+}
+
 export! {
     fn interrupts_init() {
         vectors::fill();
         pic::start();
     }
     fn interrupts_enable() { super::enable_interrupts() }
-    fn interrupts_disable() { disable() }
-    fn irq_install_handler(line: u8, handler: irq_handler_fn) { install_line(line, handler) }
     fn irq_route_ioapic(line: u8) { move_isa_line_to_io_apic(line) }
 }

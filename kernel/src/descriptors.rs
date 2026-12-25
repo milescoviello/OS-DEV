@@ -6,8 +6,8 @@ mod handles;
 mod kinds;
 mod listing;
 mod options;
-mod programs;
-mod socket_programs;
+pub mod programs;
+pub mod socket_programs;
 mod sockets;
 #[cfg(test)]
 mod tests;
@@ -24,10 +24,11 @@ use crate::processes::{MOST as MOST_PROCESSES, Process};
 use crate::wait::Wait;
 use crate::{log, memory_files};
 pub use event::forget;
+pub use file::set_times;
 use kinds::Kind;
 pub use kinds::{FAILED, Outcome, Refusal, Step};
 pub use listing::{count_streams, print_all, report};
-pub use programs::{end, end_at_exec, fork, process_of, start};
+pub use programs::{code, end, end_at_exec, fork, process_of, start};
 pub use sockets::note_local_ready;
 pub use transfer::wait_until_done;
 

@@ -12,9 +12,9 @@ use super::semaphore::*;
 use super::socket::*;
 use super::system_v::*;
 use super::terminal::*;
-use super::{board, file_lock, named_pipe, pipe, queue, socket, system_v, terminal, watch};
+use super::{board, file_lock, named_pipe, pipe, queue, semaphore, socket, system_v, terminal, watch};
 use crate::bindings::sembuf;
-use crate::descriptors::Step;
+use crate::descriptors::{Step, programs::read_terminal};
 use crate::processes::{self, Process};
 use crate::signals::Signal;
 use crate::task::{self, WouldWait};
@@ -114,14 +114,12 @@ impl Machine {
                 9 if nb != 0 => self.result(status(named_pipe::make(name))),
                 9 => self.result(or_failed(named_pipe::find(name))),
                 10 => self.result(unix_listen(path)),
-                11 => self.result(unix_connect(path)),
+                11 => self.result(socket::connect(name).unwrap_or(-1)),
                 12 => self.result(if nb != 0 { unix_accept(b) } else { unix_accept_nb(b) }),
                 13 => {
-                    let mut s = [0; 2];
-                    let [first, second] = s.each_mut();
-                    let result = unix_socketpair(first, second);
-                    self.result(result);
-                    self.numbers(&s, 4);
+                    let ends = socket::pair();
+                    self.result(status(ends.map(|_| ())));
+                    self.numbers(&ends.unwrap_or_default(), 4);
                 }
                 14 | 15 => self.result(unix_send_ex(a, data.cast(), size, nb)),
                 16 | 17 => self.read(unix_recv(a, out.cast(), size)),
@@ -136,16 +134,19 @@ impl Machine {
                     self.result(unix_pending(b));
                 }
                 21 if which == 0 => self.result(unix_unlisten(b)),
-                22 => self.result(unix_wait_any([a, b, which].as_ptr(), 3)),
-                23 => self.result(pty_open()),
+                22 => self.result(or_failed(socket::wait_for_any(&[a, b, which]))),
+                23 => self.result(terminal::open().unwrap_or(-1)),
                 24 | 25 => {
                     for _ in 0..40 {
                         let at = self.rng.below(300);
                         self.data[at] = b"\x03\x04\x08\x15\x7F\nab"[self.rng.below(8)];
                     }
-                    self.result(pty_write(a, data.cast(), size));
+                    self.result(or_failed(terminal::write(a, &self.data[..len])));
                 }
-                26 => self.read(pty_read(a, out.cast(), size)),
+                26 => {
+                    let read = or_failed(read_terminal(a, &mut self.out[..len]));
+                    self.read(read);
+                }
                 27 => {
                     let command = self.number(7);
                     let value = self.rng.below(12) as c_int;
@@ -155,7 +156,7 @@ impl Machine {
                     (0, _) => terminal::give_away(a),
                     (1, _) => self.result(status(terminal::open_program_side(other).map(|_| ()))),
                     (_, 0) => pty_release_pid(program),
-                    _ => self.result(pty_close(a)),
+                    _ => self.result(status(terminal::close(a).then_some(()))),
                 },
                 29 => {
                     self.result(terminal::can_read(a));
@@ -190,41 +191,45 @@ impl Machine {
                     self.result(board::is_ready(&FLAGS, name));
                 }
                 33 => match which {
-                    0 => self.result(mqueue_unlink(path)),
+                    0 => self.result(status(queue::unlink(name))),
                     1 => {
-                        let mut old = 0;
-                        self.result(mqueue_setattr(a, nb.into(), &raw mut old));
-                        self.result(old);
+                        let before = queue::settings(a).map(|[does_not_wait, ..]| does_not_wait);
+                        self.result(status(queue::set_waiting(a, nb == 0)));
+                        self.result(before.unwrap_or(0));
                     }
                     _ => {
                         let most = self.number(20);
                         let longest = self.number(200);
-                        self.result(mqueue_open(path, most, longest));
+                        self.result(or_failed(queue::open(name, most, longest)));
                     }
                 },
                 34 => {
                     let mut priority = 0;
-                    let mut s: [c_long; 4] = [0; 4];
                     if nb != 0 {
-                        self.result(mqueue_send(a, data.cast(), size, which as u32));
+                        self.result(queue::send(a, &self.data[..len], which as u32));
                     } else {
-                        self.read(mqueue_receive(a, out.cast(), size, &raw mut priority));
+                        let received = queue::receive(a, &mut self.out[..len]);
+                        priority = received.map_or(0, |(_, priority)| priority);
+                        self.read(or_failed(received.map(|(len, _)| len)));
                     }
                     self.result(priority);
-                    let [flags, most, longest, held] = s.each_mut();
-                    let result = mqueue_getattr(a, flags, most, longest, held);
-                    self.result(result);
-                    self.numbers(&s, 8);
+                    let settings = queue::settings(a);
+                    self.result(status(settings.map(|_| ())));
+                    self.numbers(&settings.unwrap_or_default(), 8);
                 }
                 35 => {
                     let mut value = 0;
                     let result = match (which, nb) {
-                        (0, 0) => sem_named_unlink(path),
-                        (0, _) => sem_named_open(path, 8 | (count & 128), (a + 1) as u32),
+                        (0, 0) => status(semaphore::unlink(name)) as c_int,
+                        (0, _) => or_failed(semaphore::open(name, 8 | (count & 128), (a + 1) as u32)) as c_int,
                         (1, 0) => sem_named_close(a),
                         (1, _) => sem_named_post(a),
                         (2, _) => sem_named_trywait(a),
-                        _ => sem_named_getvalue(a, &raw mut value),
+                        _ => {
+                            let found = semaphore::value(a);
+                            value = found.unwrap_or(0) as c_int;
+                            status(found.map(|_| ())) as c_int
+                        }
                     };
                     self.result(result);
                     self.result(value);
@@ -232,13 +237,13 @@ impl Machine {
                 36 => {
                     let first = self.number(4) as i16;
                     let second = self.number(3) as i16;
-                    let mut changes = [
+                    let changes = [
                         sembuf { sem_num: which as i16, sem_op: first, sem_flg: 0x800 },
                         sembuf { sem_num: b as i16, sem_op: second, sem_flg: 0x800 },
                     ];
                     let result = match which {
                         0 => sysv_semget(a + 1, b + 3, if nb != 0 { 0x200 } else { 0 }),
-                        1 | 2 => sysv_semop(a, changes.as_mut_ptr(), 1 + nb as u32),
+                        1 | 2 => system_v::change_set(a, &changes[..1 + nb as usize]),
                         _ => {
                             let command = if nb != 0 { 12 } else { self.rng.below(5) as c_int * 4 };
                             sysv_semctl(a, b, command, count)
@@ -251,8 +256,17 @@ impl Machine {
                     match which {
                         0 if nb != 0 => self.result(sysv_msgget(a + 1, 0x200)),
                         0 => self.result(if len < 20 { sysv_msgctl(a, 0) } else { 0 }),
-                        1 => self.result(sysv_msgsnd(a, (1 + b).into(), data.cast(), count, 0x800)),
-                        _ => self.read(sysv_msgrcv(a, (b - 1).into(), out.cast(), count, &raw mut kind, 0x800)),
+                        1 => self.result(system_v::send(a, (1 + b).into(), &self.data[..len], 0x800)),
+                        _ => {
+                            let message = system_v::receive(a, (b - 1).into(), 0x800);
+                            let read = message.map(|message| {
+                                let len = message.bytes.len().min(len);
+                                self.out[..len].copy_from_slice(&message.bytes[..len]);
+                                kind = message.kind;
+                                len
+                            });
+                            self.read(or_failed(read));
+                        }
                     }
                     self.result(kind);
                     let create = if which != 0 { 0x200 } else { 0 };

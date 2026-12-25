@@ -1,13 +1,12 @@
-use core::ffi::{c_int, c_long, c_ulong, c_void};
+use core::ffi::c_int;
 use core::sync::atomic::{AtomicBool, AtomicU64, Ordering::Relaxed};
 
 use capi::export;
-use capi::memory::{slice, slice_mut};
 
 use super::ring::Ring;
 #[cfg(test)]
 use super::tests::send_to_group;
-use crate::descriptors::{FAILED, Step, wait_until_done};
+use crate::descriptors::{FAILED, Step};
 use crate::lock::Lock;
 use crate::processes::Process;
 use crate::signals::Signal;
@@ -283,7 +282,7 @@ pub fn close(number: c_int) -> bool {
     true
 }
 
-fn control(number: c_int, command: c_int, value: c_int) -> c_int {
+pub fn control(number: c_int, command: c_int, value: c_int) -> c_int {
     let mut group = 0;
     let result = with(number, -1, |terminal, _| {
         match command {
@@ -362,19 +361,10 @@ fn close_all_of(owner: c_int) {
     }
 }
 
-export! {
-    fn pty_open() -> c_int { open().unwrap_or(-1) }
-    fn pty_close(number: c_int) -> c_int { if close(number) { 0 } else { -1 } }
-    fn pty_ctl(number: c_int, command: c_int, value: c_int) -> c_int { control(number, command, value) }
-    fn pty_release_pid(owner: c_int) { close_all_of(owner) }
+pub fn pty_release_pid(owner: c_int) {
+    close_all_of(owner)
 }
 
 export! {
-    unsafe fn pty_read(number: c_int, out: *mut c_void, most: c_ulong) -> c_long {
-        let out = slice_mut(out.cast(), most as usize);
-        wait_until_done(|| read(number, out, Wait::Join)).map_or(-1, |len| len as c_long)
-    }
-    unsafe fn pty_write(number: c_int, bytes: *const c_void, len: c_ulong) -> c_long {
-        write(number, slice(bytes.cast(), len as usize)).map_or(-1, |len| len as c_long)
-    }
+    fn pty_ctl(number: c_int, command: c_int, value: c_int) -> c_int { control(number, command, value) }
 }

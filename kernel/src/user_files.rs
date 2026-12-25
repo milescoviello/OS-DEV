@@ -1,8 +1,5 @@
-use core::ffi::{c_char, c_int, c_long, c_ulong, c_void};
+use core::ffi::c_long;
 use core::ptr::null_mut;
-
-use capi::export;
-use capi::memory::{slice, slice_mut};
 
 use crate::lock::Lock;
 use crate::task::{self, Task};
@@ -96,7 +93,7 @@ pub fn read(name: &[u8], out: &mut [u8]) -> Option<usize> {
     })
 }
 
-fn next_name(out: &mut [u8]) -> Option<usize> {
+pub fn next_name(out: &mut [u8]) -> Option<usize> {
     wait(&SERVICE, |service| {
         if service.server != task::current() {
             return Some(None);
@@ -112,7 +109,11 @@ fn next_name(out: &mut [u8]) -> Option<usize> {
     })
 }
 
-fn answer(content: &[u8]) -> c_long {
+pub fn serve() {
+    SERVICE.lock().server = task::current();
+}
+
+pub fn answer(content: &[u8]) -> c_long {
     let mut service = SERVICE.lock();
     if service.server != task::current() || !matches!(service.request, Request::Asked(_)) {
         return -1;
@@ -122,21 +123,4 @@ fn answer(content: &[u8]) -> c_long {
     service.request = Request::Answered(content);
     service.reader.wake();
     len as c_long
-}
-
-export! {
-    fn fanfs_serve() -> c_long {
-        SERVICE.lock().server = task::current();
-        0
-    }
-}
-
-export! {
-    unsafe fn fanfs_wait(name: *mut c_char, room: c_int) -> c_long {
-        let out = slice_mut(name.cast(), usize::try_from(room).unwrap_or(0));
-        next_name(out).map_or(-1, |len| len as c_long)
-    }
-    unsafe fn fanfs_provide(content: *const c_void, len: c_ulong) -> c_long {
-        answer(slice(content.cast(), len as usize))
-    }
 }

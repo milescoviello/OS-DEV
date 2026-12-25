@@ -2,7 +2,7 @@ pub mod key;
 mod keyboard;
 pub mod mouse;
 
-use core::ffi::{c_char, c_int, c_ushort};
+use core::ffi::c_int;
 use core::sync::atomic::{AtomicU64, Ordering::Relaxed};
 
 use capi::export;
@@ -57,9 +57,7 @@ pub fn push_event(event: u16) {
 }
 
 export! {
-    fn input_push(character: c_char) { push(character.cast_unsigned()) }
     fn input_trygetchar() -> c_int { CHARACTERS.lock().take().map_or(-1, c_int::from) }
-    fn input_push_raw(event: c_ushort) { push_event(event) }
     fn input_pop_raw() -> c_int { EVENTS.lock().take().map_or(-1, c_int::from) }
 }
 

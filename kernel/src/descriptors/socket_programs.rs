@@ -7,7 +7,7 @@ use net::Address;
 use super::file::MemoryFile;
 use super::kinds::Kind;
 use super::programs::{add_own, code, number, status};
-use super::sockets::{NoPort, Socket, State};
+use super::sockets::{NoPort, Place, Socket, State};
 use super::*;
 use crate::ipc::socket;
 use crate::net::{server, sockets};
@@ -68,7 +68,7 @@ fn accept_local(number: c_int) -> Option<c_int> {
     add_own(Kind::Socket(socket), open.waits(), false)
 }
 
-fn connect(number: c_int, to: (Address, u16)) -> Option<()> {
+pub fn connect(number: c_int, to: (Address, u16)) -> Option<()> {
     match on_socket(number, Socket::state)? {
         State::Datagrams { .. } => on_socket(number, |socket| socket.set_peer(to))?,
         State::Stream { socket, .. } => sockets::connect(socket, to.0, to.1),
@@ -129,11 +129,48 @@ unsafe fn write_place(place: Option<(Address, u16)>, out: *mut u8, port: *mut u1
     0
 }
 
-/// # Safety
-/// `out` has room for an address and a port.
-unsafe fn write_packed_place(place: Option<(Address, u16)>, out: *mut u8) -> c_int {
-    // SAFETY: passed on to the caller.
-    unsafe { write_place(place, out, out.add(4).cast()) }
+pub fn receive_from(number: c_int, out: &mut [u8]) -> Option<Result<(usize, Place), Refusal>> {
+    let open = own(number)?;
+    let (wait, port) = match &open.kind {
+        Kind::Socket(socket) if socket.is_for_datagrams() && socket.port() != 0 => (open.wait(), socket.port()),
+        _ => return None,
+    };
+    drop(open);
+    Some(transfer::receive_from(port, wait, out))
+}
+
+pub fn port_to_send_from(number: c_int) -> Option<u16> {
+    on_socket(number, Socket::port_to_send_from)?
+}
+
+pub fn option_value(number: c_int, level: c_int, name: c_int) -> Option<c_int> {
+    sockets::option_value(stream(number)?, level, name)
+}
+
+pub fn own_place(number: c_int) -> Option<Place> {
+    sockets::own_place(stream(number)?)
+}
+
+pub fn peer(number: c_int) -> Option<Place> {
+    sockets::peer(stream(number)?)
+}
+
+pub fn sock_bind(number: c_int, port: c_int) -> c_int {
+    let port = u16::try_from(port).ok().filter(|&port| port != 0);
+    let bind = |port| on_socket(number, |socket| socket.use_port(port))?;
+    status(port.and_then(bind))
+}
+
+pub fn scm_send(end: c_int, number: c_int) -> c_int {
+    status(send_file(end, number))
+}
+
+pub fn scm_recv(end: c_int) -> c_int {
+    number(receive_file(end))
+}
+
+pub fn setsockopt(number: c_int, level: c_int, name: c_int, value: c_int) -> c_int {
+    status(stream(number).and_then(|socket| sockets::set_option(socket, level, name, value)))
 }
 
 export! {
@@ -145,11 +182,6 @@ export! {
             Some(Err(NoPort::Taken)) => -2,
             Some(Err(NoPort::Unavailable)) | None => -1,
         }
-    }
-    fn app_sock_bind(number: c_int, port: c_int) -> c_int {
-        let port = u16::try_from(port).ok().filter(|&port| port != 0);
-        let bind = |port| on_socket(number, |socket| socket.use_port(port))?;
-        status(port.and_then(bind))
     }
     fn app_inet_listen(number: c_int, _backlog: c_int) -> c_int { status(on_socket(number, Socket::listen).flatten()) }
     fn app_inet_accept(number_: c_int) -> c_int { number(accept(number_)) }
@@ -164,12 +196,7 @@ export! {
     }
     fn app_unix_recv_fd(socket: c_int) -> c_int { number(local_end(socket).and_then(receive_file)) }
     fn app_unix_peek_fd(socket: c_int) -> c_int { status(local_end(socket).filter(|&end| socket::has_file(end)).map(|_| ())) }
-    fn app_scm_send(end: c_int, number: c_int) -> c_int { status(send_file(end, number)) }
-    fn app_scm_recv(end: c_int) -> c_int { number(receive_file(end)) }
     fn app_scm_capacity() -> c_int { socket::room_for_files() as c_int }
-    fn app_setsockopt(number: c_int, level: c_int, name: c_int, value: c_int) -> c_int {
-        status(stream(number).and_then(|socket| sockets::set_option(socket, level, name, value)))
-    }
 }
 
 export! {
@@ -211,29 +238,13 @@ export! {
         code(transfer::send_to(own_port, to, bytes(data.cast(), len)))
     }
     unsafe fn app_recvfrom(number: c_int, out: *mut c_void, most: c_int, from: *mut u8, from_port: *mut u16) -> c_long {
-        let Some(open) = own(number) else { return -1 };
-        let (wait, port) = match &open.kind {
-            Kind::Socket(socket) if socket.is_for_datagrams() && socket.port() != 0 => (open.wait(), socket.port()),
-            _ => return -1,
-        };
-        drop(open);
-        let received = transfer::receive_from(port, wait, slice_mut(out.cast(), most.max(0) as usize));
+        let Some(received) = receive_from(number, slice_mut(out.cast(), most.max(0) as usize)) else { return -1 };
         code(received.map(|(len, place)| {
             if !from.is_null() && !from_port.is_null() {
                 write_place(Some(place), from, from_port);
             }
             len
         }))
-    }
-    unsafe fn app_getsockopt(number: c_int, level: c_int, name: c_int, value: *mut c_int) -> c_int {
-        let found = stream(number).and_then(|socket| sockets::option_value(socket, level, name));
-        status(found.map(|found| value.write(found)))
-    }
-    unsafe fn app_getsockname(number: c_int, out: *mut u8) -> c_int {
-        write_packed_place(stream(number).and_then(sockets::own_place), out)
-    }
-    unsafe fn app_getpeername(number: c_int, out: *mut u8) -> c_int {
-        write_packed_place(stream(number).and_then(sockets::peer), out)
     }
     unsafe fn app_sock_localaddr(number: c_int, out: *mut u8, port: *mut u16) -> c_int {
         write_place(on_socket(number, Socket::own_place).flatten(), out, port)

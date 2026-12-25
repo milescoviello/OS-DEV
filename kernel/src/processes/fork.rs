@@ -65,6 +65,10 @@ fn fork(parent: Process, start: registers, waits: bool) -> Option<c_long> {
     Some(id.into())
 }
 
+pub fn fork_here(process: Process, caller: &registers) -> Option<c_long> {
+    fork(process, registers { rax: 0, ..*caller }, false)
+}
+
 export! {
     unsafe fn app_fork(caller: *mut registers) -> c_long { app_fork_at(caller, 0) }
     unsafe fn app_fork_at(caller: *mut registers, stack: u64) -> c_long { fork_for_c(caller, stack, false) }

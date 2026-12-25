@@ -12,9 +12,7 @@ typedef void (*irq_handler_fn)(struct registers *regs);
 
 void     interrupts_init(void);
 void     interrupts_enable(void);
-void     interrupts_disable(void);
 
-void     irq_install_handler(uint8_t line, irq_handler_fn handler);
 void     irq_route_ioapic(uint8_t line);
 uint64_t msi_irq_count(uint8_t vector);
 void     watchdog_enable(unsigned seconds);

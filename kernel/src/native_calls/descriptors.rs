@@ -1,0 +1,312 @@
+use core::ffi::c_int;
+
+use super::{Arguments, calls};
+use crate::bindings::{epoll_event, flock};
+use crate::descriptors::programs as own;
+use crate::descriptors::{code, transfer};
+use crate::ipc::{file_lock, named_pipe, terminal};
+use crate::lock::with_interrupts;
+use crate::processes::end_if_killed;
+use crate::signals::{self, settings::change_mask};
+use crate::task;
+use crate::{timer, user, window};
+
+const POLL_ENTRY: u64 = 8;
+const MOST_POLLED: c_int = 64;
+const TO_READ: u32 = 1;
+const TO_WRITE: u32 = 4;
+
+fn write(a: &Arguments) -> Option<i64> {
+    let (process, number, data) = (a.process?, a.int(0), a.input(1, a.len(2))?);
+    if own::leads_elsewhere(process, number) {
+        return Some(code(transfer::write(number, data)));
+    }
+    window::write(process, data);
+    Some(data.len() as i64)
+}
+
+fn read(a: &Arguments) -> Option<i64> {
+    let (process, number, out) = (a.process?, a.int(0), a.output(1, a.len(2))?);
+    if own::leads_elsewhere(process, number) {
+        return Some(code(transfer::read(number, out)));
+    }
+    Some(window::read(process, out) as i64)
+}
+
+/// A part that moves only partly ends the call, like one that fails after others were moved.
+fn move_parts(a: &Arguments, mut run: impl FnMut(u64, usize, i64) -> i64) -> Option<i64> {
+    const MOST_PARTS: c_int = 16;
+    const PART: usize = 16;
+    let count = Some(a.int(2)).filter(|count| (1..=MOST_PARTS).contains(count))? as usize;
+    a.input(1, count * PART)?;
+    let mut total = 0;
+    for address in (a.word(1)..).step_by(PART).take(count) {
+        let mut part = [0; 2];
+        let [start, len] = if user::read_words(address, &mut part) { part } else { [0, u64::MAX] };
+        if len == 0 {
+            continue;
+        }
+        let moved = if user::is_range_ready(start, len) { run(start, len as usize, total) } else { -1 };
+        if moved < 0 {
+            return (total > 0).then_some(total);
+        }
+        total += moved;
+        if moved.cast_unsigned() < len {
+            break;
+        }
+    }
+    Some(total)
+}
+
+fn read_part(a: &Arguments, start: u64, len: usize, offset: Option<i64>) -> i64 {
+    let Some(out) = user::slice_mut(start, len) else { return -1 };
+    match offset {
+        Some(offset) => own::read_at(a.int(0), out, offset).unwrap_or(-1),
+        None => code(transfer::read(a.int(0), out)),
+    }
+}
+
+fn write_part(a: &Arguments, start: u64, len: usize, offset: Option<i64>) -> i64 {
+    let Some(data) = user::slice(start, len) else { return -1 };
+    match offset {
+        Some(offset) => own::write_at(a.int(0), data, offset).unwrap_or(-1),
+        None => code(transfer::write(a.int(0), data)),
+    }
+}
+
+enum Ended<T> {
+    Found(T),
+    OutOfTime,
+    Interrupted,
+}
+
+pub fn look_until<T>(most_ms: i64, stops_for_signals: bool, mut look: impl FnMut() -> Option<T>) -> Option<Option<T>> {
+    match watch(most_ms, stops_for_signals, &mut look) {
+        Ended::Found(found) => Some(Some(found)),
+        Ended::OutOfTime => Some(None),
+        Ended::Interrupted => None,
+    }
+}
+
+fn watch<T>(most_ms: i64, stops_for_signals: bool, look: &mut dyn FnMut() -> Option<T>) -> Ended<T> {
+    const LOOK_AGAIN_MS: u64 = 10;
+    let start = timer::ms();
+    loop {
+        if let Some(found) = look() {
+            return Ended::Found(found);
+        }
+        if stops_for_signals && signals::is_any_deliverable() {
+            return Ended::Interrupted;
+        }
+        if most_ms >= 0 && (timer::ms() - start).cast_signed() >= most_ms {
+            return Ended::OutOfTime;
+        }
+        task::sleep_ms(LOOK_AGAIN_MS);
+    }
+}
+
+/// Signals that arrive while the program waits with another mask are handled before the old mask is back.
+fn with_mask(a: &mut Arguments, mask: u64, run: impl FnOnce(&Arguments) -> Option<Option<i64>>) -> u64 {
+    const SET: c_int = 2;
+    let before = change_mask(SET, mask);
+    end_if_killed();
+    let result = match with_interrupts(|| run(a)) {
+        Some(found) => found.unwrap_or(0).cast_unsigned(),
+        None => {
+            a.registers.rax = u64::MAX;
+            signals::deliver_pending(a.registers);
+            a.registers.rax
+        }
+    };
+    change_mask(SET, before);
+    result
+}
+
+fn poll(a: &Arguments, stops_for_signals: bool) -> Option<Option<i64>> {
+    let process = a.process?;
+    look_until(a.signed(2), stops_for_signals, || {
+        let mut count = 0;
+        for address in (a.word(0)..).step_by(POLL_ENTRY as usize).take(a.len(1)) {
+            let mut entry = [0; POLL_ENTRY as usize];
+            user::read(address, &mut entry);
+            let [n0, n1, n2, n3, wanted @ .., _, _] = entry;
+            let ready = own::ready(process, i32::from_le_bytes([n0, n1, n2, n3]), u16::from_le_bytes(wanted).into());
+            user::write(address + 6, &(ready as u16).to_le_bytes());
+            count += i64::from(ready != 0);
+        }
+        (count > 0).then_some(count)
+    })
+}
+
+fn can_poll(a: &Arguments) -> Option<()> {
+    let count = Some(a.int(1)).filter(|count| (1..=MOST_POLLED).contains(count))?;
+    user::is_range_ready(a.word(0), count as u64 * POLL_ENTRY).then_some(())
+}
+
+type Set = [u64; 4];
+
+fn select(a: &Arguments) -> Option<i64> {
+    const NOT_OPEN: u32 = 0x20;
+    const MOST: c_int = 256;
+    let process = a.process?;
+    let count = Some(a.int(0)).filter(|count| (0..=MOST).contains(count))?;
+    let get = |at: usize| if a.has(at) { a.read::<Set>(at) } else { Some([0; 4]) };
+    let (to_read, to_write) = (get(1)?, get(2)?);
+    a.write_if_wanted(3, [0u64; 4])?;
+    let most_ms = if a.has(4) {
+        let [seconds, us] = a.read::<[i64; 2]>(4)?;
+        seconds.wrapping_mul(1000).wrapping_add(us / 1000)
+    } else {
+        -1
+    };
+    let has = |set: &Set, number: c_int| set[number as usize / 64] >> (number % 64) & 1 != 0;
+    let look = || {
+        let (mut readable, mut writable, mut ready_count) = ([0; 4], [0; 4], 0);
+        for number in 0..count {
+            let wanted = [(TO_READ, &to_read), (TO_WRITE, &to_write)].into_iter();
+            let wanted: u32 = wanted.filter(|(_, set)| has(set, number)).map(|(bit, _)| bit).sum();
+            if wanted == 0 {
+                continue;
+            }
+            let ready = own::ready(process, number, wanted);
+            if ready == NOT_OPEN {
+                return Some(None);
+            }
+            for (bit, set) in [(TO_READ, &mut readable), (TO_WRITE, &mut writable)] {
+                if wanted & ready & bit != 0 {
+                    set[number as usize / 64] |= 1 << (number % 64);
+                    ready_count += 1;
+                }
+            }
+        }
+        (ready_count > 0).then_some(Some((readable, writable, ready_count)))
+    };
+    let (readable, writable, ready_count) = look_until(most_ms, false, look)?.unwrap_or(Some(([0; 4], [0; 4], 0)))?;
+    a.write_if_wanted(1, readable)?;
+    a.write_if_wanted(2, writable)?;
+    Some(ready_count)
+}
+
+fn wait_for_events(a: &Arguments, stops_for_signals: bool) -> Option<Option<i64>> {
+    let mut events = [epoll_event { events: 0, data: 0 }; MOST_POLLED as usize];
+    let events = &mut events[..a.len(2)];
+    look_until(a.signed(3), stops_for_signals, || {
+        let count = own::epoll_events(a.int(0), events);
+        let taken = events.iter().take(count.max(0) as usize).enumerate();
+        for (index, event) in taken {
+            let words = [event.events.into(), event.data];
+            user::write_words(a.word(1) + index as u64 * size_of::<epoll_event>() as u64, &words);
+        }
+        (count != 0).then_some(count.into())
+    })
+}
+
+fn can_take_events(a: &Arguments) -> Option<()> {
+    let most = Some(a.int(2)).filter(|most| (1..=MOST_POLLED).contains(most))?;
+    user::is_range_ready(a.word(1), most as u64 * size_of::<epoll_event>() as u64).then_some(())
+}
+
+fn change_epoll(a: &Arguments) -> Option<c_int> {
+    let event = if a.has(3) { a.read::<epoll_event>(3)? } else { epoll_event { events: 0, data: 0 } };
+    Some(own::app_epoll_ctl(a.int(0), a.int(1), a.int(2), event.events, event.data))
+}
+
+fn control(a: &Arguments) -> Option<i64> {
+    const GET_LOCK: c_int = 5;
+    const SET_LOCK_AND_WAIT: c_int = 7;
+    const UNLOCKED: i16 = 2;
+    let (number, command) = (a.int(0), a.int(1));
+    if !(GET_LOCK..=SET_LOCK_AND_WAIT).contains(&command) {
+        return Some(own::app_fcntl(number, command, a.signed(2)));
+    }
+    let lock = a.read::<flock>(2)?;
+    let (path, id) = (own::path_of(number)?, a.process?.id());
+    let (kind, range) = (lock.l_type.into(), file_lock::Range { start: lock.l_start, len: lock.l_len });
+    if command != GET_LOCK {
+        let is_set = file_lock::lock_range(path.bytes(), id, kind, range, command == SET_LOCK_AND_WAIT);
+        return is_set.then_some(0);
+    }
+    let found = match file_lock::find_conflict(path.bytes(), id, kind, range) {
+        Some((owner, kind, range)) => {
+            flock { l_type: kind as i16, l_pid: owner, l_start: range.start, l_len: range.len, ..lock }
+        }
+        None => flock { l_type: UNLOCKED, ..lock },
+    };
+    a.write(2, found)?;
+    Some(0)
+}
+
+fn send_file(a: &Arguments) -> Option<i64> {
+    let mut offset = if a.has(2) { Some(a.read::<u64>(2)?) } else { None };
+    let sent = own::send_file(a.int(0), a.int(1), offset.as_mut(), a.len(3))?;
+    if let Some(offset) = offset {
+        a.write(2, offset)?;
+    }
+    Some(sent)
+}
+
+fn counted(a: &Arguments, is_write: bool, moved: i64) -> i64 {
+    if let (Some(process), Ok(len)) = (a.process, u64::try_from(moved)) {
+        crate::processes::count_transfer(process, is_write, len);
+    }
+    moved
+}
+
+calls! {
+    SYS_write STDIO |a| => write(a)?;
+    SYS_read STDIO |a| => read(a)?;
+    SYS_fdread STDIO waits |a| => counted(a, false, code(transfer::read(a.int(0), a.output(1, a.len(2))?)));
+    SYS_fdwrite STDIO |a| => counted(a, true, code(transfer::write(a.int(0), a.input(1, a.len(2))?)));
+    SYS_pread STDIO |a| => own::read_at(a.int(0), a.output(1, a.len(2))?, a.signed(3))?;
+    SYS_pwrite STDIO |a| => own::write_at(a.int(0), a.input(1, a.len(2))?, a.signed(3))?;
+    SYS_readv STDIO |a| => move_parts(a, |start, len, _| read_part(a, start, len, None))?;
+    SYS_writev STDIO |a| => move_parts(a, |start, len, _| write_part(a, start, len, None))?;
+    SYS_preadv STDIO |a| => move_parts(a, |start, len, done| read_part(a, start, len, Some(a.signed(3) + done)))?;
+    SYS_pwritev STDIO |a| => move_parts(a, |start, len, done| write_part(a, start, len, Some(a.signed(3) + done)))?;
+    SYS_fdclose STDIO |a| => own::app_fd_close(a.int(0));
+    SYS_dup STDIO |a| => own::app_fcntl(a.int(0), 0, 0);
+    SYS_dup2 STDIO |a| => own::app_dup2(a.int(0), a.int(1));
+    SYS_dup3 NOTHING |a| => own::app_dup3(a.int(0), a.int(1), a.int(2));
+    SYS_close_range NOTHING |a| => own::app_close_range(a.word(0) as u32, a.word(1) as u32, a.int(2));
+    SYS_fcntl NOTHING |a| => control(a)?;
+    SYS_open RPATH |a| => own::open(a.path(0)?.as_c(), a.int(1))?;
+    SYS_openat RPATH |a| => own::open(super::files::path_at(a, 0, 1)?.as_c(), a.int(2))?;
+    SYS_lseek STDIO |a| => own::app_lseek(a.int(0), a.signed(1), a.int(2));
+    SYS_ftruncate NOTHING |a| => own::app_ftruncate(a.int(0), a.signed(1));
+    SYS_fsync WPATH |a| => own::fsync(a.int(0));
+    SYS_fdatasync WPATH |a| => own::fsync(a.int(0));
+    SYS_sync_file_range WPATH |a| => own::fsync(a.int(0));
+    SYS_sync WPATH |_a| => ();
+    SYS_futimens WPATH |a| => own::futimens(a.int(0), a.signed(1), a.signed(2));
+    SYS_sendfile NOTHING |a| => send_file(a)?;
+    SYS_splice NOTHING |a| => own::splice(a.int(0), a.int(1), a.word(2));
+    SYS_tee NOTHING |a| => own::tee(a.int(0), a.int(1), a.word(2));
+    SYS_pipe STDIO |a| => a.write(0, own::new_pipe(0)?)?;
+    SYS_pipe2 STDIO |a| => a.write(0, own::new_pipe(a.int(1))?)?;
+    SYS_mkfifo STDIO |a| => named_pipe::make(a.path(0)?.bytes())?;
+    SYS_fifo_open STDIO |a| => own::open_named_pipe(a.path(0)?.bytes(), a.int(1) != 0)?;
+    SYS_memfd_create NOTHING |a| => own::new_memory_file(&a.text_or_empty(0)?)?;
+    SYS_memfd_seal NOTHING |a| => own::app_memfd_seal(a.int(0), a.word(1) as u32);
+    SYS_timerfd_create NOTHING |_a| => own::app_timerfd_create();
+    SYS_timerfd_settime NOTHING |a| => own::app_timerfd_settime(a.int(0), a.signed(1), a.signed(2));
+    SYS_eventfd STDIO |a| => own::app_eventfd_create(a.word(0) as u32, a.int(1));
+    SYS_inotify_init NOTHING |_a| => own::app_inotify_init();
+    SYS_inotify_add_watch NOTHING |a| => own::watch_path(a.int(0), a.path(1)?.bytes(), a.word(2) as u32)?;
+    SYS_inotify_rm_watch NOTHING |a| => own::app_inotify_rm(a.int(0), a.int(1));
+    SYS_pidfd_open NOTHING |a| => own::app_pidfd_open(a.int(0));
+    SYS_pidfd_send_signal NOTHING |a| => own::pidfd_send_signal(a.int(0), a.int(1));
+    SYS_pidfd_getfd STDIO |a| => own::pidfd_getfd(a.int(0), a.int(1));
+    SYS_epoll_create1 NOTHING |_a| => own::app_epoll_create();
+    SYS_epoll_ctl NOTHING |a| => change_epoll(a)?;
+    SYS_epoll_wait NOTHING waits |a| => { can_take_events(a)?; wait_for_events(a, false)?.unwrap_or(0) };
+    SYS_epoll_pwait NOTHING |a| => { can_take_events(a)?; with_mask(a, a.word(4), |a| wait_for_events(a, true)) };
+    SYS_poll NOTHING waits |a| => { can_poll(a)?; poll(a, false)?.unwrap_or(0) };
+    SYS_ppoll NOTHING |a| => { can_poll(a)?; with_mask(a, a.word(3), |a| poll(a, true)) };
+    SYS_select NOTHING waits |a| => select(a)?;
+    SYS_ptsname STDIO |a| => own::app_pts_number(a.int(0));
+    SYS_pty_open STDIO |_a| => terminal::open()?;
+    SYS_pty_read STDIO |a| => own::read_terminal(a.int(0), a.output(1, a.len(2))?)?;
+    SYS_pty_write STDIO |a| => terminal::write(a.int(0), a.input(1, a.len(2))?)?;
+    SYS_pty_close STDIO |a| => terminal::close(a.int(0)).then_some(())?;
+    SYS_pty_ctl STDIO |a| => terminal::control(a.int(0), a.int(1), a.int(2));
+}

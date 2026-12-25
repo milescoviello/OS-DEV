@@ -31,9 +31,9 @@ struct FileLock {
 }
 
 #[derive(Clone, Copy)]
-struct Range {
-    start: c_long,
-    len: c_long,
+pub struct Range {
+    pub start: c_long,
+    pub len: c_long,
 }
 
 struct RangeLock {
@@ -104,7 +104,7 @@ pub fn forget(task: *mut Task) {
     ALL.lock().waiting.forget(task);
 }
 
-fn lock_file(path: &[u8], owner: c_int, operation: c_int) -> bool {
+pub fn lock_file(path: &[u8], owner: c_int, operation: c_int) -> bool {
     let (Some(path), kind) = (Path::cut(path), operation & !DO_NOT_WAIT) else { return false };
     if kind == UNLOCK {
         let mut all = ALL.lock();
@@ -138,7 +138,7 @@ fn lock_file(path: &[u8], owner: c_int, operation: c_int) -> bool {
     })
 }
 
-fn lock_range(path: &[u8], owner: c_int, kind: c_int, range: Range, waits: bool) -> bool {
+pub fn lock_range(path: &[u8], owner: c_int, kind: c_int, range: Range, waits: bool) -> bool {
     static IS_REPORTED: AtomicBool = AtomicBool::new(false);
     let Some(path) = Path::cut(path) else { return false };
     let mut is_full = false;
@@ -185,14 +185,18 @@ fn status(is_done: bool) -> c_int {
     if is_done { 0 } else { -1 }
 }
 
-export! {
-    fn flock_release_pid(owner: c_int) {
-        let mut all = ALL.lock();
-        let had_file = all.files.remove(|lock| lock.owner == owner);
-        let had_range = all.ranges.remove(|lock| lock.owner == owner);
-        if had_file || had_range {
-            all.waiting.wake();
-        }
+pub fn find_conflict(path: &[u8], owner: c_int, kind: c_int, range: Range) -> Option<(c_int, c_int, Range)> {
+    let path = Path::cut(path)?;
+    let all = ALL.lock();
+    all.conflict(&path, owner, kind, range).map(|lock| (lock.owner, lock.kind, lock.range))
+}
+
+pub fn flock_release_pid(owner: c_int) {
+    let mut all = ALL.lock();
+    let had_file = all.files.remove(|lock| lock.owner == owner);
+    let had_range = all.ranges.remove(|lock| lock.owner == owner);
+    if had_file || had_range {
+        all.waiting.wake();
     }
 }
 

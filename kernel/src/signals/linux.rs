@@ -3,8 +3,8 @@ use alloc::vec::Vec;
 use super::deliver::USES_OTHER_STACK;
 use super::frame::{self, CONTEXT, CONTEXT_WORDS, Context, Details, Fault, Frame, INFO, Stack};
 use super::{DEFAULT, NEVER_BLOCKED, Signal, action_of, with};
+use crate::bindings::registers;
 use crate::bindings::{USER_CS, USER_DS};
-use crate::bindings::{app_sys_exit, registers};
 use crate::cpu::fpu;
 use crate::log;
 use crate::processes::Process;
@@ -178,7 +178,8 @@ pub fn leave(task: &mut Task, now: &mut registers) {
             Process::current().map_or(0, Process::id),
             task.id
         );
-        // SAFETY: the task was on its way back to its program, so it holds nothing.
-        unsafe { app_sys_exit(ENDED_BY_BAD_ACCESS) };
+        if let Some(process) = Process::current() {
+            process.exit(ENDED_BY_BAD_ACCESS);
+        }
     }
 }

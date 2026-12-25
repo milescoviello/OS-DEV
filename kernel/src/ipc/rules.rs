@@ -1,19 +1,15 @@
-use core::ffi::{CStr, c_int};
-use core::ptr::null_mut;
+use core::ffi::c_int;
 use std::sync::{MutexGuard, PoisonError};
 
 use super::board::{self, Board, Counter};
 use super::file_lock::*;
-use super::queue::*;
 use super::semaphore::*;
-use super::socket::{
-    unix_accept, unix_close, unix_connect, unix_listen, unix_recv, unix_send, unix_shutdown, unix_socketpair,
-    unix_unlisten,
-};
+use super::socket::{unix_close, unix_recv, unix_send_ex, unix_shutdown};
 use super::system_v::*;
-use super::terminal::{pty_close, pty_ctl, pty_open, pty_read, pty_write};
-use super::{terminal, watch};
+use super::terminal::pty_ctl;
+use super::{queue, semaphore, socket, system_v, terminal, watch};
 use crate::bindings::sembuf;
+use crate::descriptors::programs::read_terminal;
 use crate::lock::Lock;
 
 fn turn() -> MutexGuard<'static, ()> {
@@ -29,32 +25,25 @@ fn received(read: impl FnOnce(*mut u8, u64) -> i64) -> Vec<u8> {
 #[test]
 fn the_most_important_message_comes_first() {
     let _turn = turn();
-    // SAFETY: the names are C strings, and each buffer has the size passed with it.
-    unsafe {
-        let queue = mqueue_open(c"/rules".as_ptr(), 4, 64);
-        assert_eq!(mqueue_send(queue, c"lo".as_ptr().cast(), 2, 1), 2);
-        assert_eq!(mqueue_send(queue, c"hi".as_ptr().cast(), 2, 9), 2);
-        let mut priority = 0;
-        assert_eq!(received(|out, room| mqueue_receive(queue, out.cast(), room, &raw mut priority)), b"hi");
-        assert_eq!(priority, 9);
-        assert_eq!(received(|out, room| mqueue_receive(queue, out.cast(), room, null_mut())), b"lo");
-        assert_eq!(mqueue_unlink(c"/rules".as_ptr()), 0);
+    let number = queue::open(b"/rules", 4, 64).unwrap() as c_int;
+    assert_eq!([queue::send(number, b"lo", 1), queue::send(number, b"hi", 9)], [2, 2]);
+    let mut out = [0; 8];
+    for (text, priority) in [(b"hi", 9), (b"lo", 1)] {
+        assert_eq!(queue::receive(number, &mut out), Some((2, priority)));
+        assert_eq!(&out[..2], text);
     }
+    assert_eq!(queue::unlink(b"/rules"), Some(()));
 }
 
 #[test]
 fn a_semaphore_is_made_only_when_asked() {
     let _turn = turn();
-    // SAFETY: the names are C strings.
-    unsafe {
-        assert_eq!(sem_named_open(c"/missing".as_ptr(), 0, 1), -1);
-        let semaphore = sem_named_open(c"/rules".as_ptr(), CREATE, 1);
-        assert!(semaphore >= 0);
-        assert_eq!(sem_named_open(c"/rules".as_ptr(), CREATE | ONLY_NEW, 1), -1);
-        assert_eq!([sem_named_trywait(semaphore), sem_named_trywait(semaphore)], [0, -1]);
-        assert_eq!([sem_named_post(semaphore), sem_named_trywait(semaphore)], [0, 0]);
-        assert_eq!([sem_named_close(semaphore), sem_named_unlink(c"/rules".as_ptr())], [0, 0]);
-    }
+    assert_eq!(semaphore::open(b"/missing", 0, 1), None);
+    let number = semaphore::open(b"/rules", CREATE, 1).unwrap() as c_int;
+    assert_eq!(semaphore::open(b"/rules", CREATE | ONLY_NEW, 1), None);
+    assert_eq!([sem_named_trywait(number), sem_named_trywait(number)], [0, -1]);
+    assert_eq!([sem_named_post(number), sem_named_trywait(number)], [0, 0]);
+    assert_eq!((sem_named_close(number), semaphore::unlink(b"/rules")), (0, Some(())));
 }
 
 #[test]
@@ -101,21 +90,19 @@ fn an_event_adds_up_until_it_is_read() {
 #[test]
 fn a_terminal_passes_what_the_master_writes() {
     let _turn = turn();
-    let master = pty_open();
+    let master = terminal::open().unwrap();
     let slave = master | 1;
     pty_ctl(master, 0, 0);
-    // SAFETY: each buffer has the size passed with it.
-    unsafe {
-        assert_eq!(pty_write(master, c"AB".as_ptr().cast(), 2), 2);
-        assert_eq!(received(|out, room| pty_read(slave, out.cast(), room)), b"AB");
-    }
+    let mut out = [0; 8];
+    assert_eq!(terminal::write(master, b"AB"), Some(2));
+    assert_eq!((read_terminal(slave, &mut out), &out[..2]), (Some(2), &b"AB"[..]));
     assert!(!terminal::can_read(slave));
-    assert_eq!([pty_close(master), pty_close(slave)], [0, 0]);
+    assert!(terminal::close(master) && terminal::close(slave));
 }
 
 fn send(end: c_int, bytes: &[u8]) -> i64 {
     // SAFETY: the pointer and the length are those of the bytes.
-    unsafe { unix_send(end, bytes.as_ptr().cast(), bytes.len() as u64) }
+    unsafe { unix_send_ex(end, bytes.as_ptr().cast(), bytes.len() as u64, 0) }
 }
 
 fn receive_from(end: c_int) -> Vec<u8> {
@@ -124,11 +111,7 @@ fn receive_from(end: c_int) -> Vec<u8> {
 }
 
 fn pair() -> [c_int; 2] {
-    let mut ends = [-1; 2];
-    let [first, second] = ends.each_mut();
-    // SAFETY: both can be written to.
-    assert_eq!(unsafe { unix_socketpair(first, second) }, 0);
-    ends
+    socket::pair().unwrap()
 }
 
 #[test]
@@ -158,16 +141,11 @@ fn a_half_closed_socket_still_receives() {
 #[test]
 fn a_released_name_can_be_used_again() {
     let _turn = turn();
-    // SAFETY: the names are C strings.
-    let (listen, connect) =
-        (|name: &CStr| unsafe { unix_listen(name.as_ptr()) }, |name: &CStr| unsafe { unix_connect(name.as_ptr()) });
-    let listener = listen(c"/run/rules");
-    assert_eq!([unix_unlisten(listener), connect(c"/run/rules")], [0, -1]);
-    let listener = listen(c"/run/rules");
-    assert!(listener >= 0);
-    unix_unlisten(listener);
-    let long = std::ffi::CString::new([b'n'; 199]).unwrap();
-    assert_eq!(listen(&long), -1);
+    let listener = socket::listen(b"/run/rules").unwrap();
+    assert_eq!((socket::stop_listening(listener), socket::connect(b"/run/rules")), (Some(()), None));
+    let listener = socket::listen(b"/run/rules").unwrap();
+    socket::stop_listening(listener).unwrap();
+    assert_eq!(socket::listen(&[b'n'; 199]), None);
 }
 
 #[test]
@@ -180,23 +158,12 @@ fn system_v_changes_all_or_nothing_and_picks_by_kind() {
     let _turn = turn();
     let set = sysv_semget(KEY, 1, 0o1000);
     assert_eq!(sysv_semctl(set, 0, SET, 3), 0);
-    let change = |by| {
-        let mut change = sembuf { sem_num: 0, sem_op: by, sem_flg: DOES_NOT_WAIT };
-        // SAFETY: one change is passed.
-        unsafe { sysv_semop(set, &raw mut change, 1) }
-    };
+    let change = |by| system_v::change_set(set, &[sembuf { sem_num: 0, sem_op: by, sem_flg: DOES_NOT_WAIT }]);
     assert_eq!([change(-1), change(-9), sysv_semctl(set, 0, GET, 0), sysv_semctl(set, 0, REMOVE, 0)], [0, -1, 2, 0]);
 
     let queue = sysv_msgget(KEY, 0o1000);
-    let mut kind = 0;
-    // SAFETY: each buffer has the size passed with it.
-    unsafe {
-        assert_eq!(sysv_msgsnd(queue, 7, c"seven".as_ptr().cast(), 5, 0), 0);
-        assert_eq!(sysv_msgsnd(queue, 9, c"nine".as_ptr().cast(), 4, 0), 0);
-        let mut take = |wanted| {
-            received(|out, room| sysv_msgrcv(queue, wanted, out.cast(), room as c_int, &raw mut kind, 0).into())
-        };
-        assert_eq!([take(9), take(7)], [&b"nine"[..], b"seven"]);
-    }
+    assert_eq!([system_v::send(queue, 7, b"seven", 0), system_v::send(queue, 9, b"nine", 0)], [0, 0]);
+    let take = |wanted| system_v::receive(queue, wanted, 0).unwrap().bytes;
+    assert_eq!([take(9), take(7)], [&b"nine"[..], b"seven"]);
     assert_eq!(sysv_msgctl(queue, REMOVE), 0);
 }

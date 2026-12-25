@@ -8,8 +8,7 @@ use net::tcp::Read;
 use web::websocket::{Frame, base64, handshake_status, read_frame, write_frame, write_handshake};
 
 use super::stream::Stream;
-use super::{http, server, zeroed};
-use crate::bindings::{tls_ws_close, tls_ws_open, tls_ws_read, tls_ws_write};
+use super::{http, secure, server, zeroed};
 use crate::lock::Lock;
 use crate::{random, timer};
 
@@ -29,9 +28,10 @@ const SERVE_MS: u64 = 60_000;
 const SWITCHING: u16 = 101;
 const HEADERS_END: &[u8] = b"\r\n\r\n";
 
+#[expect(clippy::large_enum_variant, reason = "there is one session at a time")]
 enum Link {
     Plain(Stream),
-    Secure,
+    Secure(secure::Link),
 }
 
 struct Session {
@@ -42,45 +42,42 @@ struct Session {
 static SESSION: Lock<Option<Session>> = Lock::new(None);
 
 impl Link {
-    fn open(is_secure: bool, authority: &[u8]) -> Option<Self> {
+    pub fn open(is_secure: bool, authority: &[u8]) -> Option<Self> {
         if !is_secure {
             return http::connect(authority).map(Self::Plain);
         }
-        let mut name = [0; LONGEST_AUTHORITY + 1];
-        name.get_mut(..authority.len())?.copy_from_slice(authority);
-        // SAFETY: the name ends in a zero byte, because the authority is shorter than its room.
-        (unsafe { tls_ws_open(name.as_ptr().cast()) } == 0).then_some(Self::Secure)
+        if authority.len() > LONGEST_AUTHORITY {
+            return None;
+        }
+        secure::Link::open(authority).map(Self::Secure)
     }
 
-    fn read(&self, out: &mut [u8]) -> Option<usize> {
+    fn read(&mut self, out: &mut [u8]) -> Option<usize> {
         match self {
             Self::Plain(stream) => match stream.read(out, READ_MS) {
                 Read::Data(len) => Some(len),
                 Read::Nothing => Some(0),
                 Read::End => None,
             },
-            // SAFETY: the pointer and the length are those of the slice.
-            Self::Secure => usize::try_from(unsafe { tls_ws_read(out.as_mut_ptr(), out.len() as c_int) }).ok(),
+            Self::Secure(link) => link.read(out),
         }
     }
 
-    fn write(&self, data: &[u8]) -> Option<()> {
+    fn write(&mut self, data: &[u8]) -> Option<()> {
         match self {
             Self::Plain(stream) => stream.write(data),
-            // SAFETY: as above.
-            Self::Secure => (unsafe { tls_ws_write(data.as_ptr(), data.len() as c_int) } >= 0).then_some(()),
+            Self::Secure(link) => link.write(data),
         }
     }
 
-    fn close(&self) {
+    fn close(self) {
         match self {
             Self::Plain(stream) => stream.close(),
-            // SAFETY: takes no arguments.
-            Self::Secure => unsafe { tls_ws_close() },
+            Self::Secure(link) => link.close(),
         }
     }
 
-    fn write_masked(&self, opcode: u8, data: &[u8]) -> Option<()> {
+    fn write_masked(&mut self, opcode: u8, data: &[u8]) -> Option<()> {
         let mut mask = [0; 4];
         random::fill(&mut mask);
         let mut frame = zeroed(data.len() + LONGEST_HEADER)?;
@@ -93,7 +90,7 @@ fn find(text: &[u8], wanted: &[u8]) -> Option<usize> {
     text.windows(wanted.len()).position(|part| part.eq_ignore_ascii_case(wanted))
 }
 
-fn shake_hands(link: &Link, authority: &[u8], path: &[u8], status: &mut u16) -> Option<Vec<u8>> {
+fn shake_hands(link: &mut Link, authority: &[u8], path: &[u8], status: &mut u16) -> Option<Vec<u8>> {
     let (mut number, mut key, mut request, mut response) = ([0; 16], [0; 24], [0; 640], [0; 2047]);
     random::fill(&mut number);
     base64(&number, &mut key)?;
@@ -114,7 +111,7 @@ fn shake_hands(link: &Link, authority: &[u8], path: &[u8], status: &mut u16) -> 
     super::copy(&response[start..])
 }
 
-fn open(url: &[u8], status: &mut u16) -> Option<()> {
+pub fn open(url: &[u8], status: &mut u16) -> Option<()> {
     let before = SESSION.lock().take();
     if let Some(session) = before {
         session.link.close();
@@ -126,8 +123,8 @@ fn open(url: &[u8], status: &mut u16) -> Option<()> {
     };
     let end = rest.iter().position(|&byte| byte == b'/').unwrap_or(rest.len());
     let (authority, path) = rest.split_at(end);
-    let link = Link::open(is_secure, authority)?;
-    let Some(unread) = shake_hands(&link, authority, if path.is_empty() { b"/" } else { path }, status) else {
+    let mut link = Link::open(is_secure, authority)?;
+    let Some(unread) = shake_hands(&mut link, authority, if path.is_empty() { b"/" } else { path }, status) else {
         link.close();
         return None;
     };
@@ -165,7 +162,7 @@ fn read_frames(
     }
 }
 
-fn receive_records(session: &Session, out: &mut [u8], count: &mut c_int) -> Option<usize> {
+fn receive_records(session: &mut Session, out: &mut [u8], count: &mut c_int) -> Option<usize> {
     let (mut input, mut payload) = (zeroed(LONGEST_FRAME)?, zeroed(LONGEST_FRAME)?);
     let mut len = session.unread.len();
     input[..len].copy_from_slice(&session.unread);
@@ -193,15 +190,15 @@ fn receive_records(session: &Session, out: &mut [u8], count: &mut c_int) -> Opti
     Some(written)
 }
 
-fn exchange(mut records: &[u8], out: &mut [u8], count: &mut c_int) -> Option<usize> {
-    let session = SESSION.lock().take()?;
+pub fn exchange(mut records: &[u8], out: &mut [u8], count: &mut c_int) -> Option<usize> {
+    let mut session = SESSION.lock().take()?;
     while let Some((opcode, data, rest)) = split_record(records) {
         if data.len() <= LONGEST_FRAME {
             let _ = session.link.write_masked(if opcode == BINARY { BINARY } else { TEXT }, data);
         }
         records = rest;
     }
-    let written = receive_records(&session, out, count);
+    let written = receive_records(&mut session, out, count);
     if matches!(session.link, Link::Plain(_)) {
         let _ = session.link.write_masked(CLOSE, b"");
     }
@@ -257,7 +254,7 @@ fn serve_client(stream: Stream, last: &mut [u8]) -> Option<c_int> {
     Some(count)
 }
 
-fn serve(port: u16, last: &mut [u8]) -> Option<c_int> {
+pub fn serve(port: u16, last: &mut [u8]) -> Option<c_int> {
     let mut request = [0; 2047];
     let (stream, len) = server::accept_request(port, &mut request, SERVE_MS)?;
     let count = match accept_key(&request[..len]) {
@@ -290,12 +287,5 @@ export! {
         let written = exchange(bytes(sent, len), zeroed_at(out.cast(), max.max(0) as usize), &mut received);
         count.write(received);
         written.map_or(-1, |len| len as c_int)
-    }
-    unsafe fn ws_serve(port: u16, last: *mut c_char, max: c_int, count: *mut c_int) -> c_int {
-        let served = serve(port, zeroed_at(last.cast(), max.max(0) as usize));
-        if let Some(count) = count.as_mut() {
-            *count = served.unwrap_or(0);
-        }
-        served.unwrap_or(-1)
     }
 }

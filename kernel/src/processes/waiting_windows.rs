@@ -3,7 +3,6 @@ use alloc::vec::Vec;
 use core::ffi::{c_char, c_int};
 
 use capi::export;
-use capi::memory::text;
 
 use super::{Process, pointer};
 use crate::bindings::app;
@@ -47,18 +46,18 @@ pub fn add(process: Process) {
     WAITING.lock().add(process);
 }
 
+pub fn open_page(address: &[u8]) {
+    let mut waiting = WAITING.lock();
+    if waiting.pages.len() < MOST_PAGES {
+        waiting.pages.push_back(address[..address.len().min(LONGEST_ADDRESS)].to_vec());
+    }
+}
+
 export! {
     fn app_take_pending() -> *mut app { pointer(WAITING.lock().take()) }
 }
 
 export! {
-    unsafe fn app_browse(address: *const c_char) {
-        let address = text(address);
-        let mut waiting = WAITING.lock();
-        if waiting.pages.len() < MOST_PAGES {
-            waiting.pages.push_back(address[..address.len().min(LONGEST_ADDRESS)].to_vec());
-        }
-    }
     unsafe fn app_take_browse(out: *mut c_char, room: c_int) -> c_int {
         let Some(address) = WAITING.lock().pages.pop_front() else { return 0 };
         super::names::copy_out(&address, out, usize::try_from(room).unwrap_or(0));
