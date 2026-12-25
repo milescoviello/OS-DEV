@@ -1,13 +1,12 @@
 use alloc::sync::Arc;
-use core::ffi::c_int;
 
 use super::*;
-use crate::bindings::{drm_map_frame_ref, drm_map_size};
 use crate::files::Path;
 use crate::ipc::shared_memory;
 use crate::memory::frames::Frame;
 use crate::memory::tables;
 use crate::memory_files::{File, Shared};
+use crate::render_node::Node;
 
 #[derive(Clone, Copy)]
 pub enum At {
@@ -123,16 +122,9 @@ pub fn map_memory_file(
     })
 }
 
-pub fn map_graphics(process: Process, node: c_int, len: u64, offset: u64) -> Option<u64> {
-    // SAFETY: only reads the size of what the node has there.
-    let size = unsafe { drm_map_size(node, offset) };
-    let len = whole_pages(len)?.min(size);
-    let frame_at = |_, at: u64| {
-        // SAFETY: the page is inside the object, and the frame comes with a reference for this mapping.
-        let frame = unsafe { drm_map_frame_ref(node, offset, at / PAGE) };
-        (frame != 0).then(|| Frame::from_address(frame))
-    };
-    space(process).map_frames(process, len, true, frame_at)
+pub fn map_graphics(process: Process, node: &Node, len: u64, offset: u64) -> Option<u64> {
+    let len = whole_pages(len)?.min(node.bytes_at(offset));
+    space(process).map_frames(process, len, true, |_, at| node.page_at(offset, at / PAGE))
 }
 
 /// The same pages twice, one behind the other, so that a program can write over the end of its ring.

@@ -1,4 +1,3 @@
-use core::ffi::c_int;
 use core::sync::atomic::{AtomicBool, AtomicU8, Ordering::Relaxed};
 
 use capi::export;
@@ -93,11 +92,6 @@ impl Frame {
         // SAFETY: nobody else knows about this frame yet.
         unsafe { window::<u8>(frame.0).write_bytes(0, PAGE as usize) };
         Some(frame)
-    }
-
-    /// Takes over a reference that the caller has.
-    pub fn from_address(address: u64) -> Self {
-        Self(address)
     }
 
     /// One more user of a frame that is already in use.
@@ -239,8 +233,6 @@ unsafe fn start(info: *const multiboot_info, reserved_end: *mut u8) {
 export! {
     fn pmm_alloc_frame() -> u64 { Frame::new().map_or(0, Frame::into_address) }
     fn pmm_free_frame(address: u64) { release(address) }
-    fn pmm_addref(address: u64) { share(address) }
-    fn pmm_refcountable(address: u64) -> c_int { is_counted(address).into() }
     fn pmm_total_bytes() -> u64 { bytes_of_ram() }
     fn pmm_free_bytes() -> u64 { bytes_free() }
     fn pmm_init(info: u64) {

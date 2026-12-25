@@ -2,7 +2,7 @@ mod arguments;
 pub mod backtrace;
 mod descriptors;
 mod entry;
-mod errors;
+pub mod errors;
 mod files;
 mod memory;
 mod messages;

@@ -2,16 +2,14 @@ use core::ffi::c_int;
 use core::fmt::{self, Write};
 
 use super::kinds::{Caller, File, NoCount, Step};
-use crate::bindings::{drm_close_node, drm_open_node};
 use crate::console;
 use crate::processes::Process;
+use crate::render_node::Node;
 use crate::window::{console as window, write_to};
 
 pub struct Console;
 
 pub struct Program(pub c_int);
-
-pub struct Node(c_int);
 
 pub struct Buffer(pub u32);
 
@@ -63,32 +61,13 @@ impl File for Program {
     }
 }
 
-impl Node {
-    pub fn open() -> Option<Self> {
-        // SAFETY: takes nothing.
-        let number = unsafe { drm_open_node() };
-        (number >= 0).then_some(Self(number))
-    }
-
-    pub fn number(&self) -> c_int {
-        self.0
-    }
-}
-
-impl Drop for Node {
-    fn drop(&mut self) {
-        // SAFETY: this descriptor opened the node.
-        unsafe { drm_close_node(self.0) };
-    }
-}
-
 impl File for Node {
     fn is_polled(&self) -> bool {
         false
     }
 
     fn print(&self, out: &mut dyn Write) -> fmt::Result {
-        write!(out, "graphics node {}", self.0)
+        write!(out, "graphics node {}", self.number())
     }
 }
 

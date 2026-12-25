@@ -181,13 +181,6 @@ pub fn memory_file_of(process: Process, number: c_int) -> Option<memory_files::S
     }
 }
 
-pub fn node_of(process: Process, number: c_int) -> Option<c_int> {
-    match &get(process, number)?.kind {
-        Kind::Node(node) => Some(node.number()),
-        _ => None,
-    }
-}
-
 fn own(number: c_int) -> Option<Arc<Open>> {
     get(Process::current()?, number)
 }

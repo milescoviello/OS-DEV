@@ -85,13 +85,13 @@ plain! {
     epoll_event fiemap_extent flock mq_attr rlimit rusage sembuf siginfo statvfs statx termios tms utsname
 }
 
-fn read<T: Plain>(address: u64) -> Option<T> {
+pub fn read_plain<T: Plain>(address: u64) -> Option<T> {
     let bytes = user::slice(address, size_of::<T>())?;
     // SAFETY: the bytes are as many as the type has, and it can hold any.
     Some(unsafe { bytes.as_ptr().cast::<T>().read_unaligned() })
 }
 
-fn write<T: Plain>(address: u64, value: T) -> Option<()> {
+pub fn write_plain<T: Plain>(address: u64, value: T) -> Option<()> {
     // SAFETY: the bytes are those of the value.
     let bytes = unsafe { core::slice::from_raw_parts((&raw const value).cast::<u8>(), size_of::<T>()) };
     user::write(address, bytes).then_some(())
@@ -180,19 +180,19 @@ impl<'a> Arguments<'a> {
     }
 
     pub fn read<T: Plain>(&self, at: usize) -> Option<T> {
-        read(self.word(at))
+        read_plain(self.word(at))
     }
 
     pub fn write<T: Plain>(&self, at: usize, value: T) -> Option<()> {
-        write(self.word(at), value)
+        write_plain(self.word(at), value)
     }
 
     pub fn read_nth<T: Plain>(&self, at: usize, index: usize) -> Option<T> {
-        read(self.word(at).checked_add((index * size_of::<T>()) as u64)?)
+        read_plain(self.word(at).checked_add((index * size_of::<T>()) as u64)?)
     }
 
     pub fn write_nth<T: Plain>(&self, at: usize, index: usize, value: T) -> Option<()> {
-        write(self.word(at).checked_add((index * size_of::<T>()) as u64)?, value)
+        write_plain(self.word(at).checked_add((index * size_of::<T>()) as u64)?, value)
     }
 
     /// Programs pass null for what they do not want to know.
