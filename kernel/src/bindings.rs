@@ -189,6 +189,8 @@ unsafe extern "C" {
     pub fn dm_selftest();
     pub fn ehci_init() -> core::ffi::c_int;
     pub fn ehci_selftest();
+    pub fn e1000_report();
+    pub fn e1000_drop_counts(mpc: *mut u64, rnbc: *mut u64);
     pub fn timer_read(
         ms: *const core::ffi::c_char, buf: *mut core::ffi::c_void, max: core::ffi::c_ulong,
     ) -> core::ffi::c_long;
@@ -342,6 +344,7 @@ unsafe extern "C" {
     pub fn fpu_xcr0() -> u64;
     pub fn fsevents_record(op: core::ffi::c_char, path: *const core::ffi::c_char);
     pub fn fsevents_format(buf: *mut core::ffi::c_char, max: core::ffi::c_int) -> core::ffi::c_int;
+    pub fn fw_check(dir: core::ffi::c_int, frame: *const core::ffi::c_void, len: core::ffi::c_int) -> core::ffi::c_int;
     pub fn gdbstub_arm();
     pub fn gdbstub_armed() -> core::ffi::c_int;
     pub fn gdt_init();
@@ -373,8 +376,6 @@ unsafe extern "C" {
     pub fn irq_count(line: core::ffi::c_int) -> u64;
     pub fn irq_install_handler(line: u8, handler: irq_handler_fn);
     pub fn irq_route_ioapic(line: u8);
-    pub fn irq_route_ioapic_pci(line: u8);
-    pub fn irq_is_ioapic_routed(line: u8) -> core::ffi::c_int;
     pub fn watchdog_enable(seconds: core::ffi::c_uint);
     pub fn ioapic_init();
     pub fn ioapic_present() -> core::ffi::c_int;
@@ -479,6 +480,12 @@ unsafe extern "C" {
         host: *const core::ffi::c_char, path: *const core::ffi::c_char, hdr: *const core::ffi::c_char,
     ) -> core::ffi::c_int;
     pub fn cookie_reset();
+    pub fn nic_init() -> core::ffi::c_int;
+    pub fn nic_mac() -> *const u8;
+    pub fn nic_send(frame: *const core::ffi::c_void, len: u16) -> core::ffi::c_int;
+    pub fn nic_receive(out: *mut core::ffi::c_void, max: u16) -> core::ffi::c_int;
+    pub fn nic_rx_total() -> u64;
+    pub fn nic_name() -> *const core::ffi::c_char;
     pub fn notify_signal(
         name: *const core::ffi::c_char, data: *const core::ffi::c_void, len: core::ffi::c_ulong,
     ) -> core::ffi::c_long;
@@ -499,7 +506,6 @@ unsafe extern "C" {
     pub fn pci_find(vendor: u16, device: u16) -> pci_device_t;
     pub fn pci_find_class(class_id: u8, subclass: u8, prog_if: u8) -> pci_device_t;
     pub fn pci_bar(d: *const pci_device_t, bar: core::ffi::c_int) -> u32;
-    pub fn pci_irq_line(d: *const pci_device_t) -> u8;
     pub fn pci_enable_bus_master(d: *const pci_device_t);
     pub fn pci_enumerate();
     pub fn pci_collect(out: *mut pci_device_t, max: core::ffi::c_int) -> core::ffi::c_int;

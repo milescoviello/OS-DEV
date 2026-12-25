@@ -55,7 +55,7 @@ impl Block {
             if kind == WRITE { Part::to_device(&self.buffer, data) } else { Part::from_device(&self.buffer, data) };
         let parts =
             [Part::to_device(&self.buffer, 0..HEADER), data, Part::from_device(&self.buffer, ANSWER..ANSWER + 1)];
-        self.queue.run(&parts)?;
+        self.queue.run(0, &parts)?;
         Some(self.buffer.read(ANSWER))
     }
 }

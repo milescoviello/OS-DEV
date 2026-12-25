@@ -57,7 +57,7 @@ impl Source {
     }
 
     fn read(&mut self) -> Option<Batch> {
-        let len = self.queue.run(&[Part::from_device(&self.buffer, 0..BATCH)])?;
+        let len = self.queue.run(0, &[Part::from_device(&self.buffer, 0..BATCH)])?;
         let mut batch = Batch { bytes: [0; BATCH], len: BATCH.min(len as usize) };
         self.buffer.copy_to(0, &mut batch.bytes);
         (len != 0).then_some(batch)

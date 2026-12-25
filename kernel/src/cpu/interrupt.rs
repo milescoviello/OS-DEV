@@ -90,7 +90,7 @@ pub fn message_count(vector: usize) -> u64 {
     message_source(vector).map_or(0, |source| source.count.load(Relaxed))
 }
 
-fn is_on_io_apic(line: u8) -> bool {
+pub fn is_on_io_apic(line: u8) -> bool {
     LINES_ON_IO_APIC.load(Relaxed) >> line & 1 != 0
 }
 
@@ -195,6 +195,10 @@ pub fn move_isa_line_to_io_apic(line: u8) {
     move_to_io_apic(line, Bus::Isa);
 }
 
+pub fn move_pci_line_to_io_apic(line: u8) {
+    move_to_io_apic(line, Bus::Pci);
+}
+
 export! {
     fn interrupts_init() {
         vectors::fill();
@@ -207,6 +211,4 @@ export! {
     }
     fn irq_install_handler(line: u8, handler: irq_handler_fn) { install_line(line, handler) }
     fn irq_route_ioapic(line: u8) { move_isa_line_to_io_apic(line) }
-    fn irq_route_ioapic_pci(line: u8) { move_to_io_apic(line, Bus::Pci) }
-    fn irq_is_ioapic_routed(line: u8) -> c_int { (usize::from(line) < LINES && is_on_io_apic(line)).into() }
 }

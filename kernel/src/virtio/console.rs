@@ -32,7 +32,7 @@ impl Console {
 
     fn greet(&mut self) -> bool {
         self.buffer.copy_from(0, MESSAGE);
-        self.output.run(&[Part::to_device(&self.buffer, 0..MESSAGE.len())]).is_some()
+        self.output.run(0, &[Part::to_device(&self.buffer, 0..MESSAGE.len())]).is_some()
     }
 }
 

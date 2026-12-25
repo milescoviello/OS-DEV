@@ -42,7 +42,6 @@
 #include "bpf.h"
 #include "nvme.h"
 #include "floppy.h"
-#include "virtio_net.h"
 #include "virtio_gpu.h"
 #include "svga.h"
 #include "nic.h"
@@ -892,9 +891,6 @@ void kmain(uint64_t mb_info, uint64_t magic) {
     audio_init();
     kprintf("[ ok ] audio output: %s\n", audio_name());
     hda_selftest();
-
-    virtio_net_init();
-    virtio_net_selftest();
 
     bpf_jit_selftest();
 

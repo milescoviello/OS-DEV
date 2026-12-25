@@ -1,16 +1,17 @@
 pub mod block;
 mod console;
 mod entropy;
+pub mod network;
 mod ring;
-
-use core::hint::spin_loop;
 
 use crate::pci;
 use crate::port::Port;
-use ring::{Part, Ring};
+use crate::timer::poll;
+use ring::{Finished, Part, Ring};
 
 const VENDOR: u16 = 0x1AF4;
 
+const OFFERED_FEATURES: u16 = 0x00;
 const FEATURES: u16 = 0x04;
 const QUEUE_FRAME: u16 = 0x08;
 const QUEUE_SIZE: u16 = 0x0C;
@@ -28,7 +29,7 @@ const READY: u8 = 0x04;
 const FAILED: u8 = 0x80;
 
 const NO_MESSAGE: u16 = 0xFFFF;
-const MOST_POLLS: u32 = 100_000_000;
+const MOST_MS: u64 = 5000;
 
 #[derive(Clone, Copy)]
 struct Device {
@@ -64,10 +65,18 @@ impl Device {
         self.status().write(0);
     }
 
-    /// The message registers move the settings, so this is for devices that do not use them.
+    /// The message registers move the settings, so these are for devices that do not use them.
+    fn setting_u8(self, offset: u16) -> u8 {
+        self.port::<u8>(SETTINGS + offset).read()
+    }
+
     fn setting_u64(self, offset: u16) -> u64 {
         let word = |at| u64::from(self.port::<u32>(SETTINGS + offset + at).read());
         word(0) | word(4) << 32
+    }
+
+    fn features(self) -> u32 {
+        self.port::<u32>(OFFERED_FEATURES).read()
     }
 
     fn accept(self, features: u32) {
@@ -100,17 +109,24 @@ struct Queue {
 }
 
 impl Queue {
-    /// Without an answer, the device can still write to the parts later.
-    fn run(&mut self, parts: &[Part]) -> Option<u32> {
-        self.ring.offer(0, parts);
+    fn offer(&mut self, first: u16, parts: &[Part]) {
+        self.ring.offer(first, parts);
+    }
+
+    fn notify(&self) {
         self.device.port::<u16>(NOTIFY).write(self.index);
-        let finished = (0..MOST_POLLS).find_map(|_| {
-            self.ring.finished().or_else(|| {
-                spin_loop();
-                None
-            })
-        })?;
+    }
+
+    fn finished(&mut self) -> Option<Finished> {
+        let finished = self.ring.finished()?;
         self.device.port::<u8>(INTERRUPT).read();
-        Some(finished.len)
+        Some(finished)
+    }
+
+    /// Without an answer, the device can still write to the parts later.
+    fn run(&mut self, first: u16, parts: &[Part]) -> Option<u32> {
+        self.offer(first, parts);
+        self.notify();
+        poll(MOST_MS, || self.finished()).map(|finished| finished.len)
     }
 }

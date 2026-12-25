@@ -117,6 +117,10 @@ impl Device {
         Some(u64::from(self.bar(bar))).filter(|&address| address != 0)
     }
 
+    pub fn interrupt_line(self) -> u8 {
+        self.read(INTERRUPT_LINE) as u8
+    }
+
     pub fn memory_64(self, bar: u8) -> Option<u64> {
         const IS_64_BIT: u32 = 2 << 1;
         const KIND: u32 = 3 << 1;
@@ -331,7 +335,6 @@ export! {
 export! {
     unsafe fn pci_find_cap(d: *const pci_device_t, cap_id: u8) -> u8 { of(&*d).capability(cap_id).unwrap_or(0) }
     unsafe fn pci_bar(d: *const pci_device_t, bar: c_int) -> u32 { of(&*d).bar(bar as u8) }
-    unsafe fn pci_irq_line(d: *const pci_device_t) -> u8 { of(&*d).read(INTERRUPT_LINE) as u8 }
     unsafe fn pci_enable_bus_master(d: *const pci_device_t) { of(&*d).enable(MEMORY_AND_BUS_MASTER) }
     unsafe fn pci_collect(out: *mut pci_device_t, max: c_int) -> c_int {
         if !out.is_null() {

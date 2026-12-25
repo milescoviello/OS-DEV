@@ -11,6 +11,7 @@ mod bindings;
 mod blobs;
 mod bpf;
 mod call_ring;
+mod cards;
 mod compress;
 mod console;
 mod cookies;

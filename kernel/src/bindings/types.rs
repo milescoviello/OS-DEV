@@ -1,3 +1,5 @@
+pub const FW_IN: u32 = 0;
+pub const FW_OUT: u32 = 1;
 #[repr(C)]
 #[derive(Debug)]
 pub struct app {
