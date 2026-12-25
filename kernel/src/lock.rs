@@ -4,7 +4,7 @@ use core::hint::spin_loop;
 use core::ops::{Deref, DerefMut};
 use core::sync::atomic::{AtomicBool, Ordering::*};
 
-use crate::task;
+use crate::{cpu, task};
 
 const SPINS_PER_TURN: u32 = 1000;
 
@@ -59,6 +59,19 @@ impl Drop for NoInterrupts {
             unsafe { asm!("sti", options(nomem, nostack)) };
         }
     }
+}
+
+/// The caller holds no `Lock`. System calls get here with interrupts off, and waiting that way would stop this CPU.
+pub fn with_interrupts<T>(run: impl FnOnce() -> T) -> T {
+    let were_off = !are_interrupts_on();
+    if were_off {
+        cpu::enable_interrupts();
+    }
+    let result = run();
+    if were_off {
+        core::mem::forget(NoInterrupts::new());
+    }
+    result
 }
 
 impl<T> Lock<T> {

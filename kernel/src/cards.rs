@@ -1,14 +1,15 @@
 mod intel;
 mod realtek;
 
-use core::ffi::{CStr, c_char, c_int, c_void};
+use core::ffi::{CStr, c_char, c_int};
 use core::sync::atomic::{AtomicU64, Ordering::Relaxed};
 
 use capi::export;
+use net::filter::Direction;
 
-use crate::bindings::{FW_IN, FW_OUT, fw_check};
 use crate::lock::{Lock, TaskLock};
 use crate::log;
+use crate::net::filter::allows;
 use crate::once::Once;
 use crate::virtio::network as virtio;
 
@@ -63,14 +64,25 @@ fn known() -> Option<&'static Known> {
     KNOWN.done()?.as_ref()
 }
 
-fn is_allowed(direction: u32, frame: &[u8]) -> bool {
-    // SAFETY: the filter only reads the frame.
-    unsafe { fw_check(direction as c_int, frame.as_ptr().cast(), frame.len() as c_int) != 0 }
+pub fn is_there() -> bool {
+    KNOWN.get(start).is_some()
+}
+
+pub fn name() -> &'static str {
+    known().map_or(c"none", |card| card.name).to_str().unwrap_or_default()
+}
+
+pub fn address() -> Address {
+    known().map_or([0; 6], |card| card.address)
+}
+
+pub fn poll_ms() -> u64 {
+    if intel::has_interrupts() { 20 } else { 2 }
 }
 
 /// What the packet filter refuses counts as sent: the program that sent it must not find out.
-fn send(frame: &[u8]) -> Option<()> {
-    if !is_allowed(FW_OUT, frame) {
+pub fn send(frame: &[u8]) -> Option<()> {
+    if !allows(Direction::Out, frame) {
         return Some(());
     }
     match SENDER.lock().as_mut()? {
@@ -80,24 +92,23 @@ fn send(frame: &[u8]) -> Option<()> {
     }
 }
 
-fn receive(out: &mut [u8]) -> Option<usize> {
-    let len = match RECEIVER.lock().as_mut()? {
-        Receiver::Intel(card) => card.receive(out),
-        Receiver::Realtek(card) => card.receive(out),
-        Receiver::Virtio(card) => card.receive(out),
-    }?;
-    RECEIVED.fetch_add(1, Relaxed);
-    is_allowed(FW_IN, &out[..len]).then_some(len)
+pub fn receive(out: &mut [u8]) -> Option<usize> {
+    loop {
+        let len = match RECEIVER.lock().as_mut()? {
+            Receiver::Intel(card) => card.receive(out),
+            Receiver::Realtek(card) => card.receive(out),
+            Receiver::Virtio(card) => card.receive(out),
+        }?;
+        RECEIVED.fetch_add(1, Relaxed);
+        if allows(Direction::In, &out[..len]) {
+            return Some(len);
+        }
+    }
 }
 
 export! {
-    fn nic_init() -> c_int { if KNOWN.get(start).is_some() { 0 } else { -1 } }
+    fn nic_init() -> c_int { if is_there() { 0 } else { -1 } }
     fn nic_name() -> *const c_char { known().map_or(c"none", |card| card.name).as_ptr() }
-    fn nic_mac() -> *const u8 {
-        static NONE: Address = [0; 6];
-        known().map_or(&NONE, |card| &card.address).as_ptr()
-    }
-    fn nic_rx_total() -> u64 { RECEIVED.load(Relaxed) }
     fn e1000_report() {
         if let Some((interrupts, no_descriptor, no_buffer)) = intel::counts() {
             let received = RECEIVED.load(Relaxed);
@@ -106,20 +117,5 @@ export! {
                  without a descriptor, {no_buffer} without a buffer"
             );
         }
-    }
-}
-
-export! {
-    unsafe fn nic_send(frame: *const c_void, len: u16) -> c_int {
-        let frame = core::slice::from_raw_parts(frame.cast(), len.into());
-        if send(frame).is_some() { 0 } else { -1 }
-    }
-    unsafe fn nic_receive(out: *mut c_void, room: u16) -> c_int {
-        receive(core::slice::from_raw_parts_mut(out.cast(), room.into())).map_or(0, |len| len as c_int)
-    }
-    unsafe fn e1000_drop_counts(no_descriptor: *mut u64, no_buffer: *mut u64) {
-        let counts = intel::counts().unwrap_or_default();
-        no_descriptor.write(counts.1);
-        no_buffer.write(counts.2);
     }
 }

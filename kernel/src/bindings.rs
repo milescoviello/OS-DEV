@@ -95,7 +95,6 @@ unsafe extern "C" {
     pub fn audio_pump();
     pub fn bcache_init();
     pub fn bcache_selftest();
-    pub fn bcache_stats(out: *mut core::ffi::c_char, max: core::ffi::c_int) -> core::ffi::c_int;
     pub fn partition_enumerate();
     pub fn blockdev_init() -> core::ffi::c_int;
     pub fn blockdev_read(i: core::ffi::c_int, lba: u64, count: u32, buf: *mut core::ffi::c_void) -> core::ffi::c_int;
@@ -113,8 +112,6 @@ unsafe extern "C" {
     pub fn blockdev_mount_paths_report();
     pub fn blockdev_mounts_format(out: *mut core::ffi::c_char, max: core::ffi::c_int) -> core::ffi::c_int;
     pub fn blockdev_losetup(data: *mut u8, len: u64) -> core::ffi::c_int;
-    pub fn bpf_loaded() -> core::ffi::c_int;
-    pub fn bpf_run(ctx: *const bpf_ctx) -> core::ffi::c_long;
     pub fn bpf_run_prog(prog: *const bpf_insn, n: core::ffi::c_int, ctx: *const bpf_ctx) -> core::ffi::c_long;
     pub fn bpf_verify(in_: *const bpf_insn, n: core::ffi::c_int) -> core::ffi::c_int;
     pub fn bpf_jit_selftest();
@@ -131,17 +128,12 @@ unsafe extern "C" {
     pub fn console_enable_gfx();
     pub fn console_gfx_release();
     pub fn kprintf(fmt: *const core::ffi::c_char, ...);
-    pub fn klog_copy(out: *mut core::ffi::c_char, max: core::ffi::c_int) -> core::ffi::c_int;
-    pub fn console_capture_begin(buf: *mut core::ffi::c_char, max: core::ffi::c_int);
-    pub fn console_capture_end() -> core::ffi::c_int;
     pub fn console_selftest();
     pub fn console_in_panic() -> core::ffi::c_int;
     pub fn console_panic_selftest();
     pub fn dm_selftest();
     pub fn ehci_init() -> core::ffi::c_int;
     pub fn ehci_selftest();
-    pub fn e1000_report();
-    pub fn e1000_drop_counts(mpc: *mut u64, rnbc: *mut u64);
     pub fn fanfs_serve() -> core::ffi::c_long;
     pub fn fanfs_wait(namebuf: *mut core::ffi::c_char, max: core::ffi::c_int) -> core::ffi::c_long;
     pub fn fanfs_provide(content: *const core::ffi::c_void, len: core::ffi::c_ulong) -> core::ffi::c_long;
@@ -169,9 +161,6 @@ unsafe extern "C" {
     pub fn floppy_selftest();
     pub fn fpu_init();
     pub fn fpu_xcr0() -> u64;
-    pub fn fw_check(dir: core::ffi::c_int, frame: *const core::ffi::c_void, len: core::ffi::c_int) -> core::ffi::c_int;
-    pub fn fw_format(out: *mut core::ffi::c_char, max: core::ffi::c_int) -> core::ffi::c_int;
-    pub fn fw_control(cmd: *const core::ffi::c_char, len: core::ffi::c_int);
     pub fn gdbstub_arm();
     pub fn gdbstub_armed() -> core::ffi::c_int;
     pub fn gdt_init();
@@ -260,19 +249,92 @@ unsafe extern "C" {
         idx: core::ffi::c_int, new_flags: core::ffi::c_long, old_flags_out: *mut core::ffi::c_long,
     ) -> core::ffi::c_int;
     pub fn mqueue_unlink(name: *const core::ffi::c_char) -> core::ffi::c_int;
+    pub fn net_settings() -> net_settings_t;
+    pub fn net_dhcp() -> core::ffi::c_int;
+    pub fn net_demo();
+    pub fn net_rx_service();
+    pub fn netcon_task();
     pub fn net_ping_gateway() -> core::ffi::c_int;
-    pub fn net_proc(buf: *mut core::ffi::c_char, max: core::ffi::c_int) -> core::ffi::c_int;
-    pub fn netfs_read(
-        sub: *const core::ffi::c_char, buf: *mut core::ffi::c_void, max: core::ffi::c_ulong,
-    ) -> core::ffi::c_long;
-    pub fn netfs_write(
-        sub: *const core::ffi::c_char, buf: *const core::ffi::c_void, len: core::ffi::c_ulong,
-    ) -> core::ffi::c_long;
-    pub fn cookie_header_for(
-        host: *const core::ffi::c_char, path: *const core::ffi::c_char, secure: core::ffi::c_int,
-        out: *mut core::ffi::c_char, max: core::ffi::c_int,
+    pub fn net_ping_host(host: *const core::ffi::c_char) -> core::ffi::c_int;
+    pub fn dns_resolve(host: *const core::ffi::c_char, out_ip: *mut u8) -> core::ffi::c_int;
+    pub fn parse_ipv4(s: *const core::ffi::c_char, out: *mut u8) -> core::ffi::c_int;
+    pub fn net_sntp() -> core::ffi::c_int;
+    pub fn net_tftp_get(filename: *const core::ffi::c_char, out: *mut core::ffi::c_void, max: u32)
+    -> core::ffi::c_long;
+    pub fn http_get(
+        host: *const core::ffi::c_char, path: *const core::ffi::c_char, out: *mut core::ffi::c_char,
+        max: core::ffi::c_int,
     ) -> core::ffi::c_int;
-    pub fn cookie_script_view(
+    pub fn http_get_sse(
+        host: *const core::ffi::c_char, path: *const core::ffi::c_char, out: *mut core::ffi::c_char,
+        max: core::ffi::c_int,
+    ) -> core::ffi::c_int;
+    pub fn http_post(
+        host: *const core::ffi::c_char, path: *const core::ffi::c_char, ctype: *const core::ffi::c_char,
+        body: *const core::ffi::c_char, bodylen: core::ffi::c_int, out: *mut core::ffi::c_char, max: core::ffi::c_int,
+    ) -> core::ffi::c_int;
+    pub fn ws_open(url: *const core::ffi::c_char, status: *mut core::ffi::c_int) -> core::ffi::c_int;
+    pub fn ws_exchange(
+        id: core::ffi::c_int, sendbuf: *const core::ffi::c_char, sendtot: core::ffi::c_int,
+        out: *mut core::ffi::c_char, outmax: core::ffi::c_int, nrecv: *mut core::ffi::c_int,
+    ) -> core::ffi::c_int;
+    pub fn ws_serve(
+        port: u16, lastmsg: *mut core::ffi::c_char, lastmax: core::ffi::c_int, nframes: *mut core::ffi::c_int,
+    ) -> core::ffi::c_int;
+    pub fn tcp_connect(c: *mut tcp_conn, ip: *const u8, port: u16) -> core::ffi::c_int;
+    pub fn tcp_write(c: *mut tcp_conn, data: *const u8, len: core::ffi::c_int) -> core::ffi::c_int;
+    pub fn tcp_read(c: *mut tcp_conn, out: *mut u8, max: core::ffi::c_int, ticks: u64) -> core::ffi::c_int;
+    pub fn tcp_close(c: *mut tcp_conn);
+    pub fn net_tcp_serve(
+        port: u16, resp: *const u8, resp_len: core::ffi::c_int, reqbuf: *mut u8, reqmax: core::ffi::c_int,
+        timeout_ticks: u64,
+    ) -> core::ffi::c_int;
+    pub fn net_tcp_accept(port: u16, reqbuf: *mut u8, reqmax: core::ffi::c_int, timeout_ticks: u64)
+    -> core::ffi::c_int;
+    pub fn net_tcp_respond(resp: *const u8, resp_len: core::ffi::c_int) -> core::ffi::c_int;
+    pub fn net_tcp_accept_open(port: u16, timeout_ticks: u64) -> core::ffi::c_int;
+    pub fn net_tcp_accept_recv(out: *mut u8, max: core::ffi::c_int, timeout_ticks: u64) -> core::ffi::c_long;
+    pub fn net_tcp_accept_send(data: *const u8, len: core::ffi::c_int) -> core::ffi::c_int;
+    pub fn net_tcp_accept_close();
+    pub fn net_tcp_accept_ready(port: u16) -> core::ffi::c_int;
+    pub fn net_tcp_accept_readable() -> core::ffi::c_int;
+    pub fn net_udp_send(
+        dstip: *const u8, dport: u16, sport: u16, payload: *const core::ffi::c_void, plen: core::ffi::c_int,
+    ) -> core::ffi::c_int;
+    pub fn net_udp_recv(
+        sport: u16, buf: *mut core::ffi::c_void, max: core::ffi::c_int, srcip: *mut u8, srcport: *mut u16,
+        timeout_ms: core::ffi::c_int,
+    ) -> core::ffi::c_int;
+    pub fn net_udp_readable(sport: u16) -> core::ffi::c_int;
+    pub fn net_udp_nread(sport: u16) -> core::ffi::c_long;
+    pub fn net_raw_send(frame: *const core::ffi::c_void, len: core::ffi::c_int) -> core::ffi::c_int;
+    pub fn net_raw_recv(
+        buf: *mut core::ffi::c_void, max: core::ffi::c_int, timeout_ms: core::ffi::c_int,
+    ) -> core::ffi::c_int;
+    pub fn net_tcp_sock_open() -> core::ffi::c_int;
+    pub fn net_tcp_sock_readable(idx: core::ffi::c_int) -> core::ffi::c_int;
+    pub fn net_tcp_sock_nread(idx: core::ffi::c_int) -> core::ffi::c_long;
+    pub fn net_tcp_sock_bufbytes() -> core::ffi::c_int;
+    pub fn net_tcp_sock_writable(idx: core::ffi::c_int) -> core::ffi::c_int;
+    pub fn net_tcp_sock_set_nonblock(idx: core::ffi::c_int, on: core::ffi::c_int) -> core::ffi::c_int;
+    pub fn net_tcp_sock_connect(idx: core::ffi::c_int, ip: *const u8, port: u16) -> core::ffi::c_int;
+    pub fn net_tcp_sock_send(
+        idx: core::ffi::c_int, buf: *const core::ffi::c_void, len: core::ffi::c_int,
+    ) -> core::ffi::c_long;
+    pub fn net_tcp_sock_recv(
+        idx: core::ffi::c_int, buf: *mut core::ffi::c_void, max: core::ffi::c_int,
+    ) -> core::ffi::c_long;
+    pub fn net_tcp_sock_ref(idx: core::ffi::c_int);
+    pub fn net_tcp_sock_close(idx: core::ffi::c_int);
+    pub fn net_tcp_sock_setopt(
+        idx: core::ffi::c_int, level: core::ffi::c_int, optname: core::ffi::c_int, val: core::ffi::c_int,
+    ) -> core::ffi::c_int;
+    pub fn net_tcp_sock_getopt(
+        idx: core::ffi::c_int, level: core::ffi::c_int, optname: core::ffi::c_int, val: *mut core::ffi::c_int,
+    ) -> core::ffi::c_int;
+    pub fn net_tcp_sock_getname(idx: core::ffi::c_int, out: *mut u8) -> core::ffi::c_int;
+    pub fn net_tcp_sock_getpeer(idx: core::ffi::c_int, out: *mut u8) -> core::ffi::c_int;
+    pub fn cookie_header_for(
         host: *const core::ffi::c_char, path: *const core::ffi::c_char, secure: core::ffi::c_int,
         out: *mut core::ffi::c_char, max: core::ffi::c_int,
     ) -> core::ffi::c_int;
@@ -280,16 +342,9 @@ unsafe extern "C" {
         host: *const core::ffi::c_char, path: *const core::ffi::c_char, resp: *const core::ffi::c_char,
         len: core::ffi::c_int,
     ) -> core::ffi::c_int;
-    pub fn cookie_set_one(
-        host: *const core::ffi::c_char, path: *const core::ffi::c_char, hdr: *const core::ffi::c_char,
-    ) -> core::ffi::c_int;
-    pub fn cookie_reset();
     pub fn nic_init() -> core::ffi::c_int;
-    pub fn nic_mac() -> *const u8;
-    pub fn nic_send(frame: *const core::ffi::c_void, len: u16) -> core::ffi::c_int;
-    pub fn nic_receive(out: *mut core::ffi::c_void, max: u16) -> core::ffi::c_int;
-    pub fn nic_rx_total() -> u64;
     pub fn nic_name() -> *const core::ffi::c_char;
+    pub fn e1000_report();
     pub fn nvgpu_drm_ok() -> core::ffi::c_int;
     pub fn nvgpu_pci_bdf(bus: *mut core::ffi::c_uint, slot: *mut core::ffi::c_uint, func: *mut core::ffi::c_uint);
     pub fn nvgpu_pci_cfg(off: core::ffi::c_uint) -> u32;
@@ -489,6 +544,18 @@ unsafe extern "C" {
     pub fn timer_hz() -> u32;
     pub fn timer_tick_ms() -> u32;
     pub fn timer_wait(ticks: u64);
+    pub fn tls_get(
+        host: *const core::ffi::c_char, path: *const core::ffi::c_char, out: *mut u8, max: core::ffi::c_int,
+    ) -> core::ffi::c_int;
+    pub fn tls_ws_open(host: *const core::ffi::c_char) -> core::ffi::c_int;
+    pub fn tls_ws_write(data: *const u8, len: core::ffi::c_int) -> core::ffi::c_int;
+    pub fn tls_ws_read(out: *mut u8, max: core::ffi::c_int) -> core::ffi::c_int;
+    pub fn tls_ws_close();
+    pub fn tls_cert_status() -> core::ffi::c_int;
+    pub fn tls_chain_anchored() -> core::ffi::c_int;
+    pub fn tls_host_match() -> core::ffi::c_int;
+    pub fn tls_leaf_cn() -> *const core::ffi::c_char;
+    pub fn tls_leaf_expiry() -> *const core::ffi::c_char;
     pub static mut g_unix_verbose: core::ffi::c_int;
     pub fn unix_listen(path: *const core::ffi::c_char) -> core::ffi::c_int;
     pub fn unix_connect(path: *const core::ffi::c_char) -> core::ffi::c_int;

@@ -7,15 +7,8 @@ pub type browser_t = browser;
 #[repr(C)]
 #[derive(Debug, Copy, Clone)]
 pub struct tcp_conn {
-    pub ip: [u8; 4usize],
-    pub gw: [u8; 6usize],
-    pub sport: u16,
-    pub dport: u16,
-    pub myseq: u32,
-    pub theirseq: u32,
+    pub id: u32,
     pub up: core::ffi::c_int,
-    pub errno_hint: core::ffi::c_int,
-    pub ooo_idx: core::ffi::c_int,
 }
 #[repr(C)]
 #[derive(Debug, Copy, Clone)]

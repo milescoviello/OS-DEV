@@ -23,8 +23,6 @@ struct bpf_insn { uint8_t op, a, b, _pad; int32_t imm; };
 
 struct bpf_ctx { uint32_t dir, proto, sport, dport, len; };
 
-int  bpf_loaded(void);
-long bpf_run(const struct bpf_ctx *ctx);
 long bpf_run_prog(const struct bpf_insn *prog, int n, const struct bpf_ctx *ctx);
 int  bpf_verify(const struct bpf_insn *in, int n);
 void bpf_jit_selftest(void);

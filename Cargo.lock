@@ -94,9 +94,18 @@ dependencies = [
  "codec",
  "crypto",
  "disk",
+ "net",
  "testkit",
+ "tls",
  "usb",
  "web",
+]
+
+[[package]]
+name = "net"
+version = "0.0.0"
+dependencies = [
+ "testkit",
 ]
 
 [[package]]

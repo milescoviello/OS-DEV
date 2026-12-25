@@ -1,7 +1,6 @@
 use super::{Error, FileSystem, Path, Result};
-use crate::bindings::{netfs_read, netfs_write};
 use crate::ipc::board::{self, COUNTERS, FLAGS, MAILBOXES};
-use crate::{bpf, pci, user_files};
+use crate::{bpf, net, pci, user_files};
 
 const SMALLEST_NUMBER: usize = 2;
 
@@ -20,18 +19,6 @@ impl Service {
     const fn new(prefix: &'static [u8]) -> Self {
         Self { prefix, has_names: true, read: |_, _, _| None, write: |_, _| None, is_ready: |_| true }
     }
-}
-
-fn read_connection(name: &Path, out: &mut [u8]) -> Option<usize> {
-    // SAFETY: the path is a C string, and `out` is as large as the size passed with it.
-    let len = unsafe { netfs_read(name.as_c().as_ptr(), out.as_mut_ptr().cast(), out.len() as u64) };
-    usize::try_from(len).ok()
-}
-
-fn write_connection(name: &Path, data: &[u8]) -> Option<usize> {
-    // SAFETY: the path is a C string, and the data is as long as the size passed with it.
-    let len = unsafe { netfs_write(name.as_c().as_ptr(), data.as_ptr().cast(), data.len() as u64) };
-    usize::try_from(len).ok()
 }
 
 static SERVICES: [Service; 8] = [
@@ -53,7 +40,11 @@ static SERVICES: [Service; 8] = [
         is_ready: |name| board::is_ready(&COUNTERS, name.bytes()),
         ..Service::new(b"/event")
     },
-    Service { read: |name, _, out| read_connection(name, out), write: write_connection, ..Service::new(b"/net/tcp") },
+    Service {
+        read: |name, _, out| net::files::read(name.bytes(), out),
+        write: |name, data| net::files::write(name.bytes(), data),
+        ..Service::new(b"/net/tcp")
+    },
     Service { read: |name, _, out| board::sleep_and_tick(name.bytes(), out), ..Service::new(b"/timer") },
     Service { read: |name, _, out| user_files::read(name.bytes(), out), ..Service::new(b"/fan") },
     Service {

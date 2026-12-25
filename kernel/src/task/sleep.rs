@@ -73,8 +73,20 @@ pub fn do_not_wait() {
     with_current((), |task| task.wake_pending = 1);
 }
 
+pub fn forget_wake() {
+    with_current((), |task| task.wake_pending = 0);
+}
+
 pub fn sleep_ms(ms: u64) {
     sleep(ms, 0);
+}
+
+pub fn sleep_until_woken(most_ms: u64) {
+    if with_current(true, |task| task.pin_core >= 0) {
+        start::sleep_until_interrupt();
+    } else {
+        block(timer::ns() + most_ms * NS_PER_MS, 0, false);
+    }
 }
 
 unsafe extern "C" fn block_from(from: u64) {

@@ -1,7 +1,7 @@
 use core::ffi::{CStr, c_char, c_int};
 use core::fmt::{self, Write};
 use core::hint::spin_loop;
-use core::sync::atomic::{AtomicBool, AtomicI32, AtomicPtr, AtomicU8, AtomicU32, AtomicUsize, Ordering::*};
+use core::sync::atomic::{AtomicBool, AtomicI32, AtomicU8, AtomicU32, Ordering::*};
 
 use capi::export;
 
@@ -27,10 +27,6 @@ static DESKTOP_OWNS_SCREEN: AtomicBool = AtomicBool::new(false);
 
 static LOG: [AtomicU8; LOG_SIZE] = [const { AtomicU8::new(0) }; LOG_SIZE];
 static LOGGED: AtomicU32 = AtomicU32::new(0);
-
-static CAPTURE: AtomicPtr<u8> = AtomicPtr::new(core::ptr::null_mut());
-static CAPTURE_ROOM: AtomicUsize = AtomicUsize::new(0);
-static CAPTURED: AtomicUsize = AtomicUsize::new(0);
 
 /// The holder is a task, not a core, so that interrupts can stay on: a line takes about 7 ms to send, and a handler
 /// that interrupts the holder counts as the holder.
@@ -83,16 +79,6 @@ fn log(byte: u8) {
     LOG[index % LOG_SIZE].store(byte, Relaxed);
 }
 
-fn capture(byte: u8) {
-    let start = CAPTURE.load(Acquire);
-    let len = CAPTURED.load(Relaxed);
-    if !start.is_null() && len + 1 < CAPTURE_ROOM.load(Relaxed) {
-        // SAFETY: `console_capture_begin` was given this much room, and it stays valid until `console_capture_end`.
-        unsafe { start.add(len).write(byte) };
-        CAPTURED.store(len + 1, Relaxed);
-    }
-}
-
 fn put(byte: u8) {
     if !USES_FRAMEBUFFER.load(Relaxed) {
         text_screen::put(byte);
@@ -101,7 +87,6 @@ fn put(byte: u8) {
         unsafe { fbcon_putc(byte.cast_signed()) };
     }
     log(byte);
-    capture(byte);
     if byte == b'\n' {
         serial::put(b'\r');
     }
@@ -123,10 +108,9 @@ macro_rules! log {
     };
 }
 
-/// The copy is one byte shorter than `room`, for the zero that C callers expect.
-pub fn recent(room: usize) -> impl Iterator<Item = u8> {
+pub fn recent(most: usize) -> impl Iterator<Item = u8> {
     let end = LOGGED.load(Relaxed) as usize;
-    let len = end.min(LOG_SIZE).min(room.saturating_sub(1));
+    let len = end.min(LOG_SIZE).min(most);
     (end - len..end).map(|index| LOG[index % LOG_SIZE].load(Relaxed))
 }
 
@@ -170,10 +154,6 @@ export! {
     fn console_enable_gfx() { USES_FRAMEBUFFER.store(true, Relaxed) }
     fn console_gfx_release() { DESKTOP_OWNS_SCREEN.store(true, Relaxed) }
     fn console_in_panic() -> c_int { is_panicking().into() }
-    fn console_capture_end() -> c_int {
-        CAPTURE.store(core::ptr::null_mut(), Release);
-        CAPTURED.load(Relaxed) as c_int
-    }
 }
 
 export! {
@@ -184,23 +164,5 @@ export! {
     unsafe fn console_write_n(text: *const c_char, len: u64) {
         let _turn = Turn::take();
         capi::memory::slice(text.cast(), len as usize).iter().copied().for_each(put);
-    }
-    unsafe fn console_capture_begin(start: *mut c_char, room: c_int) {
-        CAPTURED.store(0, Relaxed);
-        CAPTURE_ROOM.store(usize::try_from(room).unwrap_or(0), Relaxed);
-        CAPTURE.store(start.cast(), Release);
-    }
-    unsafe fn klog_copy(out: *mut c_char, room: c_int) -> c_int {
-        let room = usize::try_from(room).unwrap_or(0);
-        if out.is_null() || room <= 1 {
-            return 0;
-        }
-        let mut len = 0;
-        for byte in recent(room) {
-            out.add(len).write(byte.cast_signed());
-            len += 1;
-        }
-        out.add(len).write(0);
-        len as c_int
     }
 }

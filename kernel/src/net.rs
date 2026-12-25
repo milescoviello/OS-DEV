@@ -1,0 +1,374 @@
+mod check;
+mod console;
+mod datagrams;
+pub mod files;
+pub mod filter;
+mod http;
+mod lease;
+mod names;
+mod neighbours;
+mod programs;
+mod server;
+mod sockets;
+mod stream;
+mod transfer;
+mod websocket;
+
+use alloc::collections::VecDeque;
+use alloc::vec::Vec;
+use core::fmt::{self, Write};
+
+use capi::export;
+use net::tcp::{Connection, Flags, Segment, Sequence};
+use net::wire::{Arp, Content, Frame, Packet, Received, Route, parse};
+use net::{Address, Mac, dhcp};
+
+use crate::lock::{Lock, TaskLock, with_interrupts};
+use crate::task::Task;
+use crate::wait::Waiters;
+use crate::{cards, log, random, task, timer};
+use datagrams::Datagram;
+use neighbours::Neighbours;
+
+const LARGEST_RECEIVED: usize = 1600;
+const FRAMES_AT_ONCE: usize = 64;
+const MOST_LOOPING: usize = 64;
+const MOST_ECHOES: usize = 16;
+const MOST_REQUESTS: usize = 64;
+const MOST_CONNECTIONS: usize = 256;
+const REQUEST_MS: u64 = 2000;
+const ABANDONED_MS: u64 = 30_000;
+const SERVICE_MS: u64 = 100;
+
+struct Settings {
+    own: Address,
+    gateway: Address,
+    mask: Address,
+    name_server: Address,
+    is_leased: bool,
+}
+
+struct Wire {
+    settings: Settings,
+    neighbours: Neighbours,
+    number: u16,
+    looping: VecDeque<Vec<u8>>,
+}
+
+struct Entry {
+    id: u32,
+    route: Route,
+    own_port: u16,
+    port: u16,
+    connection: Connection,
+    abandoned_at: Option<u64>,
+}
+
+struct Request {
+    route: Route,
+    own_port: u16,
+    port: u16,
+    sequence: Sequence,
+    window: u16,
+    at: u64,
+}
+
+impl Request {
+    fn is_for(&self, port: u16, now: u64) -> bool {
+        self.own_port == port && now - self.at < REQUEST_MS
+    }
+}
+
+struct Network {
+    wire: Wire,
+    datagrams: VecDeque<Datagram>,
+    echoes: VecDeque<(Address, u16)>,
+    requests: VecDeque<Request>,
+    connections: Vec<Entry>,
+    last_id: u32,
+    raw: VecDeque<Vec<u8>>,
+    raw_until: u64,
+}
+
+static NETWORK: TaskLock<Network> = TaskLock::new(Network {
+    wire: Wire {
+        settings: Settings {
+            own: Address([10, 0, 2, 15]),
+            gateway: Address([10, 0, 2, 2]),
+            mask: Address([255, 255, 255, 0]),
+            name_server: Address([10, 0, 2, 3]),
+            is_leased: false,
+        },
+        neighbours: Neighbours::new(),
+        number: 0,
+        looping: VecDeque::new(),
+    },
+    datagrams: VecDeque::new(),
+    echoes: VecDeque::new(),
+    requests: VecDeque::new(),
+    connections: Vec::new(),
+    last_id: 0,
+    raw: VecDeque::new(),
+    raw_until: 0,
+});
+
+static WAITING: Lock<Waiters> = Lock::new(Waiters::new());
+
+fn copy(bytes: &[u8]) -> Option<Vec<u8>> {
+    let mut copy = Vec::new();
+    copy.try_reserve_exact(bytes.len()).ok()?;
+    copy.extend_from_slice(bytes);
+    Some(copy)
+}
+
+fn zeroed(len: usize) -> Option<Vec<u8>> {
+    let mut bytes = Vec::new();
+    bytes.try_reserve_exact(len).ok()?;
+    bytes.resize(len, 0);
+    Some(bytes)
+}
+
+fn push_newest<T>(queue: &mut VecDeque<T>, most: usize, item: T) {
+    if queue.len() >= most {
+        queue.pop_front();
+    }
+    if queue.try_reserve(1).is_ok() {
+        queue.push_back(item);
+    }
+}
+
+fn random_number() -> u32 {
+    let mut bytes = [0; 4];
+    random::fill(&mut bytes);
+    u32::from_le_bytes(bytes)
+}
+
+impl Wire {
+    fn next_hop(&self, to: Address) -> Address {
+        let Settings { own, gateway, mask, .. } = self.settings;
+        if to.is_in_the_net_of(own, mask) { to } else { gateway }
+    }
+
+    fn route_with(&self, to: Address, mac: Mac) -> Route {
+        Route { own_mac: cards::address(), own: self.settings.own, mac, to }
+    }
+
+    fn route_inside(&self, to: Address) -> Option<Route> {
+        let is_inside = to.is_loopback() || to == self.settings.own;
+        is_inside.then(|| Route { own: to, ..self.route_with(to, cards::address()) })
+    }
+
+    fn send(&mut self, to: Address, frame: &Frame) {
+        if self.route_inside(to).is_none() {
+            cards::send(frame.bytes());
+        } else if let Some(frame) = copy(frame.bytes()) {
+            push_newest(&mut self.looping, MOST_LOOPING, frame);
+        }
+    }
+
+    fn next_number(&mut self) -> u16 {
+        self.number = self.number.wrapping_add(1);
+        self.number
+    }
+
+    fn send_segment(&mut self, route: &Route, segment: &Segment) {
+        let frame = Frame::tcp(route, self.next_number(), segment);
+        self.send(route.to, &frame);
+    }
+
+    fn receive_arp(&mut self, arp: &Arp, now: u64) {
+        let own = self.settings.own;
+        self.neighbours.learn(arp, self.settings.gateway, now);
+        if arp.is_request && arp.to == own {
+            cards::send(Frame::answer(cards::address(), own, arp).bytes());
+        }
+    }
+
+    fn is_ours(&self, packet: &Packet) -> bool {
+        let is_lease = matches!(packet.content, Content::Udp { to_port: dhcp::CLIENT_PORT, .. });
+        packet.to == self.settings.own || packet.to.is_loopback() || is_lease
+    }
+}
+
+impl Network {
+    fn receive(&mut self, frame: &[u8], now: u64) {
+        if now >= self.raw_until {
+            self.raw.clear();
+        } else if let Some(frame) = copy(frame) {
+            push_newest(&mut self.raw, MOST_LOOPING, frame);
+        }
+        match parse(frame) {
+            Some(Received::Arp(arp)) => self.wire.receive_arp(&arp, now),
+            Some(Received::Ip(packet)) if self.wire.is_ours(&packet) => self.receive_packet(&packet, now),
+            _ => {}
+        }
+    }
+
+    fn receive_packet(&mut self, packet: &Packet, now: u64) {
+        match packet.content {
+            Content::EchoReply { sequence, .. } => push_newest(&mut self.echoes, MOST_ECHOES, (packet.from, sequence)),
+            Content::Udp { from_port, to_port, data } => {
+                self.keep_datagram(packet.from, from_port, to_port, data, now);
+            }
+            Content::Tcp(segment) => self.receive_segment(packet, &segment, now),
+            Content::Other => {}
+        }
+    }
+
+    fn receive_segment(&mut self, packet: &Packet, segment: &Segment, now: u64) {
+        let Self { wire, connections, requests, .. } = self;
+        let ends = (packet.from, segment.from_port, segment.to_port);
+        if let Some(entry) = connections.iter_mut().find(|entry| (entry.route.to, entry.port, entry.own_port) == ends) {
+            let Entry { route, connection, .. } = entry;
+            connection.receive(segment, now, &mut |segment| wire.send_segment(route, segment));
+        } else if segment.flags.asks_for_a_connection() {
+            let is_known = |request: &Request| (request.route.to, request.port, request.own_port) == ends;
+            requests.retain(|request| !is_known(request) && now - request.at < REQUEST_MS);
+            let route = Route { own: packet.to, ..wire.route_with(packet.from, packet.from_mac) };
+            let (own_port, port, sequence) = (segment.to_port, segment.from_port, segment.sequence);
+            let request = Request { route, own_port, port, sequence, window: segment.window, at: now };
+            push_newest(requests, MOST_REQUESTS, request);
+        }
+    }
+
+    fn work(&mut self, now: u64) -> bool {
+        let mut has_news = false;
+        let mut frame = [0; LARGEST_RECEIVED];
+        for _ in 0..FRAMES_AT_ONCE {
+            if let Some(frame) = self.wire.looping.pop_front() {
+                self.receive(&frame, now);
+            } else if let Some(len) = cards::receive(&mut frame) {
+                self.receive(&frame[..len], now);
+            } else {
+                break;
+            }
+            has_news = true;
+        }
+        let Self { wire, connections, .. } = self;
+        for Entry { route, connection, .. } in &mut *connections {
+            connection.tick(now, &mut |segment| wire.send_segment(route, segment));
+        }
+        connections
+            .retain(|entry| entry.abandoned_at.is_none_or(|at| !entry.connection.is_over() && now - at < ABANDONED_MS));
+        has_news
+    }
+
+    fn add_connection(
+        &mut self,
+        route: Route,
+        own_port: u16,
+        port: u16,
+        start: impl FnOnce(&mut dyn FnMut(&Segment)) -> Connection,
+    ) -> Option<u32> {
+        if self.connections.len() >= MOST_CONNECTIONS || self.connections.try_reserve(1).is_err() {
+            return None;
+        }
+        let connection = start(&mut |segment| self.wire.send_segment(&route, segment));
+        self.last_id = self.last_id.wrapping_add(1).max(1);
+        self.connections.push(Entry { id: self.last_id, route, own_port, port, connection, abandoned_at: None });
+        Some(self.last_id)
+    }
+
+    fn ask_for_connection(&mut self, route: Route, port: u16, now: u64) -> Option<u32> {
+        const FIRST_PORT: u16 = 40_000;
+        const PORTS: u16 = 0x4000;
+        let is_used = |own_port: &u16| self.connections.iter().any(|entry| entry.own_port == *own_port);
+        let start = random_number() as u16 % PORTS;
+        let own_port = (0..PORTS).map(|step| FIRST_PORT + (start + step) % PORTS).find(|port| !is_used(port))?;
+        let first = Sequence(random_number());
+        self.add_connection(route, own_port, port, |mut send| Connection::ask(own_port, port, first, now, &mut send))
+    }
+
+    fn answer_request(&mut self, own_port: u16, now: u64) -> Option<u32> {
+        let place = self.requests.iter().position(|request| request.is_for(own_port, now))?;
+        let Request { route, port, sequence, window, .. } = self.requests.remove(place)?;
+        let (acknowledged, flags) = (Sequence(0), Flags(Flags::SYN));
+        let asked = Segment { from_port: port, to_port: own_port, sequence, acknowledged, flags, window, data: &[] };
+        let first = Sequence(random_number());
+        self.add_connection(route, own_port, port, |mut send| Connection::answer(&asked, first, now, &mut send))
+    }
+}
+
+pub fn wake_waiting() {
+    WAITING.lock().wake();
+}
+
+fn join_waiting() {
+    let mut waiting = WAITING.lock();
+    if !waiting.is_full() {
+        waiting.join();
+    }
+}
+
+fn with<T>(run: impl FnOnce(&mut Network, u64) -> T) -> T {
+    with_interrupts(|| {
+        let mut network = NETWORK.lock();
+        let now = timer::ms();
+        let has_news = network.work(now);
+        let result = run(&mut network, now);
+        drop(network);
+        if has_news {
+            wake_waiting();
+        }
+        result
+    })
+}
+
+/// A signal can end a sleep here too, and forgetting its wake-up is safe: signals are looked for on the way back to
+/// the program.
+fn wait<T>(most_ms: u64, mut look: impl FnMut(&mut Network, u64) -> Option<T>) -> Option<T> {
+    let end = timer::ms() + most_ms;
+    loop {
+        join_waiting();
+        let found = with(&mut look);
+        let now = timer::ms();
+        if found.is_some() || now >= end {
+            WAITING.lock().leave();
+            task::forget_wake();
+            return found;
+        }
+        with_interrupts(|| task::sleep_until_woken(cards::poll_ms().min(end - now)));
+    }
+}
+
+pub fn forget(task: *mut Task) {
+    WAITING.lock().forget(task);
+}
+
+pub fn print(out: &mut impl Write) -> fmt::Result {
+    let (own, gateway, name_server) = settings(|settings| (settings.own, settings.gateway, settings.name_server));
+    writeln!(out, "iface    ip {own}  mac {}", ShownMac(mac()))?;
+    writeln!(out, "gateway  {gateway}    dns {name_server}\nroute    default via {gateway}\n")?;
+    writeln!(out, "ARP cache (IP -> MAC):")?;
+    with_interrupts(|| NETWORK.lock().wire.neighbours.clone()).print(out, timer::ms())?;
+    writeln!(out, "\nDNS cache (host -> IP):")?;
+    names::print(out, timer::ms())
+}
+
+struct ShownMac(Mac);
+
+impl fmt::Display for ShownMac {
+    fn fmt(&self, out: &mut fmt::Formatter) -> fmt::Result {
+        let [a, b, c, d, e, f] = self.0;
+        write!(out, "{a:02x}:{b:02x}:{c:02x}:{d:02x}:{e:02x}:{f:02x}")
+    }
+}
+
+fn settings<T>(read: impl FnOnce(&Settings) -> T) -> T {
+    with_interrupts(|| read(&NETWORK.lock().wire.settings))
+}
+
+fn mac() -> Mac {
+    cards::address()
+}
+
+export! {
+    fn net_rx_service() {
+        log!("[net] this machine answers other machines while no program uses the network");
+        loop {
+            join_waiting();
+            with(|_, _| ());
+            task::sleep_until_woken(SERVICE_MS);
+        }
+    }
+}

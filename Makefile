@@ -985,11 +985,8 @@ x509test:
 tlsfuzztest:
 	@$(CARGO_BUILD) test -p tls a_certificate
 
-nettest: $(HOST_RS)
-	@tests/run-net-tests.sh
-
-tcpreliabletest: $(HOST_RS)
-	@tests/run-tcp-reliable-test.sh
+nettest:
+	@$(CARGO_BUILD) test -p net
 
 nodetest: $(KERNEL) $(DISK) $(EXT2IMG)
 	@sh tests/run-node-test.sh
@@ -1069,9 +1066,6 @@ shsorttest:
 shtxttest:
 	@tests/run-shtxt-tests.sh
 
-wsframetest:
-	@tests/run-wsframe-tests.sh
-
 desktoptest: $(KERNEL) $(DISK)
 	@tests/run-desktop-tests.sh
 
@@ -1083,9 +1077,6 @@ faultvaddrtest: $(KERNEL) $(DISK) $(EXT2IMG)
 
 ipctest: $(KERNEL) $(DISK)
 	@tests/run-ipc-tests.sh
-
-wsclienttest:
-	@tests/run-wsclient-tests.sh
 
 sha1test:
 	@$(CARGO_BUILD) test -p crypto --test published sha1
@@ -1219,12 +1210,12 @@ udpporttest:
 firefoxconsistencytest:
 	@tests/run-firefox-consistency-test.sh
 
-HOST_SUITES := xkbtest x509test tlsfuzztest nettest tcpreliabletest ext2test \
+HOST_SUITES := xkbtest x509test tlsfuzztest nettest ext2test \
 	kattest bignumfuzztest barrettfuzztest deflatetest ziptest \
 	tartest heaptest elftest \
 	urltest shgreptest shsedtest \
-	shmathtest shsplittest shbracetest shexpandtest shquotetest shtesttest lsfmttest shsorttest shtxttest wsframetest \
-	wsclienttest sha1test calctest sheettest plottest jsoncoretest difftest editortest \
+	shmathtest shsplittest shbracetest shexpandtest shquotetest shtesttest lsfmttest shsorttest shtxttest \
+	sha1test calctest sheettest plottest jsoncoretest difftest editortest \
 	arctest hashtest normpathtest completetest lxargsplittest
 GUEST_SUITES := stackusagetest guestlogintest waylandtest lxinettest boottest kstacktest ustacktest wxtest smeptest smpthreadtest smpschedtest \
 	journalguesttest fatjournaltest netcontest gdbstubtest rtl8139test virtionettest virtioblktest virtiorngtest \

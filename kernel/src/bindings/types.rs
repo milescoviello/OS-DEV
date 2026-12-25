@@ -1,5 +1,14 @@
-pub const FW_IN: u32 = 0;
-pub const FW_OUT: u32 = 1;
+pub const SOL_SOCKET: u32 = 1;
+pub const SO_REUSEADDR: u32 = 2;
+pub const SO_KEEPALIVE: u32 = 9;
+pub const SO_ERROR: u32 = 4;
+pub const SO_RCVTIMEO: u32 = 20;
+pub const IPPROTO_TCP: u32 = 6;
+pub const TCP_NODELAY: u32 = 1;
+pub const ENETUNREACH: u32 = 101;
+pub const ENOBUFS: u32 = 105;
+pub const ETIMEDOUT: u32 = 110;
+pub const ECONNREFUSED: u32 = 111;
 #[repr(C)]
 #[derive(Debug)]
 pub struct app {
@@ -129,6 +138,21 @@ pub struct multiboot_mmap_entry {
     pub addr: u64,
     pub len: u64,
     pub type_: u32,
+}
+#[repr(C)]
+#[derive(Debug, Copy, Clone)]
+pub struct net_settings_t {
+    pub ip: [u8; 4usize],
+    pub gateway: [u8; 4usize],
+    pub dns: [u8; 4usize],
+    pub mac: [u8; 6usize],
+    pub is_leased: core::ffi::c_int,
+}
+#[repr(C)]
+#[derive(Debug, Copy, Clone)]
+pub struct tcp_conn {
+    pub id: u32,
+    pub up: core::ffi::c_int,
 }
 #[repr(C)]
 #[derive(Debug, Copy, Clone)]

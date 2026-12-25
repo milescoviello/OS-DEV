@@ -104,6 +104,23 @@ fn seconds_since_1970(time: &rtc_time) -> u32 {
     (days * 86_400 + i64::from(time.hour * 3600 + time.min * 60 + time.sec)) as u32
 }
 
+fn from_seconds_since_1970(seconds: u32) -> rtc_time {
+    let (days, second) = ((seconds / 86_400) as i32 + 719_468, (seconds % 86_400) as i32);
+    let (era, day_of_era) = (days / 146_097, days % 146_097);
+    let year_of_era = (day_of_era - day_of_era / 1460 + day_of_era / 36_524 - day_of_era / 146_096) / 365;
+    let day_of_year = day_of_era - (365 * year_of_era + year_of_era / 4 - year_of_era / 100);
+    let month_from_march = (5 * day_of_year + 2) / 153;
+    let month = if month_from_march < 10 { month_from_march + 3 } else { month_from_march - 9 };
+    rtc_time {
+        year: year_of_era + era * 400 + i32::from(month <= 2),
+        month,
+        day: day_of_year - (153 * month_from_march + 2) / 5 + 1,
+        hour: second / 3600,
+        min: second / 60 % 60,
+        sec: second % 60,
+    }
+}
+
 fn now() -> rtc_time {
     let (time, status) = CHIP.lock().read_time();
     decode(time, status)
@@ -112,6 +129,10 @@ fn now() -> rtc_time {
 pub fn date_and_time() -> [i32; 6] {
     let time = now();
     [time.year, time.month, time.day, time.hour, time.min, time.sec]
+}
+
+pub fn set(seconds: u32) {
+    CHIP.lock().write_time(&from_seconds_since_1970(seconds));
 }
 
 pub fn seconds() -> u32 {
@@ -204,6 +225,14 @@ mod tests {
 
     fn numbers(time: &rtc_time) -> [i32; 6] {
         [time.year, time.month, time.day, time.hour, time.min, time.sec]
+    }
+
+    #[test]
+    fn seconds_become_the_date_that_they_came_from() {
+        assert_eq!(numbers(&from_seconds_since_1970(951_782_400)), [2000, 2, 29, 0, 0, 0]);
+        for seconds in (0..=u32::MAX).step_by(86_399 * 7) {
+            assert_eq!(seconds_since_1970(&from_seconds_since_1970(seconds)), seconds);
+        }
     }
 
     #[test]
