@@ -103,6 +103,20 @@ pub fn mouse() -> Mouse {
     }
 }
 
+#[derive(Default)]
+pub struct Clicks {
+    was_down: bool,
+}
+
+impl Clicks {
+    pub fn poll(&mut self) -> Option<[i32; 2]> {
+        let Mouse { x, y, is_left_down, .. } = mouse();
+        let is_new = is_left_down && !self.was_down;
+        self.was_down = is_left_down;
+        (is_new && x >= 0).then_some([x, y])
+    }
+}
+
 pub fn mouse_moves() -> [i32; 2] {
     let moves = ask(SYS_mouse_rel, []);
     [moves as i32, (moves >> 32) as i32]
