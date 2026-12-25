@@ -11,11 +11,11 @@ const CHIME_HZ: [u32; 4] = [523, 659, 784, 1047];
 const CHIME_NOTE_MS: u32 = 90;
 
 // SAFETY: these are the PC's timer channel 2 and speaker gate, which only this module uses for sound.
-const PIT_COMMAND: Port = unsafe { Port::new(0x43) };
+const PIT_COMMAND: Port<u8> = unsafe { Port::new(0x43) };
 // SAFETY: as above.
-const PIT_CHANNEL_2: Port = unsafe { Port::new(0x42) };
+const PIT_CHANNEL_2: Port<u8> = unsafe { Port::new(0x42) };
 // SAFETY: as above.
-const SPEAKER_GATE: Port = unsafe { Port::new(0x61) };
+const SPEAKER_GATE: Port<u8> = unsafe { Port::new(0x61) };
 
 fn divisor(hz: u32) -> u16 {
     u16::try_from(PIT_HZ / hz).unwrap_or(u16::MAX)

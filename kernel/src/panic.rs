@@ -2,14 +2,14 @@ use core::arch::asm;
 use core::fmt::{self, Write};
 use core::panic::PanicInfo;
 
-use crate::bindings::{console_panic_mode, console_write_n};
+use crate::bindings::console_panic_mode;
+use crate::console;
 
 struct Console;
 
 impl Write for Console {
     fn write_str(&mut self, text: &str) -> fmt::Result {
-        // SAFETY: the pointer and length describe `text`, and the console only reads it.
-        unsafe { console_write_n(text.as_ptr().cast(), text.len() as u64) };
+        console::write(text.as_bytes());
         Ok(())
     }
 }

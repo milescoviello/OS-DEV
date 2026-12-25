@@ -58,6 +58,7 @@ dependencies = [
  "capi",
  "codec",
  "crypto",
+ "web",
 ]
 
 [[package]]

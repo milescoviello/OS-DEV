@@ -1,7 +1,6 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
-#include "../../kernel/cssprop.c"
 #include "../../kernel/include/cssborder.h"
 
 static int fails;

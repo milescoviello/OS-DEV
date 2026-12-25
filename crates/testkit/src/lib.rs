@@ -43,10 +43,12 @@ impl Default for Fold {
 }
 
 impl Fold {
+    pub fn byte(&mut self, byte: u8) {
+        self.0 = (self.0 ^ u64::from(byte)).wrapping_mul(0x100_0000_01B3);
+    }
+
     pub fn bytes(&mut self, bytes: &[u8]) {
-        for &byte in (bytes.len() as u64).to_le_bytes().iter().chain(bytes) {
-            self.0 = (self.0 ^ u64::from(byte)).wrapping_mul(0x100_0000_01B3);
-        }
+        (bytes.len() as u64).to_le_bytes().iter().chain(bytes).for_each(|&byte| self.byte(byte));
     }
 
     pub fn number(&mut self, value: impl Into<i64>) {
