@@ -112,16 +112,6 @@ pub trait Paint {
         }
     }
 
-    fn disc(&mut self, x: i32, y: i32, radius: i32, color: u32) {
-        for down in -radius..=radius {
-            for right in -radius..=radius {
-                if right * right + down * down <= radius * radius {
-                    self.bar(x + right, y + down, 1, 1, color);
-                }
-            }
-        }
-    }
-
     fn gauge(&mut self, area: Area, percent: i32) {
         let color = match percent {
             ..70 => color::GREEN,

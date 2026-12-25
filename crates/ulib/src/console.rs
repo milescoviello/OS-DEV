@@ -77,6 +77,24 @@ pub fn print(arguments: Arguments) {
     pieces.flush();
 }
 
+pub fn print_cells(cells: impl IntoIterator<Item = (u8, Color)>) {
+    let mut run = [0; 80];
+    let mut len = 0;
+    let mut color = Color::Green;
+    for (character, next) in cells {
+        if len == run.len() || next != color && len > 0 {
+            set_color(color);
+            write(&run[..len]);
+            len = 0;
+        }
+        color = next;
+        run[len] = character;
+        len += 1;
+    }
+    set_color(color);
+    write(&run[..len]);
+}
+
 pub fn print_in(color: Color, arguments: Arguments) {
     set_color(color);
     print(arguments);

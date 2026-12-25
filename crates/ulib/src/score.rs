@@ -9,10 +9,16 @@ pub struct Score {
 
 impl Score {
     pub fn load(file: &'static str) -> Self {
+        Self::load_or(file, 0)
+    }
+
+    pub fn load_or(file: &'static str, default: u32) -> Self {
         let mut text = [0; 15];
         let digits = files::read(file, &mut text).unwrap_or_default();
         let digits = digits.iter().map_while(|byte| char::from(*byte).to_digit(10));
-        Self { file, best: digits.fold(0, |number, digit| number.wrapping_mul(10).wrapping_add(digit)) }
+        let number = digits
+            .fold(None, |number: Option<u32>, digit| Some(number.unwrap_or(0).wrapping_mul(10).wrapping_add(digit)));
+        Self { file, best: number.unwrap_or(default) }
     }
 
     pub fn save(&self) {
@@ -28,6 +34,14 @@ impl Score {
             self.save();
         }
         is_better
+    }
+
+    /// For games where less is better. Zero means that nobody has played yet.
+    pub fn lower_to(&mut self, score: u32) {
+        if self.best == 0 || score < self.best {
+            self.best = score;
+            self.save();
+        }
     }
 }
 

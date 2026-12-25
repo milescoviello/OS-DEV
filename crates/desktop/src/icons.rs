@@ -64,7 +64,7 @@ pub fn draw(surface: &mut Surface, icon: Icon, x: i32, y: i32) {
             surface.bar(x + 10, y + 3, 2, 9, color::CYAN);
         }
         Icon::Information => {
-            surface.disc(middle, center, 6, color::TEXT);
+            surface.disc([middle, center], 6, color::TEXT);
             surface.bar(middle, y + 3, 1, 2, color::MAGENTA);
             surface.bar(middle, y + 6, 1, 5, color::MAGENTA);
         }
@@ -93,7 +93,7 @@ pub fn draw_file(surface: &mut Surface, name: &[u8], x: i32, y: i32) {
             for row in 0..4 {
                 surface.bar(x + 7 - row, y + 8 + row, 1 + 2 * row, 1, color);
             }
-            surface.disc(x + 10, y + 5, 1, color);
+            surface.disc([x + 10, y + 5], 1, color);
         }
         Kind::Code => {
             for (inward, row) in [0, 1, 2, 1, 0].into_iter().zip(0..) {
@@ -107,7 +107,7 @@ pub fn draw_file(surface: &mut Surface, name: &[u8], x: i32, y: i32) {
             surface.bar(x + 6, y + 2, 1, 4, color);
         }
         Kind::Sound => {
-            surface.disc(x + 4, y + 10, 2, color);
+            surface.disc([x + 4, y + 10], 2, color);
             surface.bar(x + 5, y + 3, 1, 7, color);
             surface.bar(x + 6, y + 3, 2, 3, color);
         }

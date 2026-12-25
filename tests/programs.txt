@@ -1,5 +1,5 @@
 aclock seconds=20 sessions=2
-adv sessions=1 lines=help | look | n | get lamp | take lamp | i | inventory | go north | north | s | south | e | east | w | west | open door | use key | unlock door | take key | get key | drop lamp | light lamp | up | down | u | d | examine lamp | read note | attack troll | xyzzy | quit
+adv sessions=1 lines=help | look | n | w | take | e | take | n | t | i | s | e | get | w | s | e | look | take | w | take | e | l | take | i | inventory | north | s | up | xyzzy |  | w | n | w | quit
 asteroids codes=484b4d1e201139393913 slowest=150
 battleship keys=<up><down><left><right><space><enter><space><enter>rR slowest=200 seconds=120
 bclock seconds=20 sessions=2
