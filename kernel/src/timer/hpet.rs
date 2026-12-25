@@ -2,8 +2,8 @@ use core::ffi::c_int;
 
 use capi::export;
 
-use crate::memory::map_device;
 use crate::once::Once;
+use crate::shared::Shared;
 use crate::{acpi, log};
 
 const SIZE: u64 = 0x400;
@@ -17,26 +17,19 @@ const FS_PER_SECOND: u64 = 1_000_000_000_000_000;
 const FS_PER_NS: u64 = 1_000_000;
 
 struct Hpet {
-    registers: *mut u64,
+    registers: Shared,
     period_fs: u64,
 }
-
-// SAFETY: the registers stay mapped on every CPU, and each access is one read or write.
-unsafe impl Send for Hpet {}
-// SAFETY: as above.
-unsafe impl Sync for Hpet {}
 
 static HPET: Once<Option<Hpet>> = Once::new();
 
 impl Hpet {
     fn read(&self, offset: usize) -> u64 {
-        // SAFETY: `registers` maps the device's `SIZE` bytes.
-        unsafe { self.registers.byte_add(offset).read_volatile() }
+        self.registers.read(offset)
     }
 
     fn write(&self, offset: usize, value: u64) {
-        // SAFETY: as in `read`.
-        unsafe { self.registers.byte_add(offset).write_volatile(value) }
+        self.registers.write(offset, value);
     }
 
     fn find() -> Option<Self> {
@@ -45,7 +38,7 @@ impl Hpet {
             return None;
         };
         // SAFETY: the firmware's table says the timer's registers are at this address.
-        let mut hpet = Self { registers: unsafe { map_device(start..start + SIZE) }, period_fs: 0 };
+        let mut hpet = Self { registers: unsafe { Shared::registers(start..start + SIZE) }, period_fs: 0 };
         let capabilities = hpet.read(CAPABILITIES);
         hpet.period_fs = capabilities >> 32;
         if hpet.period_fs == 0 || hpet.period_fs > LONGEST_PERIOD_FS {

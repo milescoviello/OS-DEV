@@ -109,19 +109,6 @@ pub struct ksym {
     pub addr: core::ffi::c_ulong,
     pub name: *const core::ffi::c_char,
 }
-#[repr(C)]
-#[derive(Debug, Copy, Clone)]
-pub struct pci_device_t {
-    pub bus: u8,
-    pub slot: u8,
-    pub func: u8,
-    pub vendor_id: u16,
-    pub device_id: u16,
-    pub class_id: u8,
-    pub subclass: u8,
-    pub prog_if: u8,
-    pub valid: core::ffi::c_int,
-}
 #[repr(C, packed)]
 #[derive(Debug, Copy, Clone)]
 pub struct multiboot_info {
@@ -160,6 +147,19 @@ pub struct multiboot_mmap_entry {
     pub addr: u64,
     pub len: u64,
     pub type_: u32,
+}
+#[repr(C)]
+#[derive(Debug, Copy, Clone)]
+pub struct pci_device_t {
+    pub bus: u8,
+    pub slot: u8,
+    pub func: u8,
+    pub vendor_id: u16,
+    pub device_id: u16,
+    pub class_id: u8,
+    pub subclass: u8,
+    pub prog_if: u8,
+    pub valid: core::ffi::c_int,
 }
 #[repr(C)]
 #[derive(Debug, Copy, Clone)]
@@ -405,6 +405,9 @@ unsafe extern "C" {
     pub fn fanfs_serve() -> core::ffi::c_long;
     pub fn fanfs_wait(namebuf: *mut core::ffi::c_char, max: core::ffi::c_int) -> core::ffi::c_long;
     pub fn fanfs_provide(content: *const core::ffi::c_void, len: core::ffi::c_ulong) -> core::ffi::c_long;
+    pub fn fb_width() -> core::ffi::c_int;
+    pub fn fb_height() -> core::ffi::c_int;
+    pub fn fb_pixel(x: core::ffi::c_int, y: core::ffi::c_int, color: u32);
     pub fn fbcon_putc(c: core::ffi::c_char);
     pub fn fifo_make(path: *const core::ffi::c_char) -> core::ffi::c_int;
     pub fn fifo_pipe(path: *const core::ffi::c_char) -> core::ffi::c_int;
@@ -475,12 +478,15 @@ unsafe extern "C" {
     pub fn irq_route_ioapic(line: u8);
     pub fn irq_route_ioapic_pci(line: u8);
     pub fn irq_is_ioapic_routed(line: u8) -> core::ffi::c_int;
-    pub fn msi_irq_count(vector: u8) -> u64;
     pub fn watchdog_enable(seconds: core::ffi::c_uint);
     pub fn ioapic_init();
     pub fn ioapic_present() -> core::ffi::c_int;
     pub fn io_uring_enter(ring_uptr: u64) -> core::ffi::c_long;
+    pub fn keyboard_init();
     pub fn input_push(c: core::ffi::c_char);
+    pub fn input_trygetchar() -> core::ffi::c_int;
+    pub fn input_push_raw(ev: core::ffi::c_ushort);
+    pub fn input_pop_raw() -> core::ffi::c_int;
     pub fn kheap_init();
     pub fn kmalloc(size: usize) -> *mut core::ffi::c_void;
     pub fn kzalloc(size: usize) -> *mut core::ffi::c_void;
@@ -525,6 +531,17 @@ unsafe extern "C" {
     pub fn module_selftest();
     pub fn module_unload(name: *const core::ffi::c_char) -> core::ffi::c_int;
     pub fn module_list(buf: *mut core::ffi::c_char, max: core::ffi::c_int) -> core::ffi::c_int;
+    pub fn mouse_init();
+    pub fn mouse_x() -> core::ffi::c_int;
+    pub fn mouse_y() -> core::ffi::c_int;
+    pub fn mouse_buttons() -> core::ffi::c_int;
+    pub fn mouse_read_rel(dx: *mut core::ffi::c_int, dy: *mut core::ffi::c_int);
+    pub fn mouse_read_wheel() -> core::ffi::c_int;
+    pub fn mouse_add_wheel(dz: core::ffi::c_int);
+    pub fn mouse_set_abs(x: core::ffi::c_int, y: core::ffi::c_int, buttons: core::ffi::c_int);
+    pub fn mouse_paint_at(x: core::ffi::c_int, y: core::ffi::c_int);
+    pub fn mouse_cursor_w() -> core::ffi::c_int;
+    pub fn mouse_cursor_h() -> core::ffi::c_int;
     pub fn mqueue_open(
         name: *const core::ffi::c_char,
         maxmsg: core::ffi::c_int,
@@ -556,24 +573,6 @@ unsafe extern "C" {
         old_flags_out: *mut core::ffi::c_long,
     ) -> core::ffi::c_int;
     pub fn mqueue_unlink(name: *const core::ffi::c_char) -> core::ffi::c_int;
-    pub fn pci_read32(bus: u8, slot: u8, func: u8, off: u8) -> u32;
-    pub fn pci_write32(bus: u8, slot: u8, func: u8, off: u8, v: u32);
-    pub fn pci_read8(bus: u8, slot: u8, func: u8, off: u8) -> u8;
-    pub fn pci_read16(bus: u8, slot: u8, func: u8, off: u8) -> u16;
-    pub fn pci_write8(bus: u8, slot: u8, func: u8, off: u8, v: u8);
-    pub fn pci_write16(bus: u8, slot: u8, func: u8, off: u8, v: u16);
-    pub fn pci_find_cap(d: *const pci_device_t, cap_id: u8) -> u8;
-    pub fn pci_find(vendor: u16, device: u16) -> pci_device_t;
-    pub fn pci_find_class(class_id: u8, subclass: u8, prog_if: u8) -> pci_device_t;
-    pub fn pci_bar(d: *const pci_device_t, bar: core::ffi::c_int) -> u32;
-    pub fn pci_irq_line(d: *const pci_device_t) -> u8;
-    pub fn pci_enable_bus_master(d: *const pci_device_t);
-    pub fn pci_enumerate();
-    pub fn pci_collect(out: *mut pci_device_t, max: core::ffi::c_int) -> core::ffi::c_int;
-    pub fn pci_selftest();
-    pub fn msi_x_available(device: *const pci_device_t, table_size: *mut core::ffi::c_int) -> core::ffi::c_int;
-    pub fn msi_alloc_vector(handler: irq_handler_fn) -> core::ffi::c_int;
-    pub fn msi_x_route(device: *const pci_device_t, entry: core::ffi::c_int, vector: u8) -> core::ffi::c_int;
     pub fn net_ping_gateway() -> core::ffi::c_int;
     pub fn cookie_header_for(
         host: *const core::ffi::c_char,
@@ -613,6 +612,26 @@ unsafe extern "C" {
     ) -> core::ffi::c_long;
     pub fn notify_format(out: *mut core::ffi::c_char, max: core::ffi::c_int) -> core::ffi::c_int;
     pub fn notify_ready(name: *const core::ffi::c_char) -> core::ffi::c_int;
+    pub fn pci_read32(bus: u8, slot: u8, func: u8, off: u8) -> u32;
+    pub fn pci_write32(bus: u8, slot: u8, func: u8, off: u8, v: u32);
+    pub fn pci_read8(bus: u8, slot: u8, func: u8, off: u8) -> u8;
+    pub fn pci_read16(bus: u8, slot: u8, func: u8, off: u8) -> u16;
+    pub fn pci_write8(bus: u8, slot: u8, func: u8, off: u8, v: u8);
+    pub fn pci_write16(bus: u8, slot: u8, func: u8, off: u8, v: u16);
+    pub fn pci_find_cap(d: *const pci_device_t, cap_id: u8) -> u8;
+    pub fn pci_find(vendor: u16, device: u16) -> pci_device_t;
+    pub fn pci_find_class(class_id: u8, subclass: u8, prog_if: u8) -> pci_device_t;
+    pub fn pci_bar(d: *const pci_device_t, bar: core::ffi::c_int) -> u32;
+    pub fn pci_irq_line(d: *const pci_device_t) -> u8;
+    pub fn pci_enable_bus_master(d: *const pci_device_t);
+    pub fn pci_enumerate();
+    pub fn pci_collect(out: *mut pci_device_t, max: core::ffi::c_int) -> core::ffi::c_int;
+    pub fn pci_selftest();
+    pub fn pcifs_read(
+        sub: *const core::ffi::c_char,
+        buf: *mut core::ffi::c_char,
+        max: core::ffi::c_int,
+    ) -> core::ffi::c_int;
     pub fn pic_mask(line: u8);
     pub fn pic_unmask(line: u8);
     pub fn pipe_new() -> core::ffi::c_int;
@@ -889,6 +908,10 @@ unsafe extern "C" {
         buf: *const core::ffi::c_void,
         len: core::ffi::c_ulong,
     ) -> core::ffi::c_long;
+    pub fn virtio_console_init() -> core::ffi::c_int;
+    pub fn virtio_console_selftest();
+    pub fn virtio_rng_init() -> core::ffi::c_int;
+    pub fn virtio_rng_selftest();
     pub fn vga_set_color(fg: vga_color, bg: vga_color);
     pub fn vmm_init();
     pub fn vmm_map(virt: u64, phys: u64, flags: u64) -> core::ffi::c_int;

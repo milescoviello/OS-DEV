@@ -4,10 +4,12 @@ use capi::export;
 
 use super::pic;
 use crate::lock::Lock;
-use crate::memory::map_device;
+use crate::shared::Shared;
 use crate::{acpi, log};
 
 const REGISTERS_SIZE: u64 = 0x20;
+const INDEX: usize = 0x00;
+const VALUE: usize = 0x10;
 const VERSION: u32 = 0x01;
 const FIRST_ENTRY: u32 = 0x10;
 const ACTIVE_LOW: u32 = 1 << 13;
@@ -17,33 +19,22 @@ const MOST_INPUTS: u32 = 240;
 const USUAL_INPUTS: u32 = 24;
 
 struct IoApic {
-    registers: *mut u32,
+    registers: Shared,
     first_input: u32,
     inputs: u32,
 }
 
-// SAFETY: the registers are device memory that stays mapped on every CPU.
-unsafe impl Send for IoApic {}
-
 static IO_APIC: Lock<Option<IoApic>> = Lock::new(None);
 
 impl IoApic {
-    fn select(&self, register: u32) -> *mut u32 {
-        // SAFETY: `registers` is the mapped controller: the index is its first word, the value its fifth.
-        unsafe {
-            self.registers.write_volatile(register);
-            self.registers.add(4)
-        }
-    }
-
     fn read(&self, register: u32) -> u32 {
-        // SAFETY: `select` returns the mapped value register.
-        unsafe { self.select(register).read_volatile() }
+        self.registers.write(INDEX, register);
+        self.registers.read(VALUE)
     }
 
     fn write(&self, register: u32, value: u32) {
-        // SAFETY: as in `read`.
-        unsafe { self.select(register).write_volatile(value) }
+        self.registers.write(INDEX, register);
+        self.registers.write(VALUE, value);
     }
 
     /// The entry is masked before its second half changes, so that no interrupt goes to a mix of old and new.
@@ -74,7 +65,7 @@ fn start() {
     };
     let start = u64::from(address);
     // SAFETY: the firmware's table says the controller's registers are at this address.
-    let registers = unsafe { map_device(start..start + REGISTERS_SIZE) };
+    let registers = unsafe { Shared::registers(start..start + REGISTERS_SIZE) };
     let mut io_apic = IoApic { registers, first_input, inputs: 0 };
     let version = io_apic.read(VERSION);
     let inputs = (version >> 16 & 0xFF) + 1;

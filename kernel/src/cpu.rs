@@ -5,7 +5,7 @@ mod gfni;
 mod interrupt;
 mod io_apic;
 pub mod local_apic;
-mod msi;
+pub mod msi;
 mod pic;
 mod ring3;
 pub mod segments;
@@ -15,7 +15,8 @@ mod vectors;
 use core::arch::asm;
 use core::sync::atomic::{AtomicI32, Ordering::*};
 
-pub use interrupt::{install_line, is_from_ring_3};
+pub use interrupt::{install_line, is_from_ring_3, move_isa_line_to_io_apic};
+pub use pic::unmask as unmask_line;
 
 pub const MOST_CPUS: usize = 16;
 

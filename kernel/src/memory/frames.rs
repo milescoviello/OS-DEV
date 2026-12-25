@@ -142,6 +142,13 @@ pub fn release(address: u64) {
     frames.give(address / PAGE);
 }
 
+pub fn zeroed_run(len: u64) -> Option<u64> {
+    let address = FRAMES.lock().take_run(len, 1)? * PAGE;
+    // SAFETY: nobody else knows about these frames yet.
+    unsafe { window::<u8>(address).write_bytes(0, (len * PAGE) as usize) };
+    Some(address)
+}
+
 pub fn release_run(address: u64, len: u64) {
     let mut frames = FRAMES.lock();
     (address / PAGE..address / PAGE + len).for_each(|frame| frames.give(frame));

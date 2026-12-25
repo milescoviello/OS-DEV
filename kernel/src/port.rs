@@ -44,5 +44,6 @@ macro_rules! reads {
 writes!(u8, "al");
 reads!(u8, "al");
 writes!(u16, "ax");
+reads!(u16, "ax");
 writes!(u32, "eax");
 reads!(u32, "eax");
