@@ -6,7 +6,6 @@ use super::file_lock::*;
 use super::semaphore::*;
 use super::socket::{unix_close, unix_recv, unix_send_ex, unix_shutdown};
 use super::system_v::*;
-use super::terminal::pty_ctl;
 use super::{queue, semaphore, socket, system_v, terminal, watch};
 use crate::bindings::sembuf;
 use crate::descriptors::programs::read_terminal;
@@ -41,9 +40,9 @@ fn a_semaphore_is_made_only_when_asked() {
     assert_eq!(semaphore::open(b"/missing", 0, 1), None);
     let number = semaphore::open(b"/rules", CREATE, 1).unwrap() as c_int;
     assert_eq!(semaphore::open(b"/rules", CREATE | ONLY_NEW, 1), None);
-    assert_eq!([sem_named_trywait(number), sem_named_trywait(number)], [0, -1]);
-    assert_eq!([sem_named_post(number), sem_named_trywait(number)], [0, 0]);
-    assert_eq!((sem_named_close(number), semaphore::unlink(b"/rules")), (0, Some(())));
+    assert_eq!([try_wait(number), try_wait(number)], [0, -1]);
+    assert_eq!([post(number), try_wait(number)], [0, 0]);
+    assert_eq!((close(number), semaphore::unlink(b"/rules")), (0, Some(())));
 }
 
 #[test]
@@ -51,13 +50,12 @@ fn locks_exclude_and_end_with_their_owner() {
     const SHARED: c_int = 1 | 4;
     const ALONE: c_int = 2 | 4;
     let _turn = turn();
-    // SAFETY: the name is a C string.
-    let lock = |owner, operation| unsafe { flock_op(c"/rules.lock".as_ptr(), owner, operation) };
-    assert_eq!([lock(101, ALONE), lock(102, ALONE), lock(101, 8)], [0, -1, 0]);
-    assert_eq!([lock(101, SHARED), lock(102, SHARED), lock(103, ALONE)], [0, 0, -1]);
+    let lock = |owner, operation| lock_file(b"/rules.lock", owner, operation);
+    assert_eq!([lock(101, ALONE), lock(102, ALONE), lock(101, 8)], [true, false, true]);
+    assert_eq!([lock(101, SHARED), lock(102, SHARED), lock(103, ALONE)], [true, true, false]);
     flock_release_pid(101);
     flock_release_pid(102);
-    assert_eq!([lock(103, ALONE), lock(103, 8)], [0, 0]);
+    assert_eq!([lock(103, ALONE), lock(103, 8)], [true; 2]);
 }
 
 #[test]
@@ -92,7 +90,7 @@ fn a_terminal_passes_what_the_master_writes() {
     let _turn = turn();
     let master = terminal::open().unwrap();
     let slave = master | 1;
-    pty_ctl(master, 0, 0);
+    terminal::control(master, 0, 0);
     let mut out = [0; 8];
     assert_eq!(terminal::write(master, b"AB"), Some(2));
     assert_eq!((read_terminal(slave, &mut out), &out[..2]), (Some(2), &b"AB"[..]));
@@ -156,14 +154,14 @@ fn system_v_changes_all_or_nothing_and_picks_by_kind() {
     const SET: c_int = 16;
     const GET: c_int = 12;
     let _turn = turn();
-    let set = sysv_semget(KEY, 1, 0o1000);
-    assert_eq!(sysv_semctl(set, 0, SET, 3), 0);
+    let set = semget(KEY, 1, 0o1000);
+    assert_eq!(semctl(set, 0, SET, 3), 0);
     let change = |by| system_v::change_set(set, &[sembuf { sem_num: 0, sem_op: by, sem_flg: DOES_NOT_WAIT }]);
-    assert_eq!([change(-1), change(-9), sysv_semctl(set, 0, GET, 0), sysv_semctl(set, 0, REMOVE, 0)], [0, -1, 2, 0]);
+    assert_eq!([change(-1), change(-9), semctl(set, 0, GET, 0), semctl(set, 0, REMOVE, 0)], [0, -1, 2, 0]);
 
-    let queue = sysv_msgget(KEY, 0o1000);
+    let queue = msgget(KEY, 0o1000);
     assert_eq!([system_v::send(queue, 7, b"seven", 0), system_v::send(queue, 9, b"nine", 0)], [0, 0]);
     let take = |wanted| system_v::receive(queue, wanted, 0).unwrap().bytes;
     assert_eq!([take(9), take(7)], [&b"nine"[..], b"seven"]);
-    assert_eq!(sysv_msgctl(queue, REMOVE), 0);
+    assert_eq!(msgctl(queue, REMOVE), 0);
 }

@@ -1,3 +1,4 @@
+use crate::linux_calls;
 use core::arch::asm;
 use core::cell::UnsafeCell;
 use core::sync::atomic::{AtomicU32, AtomicU64, Ordering::Relaxed};
@@ -132,8 +133,7 @@ pub fn set_kernel_stack(_: u64) {}
 pub fn set_kernel_stack(stack: u64) {
     let cpu = this();
     set_address(&TASK_STATES[cpu], RING_0_STACK, stack);
-    // SAFETY: this CPU's Linux system calls start on the same stack as its interrupts.
-    unsafe { crate::bindings::linux_abi_set_kernel_rsp(cpu as i32, stack) };
+    linux_calls::use_stack(stack);
 }
 
 export! {

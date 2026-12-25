@@ -1,4 +1,3 @@
-use core::ffi::CStr;
 use core::fmt;
 use core::hint::black_box;
 use core::sync::atomic::{AtomicBool, AtomicI32, AtomicU32, AtomicU64, Ordering::*};
@@ -7,9 +6,12 @@ use capi::export;
 
 use super::interrupt::{self, is_from_ring_3};
 use super::{faulting_address, gdb, gfni, halt, local_apic, time_stamp};
-use crate::bindings::{self, registers};
+use crate::bindings::registers;
+use crate::linux_calls::backtrace;
+use crate::linux_calls::record::{self, Of};
 use crate::memory::{stacks, tables};
 use crate::processes::{end_by_fault, trace};
+use crate::task::thread_pointer::{self, Facts};
 use crate::{acpi, console, log, mappings, signals, symbols, task, user};
 
 const DEBUG: usize = 1;
@@ -86,23 +88,16 @@ struct Task;
 
 impl fmt::Display for Task {
     fn fmt(&self, out: &mut fmt::Formatter) -> fmt::Result {
-        // SAFETY: the running task and its name stay while its fault is reported.
-        let (id, name) =
-            unsafe { (bindings::task_current_id(), CStr::from_ptr(bindings::task_name_of(bindings::task_self()))) };
-        write!(out, "[tid {id} '{}']", name.to_bytes().escape_ascii())
+        write!(out, "[tid {} '{}']", task::id(), task::name().escape_ascii())
     }
 }
 
 /// A read of the stack canary at `fs:0x28` faults when a thread runs without its thread-local storage.
 fn print_thread_pointer() {
-    let (mut live, mut cached, mut cpu) = (0, 0, -1);
-    let (mut writer, mut write, mut writes) = (-1, 0, 0);
-    // SAFETY: every pointer is valid for its call, and the running task stays while its fault is reported.
-    let (saved, switches) = unsafe {
-        bindings::task_fs_base_live(&raw mut live, &raw mut cached, &raw mut cpu);
-        bindings::task_fs_base_last(&raw mut writer, &raw mut write, &raw mut writes);
-        (task::thread_pointer::task_fs_base(), task::current().as_ref().map_or(0, |task| task.nswitch))
-    };
+    let Facts { cpu, live, cached, writer, write, writes } = thread_pointer::facts();
+    // SAFETY: the running task stays while its fault is reported.
+    let switches = unsafe { task::current().as_ref() }.map_or(0, |task| task.nswitch);
+    let saved = thread_pointer::saved();
     log!("[fault]   the thread pointer is saved={saved:#x} live={live:#x} cached={cached:#x} core={cpu}");
     log!(
         "[fault]   tid {writer} wrote it last (write {write} of {writes}); this thread was switched to {switches} times"
@@ -131,13 +126,11 @@ impl fmt::Display for Bytes<'_> {
     }
 }
 
-fn print_system_calls(page_fault: Option<u64>, why: &CStr) {
-    // SAFETY: the trace only reads what the kernel recorded.
-    unsafe {
-        bindings::lx_trace_dump_fault();
-        if let Some(address) = page_fault {
-            bindings::lx_trace_dump_addr(why.as_ptr(), address);
-        }
+fn print_system_calls(page_fault: Option<u64>) {
+    record::print_recent("this fault", Of::Task(task::id()), 24);
+    record::print_recent("this fault", Of::Everyone, 12);
+    if let Some(address) = page_fault {
+        record::print_changes_of_memory(address);
     }
 }
 
@@ -169,8 +162,7 @@ fn in_program(registers: &mut registers) {
     let (name, error, at) = (NAMES[vector], registers.err_code, registers.rip);
     // SAFETY: the structure is plain numbers.
     let before = unsafe { core::ptr::read(registers) };
-    // SAFETY: only reads a counter.
-    let uses_linux_calls = unsafe { bindings::lx_syscalls_made() } != 0;
+    let uses_linux_calls = record::count_made() != 0;
     if signals::deliver_for_fault(registers, address) {
         if REPORTS.try_update(Relaxed, Relaxed, |told| (told < MOST_REPORTS).then_some(told + 1)).is_err() {
             return;
@@ -185,7 +177,7 @@ fn in_program(registers: &mut registers) {
         }
         print_registers(&before);
         if uses_linux_calls {
-            print_system_calls(page_fault, c"this caught fault");
+            print_system_calls(page_fault);
         }
         return;
     }
@@ -197,9 +189,8 @@ fn in_program(registers: &mut registers) {
     print_registers(registers);
     print_code(registers, address);
     if uses_linux_calls {
-        print_system_calls(page_fault, c"this fault");
-        // SAFETY: `registers` are the running program's.
-        unsafe { bindings::lx_user_backtrace(registers) };
+        print_system_calls(page_fault);
+        backtrace::print(registers);
     }
     end_by_fault(registers);
 }

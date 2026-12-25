@@ -1,8 +1,7 @@
-use core::ffi::{c_char, c_int, c_long, c_ulong};
+use core::ffi::{c_char, c_int, c_long};
 use core::sync::atomic::{AtomicU8, Ordering::Relaxed};
 
 use capi::export;
-use capi::memory::text;
 
 use super::{MOST, Process};
 use crate::bindings::app;
@@ -33,7 +32,7 @@ pub fn names(process: Process) -> &'static Names {
 }
 
 impl<const SIZE: usize> Name<SIZE> {
-    const fn new() -> Self {
+    pub const fn new() -> Self {
         Self([const { AtomicU8::new(0) }; SIZE])
     }
 
@@ -57,6 +56,12 @@ impl<const SIZE: usize> Copied<SIZE> {
         let name = Name::new();
         name.set(text);
         name.get()
+    }
+}
+
+impl<const SIZE: usize> From<[u8; SIZE]> for Copied<SIZE> {
+    fn from(bytes: [u8; SIZE]) -> Self {
+        Self(bytes)
     }
 }
 
@@ -162,8 +167,6 @@ pub fn prctl(option: c_int, address: u64) -> c_long {
 
 export! {
     fn app_title(program: *mut app) -> *const c_char { name_of(program, |names| &names.title) }
-    fn app_exe_str(program: *mut app) -> *const c_char { name_of(program, |names| &names.path) }
-    fn app_cwd_str(program: *mut app) -> *const c_char { name_of(program, |names| &names.directory) }
 }
 
 /// # Safety
@@ -177,17 +180,4 @@ pub unsafe fn copy_out(name: &[u8], out: *mut c_char, room: usize) -> usize {
         out.add(len).write(0);
     }
     len
-}
-
-export! {
-    unsafe fn app_chdir_track(name: *const c_char) {
-        if let Some(process) = Process::current() {
-            enter_directory(process, text(name));
-        }
-    }
-    unsafe fn app_getcwd(out: *mut c_char, room: c_ulong) -> c_long {
-        let Some(process) = Process::current() else { return -1 };
-        let directory = names(process).directory.get();
-        if (directory.len() as u64) < room { copy_out(&directory, out, room as usize) as c_long } else { -1 }
-    }
 }

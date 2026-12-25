@@ -40,30 +40,22 @@ fn start_linux(a: &Arguments) -> Option<c_int> {
     run_linux(path.bytes(), &arguments, a.process?).map(Process::id)
 }
 
-fn wait_for_child(a: &Arguments) -> Option<i64> {
-    let mut status = 0;
+fn wait_for_child(a: &Arguments) -> Option<c_int> {
     if a.has(1) {
         a.can_write::<c_int>(1)?;
     }
-    // SAFETY: the status is a number.
-    let id = unsafe { wait::app_waitpid(a.int(0), &raw mut status) };
-    if id > 0 {
-        a.write_if_wanted(1, status)?;
-    }
-    Some(id)
+    let id = Some(a.int(0)).filter(|&id| id > 0);
+    let ended = wait::wait(a.process?, &wait::Wanted { id, can_wait: true, stays: false }).ok()??;
+    a.write_if_wanted(1, ended.code)?;
+    Some(ended.id)
 }
 
-fn wait_for_details(a: &Arguments) -> Option<i64> {
-    let mut details = siginfo { si_signo: 0, si_errno: 0, si_code: 0, si_pid: 0, si_uid: 0, si_status: 0 };
+fn wait_for_details(a: &Arguments) -> Option<()> {
     if a.has(2) {
         a.can_write::<siginfo>(2)?;
     }
-    // SAFETY: the details are the kernel's.
-    let result = unsafe { wait::app_waitid(a.int(0), a.int(1), &raw mut details, a.int(3)) };
-    if result == 0 {
-        a.write_if_wanted(2, details)?;
-    }
-    Some(result)
+    let ended = wait::wait_for_kind(a.process?, a.int(0), a.int(1), a.int(3)).ok()?;
+    a.write_if_wanted(2, wait::details(ended.as_ref()))
 }
 
 fn kill(a: &Arguments) -> Option<()> {
@@ -149,24 +141,24 @@ calls! {
     SYS_exit NOTHING |a| => end(a)?;
     SYS_kill PROC |a| => kill(a)?;
     SYS_clone THREAD |a| => threads::start_native(a.process?, a.registers, a.word(0), a.word(1), a.word(2))?;
-    SYS_join THREAD |a| => threads::app_join(a.int(0));
-    SYS_thread_exit NOTHING |_a| => threads::app_thread_exit();
-    SYS_set_tid_address NOTHING |a| => threads::app_set_tid_address(a.word(0));
-    SYS_set_tls NOTHING |a| => thread_pointer::task_set_fs_base(a.word(0));
-    SYS_set_robust_list NOTHING |a| => task::task_set_robust(a.word(0));
+    SYS_join THREAD |a| => threads::join_own(a.int(0));
+    SYS_thread_exit NOTHING |_a| => threads::thread_exit();
+    SYS_set_tid_address NOTHING |a| => threads::set_tid_address(a.word(0));
+    SYS_set_tls NOTHING |a| => thread_pointer::change(a.word(0));
+    SYS_set_robust_list NOTHING |a| => task::set_robust_list(a.word(0));
     SYS_prctl NOTHING |a| => names::prctl(a.int(0), a.word(1));
     SYS_nice STDIO |a| => task::task_set_nice(a.int(0));
-    SYS_getpriority NOTHING |a| => { is_about_itself(a)?; task::task_get_nice() };
+    SYS_getpriority NOTHING |a| => { is_about_itself(a)?; task::nice() };
     SYS_setpriority NOTHING |a| => { is_about_itself(a)?; task::task_set_nice(a.int(2)); };
     SYS_sched_yield NOTHING |_a| => task::give_way();
-    SYS_sched_setscheduler STDIO |a| => task::task_set_sched(a.int(0), a.int(1));
-    SYS_sched_getscheduler STDIO |_a| => task::task_get_sched();
-    SYS_sched_getparam STDIO |_a| => task::task_get_sched_priority();
-    SYS_sched_get_priority_max STDIO |a| => task::task_sched_get_priority_max(a.int(0));
-    SYS_sched_get_priority_min STDIO |a| => task::task_sched_get_priority_min(a.int(0));
+    SYS_sched_setscheduler STDIO |a| => task::set_policy(a.int(0), a.int(1));
+    SYS_sched_getscheduler STDIO |_a| => task::policy();
+    SYS_sched_getparam STDIO |_a| => task::priority();
+    SYS_sched_get_priority_max STDIO |a| => task::highest_priority(a.int(0));
+    SYS_sched_get_priority_min STDIO |a| => task::lowest_priority(a.int(0));
     SYS_sched_rr_get_interval STDIO |a| => turn_length(a)?;
-    SYS_sched_setaffinity STDIO |a| => task::task_set_affinity(a.word(0) as u32);
-    SYS_sched_getaffinity NOTHING |_a| => u64::from(task::task_get_affinity());
+    SYS_sched_setaffinity STDIO |a| => task::set_own_affinity(a.word(0) as u32);
+    SYS_sched_getaffinity NOTHING |_a| => u64::from(task::own_affinity());
     SYS_getrlimit STDIO |a| => limit(a)?;
     SYS_setrlimit STDIO |a| => limits::setrlimit(a.int(0), a.read::<rlimit>(1)?.rlim_cur);
     SYS_prlimit NOTHING |a| => limits::prlimit(a.int(0), a.int(1), a.word(2), a.int(3));
@@ -174,10 +166,10 @@ calls! {
     SYS_times NOTHING |a| => times(a)?;
     SYS_pledge NOTHING |a| => rights::promise(a.process?, rights::parse_promises(&a.text(0)?)?)?;
     SYS_unveil NOTHING |a| => give_up_paths(a)?;
-    SYS_seccomp NOTHING |a| => trace::seccomp_arm(a.int(0));
+    SYS_seccomp NOTHING |a| => trace::watch_calls_of(a.int(0));
     SYS_seccomp_filter NOTHING |a| => rights::install_filter(a.process?, a.input(0, a.len(1))?)?;
     SYS_seccomp_wait NOTHING |a| => { a.can_write::<[u64; 4]>(1)?; trace::wait_for_call(a.int(0))?.map_or(Some(0), |call| a.write(1, call).map(|()| 1))? };
-    SYS_seccomp_reply NOTHING |a| => trace::seccomp_reply(a.int(0), a.int(1), a.signed(2));
+    SYS_seccomp_reply NOTHING |a| => trace::answer_call(a.int(0), a.int(1), a.signed(2));
     SYS_singlestep NOTHING |a| => trace::start_steps(a.process?, a.registers, a.int(0));
     SYS_ptrace PROC |a| => trace::ptrace(a.signed(0), a.int(1), a.word(2), a.word(3));
     SYS_process_vm_read PROC |a| => { a.output(2, a.len(3))?; trace::process_vm_read(a.int(0), a.word(1), a.word(2), a.word(3)) };

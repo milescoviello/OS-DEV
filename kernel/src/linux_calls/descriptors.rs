@@ -1,0 +1,299 @@
+use core::ffi::c_int;
+
+use super::errors::*;
+use super::files::{CLOSE_AT_EXEC, DO_NOT_WAIT};
+use super::{Arguments, calls};
+use crate::bindings::{EFD_CLOEXEC, EFD_NONBLOCK, EFD_SEMAPHORE, flock};
+use crate::descriptors::handles;
+use crate::descriptors::programs::{self as open_files, Sort, State, set_ends_at_exec, set_waits, sort};
+use crate::descriptors::{Refusal, transfer};
+use crate::ipc::file_lock::{self, Range};
+use crate::lock::with_interrupts;
+use crate::user;
+
+const DUPLICATE: c_int = 0;
+const FROM_HERE: c_int = 1;
+
+impl From<Refusal> for Errno {
+    fn from(refusal: Refusal) -> Self {
+        match refusal {
+            Refusal::Failed => EBADF,
+            Refusal::TryAgain => EAGAIN,
+            Refusal::IsDirectory => EISDIR,
+            Refusal::PeerIsGone => EPIPE,
+        }
+    }
+}
+
+fn is_console_that_was_closed(number: c_int) -> bool {
+    (1..=2).contains(&number) && sort(number).is_none()
+}
+
+pub fn write(a: &Arguments, number: c_int, data: &[u8]) -> Result<usize, Errno> {
+    if is_console_that_was_closed(number) {
+        handles::print(a.process()?, data);
+        return Ok(data.len());
+    }
+    write_some(number, data)
+}
+
+pub fn write_some(number: c_int, data: &[u8]) -> Result<usize, Errno> {
+    let len = transfer::write(number, data)?;
+    let is_local = || matches!(sort(number), Some(Sort::Socket(State::Local { .. })));
+    if len == 0 && !data.is_empty() && is_local() { Err(EAGAIN) } else { Ok(len) }
+}
+
+pub fn length(a: &Arguments, at: usize) -> Result<usize, Errno> {
+    usize::try_from(a.signed(at)).map_err(|_| EINVAL)
+}
+
+fn read_all(a: &Arguments) -> Result<usize, Errno> {
+    const INPUT: c_int = 0;
+    let out = a.output(1, length(a, 2)?)?;
+    if a.int(0) == INPUT && sort(INPUT).is_none() && a.process()?.shown_in().is_none() {
+        return Ok(0);
+    }
+    Ok(transfer::read(a.int(0), out)?)
+}
+
+fn move_parts(a: &Arguments, mut run: impl FnMut(u64, usize, usize) -> Result<usize, Errno>) -> Result<usize, Errno> {
+    const MOST_PARTS: usize = 1024;
+    let count = length(a, 2).ok().filter(|&count| count <= MOST_PARTS).ok_or(EINVAL)?;
+    a.input(1, count * size_of::<[u64; 2]>())?;
+    let mut total = 0;
+    for index in 0..count {
+        let [start, len] = a.read_nth::<[u64; 2]>(1, index).ok_or(EFAULT)?;
+        if len == 0 {
+            continue;
+        }
+        match run(start, len as usize, total) {
+            Ok(moved) => {
+                total += moved;
+                if (moved as u64) < len {
+                    break;
+                }
+            }
+            Err(error) if total == 0 => return Err(error),
+            Err(_) => break,
+        }
+    }
+    Ok(total)
+}
+
+fn read_parts(a: &Arguments, offset: Option<i64>) -> Result<usize, Errno> {
+    let number = a.int(0);
+    move_parts(a, |start, len, done| {
+        let out = user::slice_mut(start, len).ok_or(EFAULT)?;
+        match offset.filter(|&offset| offset >= 0) {
+            Some(offset) => open_files::read_at(number, out, offset.saturating_add(done as i64))
+                .map(|len| len as usize)
+                .ok_or(EBADF),
+            None => Ok(transfer::read(number, out)?),
+        }
+    })
+}
+
+fn write_parts(a: &Arguments) -> Result<usize, Errno> {
+    move_parts(a, |start, len, _| write(a, a.int(0), user::slice(start, len).ok_or(EFAULT)?))
+}
+
+fn read_at(a: &Arguments) -> Result<usize, Errno> {
+    let out = a.output(1, length(a, 2)?)?;
+    let (number, offset) = (a.int(0), a.signed(3));
+    match sort(number).ok_or(EBADF)? {
+        Sort::File => open_files::read_at(number, out, offset).map(|len| len as usize).ok_or(EIO),
+        Sort::Memory => {
+            open_files::read_memory_at(number, out, u64::try_from(offset).map_err(|_| EINVAL)?).ok_or(EBADF)
+        }
+        _ => Err(ESPIPE),
+    }
+}
+
+fn write_at(a: &Arguments) -> Result<usize, Errno> {
+    let data = a.input(1, length(a, 2)?)?;
+    let (number, offset) = (a.int(0), a.signed(3));
+    match sort(number).ok_or(EBADF)? {
+        Sort::File => open_files::write_at(number, data, offset).map(|len| len as usize).ok_or(EIO),
+        Sort::Memory => {
+            let offset = u64::try_from(offset).map_err(|_| EINVAL)?;
+            open_files::write_memory_at(number, data, offset).map(|()| data.len()).ok_or(EBADF)
+        }
+        _ => Err(ESPIPE),
+    }
+}
+
+fn close(a: &Arguments) -> Result<(), Errno> {
+    let close = || open_files::close_own(a.int(0)).is_some();
+    let is_socket = matches!(sort(a.int(0)), Some(Sort::Socket(_)));
+    let is_closed = if is_socket { with_interrupts(close) } else { close() };
+    if is_closed || (0..=2).contains(&a.int(0)) { Ok(()) } else { Err(EBADF) }
+}
+
+fn duplicate_to(a: &Arguments) -> Result<c_int, Errno> {
+    if a.int(0) == a.int(1) {
+        return Err(EINVAL);
+    }
+    open_files::dup3(a.int(0), a.int(1), a.flag(2, CLOSE_AT_EXEC)).ok_or(EBADF)
+}
+
+fn open_pipe(a: &Arguments, flags: u64) -> Result<(), Errno> {
+    a.can_write::<[c_int; 2]>(0)?;
+    let ends = open_files::new_pipe(0).ok_or(EMFILE)?;
+    for end in ends {
+        set_flags(end, flags);
+    }
+    a.write(0, ends)
+}
+
+pub fn set_flags(number: c_int, flags: u64) {
+    if flags & DO_NOT_WAIT != 0 {
+        set_waits(number, false);
+    }
+    if flags & CLOSE_AT_EXEC != 0 {
+        set_ends_at_exec(number, true);
+    }
+}
+
+fn start_of(number: c_int, path: &[u8], lock: &flock) -> Result<i64, Errno> {
+    const FROM_THE_END: i16 = 2;
+    let base = match lock.l_whence {
+        0 => Some(0),
+        1 => open_files::seek(number, 0, FROM_HERE),
+        FROM_THE_END => crate::files::status(path, true).ok().map(|(status, _)| status.size.cast_signed()),
+        _ => None,
+    };
+    base.and_then(|base| base.checked_add(lock.l_start)).filter(|&start| start >= 0).ok_or(EINVAL)
+}
+
+fn missing(number: c_int, otherwise: Errno) -> Errno {
+    if sort(number).is_some() { otherwise } else { EBADF }
+}
+
+fn lock_range(a: &Arguments, only_asks: bool, waits: bool) -> Result<(), Errno> {
+    const UNLOCKED: i16 = 2;
+    let lock = a.read::<flock>(2)?;
+    let path = open_files::path_of(a.int(0)).ok_or_else(|| missing(a.int(0), EINVAL))?;
+    let (path, id) = (path.bytes(), a.process()?.id());
+    let range = Range { start: start_of(a.int(0), path, &lock)?, len: lock.l_len };
+    let kind = lock.l_type.into();
+    if !only_asks {
+        return if file_lock::lock_range(path, id, kind, range, waits) { Ok(()) } else { Err(EAGAIN) };
+    }
+    let found = match file_lock::find_conflict(path, id, kind, range) {
+        Some((owner, kind, Range { start, len })) => {
+            flock { l_type: kind as i16, l_pid: owner, l_start: start, l_len: len, ..lock }
+        }
+        None => flock { l_type: UNLOCKED, ..lock },
+    };
+    a.write(2, flock { l_whence: 0, ..found })
+}
+
+fn control(a: &Arguments) -> Result<c_int, Errno> {
+    const FLAGS: c_int = 3;
+    const SET_FLAGS: c_int = 4;
+    const ADD_SEALS: c_int = 1033;
+    const SEALS: c_int = 1034;
+    const READ_AND_WRITE: c_int = 2;
+    let (number, command) = (a.int(0), a.int(1));
+    match command {
+        FLAGS => Ok(READ_AND_WRITE | if open_files::waits(number) { 0 } else { DO_NOT_WAIT as c_int }),
+        SET_FLAGS => {
+            set_waits(number, !a.flag(2, DO_NOT_WAIT));
+            Ok(0)
+        }
+        ADD_SEALS | SEALS => {
+            let more = if command == ADD_SEALS { a.word(2) as u32 } else { 0 };
+            let seals = open_files::seal(number, more).ok_or(EINVAL)?;
+            Ok(if command == SEALS { seals.cast_signed() } else { 0 })
+        }
+        5..=7 | 36..=38 => {
+            lock_range(a, matches!(command, 5 | 36), matches!(command, 7 | 38))?;
+            Ok(0)
+        }
+        _ => open_files::control(number, command, a.signed(2)).ok_or_else(|| missing(number, EINVAL)),
+    }
+}
+
+fn lock_file(a: &Arguments) -> Result<(), Errno> {
+    let path = open_files::path_of(a.int(0)).ok_or_else(|| missing(a.int(0), EINVAL))?;
+    if file_lock::lock_file(path.bytes(), a.process()?.id(), a.int(1)) { Ok(()) } else { Err(EAGAIN) }
+}
+
+fn send_file(a: &Arguments) -> Result<i64, Errno> {
+    let mut offset = if a.has(2) { Some(a.read::<u64>(2)?) } else { None };
+    let sent = open_files::send_file(a.int(0), a.int(1), offset.as_mut(), a.len(3)).ok_or(EBADF)?;
+    if sent < 0 {
+        return Err(EIO);
+    }
+    if let Some(offset) = offset {
+        a.write(2, offset)?;
+    }
+    Ok(sent)
+}
+
+fn new_memory_file(a: &Arguments) -> Result<c_int, Errno> {
+    const CLOSE_AT_EXEC: u64 = 1;
+    let name = if a.has(0) { a.text(0)? } else { b"memfd".into() };
+    let number = open_files::new_memory_file(&name).ok_or(EMFILE)?;
+    if a.flag(1, CLOSE_AT_EXEC) {
+        set_ends_at_exec(number, true);
+    }
+    Ok(number)
+}
+
+fn make_room(a: &Arguments) -> Result<(), Errno> {
+    let (offset, len) = (a.signed(2), a.signed(3));
+    let size = open_files::memory_size(a.int(0)).filter(|_| a.int(1) == 0 && offset >= 0 && len > 0);
+    let (size, wanted) = (size.ok_or(EOPNOTSUPP)?, offset.checked_add(len).ok_or(ENOSPC)?);
+    let has_room = size >= wanted.cast_unsigned() || open_files::resize(a.int(0), wanted).is_some();
+    if has_room { Ok(()) } else { Err(ENOSPC) }
+}
+
+fn new_event(a: &Arguments, flags: u64) -> Result<c_int, Errno> {
+    let pairs = [(1, EFD_SEMAPHORE), (DO_NOT_WAIT, EFD_NONBLOCK), (CLOSE_AT_EXEC, EFD_CLOEXEC)];
+    let own = pairs.iter().filter(|(linux, _)| flags & linux != 0).fold(0, |all, (_, own)| all | *own as c_int);
+    open_files::new_event(a.word(0) as u32, own).ok_or(EMFILE)
+}
+
+fn new_watches(a: &Arguments) -> Result<c_int, Errno> {
+    let number = open_files::new_watches().ok_or(EMFILE)?;
+    set_flags(number, a.word(0));
+    Ok(number)
+}
+
+calls! {
+    read 0 |a| => read_all(a)?;
+    write 1 |a| => write(a, a.int(0), a.input(1, length(a, 2)?)?)?;
+    close 3 |a| => close(a)?;
+    lseek 8 |a| => open_files::seek(a.int(0), a.signed(1), a.int(2)).ok_or_else(|| missing(a.int(0), ESPIPE))?;
+    pread64 17 |a| => read_at(a)?;
+    pwrite64 18 |a| => write_at(a)?;
+    readv 19 |a| => read_parts(a, None)?;
+    writev 20 |a| => write_parts(a)?;
+    pipe 22 |a| => open_pipe(a, 0)?;
+    dup 32 |a| => open_files::control(a.int(0), DUPLICATE, 0).ok_or(EBADF)?;
+    dup2 33 |a| => open_files::dup2(a.int(0), a.int(1)).ok_or(EBADF)?;
+    sendfile 40 |a| => send_file(a)?;
+    fcntl 72 |a| => control(a)?;
+    flock 73 |a| => lock_file(a)?;
+    fsync 74 |a| => { sort(a.int(0)).ok_or(EBADF)?; };
+    fdatasync 75 |a| => { sort(a.int(0)).ok_or(EBADF)?; };
+    ftruncate 77 |a| => open_files::resize(a.int(0), a.signed(1)).ok_or(EINVAL)?;
+    readahead 187 |_a| => ();
+    fadvise64 221 |_a| => ();
+    inotify_add_watch 254 |a| => open_files::watch_path(a.int(0), a.path(1)?.bytes(), a.word(2) as u32).ok_or(ENOENT)?;
+    inotify_rm_watch 255 |a| => open_files::stop_watching(a.int(0), a.int(1)).ok_or(EINVAL)?;
+    eventfd 284 |a| => new_event(a, 0)?;
+    fallocate 285 |a| => make_room(a)?;
+    eventfd2 290 |a| => new_event(a, a.word(1))?;
+    dup3 292 |a| => duplicate_to(a)?;
+    pipe2 293 |a| => open_pipe(a, a.word(1))?;
+    inotify_init1 294 |a| => new_watches(a)?;
+    preadv 295 |a| => read_parts(a, Some(a.signed(3)))?;
+    pwritev 296 |a| => write_parts(a)?;
+    memfd_create 319 |a| => new_memory_file(a)?;
+    preadv2 327 |a| => read_parts(a, Some(a.signed(3)))?;
+    pwritev2 328 |a| => write_parts(a)?;
+    pidfd_open 434 |a| => open_files::open_process(a.int(0)).ok_or(ESRCH)?;
+    close_range 436 |a| => open_files::close_range(a.word(0) as u32, a.word(1) as u32, a.int(2)).ok_or(EINVAL)?;
+}

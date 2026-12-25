@@ -50,6 +50,10 @@ pub fn has_mapping(process: Process, address: u64) -> bool {
     space(process).ranges.find(address).is_some()
 }
 
+pub fn is_code(process: Process, address: u64) -> bool {
+    space(process).ranges.find(address).is_some_and(|mapping| mapping.access & EXECUTE != 0)
+}
+
 pub fn is_shared(process: Process, address: u64) -> bool {
     space(process).ranges.find(address).is_some_and(|mapping| mapping.is_shared)
 }

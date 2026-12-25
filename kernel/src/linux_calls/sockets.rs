@@ -1,0 +1,222 @@
+use core::ffi::c_int;
+
+use net::Address;
+
+use super::descriptors::{length, set_flags, write_some};
+use super::errors::*;
+use super::files::{CLOSE_AT_EXEC, DO_NOT_WAIT};
+use super::{Arguments, calls, paths};
+use crate::descriptors::programs::{Sort, State, sort};
+use crate::descriptors::socket_programs::NoPort;
+use crate::descriptors::{socket_programs as own, transfer};
+use crate::files::Path;
+use crate::{log, user};
+
+const LOCAL: u16 = 1;
+const INTERNET: u16 = 2;
+const THIS_COMPUTER: Address = Address([127, 0, 0, 1]);
+pub const INTERNET_SIZE: u32 = 16;
+
+pub type Place = (Address, u16);
+pub type InternetAddress = [u8; INTERNET_SIZE as usize];
+
+pub fn internet_address((Address([a, b, c, d]), port): Place) -> InternetAddress {
+    let ([family, _], [high, low]) = (INTERNET.to_le_bytes(), port.to_be_bytes());
+    [family, 0, high, low, a, b, c, d, 0, 0, 0, 0, 0, 0, 0, 0]
+}
+
+pub fn place([_, _, high, low, a, b, c, d]: [u8; 8]) -> Place {
+    (Address([a, b, c, d]), u16::from_be_bytes([high, low]))
+}
+
+fn open(a: &Arguments) -> Result<c_int, Errno> {
+    let (family, kind) = (a.int(0), a.int(1));
+    let error = match own::open(family, kind) {
+        number if number >= 0 => return Ok(number),
+        -2 => ESOCKTNOSUPPORT,
+        -3 => EMFILE,
+        -4 => ENOBUFS,
+        _ => EAFNOSUPPORT,
+    };
+    log!("[linux] socket({family}, {kind:#x}) was refused: {error:?}");
+    Err(error)
+}
+
+fn family(a: &Arguments) -> Result<u16, Errno> {
+    a.read(1).map(u16::from_le_bytes)
+}
+
+fn local_path(a: &Arguments) -> Result<Path, Errno> {
+    const LONGEST: usize = 4096;
+    let name = user::text(a.word(1) + size_of::<u16>() as u64, LONGEST).ok_or(EFAULT)?;
+    paths::translate(a.process()?, &name)
+}
+
+fn bind(a: &Arguments) -> Result<(), Errno> {
+    match family(a)? {
+        INTERNET => match own::bind(a.int(0), place(a.read(1)?).1) {
+            Err(NoPort::Taken) => Err(EADDRINUSE),
+            Err(NoPort::Unavailable) => Err(EINVAL),
+            Ok(_) => Ok(()),
+        },
+        LOCAL => own::bind_local(a.int(0), local_path(a)?.bytes()).ok_or(EADDRINUSE),
+        _ => Err(EAFNOSUPPORT),
+    }
+}
+
+fn connect(a: &Arguments) -> Result<(), Errno> {
+    let connected = match family(a)? {
+        INTERNET => Some(place(a.read(1)?)).filter(|(_, port)| *port != 0).and_then(|to| own::connect(a.int(0), to)),
+        LOCAL => own::connect_local(a.int(0), local_path(a)?.bytes()),
+        _ => return Err(EAFNOSUPPORT),
+    };
+    connected.ok_or(ECONNREFUSED)
+}
+
+fn listen(a: &Arguments) -> Result<(), Errno> {
+    let is_stream = matches!(sort(a.int(0)), Some(Sort::Socket(State::Stream { .. })));
+    if is_stream { own::listen(a.int(0)) } else { own::listen_local(a.int(0)) }.ok_or(EADDRINUSE)
+}
+
+fn accept(a: &Arguments, flags: u64) -> Result<c_int, Errno> {
+    let is_server = matches!(sort(a.int(0)), Some(Sort::Socket(State::Server { .. })));
+    let number = if is_server { own::accept(a.int(0)) } else { own::accept_local(a.int(0)) }?;
+    set_flags(number, flags & (DO_NOT_WAIT | CLOSE_AT_EXEC));
+    // A program that passes null does not want the address.
+    if is_server {
+        _ = a.write_if_wanted(1, internet_address((THIS_COMPUTER, 0)));
+        _ = a.write_if_wanted(2, INTERNET_SIZE as c_int);
+    } else {
+        _ = a.write_if_wanted(2, size_of::<u16>() as c_int);
+    }
+    Ok(number)
+}
+
+fn new_pair(a: &Arguments) -> Result<(), Errno> {
+    if a.int(0) != LOCAL.into() {
+        return Err(EAFNOSUPPORT);
+    }
+    a.can_write::<[c_int; 2]>(3)?;
+    let ends = own::local_pair().ok_or(EMFILE)?;
+    for end in ends {
+        set_flags(end, a.word(1));
+    }
+    a.write(3, ends)
+}
+
+fn write_address(a: &Arguments, address: Place) -> Result<(), Errno> {
+    a.write(1, internet_address(address))?;
+    a.write_if_wanted(2, INTERNET_SIZE as c_int)
+}
+
+fn write_local_address(a: &Arguments) -> Result<(), Errno> {
+    a.write_if_wanted(1, LOCAL.to_le_bytes())?;
+    a.write_if_wanted(2, size_of::<u16>() as c_int)
+}
+
+fn own_address(a: &Arguments) -> Result<(), Errno> {
+    const NOWHERE: Place = (Address([0; 4]), 0);
+    match sort(a.int(0)) {
+        Some(Sort::Socket(State::Server { port } | State::Accepted { port, .. })) => {
+            write_address(a, (THIS_COMPUTER, port))
+        }
+        Some(Sort::Socket(State::Datagrams { .. } | State::Stream { .. })) => {
+            write_address(a, own::own_place_of(a.int(0)).unwrap_or(NOWHERE))
+        }
+        _ => write_local_address(a),
+    }
+}
+
+fn address_of_peer(a: &Arguments) -> Result<(), Errno> {
+    const NOWHERE: Place = (Address([0; 4]), 0);
+    match sort(a.int(0)) {
+        Some(Sort::Socket(State::Datagrams { .. } | State::Stream { .. })) => {
+            write_address(a, own::peer_of(a.int(0)).unwrap_or(NOWHERE))
+        }
+        Some(Sort::Socket(State::Local { .. } | State::LocalServer { .. })) => {
+            a.write(1, [0u8; INTERNET_SIZE as usize])?;
+            write_local_address(a)
+        }
+        _ => Err(ENOTSOCK),
+    }
+}
+
+fn set_option(a: &Arguments) -> Result<(), Errno> {
+    let len = a.small_len(4).unwrap_or(0);
+    let value = if a.has(3) { a.input(3, len)? } else { &[] };
+    Errno::from_linux(own::set_option(a.int(0), a.int(1), a.int(2), value)).map(|_| ())
+}
+
+fn option(a: &Arguments) -> Result<(), Errno> {
+    let room = usize::try_from(a.read::<c_int>(4)?).map_err(|_| EINVAL)?;
+    a.has(3).then_some(()).ok_or(EFAULT)?;
+    let out = a.output(3, room)?;
+    let len = Errno::from_linux(own::get_option(a.int(0), a.int(1), a.int(2), out))?;
+    a.write(4, len)
+}
+
+fn send(a: &Arguments) -> Result<usize, Errno> {
+    let data = a.input(1, length(a, 2)?)?;
+    if !a.has(4) {
+        return write_some(a.int(0), data);
+    }
+    let address = a.read::<[u8; 8]>(4)?;
+    if address[..2] != INTERNET.to_le_bytes() {
+        return Err(EAFNOSUPPORT);
+    }
+    send_to(a.int(0), place(address), data)
+}
+
+pub fn send_to(number: c_int, to: Place, data: &[u8]) -> Result<usize, Errno> {
+    let port = own::port_to_send_from(number).ok_or(ENETUNREACH)?;
+    transfer::send_to(port, to, data).map_err(|_| ENETUNREACH)
+}
+
+fn receive(a: &Arguments) -> Result<usize, Errno> {
+    let out = a.output(1, length(a, 2)?)?;
+    if !matches!(sort(a.int(0)), Some(Sort::Socket(State::Datagrams { .. }))) {
+        return Ok(transfer::read(a.int(0), out)?);
+    }
+    let (len, from) = own::receive_from(a.int(0), out).ok_or(EAGAIN)?.map_err(|_| EAGAIN)?;
+    let room = if a.has(4) { a.read::<c_int>(5).unwrap_or(0) } else { 0 };
+    if room >= INTERNET_SIZE as c_int {
+        a.write(4, internet_address(from))?;
+        a.write(5, INTERNET_SIZE as c_int)?;
+    }
+    Ok(len)
+}
+
+fn shut_down(a: &Arguments) -> Result<(), Errno> {
+    let is_local = matches!(sort(a.int(0)), Some(Sort::Socket(State::Local { .. })));
+    if is_local && !own::stop_local(a.int(0), a.int(1)) { Err(ENOTCONN) } else { Ok(()) }
+}
+
+calls! {
+    socket 41 |a| => open(a)?;
+    connect 42 waits |a| => connect(a)?;
+    accept 43 waits |a| => accept(a, 0)?;
+    sendto 44 waits |a| => send(a)?;
+    recvfrom 45 |a| => receive(a)?;
+    shutdown 48 |a| => shut_down(a)?;
+    bind 49 |a| => bind(a)?;
+    listen 50 |a| => listen(a)?;
+    getsockname 51 |a| => own_address(a)?;
+    getpeername 52 |a| => address_of_peer(a)?;
+    socketpair 53 |a| => new_pair(a)?;
+    setsockopt 54 |a| => set_option(a)?;
+    getsockopt 55 |a| => option(a)?;
+    accept4 288 waits |a| => accept(a, a.word(3))?;
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn addresses_have_the_port_the_other_way_round() {
+        let to = (Address([10, 0, 2, 3]), 53);
+        let bytes = internet_address(to);
+        assert_eq!(bytes[..8], [2, 0, 0, 53, 10, 0, 2, 3]);
+        assert_eq!(place(*bytes.first_chunk().unwrap()), to);
+    }
+}

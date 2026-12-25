@@ -143,7 +143,7 @@ pub fn timer_delete(id: c_int) -> c_long {
     if on_timer(id, |timer| *timer = None).is_some() { 0 } else { -1 }
 }
 
-pub fn app_set_alarm(ticks: u64) {
+pub fn set_own_alarm(ticks: u64) {
     set_alarm(ticks, ticks)
 }
 

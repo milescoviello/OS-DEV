@@ -15,6 +15,13 @@ pub struct Node(c_int);
 
 pub struct Buffer(pub u32);
 
+pub fn print(process: Process, data: &[u8]) {
+    match process.shown_in() {
+        Some(other) => write_to(other, data),
+        None => console::write(data),
+    }
+}
+
 impl File for Console {
     fn read(&self, by: Caller, out: &mut [u8]) -> Step {
         const LOOK_AGAIN_MS: u64 = 10;
@@ -25,10 +32,7 @@ impl File for Console {
     }
 
     fn write(&self, by: Caller, data: &[u8]) -> Step {
-        match by.process.shown_in() {
-            Some(other) => write_to(other, data),
-            None => console::write(data),
-        }
+        print(by.process, data);
         Step::Done(Ok(data.len()))
     }
 

@@ -111,7 +111,7 @@ impl Window {
     }
 }
 
-pub fn sys_pollkey() -> c_int {
+pub fn poll_key() -> c_int {
     end_if_killed();
     own_window().and_then(Window::take_key).map_or(-1, c_int::from)
 }

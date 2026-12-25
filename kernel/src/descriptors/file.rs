@@ -4,7 +4,8 @@ use core::fmt::{self, Write};
 use core::sync::atomic::{AtomicI64, Ordering::Relaxed};
 
 use super::kinds::{Caller, FAILED, File, NoCount, Refusal, Step};
-use crate::files::{self, Error, Path, Status};
+use crate::files::{self, Error, Path, Status, records};
+use crate::lock::Lock;
 use crate::processes::Process;
 use crate::processes::limits::{self, Limit};
 use crate::signals::{self, FILE_TOO_LARGE};
@@ -24,6 +25,7 @@ pub struct RegularFile {
     at: Position,
     may_write: bool,
     appends: bool,
+    listing: Lock<Vec<u8>>,
 }
 
 pub struct MemoryFile {
@@ -65,7 +67,13 @@ impl Position {
 
 impl RegularFile {
     pub fn new(path: Path, at: u64, may_write: bool, appends: bool) -> Self {
-        Self { path, at: Position(AtomicI64::new(at.cast_signed())), may_write, appends }
+        Self {
+            path,
+            at: Position(AtomicI64::new(at.cast_signed())),
+            may_write,
+            appends,
+            listing: Lock::new(Vec::new()),
+        }
     }
 
     pub fn path(&self) -> &CStr {
@@ -78,6 +86,24 @@ impl RegularFile {
 
     pub fn read_at(&self, at: u64, out: &mut [u8]) -> Option<usize> {
         files::read_at(self.path.bytes(), at, out).ok()
+    }
+
+    pub fn next_records(&self, room: usize) -> Option<Vec<u8>> {
+        let at = self.at.at()?;
+        let mut all = core::mem::take(&mut *self.listing.lock());
+        if at == 0 || all.is_empty() {
+            all = records::all_for_linux(self.path.bytes()).ok()?;
+        }
+        let (part, count) = records::part_that_fits(&all, at, room);
+        let is_last = part.end == all.len();
+        let mut found = Vec::new();
+        found.try_reserve_exact(part.len()).ok()?;
+        found.extend_from_slice(&all[part]);
+        self.at.go_to(at + count);
+        if !is_last {
+            *self.listing.lock() = all;
+        }
+        Some(found)
     }
 
     /// For the file systems that only write whole files.

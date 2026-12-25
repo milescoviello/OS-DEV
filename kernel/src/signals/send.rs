@@ -2,8 +2,6 @@ use core::ffi::{c_int, c_long};
 use core::fmt::Write;
 use core::ptr::null_mut;
 
-use capi::export;
-
 use super::*;
 use crate::bindings::task_state_t_TASK_DEAD;
 use crate::processes::{Process, trace};
@@ -11,7 +9,7 @@ use crate::text::Text;
 use crate::{log, task};
 
 #[derive(Clone, Copy, PartialEq, Eq)]
-enum Outcome {
+pub enum Outcome {
     Done,
     EndsTheCaller,
     Kills,
@@ -127,15 +125,6 @@ fn raise_for_task(process: Process, id: c_int, signal: Signal) -> Option<Outcome
     if action.handler != 0 { Some(Outcome::Done) } else { Some(act_by_default(process, signal, is_own)) }
 }
 
-fn status(outcome: Option<Outcome>) -> c_int {
-    match outcome {
-        None => -1,
-        Some(Outcome::Done) => 0,
-        Some(Outcome::EndsTheCaller) => 1,
-        Some(Outcome::Kills) => 2,
-    }
-}
-
 pub fn raise_own(process: Process, number: c_int) {
     if !trace::shows_signal(process, number)
         && let Some(signal) = Signal::new(number)
@@ -187,19 +176,15 @@ pub fn signalfd(wanted: u32) -> c_long {
     0
 }
 
-export! {
-    fn app_raise_signal_to(id: c_int, number: c_int) -> c_int {
-        let Some(signal) = Signal::new(number) else { return -1 };
-        status(match id {
-            1.. => Process::find(id).map(|process| raise(process, signal)),
-            0 => raise_in_group(Process::current().map_or(0, Process::group), signal),
-            -1 => raise_everywhere(signal),
-            _ => raise_in_group(id.wrapping_neg(), signal),
-        })
+pub fn raise_for(id: c_int, signal: Signal) -> Option<Outcome> {
+    match id {
+        1.. => Process::find(id).map(|process| raise(process, signal)),
+        0 => raise_in_group(Process::current().map_or(0, Process::group), signal),
+        -1 => raise_everywhere(signal),
+        _ => raise_in_group(id.wrapping_neg(), signal),
     }
-    fn app_raise_signal_to_thread(process: c_int, thread: c_int, number: c_int) -> c_int {
-        let process = Process::find_or_current(process.max(0));
-        let (Some(process), Some(signal)) = (process, Signal::new(number)) else { return -1 };
-        status(raise_for_task(process, thread, signal))
-    }
+}
+
+pub fn raise_for_thread(process: c_int, thread: c_int, signal: Signal) -> Option<Outcome> {
+    raise_for_task(Process::find_or_current(process.max(0))?, thread, signal)
 }

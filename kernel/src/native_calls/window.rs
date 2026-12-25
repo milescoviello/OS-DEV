@@ -85,10 +85,10 @@ fn set_wallpaper(a: &Arguments) -> Option<c_int> {
 }
 
 calls! {
-    SYS_clear STDIO |_a| => window::sys_clear();
+    SYS_clear STDIO |_a| => window::clear_own();
     SYS_setcolor STDIO |a| => window::setcolor(a.int(0));
     SYS_caret STDIO |a| => window::set_caret(a.int(0));
-    SYS_pollkey STDIO |_a| => reading::sys_pollkey();
+    SYS_pollkey STDIO |_a| => reading::poll_key();
     SYS_history STDIO |a| => { let process = a.process?; a.print(1, a.small_len(2)?, |out| reading::print_history(process, out))? };
     SYS_tcgetattr STDIO |a| => a.write(0, settings::line_mode())?;
     SYS_tcsetattr STDIO |a| => settings::set_line_mode(a.read::<termios>(0)?);
@@ -99,7 +99,7 @@ calls! {
     SYS_gfx_init GFX |a| => screen::gfx_init(a.int(0), a.int(1));
     SYS_gfx_blit GFX |a| => screen::show(a.process?, a.word(0))?;
     SYS_setkbmode STDIO |a| => screen::set_rawkb(a.int(0));
-    SYS_getkbevent STDIO |_a| => screen::sys_getkbevent();
+    SYS_getkbevent STDIO |_a| => screen::next_key_event();
     SYS_mouse STDIO |_a| => screen::get_mouse();
     SYS_mouse_rel STDIO |_a| => screen::get_mouse_rel();
     SYS_browse INET |a| => waiting_windows::open_page(&a.text(0)?);

@@ -1,12 +1,10 @@
 use core::ffi::{c_int, c_long};
 
-use capi::export;
-
-use super::{DEFAULT, NEVER_BLOCKED, Signal, Signals, action_of, own_task, pending, with};
+use super::{Action, NEVER_BLOCKED, Signal, Signals, action_of, own_task, pending, with};
 use crate::processes::Process;
 use crate::user;
 
-fn set_action(number: c_int, handler: u64, restorer: u64, flags: u32, blocks: Option<u64>) {
+pub fn set_action(number: c_int, handler: u64, restorer: u64, flags: u32, blocks: Option<u64>) {
     let (Some(process), Some(signal)) = (Process::current(), Signal::new(number)) else { return };
     with(process, |signals| {
         let action = signals.action(signal);
@@ -20,11 +18,8 @@ fn set_action(number: c_int, handler: u64, restorer: u64, flags: u32, blocks: Op
     });
 }
 
-fn own_action(number: c_int) -> super::Action {
-    match (Process::current(), Signal::new(number)) {
-        (Some(process), Some(signal)) => super::action_of(process, signal),
-        _ => DEFAULT,
-    }
+pub fn action_and_restorer(process: Process, signal: Signal) -> (Action, u64) {
+    with(process, |signals| (*signals.action(signal), signals.restorer))
 }
 
 pub fn change_mask(how: c_int, set: u64) -> u64 {
@@ -79,17 +74,7 @@ pub fn sigaltstack(start: u64, size: u64) -> c_long {
     0
 }
 
-export! {
-    fn app_sigaction_full(number: c_int, handler: u64, restorer: u64, flags: u32, blocks: u64) {
-        set_action(number, handler, restorer, flags, Some(blocks));
-    }
-    fn app_sig_handler_of(number: c_int) -> u64 { own_action(number).handler }
-    fn app_sig_flags_of(number: c_int) -> u32 { own_action(number).flags }
-    fn app_sig_mask_of(number: c_int) -> u64 { own_action(number).blocks }
-    fn app_sig_restorer_of() -> u64 { Process::current().map_or(0, |process| with(process, |signals| signals.restorer)) }
-    fn app_sigprocmask(how: c_int, set: u64) -> u64 { change_mask(how, set) }
-    fn app_sigpending() -> u64 {
-        let of_task = own_task().map_or(0, |task| task.sig_pending);
-        Process::current().map_or(0, |process| pending(process).load(super::Acquire) | of_task)
-    }
+pub fn all_pending() -> u64 {
+    let of_task = own_task().map_or(0, |task| task.sig_pending);
+    Process::current().map_or(0, |process| pending(process).load(super::Acquire) | of_task)
 }

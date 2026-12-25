@@ -1,0 +1,76 @@
+use alloc::vec::Vec;
+use core::ops::Deref;
+
+use super::errors::{EFAULT, ESRCH, Errno};
+use super::paths;
+use crate::bindings::registers;
+use crate::files::Path;
+use crate::native_calls::{Arguments as Words, Plain};
+use crate::processes::Process;
+use crate::user;
+
+const LONGEST_NAME: usize = 4096;
+
+pub struct Arguments<'a>(Words<'a>);
+
+impl<'a> Deref for Arguments<'a> {
+    type Target = Words<'a>;
+
+    fn deref(&self) -> &Words<'a> {
+        &self.0
+    }
+}
+
+impl<'a> Arguments<'a> {
+    pub fn new(registers: &'a mut registers) -> Self {
+        Self(Words::new(registers, Process::current()))
+    }
+
+    pub fn registers(&mut self) -> &mut registers {
+        self.0.registers
+    }
+
+    pub fn process(&self) -> Result<Process, Errno> {
+        self.0.process.ok_or(ESRCH)
+    }
+
+    pub fn flag(&self, at: usize, flag: u64) -> bool {
+        self.word(at) & flag != 0
+    }
+
+    pub fn text(&self, at: usize) -> Result<Vec<u8>, Errno> {
+        user::text(self.word(at), LONGEST_NAME).ok_or(EFAULT)
+    }
+
+    pub fn path(&self, at: usize) -> Result<Path, Errno> {
+        paths::translate(self.process()?, &self.text(at)?)
+    }
+
+    pub fn path_at(&self, directory_at: usize, name_at: usize) -> Result<Path, Errno> {
+        paths::translate_at(self.process()?, self.int(directory_at), &self.text(name_at)?)
+    }
+
+    pub fn input(&self, at: usize, len: usize) -> Result<&[u8], Errno> {
+        self.0.input(at, len).ok_or(EFAULT)
+    }
+
+    pub fn output(&self, at: usize, len: usize) -> Result<&mut [u8], Errno> {
+        self.0.output(at, len).ok_or(EFAULT)
+    }
+
+    pub fn read<T: Plain>(&self, at: usize) -> Result<T, Errno> {
+        self.0.read(at).ok_or(EFAULT)
+    }
+
+    pub fn write<T: Plain>(&self, at: usize, value: T) -> Result<(), Errno> {
+        self.0.write(at, value).ok_or(EFAULT)
+    }
+
+    pub fn can_write<T: Plain>(&self, at: usize) -> Result<(), Errno> {
+        self.0.can_write::<T>(at).ok_or(EFAULT)
+    }
+
+    pub fn write_if_wanted<T: Plain>(&self, at: usize, value: T) -> Result<(), Errno> {
+        self.0.write_if_wanted(at, value).ok_or(EFAULT)
+    }
+}

@@ -26,6 +26,7 @@ mod files;
 mod futex;
 mod input;
 mod ipc;
+mod linux_calls;
 mod lock;
 mod mappings;
 mod measure;

@@ -1,7 +1,5 @@
 use core::ffi::c_int;
 
-use capi::export;
-
 use super::{own_window, window_of};
 use crate::bindings::{ECHO, ICANON, ISIG, TCIFLUSH, TCIOFLUSH, TCOFLUSH, termios};
 use crate::lock::Lock;
@@ -13,6 +11,8 @@ const SIGNALS: u32 = 0x1;
 const WHOLE_LINES: u32 = 0x2;
 const SHOWS_TYPED: u32 = 0x8;
 const MOST_KEYS: usize = 19;
+const FIRST_KEY: usize = 17;
+pub const SETTINGS_SIZE: usize = FIRST_KEY + MOST_KEYS;
 
 /// What Linux programs set and read back. Their own editors do the work, so most of it changes nothing here.
 #[derive(Clone, Copy)]
@@ -103,32 +103,25 @@ pub fn tcdrain() -> c_int {
     status(own_window().is_some())
 }
 
-export! {
-    unsafe fn app_termios_get(
-        input: *mut u32, output: *mut u32, control: *mut u32, local: *mut u32, keys: *mut u8,
-    ) -> c_int {
-        let Some(window) = own_window() else { return -1 };
-        let settings = *window.settings.lock();
-        let numbers = [
-            (input, settings.input), (output, settings.output), (control, settings.control), (local, settings.local),
-        ];
-        for (out, number) in numbers {
-            if let Some(out) = out.as_mut() {
-                *out = number;
-            }
-        }
-        if let Some(out) = keys.cast::<[u8; MOST_KEYS]>().as_mut() {
-            *out = settings.keys;
-        }
-        0
+pub fn for_linux(process: Process) -> [u8; SETTINGS_SIZE] {
+    let Settings { input, output, control, local, keys } = *window_of(process).settings.lock();
+    let mut bytes = [0; SETTINGS_SIZE];
+    for (place, word) in bytes.as_chunks_mut().0.iter_mut().zip([input, output, control, local]) {
+        *place = word.to_le_bytes();
     }
-    unsafe fn app_termios_set(input: u32, output: u32, control: u32, local: u32, keys: *const u8) -> c_int {
-        let Some(window) = own_window() else { return -1 };
-        let before = *window.settings.lock();
-        let keys = keys.cast::<[u8; MOST_KEYS]>().as_ref().copied().unwrap_or(before.keys);
-        let now = Settings { input, output, control, local, keys };
-        report_change(&before, &now);
-        *window.settings.lock() = now;
-        0
+    bytes[FIRST_KEY..].copy_from_slice(&keys);
+    bytes
+}
+
+pub fn set_for_linux(process: Process, bytes: &[u8; SETTINGS_SIZE]) {
+    let window = window_of(process);
+    let before = *window.settings.lock();
+    let mut now = before;
+    let words = [&mut now.input, &mut now.output, &mut now.control, &mut now.local];
+    for (word, bytes) in words.into_iter().zip(bytes.as_chunks().0) {
+        *word = u32::from_le_bytes(*bytes);
     }
+    now.keys.copy_from_slice(&bytes[FIRST_KEY..]);
+    report_change(&before, &now);
+    *window.settings.lock() = now;
 }

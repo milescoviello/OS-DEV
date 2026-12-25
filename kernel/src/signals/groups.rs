@@ -1,8 +1,6 @@
 use core::ffi::c_int;
 use core::sync::atomic::{AtomicI32, Ordering::Relaxed};
 
-use capi::export;
-
 use super::Signal;
 use super::send::send;
 use crate::processes::Process;
@@ -44,11 +42,12 @@ pub fn killpg(group: c_int, number: c_int) -> c_int {
     }
 }
 
-export! {
-    fn app_getpgid(id: c_int) -> c_int { Process::find_or_current(id).map_or(-1, Process::group) }
-    fn app_setsid() -> c_int {
-        let Some(process) = Process::current() else { return -1 };
-        process.start_session();
-        process.id()
-    }
+pub fn getpgid(id: c_int) -> c_int {
+    Process::find_or_current(id).map_or(-1, Process::group)
+}
+
+pub fn setsid() -> c_int {
+    let Some(process) = Process::current() else { return -1 };
+    process.start_session();
+    process.id()
 }

@@ -1,9 +1,7 @@
 use alloc::boxed::Box;
-use core::ffi::{c_int, c_long, c_ulong, c_void};
+use core::ffi::{c_int, c_long, c_void};
 use core::ptr::null_mut;
 use core::sync::atomic::Ordering::*;
-
-use capi::export;
 
 use super::{Process, TASKS_STAY};
 use crate::bindings::registers;
@@ -180,7 +178,7 @@ fn release_held_locks(process: Process, own: &Task) -> Option<()> {
     Some(())
 }
 
-fn exit() -> ! {
+pub fn exit() -> ! {
     let own = running();
     futex::forget(own);
     if let Some(process) = Process::current() {
@@ -214,42 +212,40 @@ pub fn start_native(process: Process, caller: &registers, function: u64, stack: 
     start(process, registers { rip: function, rsp: stack, rdi: argument, ..*caller }, |_| {})
 }
 
-pub fn app_join(id: c_int) -> c_long {
+pub fn join_own(id: c_int) -> c_long {
     Process::current().and_then(|process| join(process, id)).map_or(-1, |()| 0)
 }
 
-export! {
-    fn app_thread_exit() { exit() }
-    fn app_gettid() -> c_int { task::id() }
-    fn app_set_tid_address(address: u64) -> c_long {
-        running().clear_child_tid = address;
-        task::id().into()
-    }
-    fn app_is_main_thread() -> c_int {
-        Process::current().is_none_or(|process| process.main_task() == task::current()).into()
-    }
+pub fn thread_exit() {
+    exit()
 }
 
-export! {
-    unsafe fn app_clone_linux(
-        caller: *mut registers, flags: c_ulong, stack: u64, id_for_parent: u64, id_for_child: u64, thread_pointer: u64,
-    ) -> c_long {
-        const SET_THREAD_POINTER: c_ulong = 0x8_0000;
-        const TELL_PARENT: c_ulong = 0x10_0000;
-        const CLEAR_AT_EXIT: c_ulong = 0x20_0000;
-        const TELL_CHILD: c_ulong = 0x100_0000;
-        let Some(process) = Process::current().filter(|_| stack != 0) else { return -1 };
-        let registers = registers { rsp: stack, ..caller.read() };
-        let prepare = |new: &mut Task| {
-            new.fs_base = if flags & SET_THREAD_POINTER != 0 { thread_pointer } else { running().fs_base };
-            new.clear_child_tid = if flags & CLEAR_AT_EXIT != 0 { id_for_child } else { 0 };
-            let id = new.id.to_ne_bytes();
-            for (flag, address) in [(TELL_CHILD, id_for_child), (TELL_PARENT, id_for_parent)] {
-                if flags & flag != 0 {
-                    user::write(address, &id);
-                }
+pub fn set_tid_address(address: u64) -> c_long {
+    running().clear_child_tid = address;
+    task::id().into()
+}
+
+pub struct NewThread {
+    pub flags: u64,
+    pub stack: u64,
+    pub id_for_parent: u64,
+    pub id_for_child: u64,
+    pub thread_pointer: u64,
+}
+
+pub fn start_linux(process: Process, caller: &registers, new: &NewThread) -> Option<c_int> {
+    const SET_THREAD_POINTER: u64 = 0x8_0000;
+    const TELL_PARENT: u64 = 0x10_0000;
+    const CLEAR_AT_EXIT: u64 = 0x20_0000;
+    const TELL_CHILD: u64 = 0x100_0000;
+    let has = |flag| new.flags & flag != 0;
+    start(process, registers { rsp: new.stack, ..*caller }, |task| {
+        task.fs_base = if has(SET_THREAD_POINTER) { new.thread_pointer } else { running().fs_base };
+        task.clear_child_tid = if has(CLEAR_AT_EXIT) { new.id_for_child } else { 0 };
+        for (flag, address) in [(TELL_CHILD, new.id_for_child), (TELL_PARENT, new.id_for_parent)] {
+            if has(flag) {
+                user::write(address, &task.id.to_ne_bytes());
             }
-        };
-        start(process, registers, prepare).map_or(-1, c_long::from)
-    }
+        }
+    })
 }

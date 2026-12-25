@@ -1,0 +1,169 @@
+use core::ffi::{c_int, c_ulong};
+
+use super::errors::*;
+use super::{Arguments, calls};
+use crate::bindings::{ECHO, ICANON, ISIG, drm_ioctl};
+use crate::descriptors::programs::{self as open_files, NoCount, Sort, set_ends_at_exec, set_waits, sort};
+use crate::ipc::terminal;
+use crate::window::console::{shown_size, waiting_keys};
+use crate::window::settings::{self, SETTINGS_SIZE};
+
+const GET_SETTINGS: u64 = 0x5401;
+const SET_SETTINGS: core::ops::RangeInclusive<u64> = 0x5402..=0x5404;
+const GET_GROUP: u64 = 0x540F;
+const SET_GROUP: u64 = 0x5410;
+const GET_SIZE: u64 = 0x5413;
+const SET_SIZE: u64 = 0x5414;
+const UNREAD: u64 = 0x541B;
+const SET_DO_NOT_WAIT: u64 = 0x5421;
+const KEEP_AT_EXEC: u64 = 0x5450;
+const CLOSE_AT_EXEC: u64 = 0x5451;
+const NUMBER_OF_TERMINAL: u64 = 0x8004_5430;
+const LOCK_TERMINAL: u64 = 0x4004_5431;
+const GET_SETTINGS_AND_SPEED: u64 = 0x802C_542A;
+const SET_SETTINGS_AND_SPEED: core::ops::RangeInclusive<u64> = 0x402C_542B..=0x402C_542D;
+
+const SETTINGS_AND_SPEED_SIZE: usize = 44;
+const CHARACTER: (u16, u16) = (8, 16);
+
+type Settings = [u8; SETTINGS_SIZE];
+type SettingsAndSpeed = [u8; SETTINGS_AND_SPEED_SIZE];
+
+fn is_console(number: c_int) -> bool {
+    match sort(number) {
+        Some(sort) => matches!(sort, Sort::Console),
+        None => (0..=2).contains(&number),
+    }
+}
+
+fn unread(a: &Arguments) -> Result<(), Errno> {
+    let count = match open_files::unread(a.int(0)) {
+        Some(Ok(count)) => count,
+        Some(Err(NoCount::NotConnected)) => return Err(EINVAL),
+        Some(Err(NoCount::NotKept)) => return Err(ENOTTY),
+        None if is_console(a.int(0)) => waiting_keys(a.process()?),
+        None => return Err(EBADF),
+    };
+    a.write(2, count.min(c_int::MAX as usize) as c_int)
+}
+
+fn write_size(a: &Arguments, columns: u16, rows: u16) -> Result<(), Errno> {
+    let (width, height) = CHARACTER;
+    let words = [rows, columns, columns.wrapping_mul(width), rows.wrapping_mul(height)];
+    a.write(2, words.map(u16::to_le_bytes))
+}
+
+fn write_settings(a: &Arguments, settings: &Settings, has_speed: bool) -> Result<(), Errno> {
+    const SPEED: u32 = 38_400;
+    if !has_speed {
+        return a.write(2, *settings);
+    }
+    let mut all: SettingsAndSpeed = [0; SETTINGS_AND_SPEED_SIZE];
+    let (start, speeds) = all.split_at_mut(SETTINGS_SIZE);
+    start.copy_from_slice(settings);
+    speeds.as_chunks_mut().0.iter_mut().for_each(|speed: &mut [u8; 4]| *speed = SPEED.to_le_bytes());
+    a.write(2, all)
+}
+
+fn write_own_group(a: &Arguments) -> Result<(), Errno> {
+    a.write_if_wanted(2, a.process()?.id())
+}
+
+fn control_console(a: &Arguments, request: u64) -> Result<(), Errno> {
+    let process = a.process()?;
+    match request {
+        GET_SETTINGS | GET_SETTINGS_AND_SPEED => {
+            write_settings(a, &settings::for_linux(process), request == GET_SETTINGS_AND_SPEED)
+        }
+        request if SET_SETTINGS.contains(&request) || SET_SETTINGS_AND_SPEED.contains(&request) => {
+            settings::set_for_linux(process, &a.read(2)?);
+            Ok(())
+        }
+        GET_SIZE => {
+            let (columns, rows) = shown_size(process);
+            write_size(a, columns as u16, rows as u16)
+        }
+        GET_GROUP => write_own_group(a),
+        SET_GROUP => Ok(()),
+        _ => Err(ENOTTY),
+    }
+}
+
+const MODES: u32 = ISIG | ICANON | ECHO;
+
+fn terminal_settings(number: c_int) -> Settings {
+    const INPUT: u32 = 0x0500;
+    const OUTPUT: u32 = 0x0005;
+    const CONTROL: u32 = 0x0CBF;
+    const LOCAL: u32 = 0x8010;
+    const KEYS: [u8; 5] = [3, 28, 127, 21, 4];
+    const FIRST_KEY: usize = 17;
+    let modes = u32::try_from(terminal::control(number, terminal::GET_MODES, 0)).unwrap_or(MODES);
+    let mut settings = [0; SETTINGS_SIZE];
+    for (place, word) in settings.as_chunks_mut().0.iter_mut().zip([INPUT, OUTPUT, CONTROL, modes | LOCAL]) {
+        *place = word.to_le_bytes();
+    }
+    settings[FIRST_KEY..FIRST_KEY + KEYS.len()].copy_from_slice(&KEYS);
+    settings
+}
+
+fn control_terminal(a: &Arguments, request: u64, number: c_int) -> Result<(), Errno> {
+    match request {
+        GET_SIZE => {
+            let size = terminal::control(number, terminal::GET_SIZE, 0).cast_unsigned();
+            let (rows, columns) = ((size >> 16) as u16, size as u16);
+            let (columns, rows) = if rows == 0 || columns == 0 { (80, 24) } else { (columns, rows) };
+            write_size(a, columns, rows)
+        }
+        SET_SIZE => {
+            let [rows, columns] = a.read::<[[u8; 2]; 2]>(2)?.map(u16::from_le_bytes);
+            let size = u32::from(rows) << 16 | u32::from(columns);
+            terminal::control(number, terminal::SET_SIZE, size.cast_signed());
+            Ok(())
+        }
+        GET_SETTINGS | GET_SETTINGS_AND_SPEED => {
+            let settings = terminal_settings(number);
+            write_settings(a, &settings, request == GET_SETTINGS_AND_SPEED)
+        }
+        request if SET_SETTINGS.contains(&request) || SET_SETTINGS_AND_SPEED.contains(&request) => {
+            let [_, _, _, local] = a.read::<[c_int; SETTINGS_SIZE / 4]>(2)?[..4] else { return Err(EINVAL) };
+            terminal::control(number, terminal::SET_MODES, local & MODES as c_int);
+            Ok(())
+        }
+        GET_GROUP => write_own_group(a),
+        SET_GROUP => {
+            if a.has(2) {
+                terminal::control(number, terminal::SET_GROUP, a.read(2)?);
+            }
+            Ok(())
+        }
+        NUMBER_OF_TERMINAL => a.write(2, open_files::terminal_number(a.int(0)).ok_or(ENOTTY)?),
+        LOCK_TERMINAL => Ok(()),
+        _ => Err(ENOTTY),
+    }
+}
+
+fn control(a: &Arguments) -> Result<c_int, Errno> {
+    let (number, request) = (a.int(0), a.word(1));
+    let sort = sort(number);
+    if matches!(sort, Some(Sort::Node)) {
+        // SAFETY: the graphics code checks what the program passes.
+        let result = unsafe { drm_ioctl(number, request as c_ulong, core::ptr::with_exposed_provenance_mut(a.len(2))) };
+        return Errno::from_linux(result as c_int);
+    }
+    match request {
+        UNREAD => unread(a)?,
+        SET_DO_NOT_WAIT => set_waits(number, a.read::<c_int>(2)? == 0).ok_or(EBADF)?,
+        KEEP_AT_EXEC | CLOSE_AT_EXEC => set_ends_at_exec(number, request == CLOSE_AT_EXEC).ok_or(EBADF)?,
+        _ if matches!(sort, Some(Sort::Terminal)) => {
+            control_terminal(a, request, open_files::inner_number(number).ok_or(EBADF)?)?;
+        }
+        _ if is_console(number) => control_console(a, request)?,
+        _ => return Err(ENOTTY),
+    }
+    Ok(0)
+}
+
+calls! {
+    ioctl 16 |a| => control(a)?;
+}

@@ -26,6 +26,10 @@ impl Process {
     pub fn exit(self, code: c_int) -> ! {
         end(self, code, self.end_signal())
     }
+
+    pub fn end_by_signal(self, signal: c_int) -> ! {
+        end(self, 128 + signal, signal)
+    }
 }
 
 pub fn end_if_killed() {
@@ -50,7 +54,7 @@ pub fn end_by_fault(registers: &registers) -> ! {
 
 pub fn release(process: Process) {
     file_lock::flock_release_pid(process.id());
-    terminal::pty_release_pid(process.id());
+    terminal::release_of(process.id());
     descriptors::end(process);
     threads::free_others(process);
     mappings::image::end(process);
@@ -77,11 +81,5 @@ pub fn clean(process: Process) -> bool {
 }
 
 export! {
-    fn app_sys_exit(code: c_int) {
-        if let Some(process) = Process::current() { process.exit(code) }
-    }
-    fn app_note_kill_sig(signal: c_int) {
-        if let Some(process) = Process::current() { process.0.end_signal.store(signal, Relaxed); }
-    }
     fn app_reap(program: *mut app) -> c_int { Process::of(program).is_none_or(clean).into() }
 }

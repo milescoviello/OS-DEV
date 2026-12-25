@@ -8,6 +8,7 @@ use super::kinds::{Caller, Kind, Outcome, Refusal, Step};
 use super::sockets::Place;
 use super::{Open, epoll, get};
 use crate::lock::with_interrupts;
+use crate::net::datagrams::Datagram;
 use crate::net::stream::Stream;
 use crate::net::{datagrams, sockets};
 use crate::processes::Process;
@@ -35,7 +36,11 @@ impl Slow {
     fn read(self, wait: Wait, out: &mut [u8]) -> Outcome {
         let most_ms = |ms| if wait == Wait::GiveUp { 0 } else { ms };
         match self {
-            Self::Datagrams { port, .. } => receive_from(port, wait, out).map(|(len, _)| len),
+            Self::Datagrams { port, .. } => receive_datagram(port, wait).map(|datagram| {
+                let len = datagram.data.len().min(out.len());
+                out[..len].copy_from_slice(&datagram.data[..len]);
+                len
+            }),
             Self::Stream(socket) => sockets::receive(socket, out, wait),
             Self::Accepted(stream) => match stream.read(out, most_ms(STREAM_WAIT_MS)) {
                 Read::Data(len) => Ok(len),
@@ -60,12 +65,9 @@ pub fn send_to(port: u16, (address, to_port): Place, data: &[u8]) -> Outcome {
     sent.map(|()| data.len()).ok_or(Refusal::Failed)
 }
 
-pub fn receive_from(port: u16, wait: Wait, out: &mut [u8]) -> Result<(usize, Place), Refusal> {
+pub fn receive_datagram(port: u16, wait: Wait) -> Result<Datagram, Refusal> {
     let (most_ms, or) = if wait == Wait::GiveUp { (0, Refusal::TryAgain) } else { (DATAGRAM_WAIT_MS, Refusal::Failed) };
-    let datagram = datagrams::receive(port, most_ms).ok_or(or)?;
-    let len = datagram.data.len().min(out.len());
-    out[..len].copy_from_slice(&datagram.data[..len]);
-    Ok((len, (datagram.from, datagram.from_port)))
+    datagrams::receive(port, most_ms).ok_or(or)
 }
 
 pub fn wait_until_done(mut attempt: impl FnMut() -> Step) -> Outcome {
@@ -81,6 +83,7 @@ pub fn wait_until_done(mut attempt: impl FnMut() -> Step) -> Outcome {
 /// it open forever.
 fn run(
     number: c_int,
+    gives_up: bool,
     mut attempt: impl FnMut(&Open, Caller, usize) -> Step,
     slow: impl FnOnce(Slow, Wait) -> Outcome,
 ) -> Outcome {
@@ -90,7 +93,7 @@ fn run(
     let after = |done: usize, or| if done > 0 { Ok(done) } else { Err(or) };
     loop {
         let Some(open) = get(process, number).filter(|open| open.id == id) else { return after(done, Refusal::Failed) };
-        let wait = open.wait();
+        let wait = if gives_up { Wait::GiveUp } else { open.wait() };
         let step = attempt(&open, Caller { process, wait }, done);
         drop(open);
         match step {
@@ -142,9 +145,18 @@ fn trace(process: Process, number: c_int, open: &Open, outcome: Outcome, is_writ
 }
 
 pub fn read(number: c_int, out: &mut [u8]) -> Outcome {
+    read_unless(number, out, false)
+}
+
+pub fn read_now(number: c_int, out: &mut [u8]) -> Outcome {
+    read_unless(number, out, true)
+}
+
+fn read_unless(number: c_int, out: &mut [u8], gives_up: bool) -> Outcome {
     let slice = core::cell::RefCell::new(out);
     let outcome = run(
         number,
+        gives_up,
         |open, by, _| open.kind.file().read(by, &mut slice.borrow_mut()),
         |slow, wait| slow.read(wait, &mut slice.borrow_mut()),
     );
@@ -152,7 +164,8 @@ pub fn read(number: c_int, out: &mut [u8]) -> Outcome {
 }
 
 pub fn write(number: c_int, data: &[u8]) -> Outcome {
-    let outcome = run(number, |open, by, done| open.kind.file().write(by, &data[done..]), |slow, _| slow.write(data));
+    let outcome =
+        run(number, false, |open, by, done| open.kind.file().write(by, &data[done..]), |slow, _| slow.write(data));
     note(number, outcome, true)
 }
 

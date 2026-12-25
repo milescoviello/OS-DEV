@@ -1,7 +1,5 @@
-use core::ffi::{c_int, c_long};
+use core::ffi::c_int;
 use core::sync::atomic::Ordering::*;
-
-use capi::export;
 
 use super::{MOST, Process, Stage, end};
 use crate::bindings::siginfo;
@@ -14,19 +12,19 @@ use crate::wait::Waiters;
 /// Also held while a process becomes a zombie and while one is taken off the table, so that only one parent gets it.
 static WAITING: Lock<[Waiters; MOST]> = Lock::new([const { Waiters::new() }; MOST]);
 
-struct Wanted {
-    id: Option<c_int>,
-    can_wait: bool,
-    stays: bool,
+pub struct Wanted {
+    pub id: Option<c_int>,
+    pub can_wait: bool,
+    pub stays: bool,
 }
 
-struct Outcome {
-    id: c_int,
-    code: c_int,
-    signal: c_int,
+pub struct Outcome {
+    pub id: c_int,
+    pub code: c_int,
+    pub signal: c_int,
 }
 
-struct NoChild;
+pub struct NoChild;
 
 enum Found {
     Outcome(Outcome),
@@ -88,7 +86,7 @@ fn look(process: Process, wanted: &Wanted) -> Found {
     found
 }
 
-fn wait(process: Process, wanted: &Wanted) -> Result<Option<Outcome>, NoChild> {
+pub fn wait(process: Process, wanted: &Wanted) -> Result<Option<Outcome>, NoChild> {
     const UNTIL_OFF_ITS_CPU_MS: u64 = 1;
     loop {
         for child in process.children() {
@@ -104,58 +102,25 @@ fn wait(process: Process, wanted: &Wanted) -> Result<Option<Outcome>, NoChild> {
     }
 }
 
-unsafe fn wait_for_c(id: c_int, status: *mut c_int, signal: *mut c_int, can_wait: bool) -> c_long {
-    let wanted = Wanted { id: (id > 0).then_some(id), can_wait, stays: false };
-    match Process::current().ok_or(NoChild).and_then(|process| wait(process, &wanted)) {
-        Err(NoChild) => -1,
-        Ok(None) => 0,
-        Ok(Some(result)) => {
-            for (out, value) in [(status, result.code), (signal, result.signal)] {
-                if !out.is_null() {
-                    // SAFETY: the caller passes null or room for a number.
-                    unsafe { out.write(value) };
-                }
-            }
-            result.id.into()
-        }
-    }
+/// The numbers are Linux's.
+pub fn wait_for_kind(process: Process, kind: c_int, id: c_int, options: c_int) -> Result<Option<Outcome>, NoChild> {
+    const PROCESS: c_int = 1;
+    const DESCRIPTOR: c_int = 3;
+    const RETURNS: c_int = 1;
+    const STAYS: c_int = 0x0100_0000;
+    let id = match kind {
+        DESCRIPTOR => Some(descriptors::process_of(id).ok_or(NoChild)?),
+        PROCESS => Some(id),
+        _ => None,
+    };
+    wait(process, &Wanted { id, can_wait: options & RETURNS == 0, stays: options & STAYS != 0 })
 }
 
-export! {
-    unsafe fn app_waitpid(id: c_int, status: *mut c_int) -> c_long {
-        wait_for_c(id, status, core::ptr::null_mut(), true)
-    }
-    unsafe fn app_wait4_sig(id: c_int, status: *mut c_int, signal: *mut c_int, returns: c_int) -> c_long {
-        wait_for_c(id, status, signal, returns == 0)
-    }
-    unsafe fn app_waitid(kind: c_int, id: c_int, out: *mut siginfo, options: c_int) -> c_long {
-        const PROCESS: c_int = 1;
-        const DESCRIPTOR: c_int = 3;
-        const RETURNS: c_int = 1;
-        const STAYS: c_int = 0x0100_0000;
-        const ENDED: c_int = 1;
-        const KILLED: c_int = 2;
-        let id = match kind {
-            DESCRIPTOR => match descriptors::process_of(id) {
-                None => return -1,
-                id => id,
-            },
-            PROCESS => Some(id),
-            _ => None,
-        };
-        let wanted = Wanted { id, can_wait: options & RETURNS == 0, stays: options & STAYS != 0 };
-        let Ok(result) = Process::current().ok_or(NoChild).and_then(|process| wait(process, &wanted)) else {
-            return -1;
-        };
-        if let Some(out) = out.as_mut() {
-            *out = siginfo { si_signo: CHILD.number(), si_errno: 0, si_code: 0, si_pid: 0, si_uid: 0, si_status: 0 };
-            if let Some(result) = result {
-                let is_killed = result.signal != 0;
-                out.si_code = if is_killed { KILLED } else { ENDED };
-                out.si_pid = result.id;
-                out.si_status = if is_killed { result.signal } else { result.code };
-            }
-        }
-        0
-    }
+pub fn details(result: Option<&Outcome>) -> siginfo {
+    const ENDED: c_int = 1;
+    const KILLED: c_int = 2;
+    let none = siginfo { si_signo: CHILD.number(), si_errno: 0, si_code: 0, si_pid: 0, si_uid: 0, si_status: 0 };
+    let Some(&Outcome { id, code, signal }) = result else { return none };
+    let (si_code, si_status) = if signal != 0 { (KILLED, signal) } else { (ENDED, code) };
+    siginfo { si_code, si_pid: id, si_status, ..none }
 }

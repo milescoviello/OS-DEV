@@ -115,18 +115,19 @@ pub fn clear_and_wake(process: Process, address: u64) {
     }
 }
 
-export! {
-    fn app_futex(address: u64, operation: c_int, value: c_int, most_ms: c_long) -> c_long {
-        const WAIT: c_int = 0;
-        const WAKE: c_int = 1;
-        let process = Process::current().filter(|_| address.is_multiple_of(4) && user::is_range_ready(address, 4));
-        let Some(process) = process else { return -1 };
-        match operation {
-            WAIT => wait(process, address, value, u64::try_from(most_ms).ok()).map_or(-1, |()| 0),
-            WAKE => wake(process, address, value.max(0) as usize).map_or(-1, |count| count as c_long),
-            _ => -1,
-        }
+pub fn futex(address: u64, operation: c_int, value: c_int, most_ms: c_long) -> c_long {
+    const WAIT: c_int = 0;
+    const WAKE: c_int = 1;
+    let process = Process::current().filter(|_| address.is_multiple_of(4) && user::is_range_ready(address, 4));
+    let Some(process) = process else { return -1 };
+    match operation {
+        WAIT => wait(process, address, value, u64::try_from(most_ms).ok()).map_or(-1, |()| 0),
+        WAKE => wake(process, address, value.max(0) as usize).map_or(-1, |count| count as c_long),
+        _ => -1,
     }
+}
+
+export! {
     fn app_futex_dump() {
         for waiting in WAITING.lock().0.iter().flatten() {
             // SAFETY: a task leaves the table before it is freed.

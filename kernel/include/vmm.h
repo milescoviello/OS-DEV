@@ -29,7 +29,6 @@ void     vmm_harden_kernel(void);
 void     kstack_selftest(void);
 void     vmm_hhdm_selftest(void);
 int      vmm_user_ok(uint64_t ptr, uint64_t len);
-int      vmm_user_str_ok(uint64_t ptr, uint64_t max);
 
 typedef struct { uint64_t resident, referenced, dirty, writable; } vmm_wss_t;
 
@@ -45,6 +44,5 @@ static inline void *dma_alloc_page(void) {
     return f ? hhdm(f) : 0;
 }
 
-void     vmm_tlb_discharge(void);
 unsigned long vmm_tlb_shootdown_count(void);
 int      vmm_tlb_selftest(void);

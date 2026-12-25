@@ -1,0 +1,255 @@
+use alloc::vec::Vec;
+use core::ffi::c_int;
+
+use super::descriptors::write_some;
+use super::errors::*;
+use super::sockets::{INTERNET_SIZE, Place, internet_address, place, send_to};
+use super::{Arguments, calls};
+use crate::descriptors::programs::{Sort, State, set_ends_at_exec, sort};
+use crate::descriptors::{Refusal, socket_programs as own, transfer};
+use crate::ipc::socket;
+use crate::user;
+
+const HEADER: u64 = 56;
+const HEADER_AND_LENGTH: u64 = 64;
+const LARGEST: usize = 8192;
+const MOST_PARTS: u64 = 64;
+const MOST_FILES: usize = 64;
+const ADDRESS_LEAST: u32 = 8;
+const CONTROL_HEADER: u64 = 16;
+const SOL_SOCKET: u64 = 1;
+const SCM_RIGHTS: u64 = 1;
+const FILES: u64 = SCM_RIGHTS << 32 | SOL_SOCKET;
+
+struct Header {
+    start: u64,
+    name: u64,
+    name_len: u32,
+    parts: u64,
+    part_count: u64,
+    control: u64,
+    control_len: u64,
+}
+
+impl Header {
+    fn read(start: u64) -> Result<Self, Errno> {
+        let mut words = [0; HEADER as usize / 8];
+        user::read_words(start, &mut words).then_some(()).ok_or(EFAULT)?;
+        let [name, name_len, parts, part_count, control, control_len, _] = words;
+        if part_count > MOST_PARTS {
+            return Err(EMSGSIZE);
+        }
+        if !user::is_range_ready(parts, part_count * size_of::<[u64; 2]>() as u64) {
+            return Err(EFAULT);
+        }
+        Ok(Self { start, name, name_len: name_len as u32, parts, part_count, control, control_len })
+    }
+
+    fn write(&self, offset: u64, bytes: &[u8]) -> Result<(), Errno> {
+        write(self.start + offset, bytes)
+    }
+
+    fn all_parts(&self) -> impl Iterator<Item = Result<[u64; 2], Errno>> {
+        let addresses = (self.parts..).step_by(size_of::<[u64; 2]>()).take(self.part_count as usize);
+        addresses.map(|address| {
+            let mut part = [0; 2];
+            if user::read_words(address, &mut part) { Ok(part) } else { Err(EFAULT) }
+        })
+    }
+
+    fn receiver(&self) -> Option<Place> {
+        if self.name == 0 || self.name_len < ADDRESS_LEAST {
+            return None;
+        }
+        Some(place(*user::slice(self.name, ADDRESS_LEAST as usize)?.first_chunk()?))
+    }
+}
+
+fn write(address: u64, bytes: &[u8]) -> Result<(), Errno> {
+    if user::write(address, bytes) { Ok(()) } else { Err(EFAULT) }
+}
+
+fn has_datagrams(number: c_int) -> bool {
+    matches!(sort(number), Some(Sort::Socket(State::Datagrams { .. })))
+}
+
+/// A stream may take less than it was offered, but a datagram is sent whole or not at all.
+fn gather(header: &Header, is_datagram: bool) -> Result<Vec<u8>, Errno> {
+    let mut data = Vec::new();
+    data.try_reserve_exact(LARGEST).map_err(|_| ENOMEM)?;
+    for part in header.all_parts() {
+        let [start, len] = part?;
+        let part = user::slice(start, len as usize).ok_or(EFAULT)?;
+        let room = LARGEST - data.len();
+        if part.len() > room {
+            if is_datagram {
+                return Err(EMSGSIZE);
+            }
+            data.extend_from_slice(&part[..room]);
+            break;
+        }
+        data.extend_from_slice(part);
+    }
+    Ok(data)
+}
+
+fn send_files(number: c_int, header: &Header, len: usize) -> Result<(), Errno> {
+    if header.control == 0 || header.control_len < CONTROL_HEADER {
+        return Ok(());
+    }
+    let mut control = [0; 2];
+    if !user::is_range_ready(header.control, header.control_len) || !user::read_words(header.control, &mut control) {
+        return Ok(());
+    }
+    let [control_len, kind] = control;
+    if kind != FILES || !(CONTROL_HEADER..=header.control_len).contains(&control_len) {
+        return Ok(());
+    }
+    let count = ((control_len - CONTROL_HEADER) / size_of::<c_int>() as u64) as usize;
+    if socket::room_for_files() < count {
+        return Err(EAGAIN);
+    }
+    if count > MOST_FILES {
+        return Err(EINVAL);
+    }
+    if own::room_to_write(number).is_some_and(|room| room < len) {
+        return Err(EAGAIN);
+    }
+    let mut files = [[0; 4]; MOST_FILES];
+    user::read(header.control + CONTROL_HEADER, files[..count].as_flattened_mut()).then_some(()).ok_or(EFAULT)?;
+    let is_sent = |file: &[u8; 4]| own::pass_file(number, c_int::from_le_bytes(*file)).is_some();
+    if files[..count].iter().all(is_sent) { Ok(()) } else { Err(EBADF) }
+}
+
+fn send_one(number: c_int, header: &Header) -> Result<usize, Errno> {
+    let has_name = header.name != 0 && header.name_len >= ADDRESS_LEAST;
+    let data = gather(header, has_name || has_datagrams(number))?;
+    send_files(number, header, data.len())?;
+    match header.receiver() {
+        Some(to) => send_to(number, to, &data),
+        None => write_some(number, &data),
+    }
+}
+
+/// Only the first part waits, and no memory is held meanwhile, because a program can end while it waits here.
+fn read_parts(number: c_int, header: &Header, waits: bool) -> Result<usize, Errno> {
+    let mut total = 0;
+    for part in header.all_parts() {
+        let [start, len] = part?;
+        if len == 0 {
+            continue;
+        }
+        let out = user::slice_mut(start, len as usize).ok_or(EFAULT)?;
+        let read = if waits && total == 0 { transfer::read(number, out) } else { transfer::read_now(number, out) };
+        match read {
+            Ok(len) => {
+                total += len;
+                if len < out.len() {
+                    break;
+                }
+            }
+            Err(refusal) if total == 0 => return Err(refusal.into()),
+            Err(_) => break,
+        }
+    }
+    Ok(total)
+}
+
+fn read_datagram(number: c_int, header: &Header, waits: bool) -> Result<(usize, Place, bool), Errno> {
+    let datagram = own::receive_datagram(number, waits).ok_or(EBADF)?.map_err(|refusal| match refusal {
+        Refusal::TryAgain => EAGAIN,
+        _ => EBADF,
+    })?;
+    let mut rest = &datagram.data[..];
+    for part in header.all_parts() {
+        let [start, len] = part?;
+        let (now, later) = rest.split_at((len as usize).min(rest.len()));
+        write(start, now)?;
+        rest = later;
+    }
+    Ok((datagram.data.len() - rest.len(), (datagram.from, datagram.from_port), !rest.is_empty()))
+}
+
+fn receive_files(number: c_int, header: &Header, flags: u64) -> Result<bool, Errno> {
+    const CLOSE_AT_EXEC: u64 = 0x4000_0000;
+    const NUMBER: u64 = size_of::<c_int>() as u64;
+    let has_room = header.control != 0
+        && header.control_len >= CONTROL_HEADER + NUMBER
+        && user::is_range_ready(header.control, header.control_len);
+    let most = if has_room { (header.control_len - CONTROL_HEADER) / NUMBER } else { 0 };
+    let mut count = 0;
+    while count < most
+        && let Some(file) = own::take_file(number)
+    {
+        if flags & CLOSE_AT_EXEC != 0 {
+            set_ends_at_exec(file, true);
+        }
+        write(header.control + CONTROL_HEADER + count * NUMBER, &file.to_le_bytes())?;
+        count += 1;
+    }
+    let len = if count > 0 { CONTROL_HEADER + count * NUMBER } else { 0 };
+    if count > 0 {
+        user::write_words(header.control, &[len, FILES]).then_some(()).ok_or(EFAULT)?;
+    }
+    header.write(40, &len.to_le_bytes())?;
+    Ok(has_room && count == most && own::has_file(number))
+}
+
+fn receive_one(number: c_int, header: &Header, flags: u64) -> Result<usize, Errno> {
+    const DO_NOT_WAIT: u64 = 0x40;
+    const FILES_WERE_CUT: u32 = 0x8;
+    const DATA_WAS_CUT: u32 = 0x20;
+    const NOWHERE: Place = (net::Address([0; 4]), 0);
+    let mut has_room = false;
+    for part in header.all_parts() {
+        has_room |= part?[1] > 0;
+    }
+    if !has_room {
+        return Err(EINVAL);
+    }
+    let waits = flags & DO_NOT_WAIT == 0;
+    let (len, from, is_cut) = if has_datagrams(number) {
+        read_datagram(number, header, waits)?
+    } else {
+        (read_parts(number, header, waits)?, NOWHERE, false)
+    };
+    if header.name != 0 && user::write(header.name, &internet_address(from)) {
+        header.write(8, &INTERNET_SIZE.to_le_bytes())?;
+    }
+    let are_files_cut = receive_files(number, header, flags)?;
+    let cut = if is_cut { DATA_WAS_CUT } else { 0 } | if are_files_cut { FILES_WERE_CUT } else { 0 };
+    header.write(48, &cut.to_le_bytes())?;
+    Ok(len)
+}
+
+fn one(a: &Arguments, run: impl FnOnce(c_int, &Header) -> Result<usize, Errno>) -> Result<usize, Errno> {
+    run(a.int(0), &Header::read(a.word(1))?)
+}
+
+fn many(a: &Arguments, mut run: impl FnMut(c_int, &Header) -> Result<usize, Errno>) -> Result<usize, Errno> {
+    const MOST: usize = 64;
+    let count = a.len(2).min(MOST);
+    if count == 0 || !user::is_range_ready(a.word(1), count as u64 * HEADER_AND_LENGTH) {
+        return Err(EFAULT);
+    }
+    for index in 0..count {
+        let start = a.word(1) + index as u64 * HEADER_AND_LENGTH;
+        let len = Header::read(start).and_then(|header| {
+            let len = run(a.int(0), &header)?;
+            header.write(HEADER, &(len as u32).to_le_bytes())
+        });
+        match len {
+            Err(error) if index == 0 => return Err(error),
+            Err(_) => return Ok(index),
+            Ok(()) => {}
+        }
+    }
+    Ok(count)
+}
+
+calls! {
+    sendmsg 46 |a| => one(a, send_one)?;
+    recvmsg 47 |a| => one(a, |number, header| receive_one(number, header, a.word(2)))?;
+    recvmmsg 299 |a| => many(a, |number, header| receive_one(number, header, a.word(3)))?;
+    sendmmsg 307 |a| => many(a, send_one)?;
+}

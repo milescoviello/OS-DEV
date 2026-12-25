@@ -67,7 +67,7 @@ fn take(semaphore: &mut Semaphore) -> Option<()> {
     Some(())
 }
 
-fn wait_for(index: c_int) -> c_int {
+pub fn wait_for(index: c_int) -> c_int {
     let index = usize::try_from(index).unwrap_or(SEMAPHORES);
     wait(&ALL, |all| {
         let Some(semaphore) = all.get_mut(index).and_then(Option::as_mut) else { return Some(-1) };
@@ -91,19 +91,15 @@ fn status(result: Option<()>) -> c_int {
     if result.is_some() { 0 } else { -1 }
 }
 
-pub fn sem_named_close(index: c_int) -> c_int {
+pub fn close(index: c_int) -> c_int {
     status(with(index, |slot| change(slot, |semaphore| semaphore.owners = semaphore.owners.saturating_sub(1))))
 }
 
-pub fn sem_named_wait(index: c_int) -> c_int {
-    wait_for(index)
-}
-
-pub fn sem_named_trywait(index: c_int) -> c_int {
+pub fn try_wait(index: c_int) -> c_int {
     status(with(index, |slot| take(slot.as_mut()?)))
 }
 
-pub fn sem_named_post(index: c_int) -> c_int {
+pub fn post(index: c_int) -> c_int {
     status(with(index, |slot| {
         change(slot, |semaphore| {
             semaphore.value += 1;

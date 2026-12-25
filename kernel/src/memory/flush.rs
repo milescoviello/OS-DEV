@@ -96,7 +96,6 @@ fn test() -> bool {
 }
 
 export! {
-    fn vmm_tlb_discharge() { pay() }
     fn vmm_tlb_shootdown_count() -> c_ulong { count() }
     fn vmm_tlb_selftest() -> c_int { (!test()).into() }
 }

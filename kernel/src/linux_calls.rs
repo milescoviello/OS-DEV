@@ -1,0 +1,156 @@
+mod arguments;
+pub mod backtrace;
+mod descriptors;
+mod entry;
+mod errors;
+mod files;
+mod memory;
+mod messages;
+mod names;
+mod paths;
+pub mod processes;
+pub mod record;
+mod signals;
+mod sockets;
+mod status;
+mod system;
+mod terminals;
+mod time;
+pub mod waiting;
+
+use core::arch::x86_64::_rdtsc;
+use core::sync::atomic::{AtomicU64, Ordering::Relaxed};
+
+use crate::bindings::registers;
+use crate::lock::with_interrupts;
+use crate::memory::flush;
+use crate::native_calls::Answer;
+use crate::processes::{Process, count_linux_call};
+use crate::{log, signals as deliver, task};
+use arguments::Arguments;
+pub use entry::{set_up_this_cpu, use_stack};
+use errors::{ENOSYS, Errno};
+pub use names::name;
+
+const MOST: usize = 512;
+
+#[derive(Clone, Copy)]
+pub struct Call {
+    number: usize,
+    #[cfg(test)]
+    name: &'static str,
+    can_wait: bool,
+    run: fn(&mut Arguments) -> u64,
+}
+
+macro_rules! calls {
+    (@can_wait) => { false };
+    (@can_wait waits) => { true };
+    ($($name:ident $number:literal $($can_wait:ident)? |$a:ident| => $run:expr;)*) => {
+        pub const CALLS: &[super::Call] = &[$(super::Call {
+            number: $number,
+            #[cfg(test)]
+            name: stringify!($name),
+            can_wait: super::calls!(@can_wait $($can_wait)?),
+            run: |$a| super::answer(|| Ok($run)),
+        }),*];
+    };
+}
+use calls;
+
+fn answer<T: Answer>(run: impl FnOnce() -> Result<T, Errno>) -> u64 {
+    run().map_or_else(Errno::word, Answer::word)
+}
+
+static TABLE: [Option<Call>; MOST] = {
+    let groups = [
+        descriptors::CALLS,
+        files::CALLS,
+        memory::CALLS,
+        messages::CALLS,
+        processes::CALLS,
+        signals::CALLS,
+        sockets::CALLS,
+        system::CALLS,
+        terminals::CALLS,
+        time::CALLS,
+        waiting::CALLS,
+    ];
+    let mut table = [None; MOST];
+    let mut group = 0;
+    while group < groups.len() {
+        let mut at = 0;
+        while at < groups[group].len() {
+            let call = groups[group][at];
+            assert!(table[call.number].is_none(), "two system calls have the same number");
+            table[call.number] = Some(call);
+            at += 1;
+        }
+        group += 1;
+    }
+    table
+};
+
+fn path_argument(number: usize) -> Option<usize> {
+    match number {
+        2 | 4 | 6 | 21 | 59 | 80 | 83 | 84 | 87 | 89 | 90 => Some(0),
+        257 | 258 | 262 | 263 | 267 | 269 | 332 => Some(1),
+        _ => None,
+    }
+}
+
+fn report_missing(number: usize) {
+    static REPORTED: [AtomicU64; MOST / 64] = [const { AtomicU64::new(0) }; MOST / 64];
+    let bit = 1 << (number % 64);
+    if REPORTED.get(number / 64).is_some_and(|reported| reported.fetch_or(bit, Relaxed) & bit == 0) {
+        log!("[linux] a program made call {number} ({}), which does not exist here", name(number));
+    }
+}
+
+fn run(registers: &mut registers) -> u64 {
+    let number = registers.rax as usize;
+    let Some(call) = TABLE.get(number).and_then(Option::as_ref) else {
+        report_missing(number);
+        return ENOSYS.word();
+    };
+    let arguments = &mut Arguments::new(registers);
+    if call.can_wait { with_interrupts(|| (call.run)(arguments)) } else { (call.run)(arguments) }
+}
+
+fn dispatch(registers: &mut registers) {
+    let Some(process) = Process::current() else { return };
+    flush::pay();
+    count_linux_call(process, registers.rax as usize);
+    let number = registers.rax as usize;
+    let order = record::start(process, registers);
+    // SAFETY: reads a counter.
+    let start = unsafe { _rdtsc() };
+    registers.rax = run(registers);
+    // SAFETY: as above.
+    record::end(order, number, registers.rax, unsafe { _rdtsc() } - start);
+    deliver::deliver_pending(registers);
+}
+
+extern "C" fn handle(registers: &mut registers) {
+    task::enter_kernel();
+    dispatch(registers);
+    task::leave_kernel();
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn calls_have_linuxs_numbers() {
+        TABLE.iter().flatten().for_each(|call| assert_eq!(call.name, name(call.number)));
+        assert_eq!([334, 424, 469, 9999].map(name), ["rseq", "pidfd_send_signal", "file_setattr", "?"]);
+    }
+
+    #[test]
+    fn failures_are_negative_numbers() {
+        assert_eq!(answer(|| Err::<(), _>(ENOSYS)).cast_signed(), -38);
+        assert_eq!(answer(|| Ok(-1i32)).cast_signed(), -1);
+        assert_eq!(answer(|| Ok(())), 0);
+    }
+}

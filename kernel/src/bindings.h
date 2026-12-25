@@ -18,7 +18,6 @@
 #include "fat32.h"
 #include "fb.h"
 #include "fbcon.h"
-#include "flock.h"
 #include "floppy.h"
 #include "fpu.h"
 #include "gdbstub.h"

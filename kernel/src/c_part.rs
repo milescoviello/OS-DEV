@@ -1,5 +1,5 @@
 use core::ffi::{c_char, c_int};
-use core::sync::atomic::{AtomicI32, AtomicU8};
+use core::sync::atomic::AtomicI32;
 
 macro_rules! not_here {
     ($($name:ident)*) => {$(
@@ -17,10 +17,7 @@ macro_rules! switches {
     )*};
 }
 
-#[unsafe(no_mangle)]
-static g_lx_pollnap: [AtomicU8; 64] = [const { AtomicU8::new(0) }; 64];
-
-switches! { g_lx_nappers g_lx_out_log g_wl_drm_enable }
+switches! { g_wl_drm_enable }
 
 #[unsafe(no_mangle)]
 extern "C" fn drm_is_node_path(_: *const c_char) -> c_int {
@@ -28,7 +25,7 @@ extern "C" fn drm_is_node_path(_: *const c_char) -> c_int {
 }
 
 not_here! {
-    desktop_load_image desktop_set_wallpaper drm_open_node drm_close_node console_write_n fb_save_bmp fb_save_bmp_buf
-    fb_save_png lx_syscall_name lx_trace_dump_last lx_trace_dump_pid
+    desktop_load_image desktop_set_wallpaper drm_open_node drm_close_node drm_ioctl drm_map_frame_ref drm_map_size fb_save_bmp fb_save_bmp_buf
+    fb_save_png
     nvgpu_drm_ok nvgpu_pci_bdf nvgpu_pci_cfg virtio_gpu_has_3d
 }

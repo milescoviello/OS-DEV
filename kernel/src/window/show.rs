@@ -1,11 +1,13 @@
-use core::ffi::{c_char, c_int, c_ulong};
-use core::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering::Relaxed};
+use core::ffi::c_int;
+use core::sync::atomic::{AtomicBool, AtomicI32, AtomicUsize, Ordering::Relaxed};
 
 use capi::export;
 use terminal::{Cell, MOST_COLUMNS, Terminal};
 
 use super::{Window, window_of};
-use crate::bindings::{app, console_write_n, desktop_wallpaper_sample, fb_fill_rect, fb_glyph, g_lx_out_log};
+use crate::bindings::{app, desktop_wallpaper_sample, fb_fill_rect, fb_glyph};
+use crate::console;
+use crate::linux_calls::processes::CLAUDE_STARTED_MS;
 use crate::processes::{Process, has_picture, names};
 use crate::{log, timer};
 
@@ -96,13 +98,12 @@ impl Window {
     }
 }
 
-/// C counts the time when it starts the program.
+/// Switched on from the kernel's command line.
+#[unsafe(no_mangle)]
+static g_lx_out_log: AtomicI32 = AtomicI32::new(0);
+
 fn since_launch() -> u64 {
-    unsafe extern "C" {
-        static g_claude_exec_ms: AtomicU64;
-    }
-    // SAFETY: `AtomicU64` has the layout of C's `unsigned long`.
-    match unsafe { g_claude_exec_ms.load(Relaxed) } {
+    match CLAUDE_STARTED_MS.load(Relaxed) {
         0 => 0,
         started => timer::ms() - started,
     }
@@ -135,11 +136,8 @@ pub fn report_output(process: Process, is_announced: &AtomicBool, text: &[u8]) {
     if !is_announced.swap(true, Relaxed) {
         log!("[app] a Linux child's stdout is going to the window of pid {}", process.id());
     }
-    // SAFETY: a switch from the kernel's command line, and the text is as long as the size passed with it.
-    unsafe {
-        if g_lx_out_log != 0 {
-            console_write_n(text.as_ptr().cast::<c_char>(), text.len() as c_ulong);
-        }
+    if g_lx_out_log.load(Relaxed) != 0 {
+        console::write(text);
     }
     let is_claude = names(process).path.get().windows(6).any(|part| part == b"claude");
     if is_claude && !text.is_empty() && !IS_REPORTED.swap(true, Relaxed) {

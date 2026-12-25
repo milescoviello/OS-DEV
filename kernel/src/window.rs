@@ -4,11 +4,10 @@ pub mod reading;
 pub mod settings;
 mod show;
 
-use core::ffi::{c_char, c_int};
+use core::ffi::c_int;
 use core::sync::atomic::{AtomicBool, Ordering::Relaxed};
 
 use capi::export;
-use capi::memory::bytes;
 use terminal::editor::{Editor, History};
 use terminal::keys::{self, Keys, PAGE_DOWN, PAGE_UP};
 use terminal::{Terminal, USUAL_SIZE};
@@ -176,7 +175,7 @@ pub fn press(process: Process, key: u8) {
     }
 }
 
-pub fn sys_clear() {
+pub fn clear_own() {
     if let Some(window) = own_window() {
         window.change(Terminal::clear);
     }
@@ -245,12 +244,4 @@ pub fn write_to(process: Process, text: &[u8]) {
     let window = window_of(process);
     show::report_output(process, &window.is_announced, text);
     window.write(process, text);
-}
-
-export! {
-    unsafe fn app_write_to(program: *mut app, text: *const c_char, len: u32) {
-        if let Some(process) = Process::of(program) {
-            write_to(process, bytes(text, len as c_int));
-        }
-    }
 }

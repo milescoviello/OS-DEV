@@ -1,0 +1,98 @@
+use alloc::vec::Vec;
+
+use super::errors::*;
+use super::{Arguments, calls};
+use crate::memory::frames;
+use crate::{cpu, descriptors, mappings, processes, random, task, timer, user};
+
+fn describe_system(a: &Arguments) -> Result<(), Errno> {
+    const FIELD: usize = 65;
+    const FIELDS: [&[u8]; 6] =
+        [b"Linux", b"osdev", b"6.1.0", b"OS-DEV (from-scratch kernel, Linux ABI layer)", b"x86_64", b"(none)"];
+    let fields = FIELDS.map(|text| {
+        let mut field = [0u8; FIELD];
+        field[..text.len()].copy_from_slice(text);
+        field
+    });
+    a.write(0, fields)
+}
+
+fn describe_memory(a: &Arguments) -> Result<(), Errno> {
+    let mut words = [0u64; 14];
+    words[0] = timer::ms() / 1000;
+    (words[4], words[5]) = (frames::bytes_of_ram(), frames::bytes_free());
+    (words[10], words[13]) = (1, 1);
+    a.write(0, words)
+}
+
+fn limit(a: &Arguments) -> Result<(), Errno> {
+    const NO_LIMIT: u64 = u64::MAX;
+    let limit = match a.int(1) {
+        3 => mappings::STACK.end - mappings::STACK.start,
+        6 => processes::MOST as u64,
+        7 => descriptors::MOST as u64,
+        _ => NO_LIMIT,
+    };
+    a.write_if_wanted(3, [limit; 2])
+}
+
+fn random_bytes(a: &Arguments) -> Result<usize, Errno> {
+    let len = usize::try_from(a.signed(1)).map_err(|_| EINVAL)?;
+    a.output(0, len)?;
+    let mut bytes = Vec::new();
+    bytes.try_reserve_exact(len).map_err(|_| ENOMEM)?;
+    bytes.resize(len, 0);
+    random::fill(&mut bytes);
+    if user::write(a.word(0), &bytes) { Ok(len) } else { Err(EFAULT) }
+}
+
+fn cpus(a: &Arguments) -> Result<usize, Errno> {
+    let len = usize::try_from(a.signed(1)).ok().filter(|&len| len >= 8).ok_or(EINVAL)?;
+    let out = a.output(2, len)?;
+    out.fill(0);
+    for cpu in 0..cpu::count().min(len * 8) {
+        out[cpu / 8] |= 1 << (cpu % 8);
+    }
+    Ok(len)
+}
+
+fn change_process(a: &Arguments) {
+    const SET_NAME: i32 = 15;
+    if let (SET_NAME, Ok(name)) = (a.int(0), a.text(1)) {
+        task::rename(&name);
+    }
+}
+
+fn no_ids(a: &Arguments) {
+    for at in 0..3 {
+        // The ones that the program does not want are null.
+        _ = a.write_if_wanted(at, 0i32);
+    }
+}
+
+calls! {
+    uname 63 |a| => describe_system(a)?;
+    sysinfo 99 |a| => describe_memory(a)?;
+    getuid 102 |_a| => ();
+    getgid 104 |_a| => ();
+    geteuid 107 |_a| => ();
+    getegid 108 |_a| => ();
+    getresuid 118 |a| => no_ids(a);
+    getresgid 120 |a| => no_ids(a);
+    capget 125 |a| => a.write_if_wanted(1, [0i32; 3])?;
+    getpriority 140 |_a| => 20;
+    setpriority 141 |_a| => ();
+    sched_setparam 142 |_a| => ();
+    sched_getparam 143 |a| => a.write_if_wanted(1, 0i32)?;
+    sched_setscheduler 144 |_a| => ();
+    sched_getscheduler 145 |_a| => ();
+    prctl 157 |a| => change_process(a);
+    arch_prctl 158 |a| => { if a.int(0) != 0x1002 { return Err(EINVAL) }; task::thread_pointer::change(a.word(1)) };
+    sched_getaffinity 204 |a| => cpus(a)?;
+    ioprio_set 251 |_a| => ();
+    ioprio_get 252 |_a| => 2 << 13 | 4;
+    set_robust_list 273 |_a| => ();
+    prlimit64 302 |a| => limit(a)?;
+    getcpu 309 |a| => { a.write_if_wanted(0, cpu::this() as i32)?; a.write_if_wanted(1, 0i32)? };
+    getrandom 318 |a| => random_bytes(a)?;
+}

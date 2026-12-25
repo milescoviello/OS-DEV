@@ -1,5 +1,6 @@
 use alloc::vec::Vec;
 use core::ffi::{c_int, c_long, c_ulong};
+use core::ops::Range;
 
 use super::{Entry, Result, list};
 use crate::user;
@@ -9,22 +10,47 @@ const ALIGN: usize = 8;
 const DIRECTORY: u8 = 4;
 const FILE: u8 = 8;
 
+fn add_record(records: &mut Vec<u8>, [inode, next]: [u64; 2], kind: u8, name: &[u8], room: usize) -> Option<()> {
+    let len = (HEADER + name.len() + 1).next_multiple_of(ALIGN);
+    let end = records.len() + len;
+    (end <= room && records.try_reserve(len).is_ok()).then_some(())?;
+    records.extend_from_slice(&inode.to_le_bytes());
+    records.extend_from_slice(&next.to_le_bytes());
+    records.extend_from_slice(&(len as u16).to_le_bytes());
+    records.push(kind);
+    records.extend_from_slice(name);
+    records.resize(end, 0);
+    Some(())
+}
+
 /// The boot volume already puts a slash behind the names of its directories.
 fn add(records: &mut Vec<u8>, number: u64, entry: &Entry, room: usize) -> Option<()> {
     let (name, is_directory) = match entry.name.strip_suffix(b"/") {
         Some(name) => (name, true),
         None => (entry.name, entry.is_directory),
     };
-    let len = (HEADER + name.len() + 1).next_multiple_of(ALIGN);
-    let end = records.len() + len;
-    (end <= room && records.try_reserve(len).is_ok()).then_some(())?;
-    records.extend_from_slice(&number.to_le_bytes());
-    records.extend_from_slice(&number.to_le_bytes());
-    records.extend_from_slice(&(len as u16).to_le_bytes());
-    records.push(if is_directory { DIRECTORY } else { FILE });
-    records.extend_from_slice(name);
-    records.resize(end, 0);
-    Some(())
+    add_record(records, [number; 2], if is_directory { DIRECTORY } else { FILE }, name, room)
+}
+
+pub fn all_for_linux(name: &[u8]) -> Result<Vec<u8>> {
+    const UNKNOWN: u8 = 0;
+    let mut records = Vec::new();
+    let mut number = 0;
+    list(name, &mut |entry| {
+        number += 1;
+        add_record(&mut records, [number + 1, number], UNKNOWN, entry.name, usize::MAX).is_some()
+    })?;
+    Ok(records)
+}
+
+pub fn part_that_fits(records: &[u8], skip: u64, room: usize) -> (Range<usize>, u64) {
+    let len_at = |at: usize| Some(usize::from(u16::from_le_bytes(*records.get(at + 16..)?.first_chunk()?)));
+    let next = |&at: &usize| Some(at + len_at(at)?);
+    let mut ends = core::iter::successors(Some(0), next);
+    let start = ends.nth(skip as usize).unwrap_or(records.len());
+    let fitting = core::iter::successors(Some(start), next).skip(1).take_while(|end| end - start <= room);
+    let (count, end) = fitting.fold((0, start), |(count, _), end| (count + 1, end));
+    (start..end, count)
 }
 
 /// The layout is that of Linux's `getdents64`. A program goes on with the number of the last record that it got.
@@ -47,6 +73,21 @@ pub fn getdents64(out: u64, room: c_ulong, skip: c_int) -> c_long {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_listing_goes_on_where_it_stopped() {
+        let mut all = Vec::new();
+        for (number, name) in [&b"a"[..], b"longer-name", b"c"].into_iter().enumerate() {
+            add_record(&mut all, [9, number as u64], 0, name, usize::MAX).unwrap();
+        }
+        assert_eq!(all.len(), 24 + 32 + 24);
+        assert_eq!(part_that_fits(&all, 0, 60), (0..56, 2));
+        assert_eq!(part_that_fits(&all, 1, 60), (24..80, 2));
+        assert_eq!(part_that_fits(&all, 2, 10), (56..56, 0));
+        assert_eq!(part_that_fits(&all, 3, 60), (80..80, 0));
+        assert_eq!(part_that_fits(&all, 9, 60), (80..80, 0));
+        assert_eq!(part_that_fits(&[], 0, 60), (0..0, 0));
+    }
 
     #[test]
     fn records_end_before_the_room_does() {

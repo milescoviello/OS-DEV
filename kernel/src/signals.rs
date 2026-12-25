@@ -18,7 +18,7 @@ pub use deliver::{
     deliver_for_fault, deliver_pending, is_any_deliverable, leave_handler, wait_for_one, wait_with_mask,
 };
 pub use groups::{foreground, send_to_group};
-pub use send::{first_for_descriptor, raise_own, read_for_descriptor, send};
+pub use send::{Outcome, first_for_descriptor, raise_own, read_for_descriptor, send};
 pub use settings::{fork, has_action, start, start_task};
 
 const COUNT: usize = 65;
@@ -43,10 +43,10 @@ type Set = u64;
 const NEVER_BLOCKED: Set = KILL.bit() | STOP.bit();
 
 #[derive(Clone, Copy)]
-struct Action {
-    handler: u64,
-    flags: u32,
-    blocks: Set,
+pub struct Action {
+    pub handler: u64,
+    pub flags: u32,
+    pub blocks: Set,
 }
 
 const DEFAULT: Action = Action { handler: 0, flags: 0, blocks: 0 };

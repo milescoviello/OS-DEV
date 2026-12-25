@@ -117,7 +117,7 @@ pub fn poll<T>(most_ms: u64, mut look: impl FnMut() -> Option<T>) -> Option<T> {
     None
 }
 
-fn resolution_ns() -> u64 {
+pub fn resolution_ns() -> u64 {
     match CYCLES_PER_TICK.load(Relaxed) {
         0 => TICK_NS,
         cycles => ((TICK_NS << FRACTION_BITS) / cycles).div_ceil(1 << FRACTION_BITS).max(1),
@@ -156,8 +156,6 @@ export! {
     fn timer_ticks() -> u64 { ticks() }
     fn timer_hz() -> u32 { HZ as u32 }
     fn timer_ms() -> u64 { ms() }
-    fn timer_ns() -> u64 { ns() }
-    fn timer_res_ns() -> u64 { resolution_ns() }
     fn timer_cycles_per_ms() -> u64 { cycles_per_ms() }
     fn timer_wait(ticks: u64) { task::sleep_ms(ticks * TICK_MS) }
 }

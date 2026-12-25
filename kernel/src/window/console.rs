@@ -1,7 +1,5 @@
-use core::ffi::{c_int, c_long};
 use core::sync::atomic::{AtomicI32, AtomicU32, Ordering::Relaxed};
 
-use capi::export;
 use terminal::keys::sequence_of;
 
 use super::{Window, window_of};
@@ -72,19 +70,6 @@ pub fn waiting_keys(process: Process) -> usize {
     window_of(shown_in(process)).input.lock().keys.len()
 }
 
-export! {
-    fn app_console_nread() -> c_long { Process::current().map_or(0, waiting_keys) as c_long }
-}
-
-export! {
-    unsafe fn app_console_size(columns: *mut c_int, lines: *mut c_int) -> c_int {
-        let Some(window) = Process::current().map(|process| window_of(shown_in(process))) else { return 0 };
-        let size = window.look(|terminal| terminal.size());
-        for (out, count) in [(columns, size.0), (lines, size.1)] {
-            if let Some(out) = out.as_mut() {
-                *out = count as c_int;
-            }
-        }
-        1
-    }
+pub fn shown_size(process: Process) -> (usize, usize) {
+    window_of(shown_in(process)).look(|terminal| terminal.size())
 }

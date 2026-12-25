@@ -156,7 +156,7 @@ fn answer_request(a: &Arguments) -> Option<()> {
 }
 
 fn new_socket(family: c_int, kind: c_int) -> Option<c_int> {
-    Some(sockets::app_socket(family, kind)).filter(|&number| number >= 0)
+    Some(sockets::open(family, kind)).filter(|&number| number >= 0)
 }
 
 calls! {
@@ -180,11 +180,11 @@ calls! {
     SYS_tcp_accept INET waits |a| => accept_request(a)?;
     SYS_tcp_respond INET waits |a| => answer_request(a)?;
     SYS_socket NOTHING |a| => new_socket(a.int(0), a.int(1))?;
-    SYS_sock_bind NOTHING |a| => sockets::sock_bind(a.int(0), a.int(1));
+    SYS_sock_bind NOTHING |a| => sockets::send_from(a.int(0), a.int(1));
     SYS_sendto NOTHING waits |a| => send_to(a)?;
     SYS_recvfrom NOTHING waits |a| => receive_from(a)?;
     SYS_connect NOTHING waits |a| => sockets::connect(a.int(0), place(a, 1)?)?;
-    SYS_setsockopt NOTHING |a| => sockets::setsockopt(a.int(0), a.int(1), a.int(2), a.read::<c_int>(3)?);
+    SYS_setsockopt NOTHING |a| => sockets::set_number_option(a.int(0), a.int(1), a.int(2), a.read::<c_int>(3)?);
     SYS_getsockopt NOTHING |a| => option_value(a)?;
     SYS_getsockname NOTHING |a| => { a.can_write::<Place>(1)?; a.write(1, packed(sockets::own_place(a.int(0))?))? };
     SYS_getpeername NOTHING |a| => { a.can_write::<Place>(1)?; a.write(1, packed(sockets::peer(a.int(0))?))? };

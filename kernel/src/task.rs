@@ -12,7 +12,7 @@ mod tests;
 pub mod thread_pointer;
 pub mod threads;
 
-use core::ffi::{CStr, c_char, c_int};
+use core::ffi::{c_char, c_int};
 use core::ptr::null_mut;
 use core::sync::atomic::{AtomicI32, AtomicPtr, AtomicU64, Ordering::*};
 
@@ -34,6 +34,7 @@ use crate::bindings::{
 };
 use crate::cpu::{self, MOST_CPUS};
 use crate::lock::NoInterrupts;
+use crate::processes::Copied;
 use crate::timer;
 
 pub type Task = task_t;
@@ -139,7 +140,7 @@ fn set_nice(nice: c_int) -> c_int {
     })
 }
 
-fn set_policy(policy: c_int, priority: c_int) -> c_int {
+pub fn set_policy(policy: c_int, priority: c_int) -> c_int {
     with_current(-1, |task| {
         match policy {
             NORMAL => {
@@ -212,58 +213,51 @@ pub fn id() -> c_int {
     with_current(0, |task| task.id)
 }
 
-pub fn task_get_nice() -> c_int {
+pub fn nice() -> c_int {
     with_current(0, |task| task.nice)
 }
 
-pub fn task_set_sched(policy: c_int, priority: c_int) -> c_int {
-    set_policy(policy, priority)
-}
-
-pub fn task_get_sched() -> c_int {
+pub fn policy() -> c_int {
     with_current(-1, |task| task.policy)
 }
 
-pub fn task_get_sched_priority() -> c_int {
+pub fn priority() -> c_int {
     with_current(-1, |task| task.rt_priority)
 }
 
-pub fn task_sched_get_priority_max(policy: c_int) -> c_int {
+pub fn highest_priority(policy: c_int) -> c_int {
     priorities(policy).map_or(-1, |range| *range.end())
 }
 
-pub fn task_sched_get_priority_min(policy: c_int) -> c_int {
+pub fn lowest_priority(policy: c_int) -> c_int {
     priorities(policy).map_or(-1, |range| *range.start())
 }
 
-pub fn task_set_affinity(mask: u32) -> c_int {
+pub fn set_own_affinity(mask: u32) -> c_int {
     set_affinity(mask)
 }
 
-pub fn task_get_affinity() -> u32 {
+pub fn own_affinity() -> u32 {
     with_current(0, |task| task.affinity & online())
 }
 
-pub fn task_set_robust(list: u64) {
+pub fn set_robust_list(list: u64) {
     with_current((), |task| task.robust = list)
 }
 
-export! {
-    fn task_self() -> *mut Task { current() }
-    fn task_current_id() -> c_int { id() }
-    fn task_set_nice(nice: c_int) -> c_int { set_nice(nice) }
+pub fn rename(name: &[u8]) {
+    with_current((), |task| {
+        task.name.fill(0);
+        let room = task.name.len() - 1;
+        task.name.iter_mut().zip(&name[..name.len().min(room)]).for_each(|(slot, &byte)| *slot = byte.cast_signed());
+    });
+}
+
+pub fn name() -> Copied<16> {
+    with_current([0; 16], |task| task.name).map(c_char::cast_unsigned).into()
 }
 
 export! {
-    unsafe fn task_name_of(task: *mut Task) -> *const c_char {
-        task.as_ref().map_or(c"".as_ptr(), |task| task.name.as_ptr())
-    }
-    unsafe fn task_set_name(name: *const c_char) {
-        let name = if name.is_null() { return } else { CStr::from_ptr(name).to_bytes() };
-        with_current((), |task| {
-            task.name.fill(0);
-            let room = task.name.len() - 1;
-            task.name.iter_mut().zip(&name[..name.len().min(room)]).for_each(|(slot, &byte)| *slot = byte.cast_signed());
-        });
-    }
+    fn task_current_id() -> c_int { id() }
+    fn task_set_nice(nice: c_int) -> c_int { set_nice(nice) }
 }

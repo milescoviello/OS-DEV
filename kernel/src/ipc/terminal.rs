@@ -1,12 +1,11 @@
 use core::ffi::c_int;
 use core::sync::atomic::{AtomicBool, AtomicU64, Ordering::Relaxed};
 
-use capi::export;
-
 use super::ring::Ring;
 #[cfg(test)]
 use super::tests::send_to_group;
 use crate::descriptors::{FAILED, Step};
+use crate::linux_calls::processes::CLAUDE_STARTED_MS;
 use crate::lock::Lock;
 use crate::processes::Process;
 use crate::signals::Signal;
@@ -35,11 +34,11 @@ const RUB_OUT: &[u8] = b"\x08 \x08";
 const INTERRUPT_SIGNAL: c_int = 2;
 const SIZE_SIGNAL: c_int = 28;
 
-const SET_MODES: c_int = 0;
-const SET_GROUP: c_int = 1;
-const SET_SIZE: c_int = 2;
-const GET_SIZE: c_int = 3;
-const GET_MODES: c_int = 4;
+pub const SET_MODES: c_int = 0;
+pub const SET_GROUP: c_int = 1;
+pub const SET_SIZE: c_int = 2;
+pub const GET_SIZE: c_int = 3;
+pub const GET_MODES: c_int = 4;
 
 static LOST: AtomicU64 = AtomicU64::new(0);
 
@@ -226,13 +225,9 @@ fn report_loss(lost: u64) {
 }
 
 fn report_first_output(bytes: &[u8]) {
-    unsafe extern "C" {
-        static g_claude_exec_ms: AtomicU64;
-    }
     static IS_REPORTED: AtomicBool = AtomicBool::new(false);
     watch_for_full_screen(bytes);
-    // SAFETY: C defines the counter, and `AtomicU64` has the layout of its `unsigned long`.
-    let started = unsafe { g_claude_exec_ms.load(Relaxed) };
+    let started = CLAUDE_STARTED_MS.load(Relaxed);
     if started != 0 && !bytes.is_empty() && !IS_REPORTED.swap(true, Relaxed) {
         let now = timer::ms();
         log!(
@@ -361,10 +356,6 @@ fn close_all_of(owner: c_int) {
     }
 }
 
-pub fn pty_release_pid(owner: c_int) {
+pub fn release_of(owner: c_int) {
     close_all_of(owner)
-}
-
-export! {
-    fn pty_ctl(number: c_int, command: c_int, value: c_int) -> c_int { control(number, command, value) }
 }
