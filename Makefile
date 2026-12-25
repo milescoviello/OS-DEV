@@ -49,7 +49,7 @@ TESTAUDIOFLAGS := -device AC97,audiodev=snd0 -audiodev none,id=snd0
 HDAAUDIOFLAGS := -device intel-hda -device hda-output,audiodev=snd0 -audiodev $(AUDIODEV),id=snd0
 TESTHDAFLAGS := -device intel-hda -device hda-output,audiodev=snd0 -audiodev none,id=snd0
 
-.PHONY: all stackusagetest guestlogintest nodetest linuxabitest run run-rtl8139 run-virtio-net run-hda test rtl8139test virtionettest virtioblktest virtiorngtest virtioconsoletest nvmetest floppytest parttest blockdevtest raidtest nodisktest ahcitest atapitest atalba48test idedmatest virtiogputest rendernodetest svgatest firstkeystest usbstoragetest usbkbdtest ehcitest xhcitest desktoptest ipctest hdatest httpdtest lxinettest claudetest waylandtest firefoxtest firefoxpagetest lanreachabletest claudebashtest firefoxonscreentest faultvaddrtest readerstest check check-all clean
+.PHONY: all stackusagetest guestlogintest nodetest selfhosttest linuxabitest run run-rtl8139 run-virtio-net run-hda test rtl8139test virtionettest virtioblktest virtiorngtest virtioconsoletest nvmetest floppytest parttest blockdevtest raidtest nodisktest ahcitest atapitest atalba48test idedmatest virtiogputest rendernodetest svgatest firstkeystest usbstoragetest usbkbdtest ehcitest xhcitest desktoptest ipctest hdatest httpdtest lxinettest claudetest waylandtest firefoxtest firefoxpagetest lanreachabletest claudebashtest firefoxonscreentest faultvaddrtest readerstest check check-all clean
 
 all: $(KERNEL) $(DISK)
 
@@ -477,6 +477,25 @@ $(LXROOT)/.src-staged: linker.ld
 	@touch $@
 	@echo "  STAGE   $(LXROOT)/src (OS-DEV's own kernel source in a real git repo)"
 
+SELF := $(BUILD)/self
+SELF_TOOLS := bash as ld nm objcopy awk wc
+RUST_HOME = $(shell rustc --print sysroot)
+$(SELF)/disk.img: $(KERNEL) tools/lx/build-kernel.sh tools/stage-linux-tool.sh
+	@rm -rf $(SELF) && mkdir -p $(SELF)/root/src/build $(SELF)/root/tmp $(SELF)/root/opt/rust/bin $(SELF)/root/opt/rust/lib/rustlib
+	@for tool in $(SELF_TOOLS); do tools/stage-linux-tool.sh $(SELF)/root $$tool; done
+	@cp $(RUST_HOME)/bin/rustc $(RUST_HOME)/bin/cargo $(SELF)/root/opt/rust/bin/
+	@cp -P $(RUST_HOME)/lib/*.so* $(SELF)/root/opt/rust/lib/
+	@ldd $(RUST_HOME)/bin/cargo $(RUST_HOME)/bin/rustc | awk '$$2 == "=>" { print $$3 }' | grep -v "^$(RUST_HOME)" | sort -u | \
+	    xargs cp -Lt $(SELF)/root/usr/lib64
+	@for target in x86_64-unknown-none x86_64-unknown-linux-gnu; do \
+	    cp -r $(RUST_HOME)/lib/rustlib/$$target $(SELF)/root/opt/rust/lib/rustlib/; done
+	@git ls-files kernel crates programs tests/recorded tools/gen_ksyms.sh tools/lx/build-kernel.sh linker.ld Cargo.toml Cargo.lock | \
+	    tar cf - -T - | tar xf - -C $(SELF)/root/src
+	@cp $(USER_ELFS) $(SELF)/root/src/build/
+	@truncate -s 3G $@ && mke2fs $(MKE2FS_FLAGS) -d $(SELF)/root $@
+	@rm -r $(SELF)/root
+	@echo "Built $@ (the kernel's source and the Rust toolchain)"
+
 $(LXROOT)/ffpage.html: tools/lx/ffpage.html
 	@mkdir -p $(LXROOT)
 	@cp $< $@
@@ -843,6 +862,9 @@ test: $(KERNEL) $(DISK)
 	@timeout 5 $(QEMU) $(QEMUFLAGS) -kernel $(KERNEL) $(DISKFLAGS) $(NICFLAGS) $(USBFLAGS) $(TESTAUDIOFLAGS) \
 	    -display none -serial stdio ; \
 	    echo "--- qemu exited ---"
+
+selfhosttest: $(KERNEL) $(DISK) $(SELF)/disk.img
+	@tests/run-selfhost-test.sh
 
 nodetest: $(KERNEL) $(DISK) $(EXT2IMG)
 	@sh tests/run-node-test.sh

@@ -28,14 +28,30 @@ More about the project: [milescoviello.com/projects/os-dev](https://milescoviell
 - **Desktop:** a window manager, a Wayland compositor for Linux programs, sound, and USB and PS/2 input.
 - **Programs:** a browser that runs outside the kernel in a sandbox, a scripting shell, a text editor, a spreadsheet,
   developer tools, and about 40 games. DOOM, Quake and two console emulators are ported.
-- **Linux programs:** a second system call layer runs ordinary Linux binaries. With GCC inside it, the system builds
-  its own kernel and boots the result.
+- **Linux programs:** a second system call layer runs ordinary Linux binaries. With `cargo` and `rustc` on its disk, the
+  system compiles its own kernel, and that kernel boots.
 
 Everything except the ported programs is written for this project, with no third-party libraries.
 
 | Browser | Spreadsheet | DOOM |
 |---|---|---|
 | ![The browser's start page](docs/images/browser.png) | ![A spreadsheet with formulas](docs/images/spreadsheet.png) | ![DOOM in a window](docs/images/doom.png) |
+
+## C and Rust
+
+The system was written in C first and then moved to Rust, one part at a time.
+[`tests/measure.py`](tests/measure.py) compares the last C version with the Rust version in the same KVM guest:
+
+| | C | Rust |
+|---|---:|---:|
+| own code without tests, lines | 139,900 | 100,300 |
+| of these in `unsafe` | | 1,700 |
+| kernel without symbols, MiB | 8.9 | 10.3 |
+| memory in use at the idle desktop, MiB | 176 | 117 |
+| system call from a Linux program, ns | 1,076 | 870 |
+| `fork` and `wait`, ms | 10.1 | 1.2 |
+| pipe, MiB/s | 8.9 | 289 |
+| `node --version`, s | 0.50 | 0.30 |
 
 ## Limits
 

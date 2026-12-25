@@ -158,6 +158,31 @@ impl<D: Disk> Volume<D> {
         }
     }
 
+    /// One read of a table serves every pointer in the same sector.
+    pub(super) fn count_in_a_row(&self, inode: &Inode, index: u32, first: BlockNumber, most: u32) -> Result<u32> {
+        let mut count = 1;
+        while count < most {
+            let next = index + count;
+            let slot = if inode.has_extents() { None } else { self.find_slot(inode, next)? };
+            let Some(Slot::Table(table, at)) = slot else {
+                if !self.block_of(inode, next)?.is_some_and(|block| block.is_after(first, count)) {
+                    break;
+                }
+                count += 1;
+                continue;
+            };
+            let sector = self.read_sector(self.sector_of(table) + u64::from(at / POINTERS_PER_SECTOR))?;
+            for at in (at % POINTERS_PER_SECTOR..POINTERS_PER_SECTOR).take((most - count) as usize) {
+                let block = self.block_at(u32_at(&sector, at as usize * POINTER))?;
+                if !block.is_some_and(|block| block.is_after(first, count)) {
+                    return Ok(count);
+                }
+                count += 1;
+            }
+        }
+        Ok(count)
+    }
+
     pub(super) fn block_for(&self, inode: &mut Inode, index: u32) -> Result<Mapped> {
         let slot = self.make_slot(inode, index)?;
         if let Some(block) = self.pointer(inode, slot)? {

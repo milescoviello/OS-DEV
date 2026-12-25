@@ -21,11 +21,18 @@ CI runs `./check.sh --no-guest` and a few boot suites. The rest run before a mer
 
 These take long or need more than the repository:
 
+- `make selfhosttest`: the system compiles its own kernel, and that kernel passes the feature tests. Needs KVM and 8 GB of
+  memory.
 - `make nodetest`: Node.js with files, sockets and timers.
 - `make firefoxtest`, `make firefoxpagetest`: Firefox starts and shows a page.
 - `make claudetest`, `make claudebashtest`: Claude Code answers and runs a command. Needs a login on the host.
 - `make lanreachabletest`, `make udpporttest`, `make fkeytest`, `make firefoxconsistencytest`: need a Proxmox host in
   `PVE_HOST`.
+
+## Measuring
+
+`tests/measure.py --runs 3 --linux build/ext2.img old=DIRECTORY new=DIRECTORY` boots two builds in turns and prints a
+table of their sizes, boot time, memory, and how long system calls, pipes, files, Node.js and Firefox take.
 
 ## Recordings
 
