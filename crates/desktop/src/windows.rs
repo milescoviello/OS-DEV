@@ -118,6 +118,14 @@ impl<P: Copy> Windows<P> {
         &mut self.workspaces[self.current]
     }
 
+    pub fn everywhere(&self) -> impl Iterator<Item = &Window<P>> {
+        self.workspaces.iter().flatten()
+    }
+
+    pub fn remove_everywhere(&mut self, mut is_over: impl FnMut(&Window<P>) -> bool) {
+        self.workspaces.iter_mut().for_each(|windows| windows.retain(|window| !is_over(window)));
+    }
+
     pub fn len(&self) -> usize {
         self.list().len()
     }

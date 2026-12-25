@@ -125,24 +125,26 @@ impl<S: System> Desktop<S> {
         self.read_key_events();
         self.read_keys();
         self.read_pointer();
-        self.remove_ended_programs();
+        self.remove_ended_windows();
         self.show(has_client_drawn);
     }
 
-    fn remove_ended_programs(&mut self) {
-        for index in (0..self.windows.len()).rev() {
-            let Some(program) = self.windows.list()[index].program() else { continue };
-            if self.system.is_alive(program) || !self.system.clean_up(program) {
-                continue;
-            }
-            self.windows.remove(index);
+    fn remove_ended_windows(&mut self) {
+        let (system, before) = (&mut self.system, self.windows.len());
+        self.windows.remove_everywhere(|window| match window.content {
+            Content::Program(program) => !system.is_alive(program) && system.clean_up(program),
+            Content::Client(index) => !system.client(index).is_some_and(|client| client.has_window),
+            _ => false,
+        });
+        self.has_client_window = self.windows.everywhere().any(|window| window.client().is_some());
+        if self.windows.len() < before {
             self.mouse.release();
             self.overlays.context = None;
             self.needs_drawing = true;
         }
         for place in 0..S::MOST_PROGRAMS {
             let Some(program) = self.system.ended_program(place) else { continue };
-            let has_window = self.windows.list().iter().any(|window| window.program() == Some(program));
+            let has_window = self.windows.everywhere().any(|window| window.program() == Some(program));
             if !has_window && self.system.clean_up(program) {
                 self.needs_drawing = true;
             }

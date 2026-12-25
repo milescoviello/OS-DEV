@@ -256,7 +256,7 @@ fn run_session(session: u64, picture: &[u32], recording: &mut Recording) {
 }
 
 #[test]
-fn works_like_the_c() {
+fn sessions_go_as_recorded() {
     let mut recording = Recording::open("desktop");
     let picture = picture();
     (0..SESSIONS).for_each(|session| run_session(session, &picture, &mut recording));
@@ -282,4 +282,42 @@ fn works_like_the_c() {
     }
     recording.check_fold("pictures", &mut machine.fold.borrow_mut());
     recording.finish();
+}
+
+fn new_desktop() -> Test {
+    let mut desktop = Desktop::new([WIDTH, HEIGHT], Machine::new(1, picture())).unwrap();
+    desktop.system.now = 5000;
+    desktop.step();
+    desktop
+}
+
+fn count_everywhere(desktop: &Test, is_it: impl Fn(&Content<usize>) -> bool) -> usize {
+    desktop.windows.everywhere().filter(|window| is_it(&window.content)).count()
+}
+
+#[test]
+fn a_client_has_one_window_on_all_workspaces_until_it_ends() {
+    let count = |desktop: &Test| count_everywhere(desktop, |content| matches!(content, Content::Client(_)));
+    let mut desktop = new_desktop();
+    desktop.system.clients[0] =
+        machine::FakeClient { is_used: true, is_ready: true, size: [200, 100], process: 9, ..Default::default() };
+    desktop.step();
+    desktop.windows.go_to(1);
+    desktop.step();
+    assert_eq!(count(&desktop), 1);
+    assert_eq!(desktop.windows.len(), 0);
+    desktop.system.clients[0].is_used = false;
+    desktop.step();
+    assert_eq!(count(&desktop), 0);
+}
+
+#[test]
+fn a_program_that_ends_loses_its_window_on_another_workspace() {
+    let count = |desktop: &Test| count_everywhere(desktop, |content| matches!(content, Content::Program(_)));
+    let mut desktop = new_desktop();
+    assert_eq!(count(&desktop), 1);
+    desktop.windows.go_to(1);
+    desktop.system.programs[0].is_alive = false;
+    desktop.step();
+    assert_eq!(count(&desktop), 0);
 }
