@@ -8,8 +8,7 @@ const NOT_MAPPED: u64 = 0x100;
 const TOO_LOW: u64 = 8;
 const OF_THE_KERNEL: u64 = 0xFFFF_8000_0000_0100;
 
-#[unsafe(no_mangle)]
-extern "C" fn main() -> i32 {
+fn run() -> i32 {
     let mut first = 0;
     for &number in WITH_POINTERS {
         for bad in [NOT_MAPPED, TOO_LOW, OF_THE_KERNEL] {
@@ -23,3 +22,5 @@ extern "C" fn main() -> i32 {
     }
     first
 }
+
+ulib::main!(run);

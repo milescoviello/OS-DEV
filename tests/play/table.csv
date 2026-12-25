@@ -1,0 +1,5 @@
+Item,Price,Count,Total
+Apple,1.25,4,=B2*C2
+Pear,0.8,10,=B3*C3
+Plum,2,3,=B4*C4
+,,,=SUM(D2:D4)

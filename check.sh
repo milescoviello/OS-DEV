@@ -6,7 +6,8 @@ lint() { cargo clippy --locked --quiet "$@" -- -D warnings; }
 
 cargo fmt --all --check
 lint -p kernel --target x86_64-unknown-none
-programs=(ulib programs program-c)
+lint -p ulib
+programs=(programs program-c)
 lint "${programs[@]/#/--package=}"
 lint --workspace "${programs[@]/#/--exclude=}" --tests
 cargo test --workspace "${programs[@]/#/--exclude=}" --locked --quiet

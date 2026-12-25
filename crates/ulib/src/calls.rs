@@ -199,6 +199,15 @@ pub fn is_failure(number: u32, result: i64) -> bool {
     result == -1 || result == 0 && MAY_ANSWER_ZERO.contains(&number)
 }
 
+/// For calls that take no pointers. The kernel checks the numbers.
+pub(crate) fn ask<const COUNT: usize>(number: u32, given: [u64; COUNT]) -> i64 {
+    const { assert!(COUNT <= 6) };
+    let mut arguments = [0; 6];
+    arguments[..COUNT].copy_from_slice(&given);
+    // SAFETY: none of the arguments is a pointer.
+    unsafe { call(number, arguments) }
+}
+
 /// # Safety
 /// The call does with these arguments what the program wants, and nothing to memory that Rust relies on.
 pub unsafe fn call(number: u32, [a, b, c, d, e, f]: [u64; 6]) -> i64 {

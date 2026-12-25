@@ -889,53 +889,7 @@ int clock_gettime(int clk, struct timespec *ts) {
     return 0;
 }
 
-/* ---- freestanding mem primitives -------------------------------------- *
- * Word-at-a-time so GCC's loop-pattern pass doesn't rewrite a naive byte loop
- * into a call to memcpy/memset (which would be infinite recursion), mirroring
- * the kernel's kernel/lib/string.c. GCC may emit calls to these from struct
- * copies / array inits even under -ffreestanding, so they must exist. */
-typedef unsigned long uword_t;
 
-void *memset(void *dst, int c, unsigned long n) {
-    unsigned char *p = dst;
-    unsigned char b = (unsigned char)c;
-    if (n >= 8) {
-        uword_t w = (uword_t)b;
-        w |= w << 8; w |= w << 16; w |= w << 32;
-        while (n && ((unsigned long)p & 7u)) { *p++ = b; n--; }
-        while (n >= 8) { *(uword_t *)p = w; p += 8; n -= 8; }
-    }
-    while (n--) *p++ = b;
-    return dst;
-}
-void *memcpy(void *dst, const void *src, unsigned long n) {
-    unsigned char *d = dst;
-    const unsigned char *s = src;
-    if ((((unsigned long)d ^ (unsigned long)s) & 7u) == 0) {
-        while (n && ((unsigned long)d & 7u)) { *d++ = *s++; n--; }
-        while (n >= 8) { *(uword_t *)d = *(const uword_t *)s; d += 8; s += 8; n -= 8; }
-    }
-    while (n--) *d++ = *s++;
-    return dst;
-}
-void *memmove(void *dst, const void *src, unsigned long n) {
-    unsigned char *d = dst;
-    const unsigned char *s = src;
-    if (d < s) { while (n--) *d++ = *s++; }
-    else { d += n; s += n; while (n--) *--d = *--s; }
-    return dst;
-}
-
-/* malloc/free/calloc/realloc live in umalloc.c (host-testable in isolation). */
-
-/* Program entry: the ELF entry point. Calls main() and exits with its result.
- * force_align_arg_pointer: the kernel enters _start with a 16-byte-aligned RSP
- * (the ELF entry-point convention), but GCC compiles _start as an ordinary
- * function assuming the post-CALL alignment (RSP ≡ 8 mod 16). That 8-byte skew
- * is invisible to integer code but makes SSE programs (DOOM, built with -msse2)
- * fault on the first aligned `movaps (%rsp)` in main. The attribute emits a
- * stack-realigning prologue so main and everything it calls get correct
- * 16-byte alignment regardless. Harmless for the non-SSE apps. */
 extern int main(void);
 __attribute__((force_align_arg_pointer))
 void _start(void) {

@@ -40,6 +40,17 @@ A program in `tests/record/` runs the C on fixed and seeded random inputs and wr
   makes the same change to the C.
 - `// newer: 1908ac75 wayland.c` takes a file from a later commit, for C that still changed after `last-c`.
 
+## Playing the programs
+
+`make programtest` runs every program in `tests/programs.txt` on the host. `crates/playback` loads the ELF file, answers
+its system calls, and gives it seeded keys, mouse moves, lines and files by a clock that only moves when the program
+sleeps. It notes the screen at every sleep, and the hash of a whole session must match `tests/recorded/programs.txt`.
+
+- `playback compare tests/programs.txt OLD NEW [NAME...]` plays two builds of the same programs and writes the first
+  screen that differs to a file for each.
+- `playback record tests/programs.txt DIRECTORY tests/recorded/programs.txt` records again.
+- The kernel's part of a system call is not tested here. The boot suites do that.
+
 ## Writing a suite
 
 - Prove that it can fail: break the code it guards and see it go red.

@@ -6,9 +6,11 @@ rust-version.workspace = true
 license.workspace = true
 publish.workspace = true
 
-[lib]
-test = false
-doctest = false
+[dependencies]
+draw = { path = "../draw" }
+
+[dev-dependencies]
+testkit = { path = "../testkit" }
 
 [lints]
 workspace = true

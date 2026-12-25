@@ -1,11 +1,12 @@
 #![no_std]
 #![no_main]
 
-use ulib::{Canvas, ESCAPE, canvas, poll_key, sleep_ms, uptime_ms};
+use ulib::keys::ESCAPE;
+use ulib::{Canvas, canvas, poll_key, sleep_ms, uptime_ms};
 
 const WIDTH: u16 = 320;
 const HEIGHT: u16 = 200;
-const FRAME_MS: u16 = 30;
+const FRAME_MS: u32 = 30;
 const MS_PER_PHASE: u64 = 16;
 
 fn triangle(v: i32) -> i32 {

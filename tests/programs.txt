@@ -1,0 +1,92 @@
+aclock seconds=20 sessions=2
+adv sessions=1 lines=help | look | n | get lamp | take lamp | i | inventory | go north | north | s | south | e | east | w | west | open door | use key | unlock door | take key | get key | drop lamp | light lamp | up | down | u | d | examine lamp | read note | attack troll | xyzzy | quit
+asteroids codes=484b4d1e201139393913 slowest=150
+battleship keys=<up><down><left><right><space><enter><space><enter>rR slowest=200 seconds=120
+bclock seconds=20 sessions=2
+bj keys=hhhhssssddrHSDR
+breakout keys=<left><right>
+c4 keys=1-71-71-7rR seconds=120
+calc sessions=1 lines=1+2 | 2+3*4 | (2+3)*4 | 2^10 | sqrt(2) | sin(1) | cos(1)+tan(1) | 1/3 | 1/0 | 10 % 4 | -5 | --5 | x=5 | x*2 | ans+1 | 0x1F | 1e3 | pi | e | ln(2) | log(100) | exp(1) | abs(-3) | floor(2.7) | ceil(2.1) | 1.5e-3*2 | atan(1)*4 | asin(2) | (1+2 | 1+ | foo(1) | 3! | 5!+2 | 7 & 3 | 1<<4 | min(3,4) | max(1,2) | round(2.5) | hello | help | q
+calendar keys=<up><down><left><right>t slowest=300
+checkers keys=<up><down><left><right><space><enter><space><enter>r slowest=120 seconds=120
+chess keys=<up><down><left><right><space><space>a-ha-h1-81-8r slowest=150 seconds=40 sessions=3
+clock seconds=20 sessions=2
+columns keys=<left><right><up><up><down><space> slowest=200 seconds=120
+crashinfo file=/tmp/core:tests/play/core sessions=1
+demoscene keys=<space><space>1-0 slowest=1500
+dotsbox keys=<up><down><left><right><space><space><space>r slowest=150 seconds=120
+editor keys=<up><down><left><right><back><enter><tab><pageup><pagedown><space>a-zA-Z0-9(){}[]"/#;. arg=words.txt file=words.txt:tests/play/words.txt slowest=120 sessions=6
+fifteen keys=<up><down><left><right><up><down><left><right>n slowest=200
+flappy keys=<space><space><up>r slowest=600
+forth sessions=1 lines=1 2 + . | 3 4 * . cr | : sq dup * ; 5 sq . | 10 0 do i . loop | 1 if 2 . then | : f 0 > if ." yes" else ." no" then ; 3 f -3 f | variable v 7 v ! v @ . | words | .s | 1 2 3 .s drop swap over rot .s | 5 0 / | foo | : bad 1 | ; | bye
+freecell keys=1-81-81-81-8acefnruw slowest=150 seconds=120
+frogger keys=<up><up><up><down><left><right>r slowest=250
+g2048 keys=<up><down><left><right> slowest=150
+garc keys=<up><down><left><right>x arg=archive.zip file=archive.zip:tests/play/archive.zip sessions=2
+gauges seconds=20 sessions=2
+gbase keys=0-90-9a-f<back>i slowest=300
+gcalc keys=0-90-9+-*/.%=<enter><back>csxniy mouse
+gcal keys=pnt<left><right>
+gclip keys=c<tab><enter> sessions=2
+gcolor keys=<up><down><left><right>0-9a-fcrgbsd mouse
+gconv keys=0-90-9.<back>cu mouse
+gdiff keys=<up><down><left><right>s arg=old.txt+new.txt file=old.txt:tests/play/old.txt file=new.txt:tests/play/new.txt
+gems keys=<up><down><left><right><space><space>n slowest=200
+gfire mouse seconds=15 sessions=2
+gfont keys=<up><down><left><right>adsw mouse
+gfxdemo seconds=10 sessions=1
+ghash arg=words.txt file=words.txt:tests/play/words.txt sessions=1 seconds=5
+gjson keys=<up><down><left><right>ms arg=sample.json file=sample.json:tests/play/sample.json
+gmetro keys=<up><down><space>sw1-9 mouse
+gomoku keys=<up><down><left><right><space><enter><space>r slowest=150 seconds=60
+gpaint keys=0-9[]bcefgloprsuy mouse slowest=200
+gpass keys=<up><down><space>crstw
+gregex keys=a-c.*+?[]()|\d^$<space><tab><back>x-z slowest=200
+gseq keys=<up><down><space>csw mouse
+gsw keys=<space>lr mouse
+gtimer keys=<up><down><space>rsw0-9 mouse
+gtodo keys=a-e<enter><enter><up><down><space>dvw<back> slowest=250
+halflife keys=<up><up><down><left><right><space><space>r slowest=200
+hangman keys=a-zn slowest=600
+hexedit keys=<up><down><left><right>0-9a-fnpgs/<enter><enter><enter><enter><enter><enter><back> arg=picture.bmp file=picture.bmp:tests/play/picture.bmp slowest=250
+imgview keys=<up><down><left><right>+-=npsw<space> mouse arg=picture.png file=picture.png:tests/play/picture.png file=picture.bmp:tests/play/picture.bmp seconds=20
+jukebox keys=s1-9 sessions=2
+lander codes=484b4d1e201148481113 slowest=300
+life keys=<space>crs seconds=20
+lights keys=<up><down><left><right><space><enter>n slowest=200
+mancala keys=1-61-6r seconds=120
+mandel keys=r mouse seconds=10 sessions=2 slowest=2000
+mastermind keys=1-61-6<enter><enter><back>n slowest=200
+matrix seconds=20 sessions=2
+maze keys=<up><down><left><right><up><down><left><right>n slowest=100
+memory keys=<up><down><left><right><space><enter>n slowest=200 seconds=120
+mines keys=<up><down><left><right><space><enter>fr slowest=200
+missile codes=484b4d5039011f1e mouse slowest=200
+pacman keys=<up><down><left><right><up><down><left><right>pr slowest=400
+paint keys=+-=bcglors1-8 mouse slowest=200
+piano keys=a-kwetyuzx sessions=2
+pig keys=hhhhnr slowest=500 seconds=120
+plot keys=<up><down><left><right><space><tab><enter><back>x+-*/()^0-9:s arg=sin(x)*x slowest=250
+pong keys=<up><down>swr
+raycast codes=484b4d501e1f20113939 slowest=250
+reversi keys=<up><down><left><right><space><enter><space>r slowest=120 seconds=120
+scene3d keys=+-<space>frt codes=484b4d501e1f2011392c13 seconds=15
+sheet keys=<up><down><left><right><enter><enter><back>=0-9A-D:+*() arg=table.csv file=table.csv:tests/play/table.csv slowest=200 sessions=6
+simon keys=1-4<space> slowest=700 seconds=120
+snake keys=<up><down><left><right>x slowest=900
+sokoban keys=<up><down><left><right><up><down><left><right><up><down><left><right>ur slowest=150
+solitaire keys=1-71-7<space><space><space>adfwn slowest=150 seconds=120
+spaceinv keys=<left><right><space><space>r slowest=200
+spider keys=1-91-91-90d<space><tab>n slowest=120 seconds=120
+sudoku keys=<up><down><left><right>0-9n slowest=200
+sysgraph seconds=30 sessions=2
+taskman keys=<up><down>kws<enter>
+terrain keys=+-<space>adsw codes=484b4d501e1f2011392c13 seconds=15
+tetris keys=<left><right><up><down><space> slowest=250 seconds=120
+timer keys=+-.0-9<up><down><left><right><space><tab>r
+tron keys=<up><down><left><right>r slowest=500
+ttt keys=1-91-9r seconds=120
+typing keys=a-z<space> slowest=200
+vpoker keys=1-5<space><space><space> slowest=300
+wordle keys=a-zeeaarsto<enter><enter><back> slowest=60 seconds=120
+yahtzee keys=1-5r<enter><up><down> slowest=250 seconds=120
