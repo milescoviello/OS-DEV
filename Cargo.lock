@@ -6,13 +6,30 @@ version = 4
 name = "capi"
 version = "0.0.0"
 dependencies = [
+ "codec",
  "crypto",
+ "font",
+ "image",
  "tls",
  "web",
 ]
 
 [[package]]
+name = "codec"
+version = "0.0.0"
+dependencies = [
+ "testkit",
+]
+
+[[package]]
 name = "crypto"
+version = "0.0.0"
+dependencies = [
+ "testkit",
+]
+
+[[package]]
+name = "font"
 version = "0.0.0"
 dependencies = [
  "testkit",
@@ -26,10 +43,20 @@ dependencies = [
 ]
 
 [[package]]
+name = "image"
+version = "0.0.0"
+dependencies = [
+ "codec",
+ "font",
+ "testkit",
+]
+
+[[package]]
 name = "kernel"
 version = "0.0.0"
 dependencies = [
  "capi",
+ "codec",
  "crypto",
 ]
 

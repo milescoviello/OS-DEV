@@ -1,5 +1,6 @@
 #include "aes.h"
 #include "console.h"
+#include "inflate.h"
 #include "kheap.h"
 #include "smp.h"
 #include "speaker.h"

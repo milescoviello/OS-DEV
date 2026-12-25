@@ -1,17 +1,11 @@
 #!/bin/sh
-# Build the from-scratch DEFLATE/gzip compressor (kernel/deflate.c) for the host
-# with ASan+UBSan and round-trip it through the decoder (kernel/inflate.c) over a
-# wide range of inputs (empty/all-same/repetitive/random/text, sizes 0..~200KB).
-# Also checks outcap enforcement and, if `gzip` is present, that the real system
-# `gunzip -t` accepts a gz_deflate output (validates CRC32 + gzip format). Exit
-# 0 = pass.
 set -e
 cd "$(dirname "$0")/.."
 CC=${CC:-gcc}
 SAN="-fsanitize=address,undefined -fno-sanitize-recover=all"
 echo "building host deflate compressor + inflate decoder (ASan+UBSan)..."
-$CC -std=gnu11 -O1 $SAN -Ikernel/include -DDEFLATE_HOST \
-    tests/deflate/deflate_test.c kernel/deflate.c kernel/inflate.c \
+$CC -std=gnu11 -O1 $SAN -Ikernel/include \
+    tests/deflate/deflate_test.c build/cargo/debug/libhost_c.a \
     -o /tmp/osdev_deflate_test
 echo "running compressor round-trip + bounds test..."
 if /tmp/osdev_deflate_test; then
@@ -20,8 +14,6 @@ else
     echo "FAIL: deflate test aborted (round-trip mismatch or ASan/UBSan memory error)"; exit 1
 fi
 
-# Optional interop: prove the gzip framing/CRC are real by feeding a gz_deflate
-# stream to the system gzip. Skipped cleanly if gzip is unavailable.
 if command -v gunzip >/dev/null 2>&1; then
     echo "interop check: system 'gunzip -t' on a gz_deflate stream..."
     cat > /tmp/osdev_mkgz.c <<'EOF'
@@ -38,7 +30,7 @@ int main(void){
     return 0;
 }
 EOF
-    $CC -std=gnu11 -O2 -Ikernel/include -DDEFLATE_HOST /tmp/osdev_mkgz.c kernel/deflate.c -o /tmp/osdev_mkgz
+    $CC -std=gnu11 -O2 -Ikernel/include /tmp/osdev_mkgz.c build/cargo/debug/libhost_c.a -o /tmp/osdev_mkgz
     /tmp/osdev_mkgz
     if gunzip -t /tmp/osdev_interop.gz; then
         echo "PASS: system gunzip -t accepts gz_deflate output (CRC32 + format OK)"

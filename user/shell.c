@@ -1,55 +1,47 @@
-/*
- * shell.c — a tiny interactive shell, running entirely in ring 3.
- *
- * It loops: print a prompt, read a line via SYS_read, and match it against a
- * few built-in commands. Everything it does — printing, reading input, exiting
- * — is a system call into the kernel. This is a real (if minimal) userspace
- * program talking to our OS exactly the way `sh` talks to Linux.
- */
 #include "ulib.h"
-#include "bpf.h"      /* struct bpf_insn + opcodes, for the seccomptest filter program (M1190) */
-#include "shgrep.h"   /* gr_match(): the grep regex matcher (^ $ . * [..] \), host-tested by tests/shgrep */
-#include "shsed.h"    /* sed_sub(): the `sed s/RE/REPL/` substitution engine, host-tested by tests/shsed */
-#include "shmath.h"   /* sh_eval(): the $((expr)) integer evaluator, host-tested by tests/shmath */
-#include "shsplit.h"  /* sh_next_sep(): the ';' statement splitter (construct-aware), host-tested by tests/shsplit */
-#include "shbrace.h"  /* expand_braces(): {a,b}/{1..N} brace expansion, host-tested by tests/shbrace */
-#include "shquote.h"  /* sh_quote_pass()/sh_unprot_buf(): "..." '...' quoting, host-tested by tests/shquote */
-#include "shtest.h"   /* sh_test_eval(): the test / [ ] conditional evaluator, host-tested by tests/shtest */
-#include "lsfmt.h"    /* ls_mode_str()/ls_fmt_time(): `ls -l` formatting, host-tested by tests/lsfmt */
-#include "shsort.h"   /* sort_numval()/sort_field()/sort_foldeq(): `sort` key helpers, host-tested by tests/shsort */
-#include "shtxt.h"    /* tr_expand()/cut_sel(): `tr`/`cut` text helpers, host-tested by tests/shtxt */
-#include "patchcore.h" /* patch_apply(): apply a unified-diff patch (the `patch` builtin), host-tested by tests/diff */
+#include "bpf.h"
+#include "shgrep.h"
+#include "shsed.h"
+#include "shmath.h"
+#include "shsplit.h"
+#include "shbrace.h"
+#include "shquote.h"
+#include "shtest.h"
+#include "lsfmt.h"
+#include "shsort.h"
+#include "shtxt.h"
+#include "patchcore.h"
 
-static long sh_run_linux_fg(const char *line, const char *prog);   /* PATH lookup + foreground run of a Linux binary (M2004) */
+static long sh_run_linux_fg(const char *line, const char *prog);
 
-static void perr(const char *s);   /* print an error label in red (defined below); forward-declared for early use (M1379) */
+static void perr(const char *s);
 
-static void jobtest_sigint(int s) { (void)s; sys_exit(42); }   /* job-control demo: a group SIGINT exits the child 42 (M1176) */
-static volatile int g_jctid;                                   /* set_tid_address join target (M1226) */
-static void join_thread_fn(void *arg) {                        /* registers clear_child_tid, lives a moment, exits */
+static void jobtest_sigint(int s) { (void)s; sys_exit(42); }
+static volatile int g_jctid;
+static void join_thread_fn(void *arg) {
     (void)arg;
     sys_set_tid_address((void *)&g_jctid);
-    for (volatile long i = 0; i < 30000000; i++) {}            /* stay alive so the joiner blocks first */
+    for (volatile long i = 0; i < 30000000; i++) {}
     sys_thread_exit();
 }
-static volatile int g_ftx_word;                                /* futextimeouttest's wake-before-deadline case (M1578) */
-static void ftx_wake_thread_fn(void *arg) {                     /* sleeps briefly, then FUTEX_WAKEs g_ftx_word */
+static volatile int g_ftx_word;
+static void ftx_wake_thread_fn(void *arg) {
     (void)arg;
     sys_sleep(150);
     sys_futex((void *)&g_ftx_word, FUTEX_WAKE, 1, -1);
     sys_thread_exit();
 }
-static volatile int g_evfd_shared;                              /* eventfdblocktest's fd, shared with its clone thread (M1579) */
-static void evfd_wake_thread_fn(void *arg) {                     /* sleeps briefly, then posts 7 to g_evfd_shared */
+static volatile int g_evfd_shared;
+static void evfd_wake_thread_fn(void *arg) {
     (void)arg;
     sys_sleep(150);
     unsigned char w[8]; for (int i = 0; i < 8; i++) w[i] = (i == 0) ? 7 : 0;
     sys_fdwrite(g_evfd_shared, w, 8);
     sys_thread_exit();
 }
-static volatile int g_mq_shared;                                /* mqtest's mq_unlink wake case, shared with its clone thread (M1593) */
+static volatile int g_mq_shared;
 static volatile long g_mq_recv_result;
-static void mq_unlink_wait_thread_fn(void *arg) {                 /* blocks in mq_receive on an empty queue */
+static void mq_unlink_wait_thread_fn(void *arg) {
     (void)arg;
     char b[8];
     g_mq_recv_result = sys_mq_receive(g_mq_shared, b, sizeof b, 0);
@@ -59,7 +51,7 @@ static void mq_unlink_wait_thread_fn(void *arg) {                 /* blocks in m
 static void itoa_simple(int v, char *out) {
     char tmp[12];
     int i = 0, neg = (v < 0);
-    unsigned uv = neg ? (unsigned)(-(long)v) : (unsigned)v;   /* via long so INT_MIN is safe */
+    unsigned uv = neg ? (unsigned)(-(long)v) : (unsigned)v;
     if (uv == 0) tmp[i++] = '0';
     while (uv) { tmp[i++] = (char)('0' + uv % 10); uv /= 10; }
     int j = 0;
@@ -68,10 +60,6 @@ static void itoa_simple(int v, char *out) {
     out[j] = '\0';
 }
 
-/* long-width sibling of itoa_simple: sh_eval returns a long, and (( )) results
- * commonly exceed 2^31 (a byte count, a timestamp, an accumulated loop total) --
- * callers that formatted via itoa_simple((int)v, ...) silently wrapped those.
- * Same via-unsigned-long idiom expand_vars' $((...)) formatting already uses. */
 static void ltoa_simple(long v, char *out) {
     char tmp[24];
     int i = 0, neg = (v < 0);
@@ -84,7 +72,6 @@ static void ltoa_simple(long v, char *out) {
     out[j] = '\0';
 }
 
-/* Unsigned -> base-2..16 string (for printf %x/%X/%o/%u). */
 static void utoa_base(unsigned long v, int base, int upper, char *out) {
     const char *digs = upper ? "0123456789ABCDEF" : "0123456789abcdef";
     char tmp[24]; int i = 0;
@@ -95,24 +82,15 @@ static void utoa_base(unsigned long v, int base, int upper, char *out) {
     out[j] = '\0';
 }
 
-/* Exit status of the last command (0 = success), exposed as $? and consumed by
- * the && / || operators. run_command resets it to 0 on entry; failure paths
- * (command-not-found, a missing file via slurp(), cd/mkdir failure, `false`)
- * set it to 1. */
 static int g_status;
-static int g_returning;     /* set by `return` (in a function/sourced script); honored by the body executors, cleared at the boundary */
-static int g_loopbrk;       /* 0=none, 1=break, 2=continue: set by break/continue, consumed by the innermost for/while */
-static int g_loopdepth;     /* for/while loops currently running; break/continue only fire when >0 (else they're no-ops) */
-static int g_xtrace;        /* `set -x`: print each command as `+ cmd` before running it (M1808) */
-static int g_errexit;       /* `set -e`: abort the running script when a command fails (M1809) */
-static int g_errexit_tripped; /* latch: a command failed under -e; unwinds the script like g_returning, cleared at the source/prompt boundary */
-static int g_cond_depth;    /* >0 while evaluating an if/while/until condition or a &&/|| left side, where -e must NOT fire */
-/* `while read LINE; do …; done < FILE` (M1811): the loop slurps FILE into this
- * source and the `read` builtin drains it a line at a time, returning EOF ($?=1)
- * so the loop terminates. g_reading nests (a loop inside a loop restores it). */
+static int g_returning;
+static int g_loopbrk;
+static int g_loopdepth;
+static int g_xtrace;
+static int g_errexit;
+static int g_errexit_tripped;
+static int g_cond_depth;
 static char *g_read_src; static long g_read_pos, g_read_len; static int g_reading;
-/* Copy the next line (without its '\n') from the read source into out[0..cap);
- * returns 1 if a line was available, 0 at EOF. */
 static int sh_read_next(char *out, int cap) {
     if (!g_reading || g_read_pos >= g_read_len) return 0;
     int o = 0;
@@ -120,25 +98,22 @@ static int sh_read_next(char *out, int cap) {
         if (o < cap - 1) out[o++] = g_read_src[g_read_pos];
         g_read_pos++;
     }
-    if (g_read_pos < g_read_len && g_read_src[g_read_pos] == '\n') g_read_pos++;   /* consume the newline */
+    if (g_read_pos < g_read_len && g_read_src[g_read_pos] == '\n') g_read_pos++;
     out[o] = 0;
     return 1;
 }
-static int source_depth;   /* recursion guard for `source` (scripts sourcing scripts) */
-static char prevcwd[128];  /* the directory before the last cd, for `cd -` */
+static int source_depth;
+static char prevcwd[128];
 static void scpy(char *d, const char *s) { int i = 0; while (s[i] && i < 127) { d[i] = s[i]; i++; } d[i] = 0; }
 
-#include "normpath.h"   /* normpath(): cd's . / .. / // path resolver, host-tested by tests/normpath */
+#include "normpath.h"
 static int nargs(const char *s) { int n = 0; while (*s) { while (*s == ' ') s++; if (!*s) break; n++; while (*s && *s != ' ') s++; } return n; }
 
-/* Find a line "key <num>" in buf (key at offset 0 or right after a '\n') and
- * return the decimal num, or -1 if the key isn't present. Used by statcputest
- * to parse /proc/stat's keyed lines (M1253). */
 static long sh_kvnum(const char *buf, const char *key) {
     for (int i = 0; buf[i]; i++) {
         if (i != 0 && buf[i - 1] != '\n') continue;
         int k = 0; while (key[k] && buf[i + k] == key[k]) k++;
-        if (key[k] != 0 || buf[i + k] != ' ') continue;       /* full key match + a space */
+        if (key[k] != 0 || buf[i + k] != ' ') continue;
         int j = i + k; while (buf[j] == ' ') j++;
         long v = 0; int any = 0;
         while (buf[j] >= '0' && buf[j] <= '9') { v = v * 10 + (buf[j] - '0'); j++; any = 1; }
@@ -147,21 +122,15 @@ static long sh_kvnum(const char *buf, const char *key) {
     return -1;
 }
 
-/* SA_SIGINFO demo handler (M1270): a 3-arg handler that inspects the siginfo
- * and the interrupted register file (ucontext) — the form JIT/GC code uses to
- * read a fault's si_addr + the saved PC. */
 static volatile int g_si_caught, g_si_signo;
 static volatile unsigned long g_si_rip;
 static void si_handler(int signo, struct ksiginfo *si, struct kmcontext *uc) {
     (void)signo;
     g_si_caught = 1;
     g_si_signo = si ? si->si_signo : -1;
-    g_si_rip = uc ? uc->rip : 0;     /* observe the interrupted PC from the ucontext */
+    g_si_rip = uc ? uc->rip : 0;
 }
 
-/* RT signals / sigqueue (M1271): record each delivered si_value + si_code in
- * arrival order, so the test can prove queued payloads arrive FIFO and that
- * multiple instances of one signal do NOT coalesce (unlike standard signals). */
 static volatile int g_rt_n, g_rt_code;
 static volatile unsigned long g_rt_vals[8];
 static void rt_handler(int signo, struct ksiginfo *si, struct kmcontext *uc) {
@@ -169,7 +138,6 @@ static void rt_handler(int signo, struct ksiginfo *si, struct kmcontext *uc) {
     if (si && g_rt_n < 8) { g_rt_vals[g_rt_n] = si->si_value; g_rt_code = si->si_code; g_rt_n++; }
 }
 
-/* POSIX timer_create (M1272): count fires + capture the delivered payload + si_code. */
 static volatile int g_tmr_n, g_tmr_code;
 static volatile unsigned long g_tmr_val;
 static void tmr_handler(int signo, struct ksiginfo *si, struct kmcontext *uc) {
@@ -178,80 +146,54 @@ static void tmr_handler(int signo, struct ksiginfo *si, struct kmcontext *uc) {
     if (si) { g_tmr_val = si->si_value; g_tmr_code = si->si_code; }
 }
 
-/* sigaltstack (M1276): the handler checks whether its OWN stack pointer (the
- * address of a local) lies inside the registered alternate-stack region. */
 static volatile unsigned long g_alt_lo, g_alt_hi;
 static volatile int g_alt_on;
 static void alt_handler(int signo, struct ksiginfo *si, struct kmcontext *uc) {
     (void)signo; (void)si; (void)uc;
-    char probe;                                  /* a local -> its address is on the handler's current stack */
+    char probe;
     unsigned long sp = (unsigned long)&probe;
     g_alt_on = (sp >= g_alt_lo && sp < g_alt_hi) ? 1 : 0;
 }
 
-/* SIGWINCH on terminal resize (M1279). */
 static volatile int g_winch;
 static void winch_handler(int s) { (void)s; g_winch = 1; }
 
-/* Forward decls: `source` and `for` run lines/bodies back through the executor.
- * Defined far below, after run_line. run_input_line handles one logical line
- * (a `for ...; do ...; done` loop, else a ';'-split list of && / || commands). */
 static int run_andor(char *seg, char *cwd);
 static int run_input_line(char *line, char *cwd);
 static int run_for(char *line, char *cwd);
 static int run_case(char *line, char *cwd);
-static long sh_do_assign(const char *e);   /* (( expr )) / C-style-for assignment; defined below */
+static long sh_do_assign(const char *e);
 static int run_while(char *line, char *cwd);
 static int run_until(char *line, char *cwd);
-static void source_file(const char *fn, char *cwd, int silent);   /* run shell commands from a file */
+static void source_file(const char *fn, char *cwd, int silent);
 
-/* Read an entire file into a malloc'd, NUL-terminated buffer (caller free()s).
- * The read API has no size query, so grow the buffer until the read no longer
- * fills it — commands then see the whole file, not a fixed 2KB prefix. *len gets
- * the length; returns 0 on missing file / >=32MB / OOM. */
-static int hexval(char c) {     /* a hex digit's value, or -1 */
+static int hexval(char c) {
     if (c >= '0' && c <= '9') return c - '0';
     if (c >= 'a' && c <= 'f') return c - 'a' + 10;
     if (c >= 'A' && c <= 'F') return c - 'A' + 10;
     return -1;
 }
 
-/* SIGALRM demo (M1102): the handler just counts fires (touches only this global,
- * so running it on the shell's stack mid-loop is harmless). */
 static volatile int g_alarm_fires;
 static void sh_alarm_handler(int sig) { (void)sig; g_alarm_fires++; }
-/* SIGXCPU demo (M1548): RLIMIT_CPU fires this once the process's own CPU time
- * crosses the limit; like every signal here, delivery is opt-in (see
- * app_cpulimit_tick) so a test process must install a handler to observe it. */
 static volatile int g_xcpu_fired;
 static void sh_xcpu_handler(int sig) { (void)sig; g_xcpu_fired = 1; }
-/* SIGXFSZ demo (M1549): RLIMIT_FSIZE fires this when a write would grow a
- * file past the limit; same opt-in delivery model as every signal here. */
 static volatile int g_xfsz_fired;
 static void sh_xfsz_handler(int sig) { (void)sig; g_xfsz_fired = 1; }
-/* sigsuspend demo (M1561): confirms the handler actually ran DURING the
- * suspend (not merely that pending_sigs got set) -- this flag only flips
- * from inside the SIGUSR1 handler itself. */
 static volatile int g_sigsuspend_fired;
 static void sh_sigsuspend_handler(int sig) { (void)sig; g_sigsuspend_fired = 1; }
-static volatile int g_sigpipe_fired;                                          /* (M1581) */
+static volatile int g_sigpipe_fired;
 static void sh_sigpipe_handler(int sig) { (void)sig; g_sigpipe_fired = 1; }
-/* SIGCHLD (M1562): fires on a live parent when a child exits, now that
- * app_reap actually requests it (previously just a waitid siginfo label). */
 static volatile int g_sigchld_fired;
 static void sh_sigchld_handler(int sig) { (void)sig; g_sigchld_fired = 1; }
-/* PR_SET_PDEATHSIG (M1562): fires on a live child when ITS parent dies. */
 static volatile int g_pdeathsig_fired;
 static void sh_pdeathsig_handler(int sig) { (void)sig; g_pdeathsig_fired = 1; }
 static char *slurp(const char *name, long *len) {
-    sh_unprot_buf((char *)name);          /* a quoted filename ("my file") arrives with bit-7 sentinels — reveal them
-                                           * here, the one chokepoint every file-reading builtin funnels through.
-                                           * The guard in sh_unprot_buf never writes a sentinel-free byte, so this is
-                                           * safe even on the lone string-literal caller (scores' "SNAKE.HI"). */
+    sh_unprot_buf((char *)name);
     unsigned long cap = 65536;
     char *b = malloc(cap);
     long n = b ? sys_readfile(name, b, cap - 1) : -1;
-    while (b && n == (long)(cap - 1) && cap < (32UL << 20)) {   /* read filled the buffer: file may be larger */
+    while (b && n == (long)(cap - 1) && cap < (32UL << 20)) {
         cap <<= 1; free(b); b = malloc(cap);
         if (b) n = sys_readfile(name, b, cap - 1);
     }
@@ -259,25 +201,21 @@ static char *slurp(const char *name, long *len) {
     b[n] = 0; *len = n; return b;
 }
 
-/* Run inline JS for `js -e <code>`. Intercepted early (in run_input_line) so the
- * code reaches the engine VERBATIM — JS's >, <, |, &, ; are operators here, not
- * shell metacharacters, and must not be redirected/piped/split/globbed away
- * (e.g. an arrow `x => x*2` contains a `>`). Output is still capturable with
- * $(...). */
-static void run_js_inline(const char *code) {
-    char *out = malloc(1u << 20);                /* 1MB output buffer */
+static void run_js(const char *source) {
+    unsigned long len = 0;
+    while (source[len]) len++;
+    long pid = sys_writefile("JSIN.JS", source, len) < 0 ? -1 : sys_fork();
+    if (pid == 0) { sys_exec("jsrun", 0); sys_exit(1); }
+    if (pid < 0) { perr("js: could not start jsrun\n"); return; }
+    int status = 0;
+    sys_waitpid((int)pid, &status);
+    char *out = malloc(1u << 20);
     if (!out) { perr("js: out of memory\n"); return; }
-    sys_js(code, out, (1u << 20) - 1);
-    out[(1u << 20) - 1] = 0;
+    long n = sys_readfile("JSOUT.TXT", out, (1u << 20) - 1);
+    out[n < 0 ? 0 : n] = 0;
     print(out);
     free(out);
 }
-/* sort key helpers (sort_numval / sort_foldeq / sort_field) live in shsort.h,
- * host-tested by tests/shsort. */
-/* tr_expand() (tr SET expansion) and cut_sel() (cut range membership) live in
- * shtxt.h, host-tested by tests/shtxt. */
-/* Print one grep result line with its prefix. `sep` is ':' for a match, '-' for
- * a context line (grep -A/-B/-C). Mirrors the inline prefix logic exactly. */
 static void grep_emit(const char *name, int fcount, int nn, int lno, const char *linetext, char sep) {
     char s2[3] = { sep, ' ', 0 };
     if (fcount > 1) print(name);
@@ -287,8 +225,7 @@ static void grep_emit(const char *name, int fcount, int nn, int lno, const char 
     print(linetext); print("\n");
 }
 
-/* (the grep regex matcher gr_match() now lives in shgrep.h, #included above) */
-static int b64v(char c) {                 /* base64 digit -> value, or -1 */
+static int b64v(char c) {
     if (c >= 'A' && c <= 'Z') return c - 'A';
     if (c >= 'a' && c <= 'z') return c - 'a' + 26;
     if (c >= '0' && c <= '9') return c - '0' + 52;
@@ -296,7 +233,7 @@ static int b64v(char c) {                 /* base64 digit -> value, or -1 */
     if (c == '/') return 63;
     return -1;
 }
-static void printl(long v) {              /* print a (possibly large) integer */
+static void printl(long v) {
     char t[24]; int i = 0;
     unsigned long u = v < 0 ? -(unsigned long)v : (unsigned long)v;
     if (v < 0) print("-");
@@ -307,13 +244,12 @@ static void printl(long v) {              /* print a (possibly large) integer */
     o[j] = '\0'; print(o);
 }
 
-/* A demo signal handler for `sigtest` — runs in ring 3 when a signal is raised. */
 static void sig_demo_handler(int s) {
     print("  [handler] caught signal "); printl(s); print(" in userspace, returning\n");
 }
-static volatile int g_sigmask_got;                       /* set by the sigprocmask-test handler (M1208) */
+static volatile int g_sigmask_got;
 static void sigmask_handler(int s) { (void)s; g_sigmask_got = 1; }
-static void print_base(unsigned long n, int base) {   /* print n in base 2-16 */
+static void print_base(unsigned long n, int base) {
     const char *dgt = "0123456789abcdef";
     char t[72]; int i = 0;
     if (!n) t[i++] = '0';
@@ -322,15 +258,15 @@ static void print_base(unsigned long n, int base) {   /* print n in base 2-16 */
     while (i) o[j++] = t[--i];
     o[j] = '\0'; print(o);
 }
-static unsigned shell_rng = 0;            /* xorshift fallback, lazily clock-seeded */
-static unsigned char rng_cache[256];      /* batched CSPRNG bytes from sys_getrandom */
+static unsigned shell_rng = 0;
+static unsigned char rng_cache[256];
 static int rng_pos = (int)sizeof(rng_cache);
-static int rng_hw  = 1;                   /* 1 = kernel CSPRNG available, 0 = fell back */
+static int rng_hw  = 1;
 static unsigned shroll(void) {
-    if (rng_hw) {                         /* prefer the hardware-seeded kernel CSPRNG (M1072) */
+    if (rng_hw) {
         if (rng_pos > (int)sizeof(rng_cache) - 4) {
             if (sys_getrandom(rng_cache, sizeof rng_cache) == (long)sizeof rng_cache) rng_pos = 0;
-            else rng_hw = 0;              /* syscall unavailable: stop trying, use the fallback */
+            else rng_hw = 0;
         }
         if (rng_hw) {
             unsigned v = (unsigned)rng_cache[rng_pos] | ((unsigned)rng_cache[rng_pos+1] << 8) |
@@ -349,11 +285,9 @@ static unsigned shroll(void) {
     return shell_rng;
 }
 
-/* Print a month calendar for the current date (from the RTC). */
-/* Print one calendar week-line, colouring today's cell (marked '>') cyan (M1319). */
 static void print_cal_week(const char *line) {
     for (int i = 0; line[i]; ) {
-        if (line[i] == '>') {                              /* today's cell ">dd" -> " dd" in cyan */
+        if (line[i] == '>') {
             sys_setcolor(4);
             char cell[4] = { ' ', line[i+1], line[i+2], 0 };
             print(cell); sys_setcolor(0); i += 3;
@@ -361,14 +295,13 @@ static void print_cal_week(const char *line) {
     }
     print("\n");
 }
-static void cmd_cal_ym(int y, int m, int today) {   /* render month m (1-12) of year y; today=0 -> no highlight */
+static void cmd_cal_ym(int y, int m, int today) {
     if (m < 1 || m > 12) { perr("cal: bad date\n"); return; }
 
     static const int mdays[] = { 31,28,31,30,31,30,31,31,30,31,30,31 };
     int dim = mdays[m-1];
     if (m == 2 && ((y%4==0 && y%100!=0) || y%400==0)) dim = 29;
 
-    /* Sakamoto's day-of-week for the 1st (0=Sun) */
     static const int tt[] = { 0,3,2,5,0,3,5,1,4,6,2,4 };
     int yy = y - (m < 3);
     int dow = (yy + yy/4 - yy/100 + yy/400 + tt[m-1] + 1) % 7;
@@ -380,7 +313,7 @@ static void cmd_cal_ym(int y, int m, int today) {   /* render month m (1-12) of 
     print(" Su Mo Tu We Th Fr Sa\n");
     char line[32]; int p = 0;
     for (int i = 0; i < dow; i++) { line[p++]=' '; line[p++]=' '; line[p++]=' '; }
-    for (int d = 1; d <= dim; d++) {                 /* 3-char cells: "> " marks today */
+    for (int d = 1; d <= dim; d++) {
         line[p++] = (d == today) ? '>' : ' ';
         line[p++] = (d < 10) ? ' ' : (char)('0' + d/10);
         line[p++] = (char)('0' + d%10);
@@ -388,27 +321,15 @@ static void cmd_cal_ym(int y, int m, int today) {   /* render month m (1-12) of 
     }
     if (p) { line[p] = 0; print_cal_week(line); }
 }
-static void cmd_cal(void) {                          /* current month, today highlighted */
+static void cmd_cal(void) {
     char t[24];
-    sys_time(t, sizeof(t));                          /* "YYYY-MM-DD HH:MM:SS" */
+    sys_time(t, sizeof(t));
     int y = (t[0]-'0')*1000 + (t[1]-'0')*100 + (t[2]-'0')*10 + (t[3]-'0');
     int m = (t[5]-'0')*10 + (t[6]-'0');
     int today = (t[8]-'0')*10 + (t[9]-'0');
     cmd_cal_ym(y, m, today);
 }
 
-/*
- * Dispatch one command line. Returns 1 if the shell should exit (the "exit"
- * command), else 0. `cwd` is the display path (an array in main); cd/pwd mutate
- * it in place and the changes persist via the pointer.
- *
- * The whole if/else-if chain is wrapped in `do { ... } while (0);` so that the
- * original dispatch-level `continue;` (used to skip to the next command) still
- * does exactly that — it jumps to the `while (0)` and falls out of the block —
- * without disturbing any `continue` inside a command's own for/while loop.
- */
-/* ---- shell variables: `set NAME=value` (or `export`), use as $NAME / ${NAME},
- * `unset NAME`, `set`/`env` list them. Persist for the shell process's lifetime. ---- */
 static struct { char name[24], val[160]; } g_vars[24];
 static int g_nvars;
 static const char *vget(const char *n, int nl){
@@ -416,7 +337,6 @@ static const char *vget(const char *n, int nl){
         if (j==nl && g_vars[i].name[j]==0) return g_vars[i].val; }
     return 0;
 }
-/* shmath.h's variable hook: a name's integer value (0 if unset / non-numeric). */
 static long sh_var(const char *name, int len){ const char *v = vget(name, len); return v ? sh_str2long(v) : 0; }
 static void vset(const char *n, int nl, const char *v){
     if (nl<1) return; if (nl>23) nl=23;
@@ -431,7 +351,6 @@ static void vunset(const char *n){
         if (j==nl && g_vars[i].name[j]==0){ g_vars[i]=g_vars[--g_nvars]; return; } }
 }
 
-/* ---- command aliases: `alias name=value`, expanded on the first word ------ */
 static struct { char name[16], val[160]; } g_alias[16];
 static int g_nalias;
 static const char *alias_get(const char *n, int nl){
@@ -451,13 +370,8 @@ static void alias_del(const char *n){
     for (int i=0;i<g_nalias;i++){ int j=0; while(j<nl && g_alias[i].name[j]==n[j]) j++;
         if (j==nl && g_alias[i].name[j]==0){ g_alias[i]=g_alias[--g_nalias]; return; } }
 }
-/* user-defined functions: `NAME() { body }` — body is a ;-list run with $1..$9 bound to the call args. */
 static struct { char name[24], body[256]; } g_func[16];
-static int g_nfunc, g_func_depth;   /* g_func_depth caps recursion */
-/* `local NAME[=val]` in a function: save the caller's value here; the function
- * dispatch restores everything pushed during its body when the call returns, so a
- * function's locals don't leak to (or clobber) the caller. A per-frame mark on the
- * stack makes this nest correctly. */
+static int g_nfunc, g_func_depth;
 static struct { char name[24], val[160]; char had; } g_localsave[64];
 static int g_nlocalsave;
 static const char *func_get(const char *n, int nl){
@@ -473,18 +387,9 @@ static void func_set(const char *n, int nl, const char *body){
     if (slot<0){ if (g_nfunc>=16) return; slot=g_nfunc++; int k=0; for(;k<nl;k++) g_func[slot].name[k]=n[k]; g_func[slot].name[k]=0; }
     int k=0; for(;body[k] && k<255;k++) g_func[slot].body[k]=body[k]; g_func[slot].body[k]=0;
 }
-/* The $((expr)) evaluator (sh_eval, sh_vchar, sh_askip, …) now lives in
- * shmath.h, host-tested by tests/shmath; the sh_var hook above resolves names.
- * The $NAME/${…} parameter expander (expand_vars) now lives in shexpand.h,
- * host-tested by tests/shexpand; it uses vget + sh_laststatus (below). */
-static int sh_laststatus(void){ return g_status < 0 ? 0 : g_status; }   /* $? value, clamped >= 0 */
+static int sh_laststatus(void){ return g_status < 0 ? 0 : g_status; }
 #include "shexpand.h"
 
-/* Expand a word-initial ~ to HOME (which is "/" on this OS): ~ -> /, ~/x -> /x,
- * and ~ before a space/tab/':'/end -> /. A '~' mid-word (foo~bar) is left literal,
- * as is a quoted "~" (sh_quote_pass protected it as a high-bit byte, M1806). Run
- * after variable/alias expansion; returns 1 if a '~' was present (dst holds the
- * result). Word boundary = start of line or just after a space/tab. */
 static int expand_tilde(const char *src, char *dst, int cap){
     int has=0; for (int i=0;src[i];i++) if (src[i]=='~'){ has=1; break; }
     if (!has) return 0;
@@ -494,22 +399,19 @@ static int expand_tilde(const char *src, char *dst, int cap){
         if (c=='~' && atword){
             char n=src[i+1];
             if (n=='/' || n==0 || n==' ' || n=='\t' || n==':'){
-                dst[o++]='/';                 /* HOME */
-                i++;                          /* consume '~' */
-                if (n=='/') i++;              /* fold "~/" -> "/" (HOME is root, avoid "//") */
+                dst[o++]='/';
+                i++;
+                if (n=='/') i++;
                 atword=0;
                 continue;
             }
         }
-        atword = (c==' '||c=='\t');            /* next char starts a word iff we just copied a separator */
+        atword = (c==' '||c=='\t');
         dst[o++]=c; i++;
     }
     dst[o]=0; return 1;
 }
 
-/* --- `ls` colourisation by file type (M1313), like `ls --color`. FAT32 names
- * are uppercase; ext_eq uppercases for the compare. The colour is a terminal
- * attribute (sys_setcolor), not bytes in the stream, so piping `ls` stays clean. */
 static int ext_eq(const char *e, int el, const char *s) {
     int sl = 0; while (s[sl]) sl++;
     if (el != sl) return 0;
@@ -517,27 +419,26 @@ static int ext_eq(const char *e, int el, const char *s) {
     return 1;
 }
 static int ls_color(const char *name, int len) {
-    if (len > 0 && name[len-1] == '/') return 6;                 /* directory: light-blue */
+    if (len > 0 && name[len-1] == '/') return 6;
     int dot = -1; for (int k = 0; k < len; k++) if (name[k] == '.') dot = k;
-    if (dot < 0) return 0;                                       /* no extension: default green */
+    if (dot < 0) return 0;
     const char *e = name + dot + 1; int el = len - dot - 1;
-    if (ext_eq(e,el,"ELF")||ext_eq(e,el,"SH")) return 9;                                                                    /* executable/script: lime */
-    if (ext_eq(e,el,"PNG")||ext_eq(e,el,"JPG")||ext_eq(e,el,"GIF")||ext_eq(e,el,"BMP")||ext_eq(e,el,"SVG")) return 5;       /* image: magenta */
-    if (ext_eq(e,el,"ZIP")||ext_eq(e,el,"GZ")||ext_eq(e,el,"TGZ")||ext_eq(e,el,"TAR")||ext_eq(e,el,"PAK")||ext_eq(e,el,"WAD")) return 2; /* archive: red */
-    if (ext_eq(e,el,"WAV")) return 4;                                                                                       /* audio: cyan */
-    if (ext_eq(e,el,"C")||ext_eq(e,el,"H")||ext_eq(e,el,"JS")) return 3;                                                    /* code: yellow */
-    if (ext_eq(e,el,"NES")||ext_eq(e,el,"GB")) return 7;                                                                    /* ROM: orange */
-    return 0;                                                    /* docs / text / default: green */
+    if (ext_eq(e,el,"ELF")||ext_eq(e,el,"SH")) return 9;
+    if (ext_eq(e,el,"PNG")||ext_eq(e,el,"JPG")||ext_eq(e,el,"GIF")||ext_eq(e,el,"BMP")||ext_eq(e,el,"SVG")) return 5;
+    if (ext_eq(e,el,"ZIP")||ext_eq(e,el,"GZ")||ext_eq(e,el,"TGZ")||ext_eq(e,el,"TAR")||ext_eq(e,el,"PAK")||ext_eq(e,el,"WAD")) return 2;
+    if (ext_eq(e,el,"WAV")) return 4;
+    if (ext_eq(e,el,"C")||ext_eq(e,el,"H")||ext_eq(e,el,"JS")) return 3;
+    if (ext_eq(e,el,"NES")||ext_eq(e,el,"GB")) return 7;
+    return 0;
 }
-/* Print an `ls` listing with each name coloured by type + the size/date in grey. */
 static void print_ls_colored(const char *buf) {
     char seg[128];
     int i = 0;
     while (buf[i]) {
-        int ne = i; while (buf[ne] && buf[ne] != ' ' && buf[ne] != '\n') ne++;   /* name [i,ne) */
+        int ne = i; while (buf[ne] && buf[ne] != ' ' && buf[ne] != '\n') ne++;
         sys_setcolor(ls_color(buf + i, ne - i));
         { int n = 0; for (int k = i; k < ne && n < 127; k++) seg[n++] = buf[k]; seg[n] = 0; print(seg); }
-        int k = ne; while (buf[k] && buf[k] != '\n') k++;                          /* metadata [ne,k) */
+        int k = ne; while (buf[k] && buf[k] != '\n') k++;
         sys_setcolor(8);
         { int n = 0; for (int j = ne; j < k && n < 127; j++) seg[n++] = buf[j]; seg[n] = 0; print(seg); }
         sys_setcolor(0);
@@ -545,13 +446,12 @@ static void print_ls_colored(const char *buf) {
         i = k;
     }
 }
-/* Colour a `tree` listing: the branch/indent prefix in grey, each name by type. */
 static void print_tree_colored(const char *buf) {
     char seg[160];
     int i = 0;
     while (buf[i]) {
-        int eol = i; while (buf[eol] && buf[eol] != '\n') eol++;          /* line [i,eol) */
-        int ns = i;                                                       /* skip the leading branch/indent prefix to the name */
+        int eol = i; while (buf[eol] && buf[eol] != '\n') eol++;
+        int ns = i;
         while (ns < eol) { char c = buf[ns]; if ((c>='A'&&c<='Z')||(c>='a'&&c<='z')||(c>='0'&&c<='9')||c=='_'||c=='.'||c=='/') break; ns++; }
         if (ns > i) { sys_setcolor(8); int n=0; for (int k=i;k<ns&&n<159;k++) seg[n++]=buf[k]; seg[n]=0; print(seg); }
         sys_setcolor(ls_color(buf + ns, eol - ns));
@@ -561,8 +461,6 @@ static void print_tree_colored(const char *buf) {
         i = eol;
     }
 }
-/* Colour `ps` rows by process STATE (M1317): run lime, ready cyan, blocked
- * yellow, stopped/zombie red; PID + NAME stay default. */
 static int pfx(const char *s, int sl, const char *m) {
     int ml = 0; while (m[ml]) ml++; if (ml > sl) return 0;
     for (int k = 0; k < ml; k++) if (s[k] != m[k]) return 0;
@@ -572,34 +470,33 @@ static void print_ps_colored(const char *buf) {
     char seg[160]; int i = 0;
     while (buf[i]) {
         int eol = i; while (buf[eol] && buf[eol] != '\n') eol++;
-        int p = i; while (p < eol && buf[p] == ' ') p++;             /* leading ws */
-        while (p < eol && buf[p] != ' ') p++;                        /* the [PID] token */
-        while (p < eol && buf[p] == ' ') p++;                        /* ws before STATE */
-        int ss = p; while (p < eol && buf[p] != ' ') p++;            /* STATE word [ss,p) */
-        { int n=0; for (int k=i;k<ss&&n<159;k++) seg[n++]=buf[k]; seg[n]=0; print(seg); }   /* PID + ws: default */
+        int p = i; while (p < eol && buf[p] == ' ') p++;
+        while (p < eol && buf[p] != ' ') p++;
+        while (p < eol && buf[p] == ' ') p++;
+        int ss = p; while (p < eol && buf[p] != ' ') p++;
+        { int n=0; for (int k=i;k<ss&&n<159;k++) seg[n++]=buf[k]; seg[n]=0; print(seg); }
         int sl = p - ss;
         int col = pfx(buf+ss,sl,"run") ? 9 : pfx(buf+ss,sl,"rea") ? 4
                 : (pfx(buf+ss,sl,"blo")||pfx(buf+ss,sl,"sle")||pfx(buf+ss,sl,"wai")) ? 3
                 : (pfx(buf+ss,sl,"sto")||pfx(buf+ss,sl,"zom")||pfx(buf+ss,sl,"dea")) ? 2 : 0;
         sys_setcolor(col);
-        { int n=0; for (int k=ss;k<p&&n<159;k++) seg[n++]=buf[k]; seg[n]=0; print(seg); }   /* STATE: coloured */
+        { int n=0; for (int k=ss;k<p&&n<159;k++) seg[n++]=buf[k]; seg[n]=0; print(seg); }
         sys_setcolor(0);
-        { int n=0; for (int k=p;k<eol&&n<159;k++) seg[n++]=buf[k]; seg[n]=0; print(seg); }  /* NAME: default */
+        { int n=0; for (int k=p;k<eol&&n<159;k++) seg[n++]=buf[k]; seg[n]=0; print(seg); }
         if (buf[eol] == '\n') { print("\n"); eol++; }
         i = eol;
     }
 }
-/* Colour `lspci`: bus address cyan + vendor:device id yellow, rest default (M1321). */
 static void print_lspci_colored(const char *buf) {
     char seg[200]; int i = 0;
     while (buf[i]) {
         int eol = i; while (buf[eol] && buf[eol] != '\n') eol++;
-        int p = i; while (p < eol && buf[p] == ' ') p++;        /* lead ws */
-        int b1 = p; while (p < eol && buf[p] != ' ') p++;       /* token0 = bus [b1,p) */
+        int p = i; while (p < eol && buf[p] == ' ') p++;
+        int b1 = p; while (p < eol && buf[p] != ' ') p++;
         { int n=0; for (int k=i;k<b1&&n<199;k++) seg[n++]=buf[k]; seg[n]=0; print(seg); }
         sys_setcolor(4); { int n=0; for (int k=b1;k<p&&n<199;k++) seg[n++]=buf[k]; seg[n]=0; print(seg); } sys_setcolor(0);
-        int w2 = p; while (p < eol && buf[p] == ' ') p++;       /* ws */
-        int b2 = p; while (p < eol && buf[p] != ' ') p++;       /* token1 = vendor:device [b2,p) */
+        int w2 = p; while (p < eol && buf[p] == ' ') p++;
+        int b2 = p; while (p < eol && buf[p] != ' ') p++;
         { int n=0; for (int k=w2;k<b2&&n<199;k++) seg[n++]=buf[k]; seg[n]=0; print(seg); }
         sys_setcolor(3); { int n=0; for (int k=b2;k<p&&n<199;k++) seg[n++]=buf[k]; seg[n]=0; print(seg); } sys_setcolor(0);
         { int n=0; for (int k=p;k<eol&&n<199;k++) seg[n++]=buf[k]; seg[n]=0; print(seg); }
@@ -607,9 +504,7 @@ static void print_lspci_colored(const char *buf) {
         i = eol;
     }
 }
-/* Print a help line; if it starts with a "label:" section header, colour the
- * label cyan (M1322). Continuation lines (leading space) print unchanged. */
-static void perr(const char *s) { sys_setcolor(2); print(s); sys_setcolor(0); }   /* print an error label in red (M1379) */
+static void perr(const char *s) { sys_setcolor(2); print(s); sys_setcolor(0); }
 static void helpline(const char *s) {
     int c = 0; while (s[c] && s[c] != ':' && s[c] != ' ') c++;
     if (s[0] != ' ' && s[c] == ':') {
@@ -618,7 +513,6 @@ static void helpline(const char *s) {
         print(lab); sys_setcolor(0); print(s + c + 1);
     } else print(s);
 }
-/* Print a listing colouring the first token of each line cyan (M1323, for mount). */
 static void print_firsttok_cyan(const char *buf) {
     char seg[200]; int i = 0;
     while (buf[i]) {
@@ -633,26 +527,22 @@ static void print_firsttok_cyan(const char *buf) {
     }
 }
 
-/* Colour an indented "NAME  metadata" listing (lsblk's file entries): the name
- * token by file type, the rest (size/etc.) grey (M1326). */
 static void print_indented_ls(const char *buf) {
     char seg[200]; int i = 0;
     while (buf[i]) {
         int eol = i; while (buf[eol] && buf[eol] != '\n') eol++;
-        int ns = i; while (ns < eol && buf[ns] == ' ') ns++;     /* name start (after indent) */
-        int ne = ns; while (ne < eol && buf[ne] != ' ') ne++;    /* name end */
-        sys_setcolor(ls_color(buf + ns, ne - ns));               /* name token by file type */
-        { int n=0; for (int k=i;k<ne&&n<199;k++) seg[n++]=buf[k]; seg[n]=0; print(seg); }   /* indent + name */
+        int ns = i; while (ns < eol && buf[ns] == ' ') ns++;
+        int ne = ns; while (ne < eol && buf[ne] != ' ') ne++;
+        sys_setcolor(ls_color(buf + ns, ne - ns));
+        { int n=0; for (int k=i;k<ne&&n<199;k++) seg[n++]=buf[k]; seg[n]=0; print(seg); }
         sys_setcolor(8);
-        { int n=0; for (int k=ne;k<eol&&n<199;k++) seg[n++]=buf[k]; seg[n]=0; print(seg); } /* metadata grey */
+        { int n=0; for (int k=ne;k<eol&&n<199;k++) seg[n++]=buf[k]; seg[n]=0; print(seg); }
         sys_setcolor(0);
         if (buf[eol] == '\n') { print("\n"); eol++; }
         i = eol;
     }
 }
 
-/* Draw a colour-coded 20-cell usage bar + "N% used": lime <70%, amber 70-90%,
- * red >=90%; empty cells grey. Shared by df (disk) and free (memory) (M1331). */
 static void print_usage_bar(long used, long total) {
     if (total <= 0) return;
     if (used < 0) used = 0; if (used > total) used = total;
@@ -666,8 +556,6 @@ static void print_usage_bar(long used, long total) {
     sys_setcolor(bc); printl(pct); print("%"); sys_setcolor(0); print(" used\n");
 }
 
-/* Colour the kernel log's level tags: "[ ok ]" lime, "[warn..]" amber,
- * "[err..]"/"[fail..]" red, any other "[...]" light-blue; message text default (M1355). */
 static void print_dmesg_colored(const char *buf) {
     char seg[256]; int i = 0;
     while (buf[i]) {
@@ -676,15 +564,15 @@ static void print_dmesg_colored(const char *buf) {
         for (int k = i; k < eol && k < i + 10; k++) if (buf[k] == '[') { lb = k; break; }
         if (lb >= 0) for (int k = lb + 1; k < eol; k++) if (buf[k] == ']') { rb = k; break; }
         if (lb >= 0 && rb > lb + 1) {
-            int t = lb + 1; while (t < rb && buf[t] == ' ') t++;          /* trim, then match level WORDS (not 1st char -- "[ehci]" is a subsystem, not an error) */
-            const char *p = buf + t; int rem = rb - t; int col = 6;       /* subsystem tag -> light-blue */
-            if      (rem >= 2 && p[0]=='o' && p[1]=='k')                     col = 9;   /* [ ok ] -> lime */
-            else if (rem >= 4 && p[0]=='w'&&p[1]=='a'&&p[2]=='r'&&p[3]=='n') col = 3;   /* warn  -> amber */
-            else if (rem >= 3 && p[0]=='e'&&p[1]=='r'&&p[2]=='r')            col = 2;   /* err   -> red */
-            else if (rem >= 4 && p[0]=='f'&&p[1]=='a'&&p[2]=='i'&&p[3]=='l') col = 2;   /* fail  -> red */
-            int n=0; for (int k=i;k<lb&&n<255;k++) seg[n++]=buf[k]; seg[n]=0; print(seg);                                  /* before tag */
-            sys_setcolor(col); n=0; for (int k=lb;k<=rb&&n<255;k++) seg[n++]=buf[k]; seg[n]=0; print(seg); sys_setcolor(0); /* the [tag] */
-            n=0; for (int k=rb+1;k<eol&&n<255;k++) seg[n++]=buf[k]; seg[n]=0; print(seg);                                  /* after tag */
+            int t = lb + 1; while (t < rb && buf[t] == ' ') t++;
+            const char *p = buf + t; int rem = rb - t; int col = 6;
+            if      (rem >= 2 && p[0]=='o' && p[1]=='k')                     col = 9;
+            else if (rem >= 4 && p[0]=='w'&&p[1]=='a'&&p[2]=='r'&&p[3]=='n') col = 3;
+            else if (rem >= 3 && p[0]=='e'&&p[1]=='r'&&p[2]=='r')            col = 2;
+            else if (rem >= 4 && p[0]=='f'&&p[1]=='a'&&p[2]=='i'&&p[3]=='l') col = 2;
+            int n=0; for (int k=i;k<lb&&n<255;k++) seg[n++]=buf[k]; seg[n]=0; print(seg);
+            sys_setcolor(col); n=0; for (int k=lb;k<=rb&&n<255;k++) seg[n++]=buf[k]; seg[n]=0; print(seg); sys_setcolor(0);
+            n=0; for (int k=rb+1;k<eol&&n<255;k++) seg[n++]=buf[k]; seg[n]=0; print(seg);
         } else {
             int n=0; for (int k=i;k<eol&&n<255;k++) seg[n++]=buf[k]; seg[n]=0; print(seg);
         }
@@ -693,10 +581,6 @@ static void print_dmesg_colored(const char *buf) {
     }
 }
 
-/* The sh_test_file hook from shtest.h: file-existence/type probe for `test`/`[ ]`.
- * -e/-f/-d/-s reuse the read-one-byte + chdir probe the builtin has always used;
- * this OS has a minimal single-user permission model, so -r/-w/-x are approximated
- * as "exists". (M1816) */
 static int sh_test_file(char op, const char *path, const char *cwd) {
     char b; long rf = sys_readfile(path, &b, 1);
     int isdir = 0; if (sys_chdir(path) >= 0) { isdir = 1; sys_chdir((char *)cwd); }
@@ -705,34 +589,25 @@ static int sh_test_file(char op, const char *path, const char *cwd) {
         case 'e': return (rf >= 0) || isdir;
         case 'f': return (rf >= 0) && !isdir;
         case 's': return (rf >= 1) && !isdir;
-        case 'r': case 'w': case 'x': return (rf >= 0) || isdir;   /* minimal perms: r/w/x ~ exists */
+        case 'r': case 'w': case 'x': return (rf >= 0) || isdir;
     }
     return 0;
 }
 
-/* One `ls -l` line for `name` (statx'd relative to the cwd): mode string, link
- * count, right-aligned size, "YYYY-MM-DD HH:MM" mtime, then the type-coloured
- * name. On a stat failure just prints the bare name. (M1817) */
 static void ls_long_entry(const char *name, int human) {
     int nl = 0; while (name[nl]) nl++;
     struct statx st;
     if (sys_statx(name, &st) != 0) { print(name); print("\n"); return; }
     char modes[12], tbuf[20]; ls_mode_str(st.stx_mode, modes); ls_fmt_time(st.stx_mtime, tbuf);
-    char sizb[24]; int sl = 0;                             /* size -> string (for right-alignment) */
-    if (human) { ls_human_size(st.stx_size, sizb); while (sizb[sl]) sl++; }   /* -h: 1.5K / 27M */
+    char sizb[24]; int sl = 0;
+    if (human) { ls_human_size(st.stx_size, sizb); while (sizb[sl]) sl++; }
     else { unsigned long v = st.stx_size; char tmp[24]; int ti = 0; if (!v) tmp[ti++] = '0'; while (v) { tmp[ti++] = '0' + (int)(v % 10); v /= 10; } while (ti) sizb[sl++] = tmp[--ti]; sizb[sl] = 0; }
     print(modes); print(" "); printl((long)st.stx_nlink); print(" ");
-    for (int s = sl; s < 8; s++) print(" ");               /* right-align size to width 8 */
+    for (int s = sl; s < 8; s++) print(" ");
     sys_setcolor(8); print(sizb); print(" "); print(tbuf); print("  ");
     sys_setcolor(ls_color(name, nl)); print(name); sys_setcolor(0); print("\n");
 }
 
-/* List directory `dir` (relative to cwd; NULL/"" = the cwd itself). longfmt ->
- * one `ls -l` line per entry; else the existing coloured name grid. (M1817) */
-/* sortkey: 0 none (sys_list order), 1 by size, 2 by mtime (both descending, like
- * GNU ls -S/-t); reverse flips the final order (-r). Plain `ls` (no -l/-S/-t/-r)
- * keeps the fast streaming coloured grid untouched; anything else collects the
- * entries (cap 256) so they can be sorted/reversed. (M1817/M1822/M1824) */
 static void ls_print_dir(const char *dir, int longfmt, int human, int sortkey, int reverse, char *cwd) {
     if (dir && dir[0] && sys_chdir(dir) < 0) { perr("ls: no such directory: "); print(dir); print("\n"); g_status = 1; return; }
     char buf[8192]; sys_list(buf, sizeof buf);
@@ -740,17 +615,17 @@ static void ls_print_dir(const char *dir, int longfmt, int human, int sortkey, i
     static char sn[256][64]; static unsigned long sk[256]; int cnt = 0;
     int i = 0;
     while (buf[i] && cnt < 256) {
-        int ne = i; while (buf[ne] && buf[ne] != ' ' && buf[ne] != '\n') ne++;         /* name [i,ne) */
+        int ne = i; while (buf[ne] && buf[ne] != ' ' && buf[ne] != '\n') ne++;
         if (ne > i) {
             int n = 0; for (int k = i; k < ne && n < 63; k++) sn[cnt][n++] = buf[k]; sn[cnt][n] = 0;
             sk[cnt] = 0;
             if (sortkey) { struct statx st; if (sys_statx(sn[cnt], &st) == 0) sk[cnt] = (sortkey == 1) ? st.stx_size : st.stx_mtime; }
             cnt++;
         }
-        int k = ne; while (buf[k] && buf[k] != '\n') k++;                              /* skip sys_list's own trailing metadata */
+        int k = ne; while (buf[k] && buf[k] != '\n') k++;
         i = (buf[k] == '\n') ? k + 1 : k;
     }
-    if (sortkey) {                                                                     /* insertion sort, descending by key */
+    if (sortkey) {
         for (int a = 1; a < cnt; a++) {
             unsigned long kk = sk[a]; char nm[64]; int z = 0; while (sn[a][z]) { nm[z] = sn[a][z]; z++; } nm[z] = 0;
             int b = a - 1;
@@ -767,20 +642,20 @@ static void ls_print_dir(const char *dir, int longfmt, int human, int sortkey, i
 }
 
 static int run_command(char *line, char *cwd) {
-    g_status = 0;                          /* assume success; failure paths set $? = 1 */
+    g_status = 0;
     do {
-        { int wl = 0; while (line[wl] && line[wl] != ' ') wl++;   /* a user-defined function shadows builtins (bash behaviour) */
+        { int wl = 0; while (line[wl] && line[wl] != ' ') wl++;
           const char *fb = wl ? func_get(line, wl) : 0;
           if (fb && g_func_depth < 8) {
-              char bc[256]; int bi = 0; while (fb[bi] && bi < 255) { bc[bi] = fb[bi]; bi++; } bc[bi] = 0;   /* snapshot the body */
-              static const char pn1[11] = {'1','2','3','4','5','6','7','8','9','@','#'};   /* save caller's params so a nested call gets local scope */
+              char bc[256]; int bi = 0; while (fb[bi] && bi < 255) { bc[bi] = fb[bi]; bi++; } bc[bi] = 0;
+              static const char pn1[11] = {'1','2','3','4','5','6','7','8','9','@','#'};
               char saved[11][160]; char had[11];
               for (int s = 0; s < 11; s++) {
                   char nm[2] = { pn1[s], 0 }; const char *ov = vget(nm, 1); had[s] = ov ? 1 : 0;
                   if (ov) { int k = 0; while (ov[k] && k < 159) { saved[s][k] = ov[k]; k++; } saved[s][k] = 0; }
               }
-              const char *a = line + wl; while (*a == ' ') a++;   /* bind $1..$9 to the call args */
-              vset("@", 1, a);                                    /* $@ = all args; $# = count (set below) */
+              const char *a = line + wl; while (*a == ' ') a++;
+              vset("@", 1, a);
               int pn = 0;
               while (*a && pn < 9) {
                   char pname[2] = { (char)('1' + pn), 0 };
@@ -789,28 +664,26 @@ static int run_command(char *line, char *cwd) {
                   while (*a == ' ') a++;
                   pn++;
               }
-              for (int z = pn; z < 9; z++) { char pname[2] = { (char)('1' + z), 0 }; vset(pname, 1, ""); }   /* clear unused params */
-              { char cb[12]; itoa_simple(pn, cb); vset("#", 1, cb); }   /* $# = arg count */
-              int localmark = g_nlocalsave;    /* `local` decls in the body restore down to here on return */
+              for (int z = pn; z < 9; z++) { char pname[2] = { (char)('1' + z), 0 }; vset(pname, 1, ""); }
+              { char cb[12]; itoa_simple(pn, cb); vset("#", 1, cb); }
+              int localmark = g_nlocalsave;
               g_func_depth++; run_input_line(bc, cwd); g_func_depth--;
-              g_returning = 0;                 /* `return` unwinds only to here (the function boundary) */
-              while (g_nlocalsave > localmark) {   /* restore vars this call declared `local` (newest first) */
+              g_returning = 0;
+              while (g_nlocalsave > localmark) {
                   g_nlocalsave--;
                   if (g_localsave[g_nlocalsave].had) vset(g_localsave[g_nlocalsave].name, (int)ustrlen(g_localsave[g_nlocalsave].name), g_localsave[g_nlocalsave].val);
                   else vunset(g_localsave[g_nlocalsave].name);
               }
-              for (int s = 0; s < 11; s++) {   /* restore caller's params (revert this call's scope) */
+              for (int s = 0; s < 11; s++) {
                   char nm[2] = { pn1[s], 0 };
                   if (had[s]) vset(nm, 1, saved[s]); else vunset(nm);
               }
               continue;
           } }
-        /* bare NAME=value assignment (sh-style; no `set` prefix). NAME is a valid
-         * identifier and '=' follows it directly — no builtin's first word has '='. */
         if (line[0] == '_' || (line[0] >= 'a' && line[0] <= 'z') || (line[0] >= 'A' && line[0] <= 'Z')) {
             int k = 1;
             while (line[k] == '_' || (line[k] >= 'a' && line[k] <= 'z') || (line[k] >= 'A' && line[k] <= 'Z') || (line[k] >= '0' && line[k] <= '9')) k++;
-            if (line[k] == '=') { sh_unprot_buf(line + k + 1); vset(line, k, line + k + 1); continue; }   /* value = rest of line (already expanded) */
+            if (line[k] == '=') { sh_unprot_buf(line + k + 1); vset(line, k, line + k + 1); continue; }
         }
         if (line[0] == '\0') {
             continue;
@@ -848,8 +721,8 @@ static int run_command(char *line, char *cwd) {
             helpline("edit:   arrows move  Home/End  Del  up/down=history  ^W/^U/^K=kill  ^C=cancel\n");
             print("        Tab completes a filename (longest common prefix); a 2nd Tab lists the matches\n");
         } else if (startswith(line, "set ") || startswith(line, "export ")) {
-            const char *p = line + (line[1]=='x' ? 7 : 4); while (*p == ' ') p++;   /* skip "set "/"export " */
-            if (line[0]=='s' && (p[0]=='-' || p[0]=='+')) {   /* `set -e`/`-x` (and +) shell options (M1808/M1809); `set -o` unsupported */
+            const char *p = line + (line[1]=='x' ? 7 : 4); while (*p == ' ') p++;
+            if (line[0]=='s' && (p[0]=='-' || p[0]=='+')) {
                 int on = (p[0]=='-'); int ok = 1;
                 for (const char *f = p + 1; *f && *f != ' '; f++) {
                     if (*f == 'x') g_xtrace = on;
@@ -859,10 +732,10 @@ static int run_command(char *line, char *cwd) {
                 if (!ok) print("set: only -e/-x (and +e/+x) supported\n");
             } else {
                 int nl = 0; while (p[nl] && p[nl] != '=' && p[nl] != ' ') nl++;
-                if (p[nl] == '=' && nl > 0) { sh_unprot_buf((char *)p + nl + 1); vset(p, nl, p + nl + 1); }   /* value = rest of line (may contain spaces) */
+                if (p[nl] == '=' && nl > 0) { sh_unprot_buf((char *)p + nl + 1); vset(p, nl, p + nl + 1); }
                 else print("usage: set NAME=value  (or set -x/+x)\n");
             }
-        } else if (startswith(line, "local ")) {       /* local NAME[=val] ... : function-scoped vars (restored on return) */
+        } else if (startswith(line, "local ")) {
             const char *p = line + 6;
             while (*p) {
                 while (*p == ' ') p++;
@@ -871,7 +744,7 @@ static int run_command(char *line, char *cwd) {
                 if (nl == 0) { p++; continue; }
                 char vbuf[160]; const char *val = ""; const char *vp = p + nl;
                 if (*vp == '=') { int vi = 0; const char *q = vp + 1; while (*q && *q != ' ' && vi < 159) vbuf[vi++] = *q++; vbuf[vi] = 0; sh_unprot_buf(vbuf); val = vbuf; vp = q; }
-                if (g_func_depth > 0 && g_nlocalsave < 64) {   /* remember the caller's value so the function boundary can restore it */
+                if (g_func_depth > 0 && g_nlocalsave < 64) {
                     const char *ov = vget(p, nl); int s = g_nlocalsave++;
                     int k = 0; for (; k < nl && k < 23; k++) g_localsave[s].name[k] = p[k];
                     g_localsave[s].name[k] = 0; g_localsave[s].had = ov ? 1 : 0;
@@ -880,30 +753,28 @@ static int run_command(char *line, char *cwd) {
                 vset(p, nl, val);
                 p = vp;
             }
-        } else if (streq(line, "set") || streq(line, "env")) {                       /* list all variables */
-            for (int i = 0; i < g_nvars; i++) { sys_setcolor(4); print(g_vars[i].name); sys_setcolor(8); print("="); sys_setcolor(0); print(g_vars[i].val); print("\n"); }   /* NAME cyan, = grey, value default (M1324) */
+        } else if (streq(line, "set") || streq(line, "env")) {
+            for (int i = 0; i < g_nvars; i++) { sys_setcolor(4); print(g_vars[i].name); sys_setcolor(8); print("="); sys_setcolor(0); print(g_vars[i].val); print("\n"); }
             if (g_nvars == 0) print("(no variables set)\n");
-        } else if (startswith(line, "read ")) {                                       /* read a line of input into variable(s) */
+        } else if (startswith(line, "read ")) {
             char *p = line + 5; while (*p == ' ') p++; sh_unprot_buf(p);
             char rb[256]; int got;
-            if (g_reading) got = sh_read_next(rb, sizeof rb);   /* `while read; done < FILE`: next line, or EOF */
-            else { readline(rb, sizeof rb); got = 1; }          /* interactive: a keyed line always "succeeds" */
-            if (!got) g_status = 1;                             /* EOF -> $?=1 so `while read` stops */
+            if (g_reading) got = sh_read_next(rb, sizeof rb);
+            else { readline(rb, sizeof rb); got = 1; }
+            if (!got) g_status = 1;
             else {
                 g_status = 0;
-                /* split rb across the named vars: each earlier var gets one whitespace word,
-                 * the LAST var gets the whole remainder (bash `read a b c`). One var = whole line. */
                 const char *r = rb;
                 while (*p) {
                     while (*p == ' ') p++;
                     if (!*p) break;
-                    int nl = 0; while (p[nl] && p[nl] != ' ') nl++;   /* this target var name */
+                    int nl = 0; while (p[nl] && p[nl] != ' ') nl++;
                     const char *next = p + nl; while (*next == ' ') next++;
-                    while (*r == ' ' || *r == '\t') r++;              /* skip leading blanks of this field */
+                    while (*r == ' ' || *r == '\t') r++;
                     char val[256]; int vi = 0;
-                    if (*next) {                                     /* more vars follow: take ONE word */
+                    if (*next) {
                         while (*r && *r != ' ' && *r != '\t' && vi < 255) val[vi++] = *r++;
-                    } else {                                         /* last var: take the remainder, trim trailing blanks */
+                    } else {
                         while (*r && vi < 255) val[vi++] = *r++;
                         while (vi > 0 && (val[vi-1] == ' ' || val[vi-1] == '\t')) vi--;
                     }
@@ -914,10 +785,10 @@ static int run_command(char *line, char *cwd) {
         } else if (startswith(line, "unset ")) {
             char *p = line + 6; while (*p == ' ') p++; sh_unprot_buf(p); vunset(p);
         } else if (streq(line, "ls")) {
-            ls_print_dir(0, 0, 0, 0, 0, cwd);          /* the cwd, coloured name grid (M1313) */
-        } else if (startswith(line, "ls ")) {     /* ls [-l][-a][-h][-S|-t][-r] <name>...: -l long, -h human, -S size sort, -t time sort, -r reverse */
+            ls_print_dir(0, 0, 0, 0, 0, cwd);
+        } else if (startswith(line, "ls ")) {
             const char *p = line + 3;
-            int longfmt = 0, human = 0, sortkey = 0, reverse = 0;   /* -a accepted but a no-op here (no dotfiles); -S=size -t=mtime sort (desc); -r reverse */
+            int longfmt = 0, human = 0, sortkey = 0, reverse = 0;
             char paths[16][64]; int npath = 0;
             while (*p) {
                 while (*p == ' ') p++;
@@ -928,11 +799,11 @@ static int run_command(char *line, char *cwd) {
             }
             if (npath == 0) ls_print_dir(0, longfmt, human, sortkey, reverse, cwd);
             else for (int i = 0; i < npath; i++) {
-                if (sys_chdir(paths[i]) >= 0) {                    /* a directory: list its contents */
+                if (sys_chdir(paths[i]) >= 0) {
                     sys_chdir(cwd);
                     if (npath > 1) { print(paths[i]); print(":\n"); }
                     ls_print_dir(paths[i], longfmt, human, sortkey, reverse, cwd);
-                } else {                                           /* a file (or a glob expansion): name it, long if -l */
+                } else {
                     char b;
                     if (sys_readfile(paths[i], &b, 1) >= 0) { if (longfmt) ls_long_entry(paths[i], human); else { print(paths[i]); print("\n"); } }
                     else { perr("ls: no such file: "); print(paths[i]); print("\n"); g_status = 1; }
@@ -940,7 +811,7 @@ static int run_command(char *line, char *cwd) {
             }
         } else if (startswith(line, "cat ")) {
             const char *p = line + 4; int any = 0;
-            while (*p) {                                  /* concatenate each space-separated file */
+            while (*p) {
                 while (*p == ' ') p++;
                 if (!*p) break;
                 char name[64]; int i = 0;
@@ -954,13 +825,13 @@ static int run_command(char *line, char *cwd) {
         } else if (startswith(line, "head ")) {
             const char *p = line + 5;
             while (*p == ' ') p++;
-            int cnt = 20, bytes = 0;                       /* -N lines (default 20); -c N = first N bytes */
+            int cnt = 20, bytes = 0;
             if (*p == '-' && p[1] == 'c') { bytes = 1; p += 2; while (*p == ' ') p++; cnt = 0; while (*p >= '0' && *p <= '9' && cnt < 100000000) cnt = cnt * 10 + (*p++ - '0'); if (cnt < 1) cnt = 20; while (*p == ' ') p++; }
             else if (*p == '-' && p[1] >= '0' && p[1] <= '9') { p++; cnt = 0; while (*p >= '0' && *p <= '9' && cnt < 100000000) cnt = cnt * 10 + (*p++ - '0'); if (cnt < 1) cnt = 20; while (*p == ' ') p++; }
-            const char *cq = p; int fc = 0;                /* count files -> name headers only if >1 */
+            const char *cq = p; int fc = 0;
             while (*cq) { while (*cq == ' ') cq++; if (!*cq) break; fc++; while (*cq && *cq != ' ') cq++; }
             int any = 0;
-            while (*p) {                                   /* first 20 lines of each space-separated file */
+            while (*p) {
                 while (*p == ' ') p++;
                 if (!*p) break;
                 char name[64]; int j = 0;
@@ -970,14 +841,14 @@ static int run_command(char *line, char *cwd) {
                 if (!buf) { perr("head: no such file: "); print(name); print("\n"); continue; }
                 if (fc > 1) { print("==> "); print(name); print(" <==\n"); }
                 int i;
-                if (bytes) i = (int)(n < cnt ? n : cnt);       /* -c: first cnt bytes */
+                if (bytes) i = (int)(n < cnt ? n : cnt);
                 else { i = 0; int lines = 0; for (; i < n && lines < cnt; i++) if (buf[i] == '\n') lines++; }
                 buf[i] = '\0'; print(buf);
-                if (i < n && !cap_active()) print("...\n");   /* "more" hint for the screen; never into a pipe/$() data stream */
+                if (i < n && !cap_active()) print("...\n");
                 free(buf);
             }
             if (!any) print("usage: head <file>...\n");
-        } else if (startswith(line, "patch ")) {          /* patch TARGET PATCHFILE: apply a unified diff in place */
+        } else if (startswith(line, "patch ")) {
             const char *a = line + 6; while (*a == ' ') a++;
             char tgt[64]; int tl = 0; while (*a && *a != ' ' && tl < 63) tgt[tl++] = *a++; tgt[tl] = 0;
             while (*a == ' ') a++;
@@ -1019,7 +890,7 @@ static int run_command(char *line, char *cwd) {
                         start = i + 1;
                     }
                 }
-                if (start < (int)n) {                       /* final line with no trailing newline */
+                if (start < (int)n) {
                     buf[n] = '\0';
                     itoa_simple(ln, num);
                     print("  "); print(num); print("  "); print(buf + start); print("\n");
@@ -1029,13 +900,13 @@ static int run_command(char *line, char *cwd) {
         } else if (startswith(line, "tail ")) {
             const char *p = line + 5;
             while (*p == ' ') p++;
-            int cnt = 20, bytes = 0;                       /* -N lines (default 20); -c N = last N bytes */
+            int cnt = 20, bytes = 0;
             if (*p == '-' && p[1] == 'c') { bytes = 1; p += 2; while (*p == ' ') p++; cnt = 0; while (*p >= '0' && *p <= '9' && cnt < 100000000) cnt = cnt * 10 + (*p++ - '0'); if (cnt < 1) cnt = 20; while (*p == ' ') p++; }
             else if (*p == '-' && p[1] >= '0' && p[1] <= '9') { p++; cnt = 0; while (*p >= '0' && *p <= '9' && cnt < 100000000) cnt = cnt * 10 + (*p++ - '0'); if (cnt < 1) cnt = 20; while (*p == ' ') p++; }
             const char *cq = p; int fc = 0;
             while (*cq) { while (*cq == ' ') cq++; if (!*cq) break; fc++; while (*cq && *cq != ' ') cq++; }
             int any = 0;
-            while (*p) {                                   /* last 20 lines of each space-separated file */
+            while (*p) {
                 while (*p == ' ') p++;
                 if (!*p) break;
                 char name[64]; int j = 0;
@@ -1045,14 +916,14 @@ static int run_command(char *line, char *cwd) {
                 if (!buf) { perr("tail: no such file: "); print(name); print("\n"); continue; }
                 if (fc > 1) { print("==> "); print(name); print(" <==\n"); }
                 buf[n] = '\0';
-                if (bytes) {                                  /* -c: last cnt bytes */
+                if (bytes) {
                     int start = (int)(n > cnt ? n - cnt : 0);
                     print(buf + start);
                 } else {
                     int total = 0;
                     for (int i = 0; i < n; i++) if (buf[i] == '\n') total++;
                     if (n > 0 && buf[n - 1] != '\n') total++;
-                    int skip = total > cnt ? total - cnt : 0;     /* keep the last cnt lines */
+                    int skip = total > cnt ? total - cnt : 0;
                     int i = 0, sk = 0;
                     while (i < n && sk < skip) { if (buf[i++] == '\n') sk++; }
                     print(buf + i);
@@ -1060,19 +931,19 @@ static int run_command(char *line, char *cwd) {
                 free(buf);
             }
             if (!any) print("usage: tail <file>...\n");
-        } else if (startswith(line, "tac ")) {           /* print a file's lines in reverse order */
+        } else if (startswith(line, "tac ")) {
             long n; char *buf = slurp(line + 4, &n);
             if (!buf) { perr("tac: no such file: "); print(line + 4); print("\n"); }
             else {
                 buf[n] = 0;
-                int cap = 1; for (long i = 0; i < n; i++) if (buf[i] == '\n') cap++;   /* one slot per line (was fixed 1024) */
+                int cap = 1; for (long i = 0; i < n; i++) if (buf[i] == '\n') cap++;
                 int *starts = malloc((unsigned long)cap * sizeof(int));
                 if (!starts) perr("tac: out of memory\n");
                 else {
                     int ns = 0; starts[ns++] = 0;
                     for (long i = 0; i < n; i++) if (buf[i] == '\n' && ns < cap) starts[ns++] = (int)(i + 1);
                     for (int k = ns - 1; k >= 0; k--) {
-                        int s = starts[k]; if (s >= (int)n) continue;     /* skip empty trailing line */
+                        int s = starts[k]; if (s >= (int)n) continue;
                         int e = s; while (e < (int)n && buf[e] != '\n') e++;
                         char save = buf[e]; buf[e] = 0;
                         print(buf + s); print("\n");
@@ -1082,13 +953,13 @@ static int run_command(char *line, char *cwd) {
                 }
                 free(buf);
             }
-        } else if (startswith(line, "uniq ")) {           /* drop adjacent duplicate lines; -c prefixes a run count */
-            const char *fp = line + 5; int countf = 0, dflag = 0, uflag = 0;   /* -c count, -d only duplicated runs, -u only non-repeated runs */
+        } else if (startswith(line, "uniq ")) {
+            const char *fp = line + 5; int countf = 0, dflag = 0, uflag = 0;
             while (*fp == ' ') fp++;
             while (fp[0] == '-' && fp[1] && fp[1] != ' ') {
                 int t, valid = 1;
                 for (t = 1; fp[t] && fp[t] != ' '; t++) if (fp[t] != 'c' && fp[t] != 'd' && fp[t] != 'u') valid = 0;
-                if (!valid) break;                          /* not a flag token (e.g. a filename) */
+                if (!valid) break;
                 for (t = 1; fp[t] && fp[t] != ' '; t++) { if (fp[t] == 'c') countf = 1; else if (fp[t] == 'd') dflag = 1; else uflag = 1; }
                 fp += t; while (*fp == ' ') fp++;
             }
@@ -1096,16 +967,16 @@ static int run_command(char *line, char *cwd) {
             if (!buf) { perr("uniq: no such file: "); print(fp); print("\n"); }
             else {
                 buf[n] = 0;
-                int rs = -1, rl = 0, ls = 0, count = 0;    /* current run's first line [rs,rs+rl); occurrence count */
+                int rs = -1, rl = 0, ls = 0, count = 0;
                 for (long k = 0; k <= n; k++) {
                     if (k == n || buf[k] == '\n') {
                         int len = (int)(k - ls);
-                        if (k == n && len == 0) break;      /* no trailing empty line */
+                        if (k == n && len == 0) break;
                         int same = (rs >= 0 && rl == len);
                         if (same) for (int j = 0; j < len; j++) if (buf[ls + j] != buf[rs + j]) { same = 0; break; }
                         if (same) count++;
                         else {
-                            if (rs >= 0 && (dflag ? count > 1 : uflag ? count == 1 : 1)) {  /* emit the ended run (-d: dups only, -u: non-repeated only) */
+                            if (rs >= 0 && (dflag ? count > 1 : uflag ? count == 1 : 1)) {
                                 char save = buf[rs + rl]; buf[rs + rl] = 0;
                                 if (countf) { char cb[12]; itoa_simple(count, cb); print("  "); print(cb); print(" "); }
                                 print(buf + rs); print("\n");
@@ -1116,7 +987,7 @@ static int run_command(char *line, char *cwd) {
                         ls = (int)k + 1;
                     }
                 }
-                if (rs >= 0 && (dflag ? count > 1 : uflag ? count == 1 : 1)) {   /* emit the final run (-d/-u filter) */
+                if (rs >= 0 && (dflag ? count > 1 : uflag ? count == 1 : 1)) {
                     char save = buf[rs + rl]; buf[rs + rl] = 0;
                     if (countf) { char cb[12]; itoa_simple(count, cb); print("  "); print(cb); print(" "); }
                     print(buf + rs); print("\n");
@@ -1124,7 +995,7 @@ static int run_command(char *line, char *cwd) {
                 }
                 free(buf);
             }
-        } else if (startswith(line, "seq ")) {             /* seq [first [incr]] last -> one number per line */
+        } else if (startswith(line, "seq ")) {
             const char *p = line + 4; while (*p == ' ') p++;
             long arg[3]; int na = 0;
             while (*p && na < 3) {
@@ -1142,22 +1013,22 @@ static int run_command(char *line, char *cwd) {
             else {
                 char num[16]; long cnt = 0;
                 for (long v = first; (incr > 0) ? (v <= last) : (v >= last); v += incr) {
-                    if (++cnt > 1000000) break;             /* safety cap on output */
+                    if (++cnt > 1000000) break;
                     itoa_simple((int)v, num); print(num); print("\n");
                 }
             }
         } else if (startswith(line, "sort ")) {
-            const char *fp = line + 5; int rev = 0, nsort = 0, uniq_f = 0, fold = 0, kf = 0; char sdelim = 0;  /* -r rev, -n num, -u uniq, -f fold, -kN field N, -tX delim */
+            const char *fp = line + 5; int rev = 0, nsort = 0, uniq_f = 0, fold = 0, kf = 0; char sdelim = 0;
             while (*fp == ' ') fp++;
             while (fp[0] == '-' && fp[1] && fp[1] != ' ') {
-                if (fp[1] == 'k') {                         /* -kN / -k N : sort by field N (compared to end of line) */
+                if (fp[1] == 'k') {
                     fp += 2; while (*fp == ' ') fp++;
                     kf = 0; while (*fp >= '0' && *fp <= '9') kf = kf * 10 + (*fp++ - '0');
                     if (kf < 1) kf = 1;
                     while (*fp == ' ') fp++;
                     continue;
                 }
-                if (fp[1] == 't') {                         /* -tX / -t X : field delimiter for -k (default: whitespace) */
+                if (fp[1] == 't') {
                     fp += 2; while (*fp == ' ') fp++;
                     if (*fp) sdelim = *fp++;
                     while (*fp == ' ') fp++;
@@ -1165,7 +1036,7 @@ static int run_command(char *line, char *cwd) {
                 }
                 int t, valid = 1;
                 for (t = 1; fp[t] && fp[t] != ' '; t++) if (fp[t] != 'r' && fp[t] != 'n' && fp[t] != 'u' && fp[t] != 'f') valid = 0;
-                if (!valid) break;                          /* not a flag token (e.g. a filename) */
+                if (!valid) break;
                 for (t = 1; fp[t] && fp[t] != ' '; t++) { if (fp[t] == 'r') rev = 1; else if (fp[t] == 'n') nsort = 1; else if (fp[t] == 'u') uniq_f = 1; else fold = 1; }
                 fp += t; while (*fp == ' ') fp++;
             }
@@ -1173,43 +1044,43 @@ static int run_command(char *line, char *cwd) {
             if (!buf) { perr("sort: no such file: "); print(fp); print("\n"); }
             else {
                 buf[n] = '\0';
-                int cap = 1; for (long i = 0; i < n; i++) if (buf[i] == '\n') cap++;   /* one slot per line (was fixed at 128) */
+                int cap = 1; for (long i = 0; i < n; i++) if (buf[i] == '\n') cap++;
                 char **lns = malloc((unsigned long)cap * sizeof(char *));
                 if (!lns) perr("sort: out of memory\n");
                 else {
                     int nl = 0; char *p = buf;
-                    while (*p && nl < cap) {                       /* split into lines */
+                    while (*p && nl < cap) {
                         lns[nl++] = p;
                         while (*p && *p != '\n') p++;
                         if (*p == '\n') *p++ = '\0';
                     }
-                    for (int i = 1; i < nl; i++) {                 /* insertion sort (byte order) */
+                    for (int i = 1; i < nl; i++) {
                         char *key = lns[i]; int j = i - 1;
                         while (j >= 0) {
                             int cmp;
-                            const char *ka = kf ? sort_field(lns[j], kf, sdelim) : lns[j];   /* -kN: compare starting at field N */
+                            const char *ka = kf ? sort_field(lns[j], kf, sdelim) : lns[j];
                             const char *kb = kf ? sort_field(key, kf, sdelim) : key;
-                            if (nsort) {                       /* -n: compare by leading integer value */
+                            if (nsort) {
                                 long va = sort_numval(ka), vb = sort_numval(kb);
                                 cmp = (va < vb) ? -1 : (va > vb) ? 1 : 0;
-                            } else if (fold) {                 /* -f: case-insensitive byte order */
+                            } else if (fold) {
                                 const char *a = ka, *b = kb;
                                 while (*a && gr_lc(*a) == gr_lc(*b)) { a++; b++; }
                                 cmp = (int)(unsigned char)gr_lc(*a) - (int)(unsigned char)gr_lc(*b);
-                            } else {                           /* byte order */
+                            } else {
                                 const char *a = ka, *b = kb;
                                 while (*a && *a == *b) { a++; b++; }
                                 cmp = (int)(unsigned char)*a - (int)(unsigned char)*b;
                             }
                             if (rev) cmp = -cmp;
-                            if (cmp <= 0) break;                   /* lns[j] already in order vs key */
+                            if (cmp <= 0) break;
                             lns[j+1] = lns[j]; j--;
                         }
                         lns[j+1] = key;
                     }
                     const char *prevl = 0;
                     for (int i = 0; i < nl; i++) {
-                        if (uniq_f && prevl && (fold ? sort_foldeq(prevl, lns[i]) : streq(prevl, lns[i]))) continue;   /* -u: drop adjacent duplicates (-f: case-insensitively) */
+                        if (uniq_f && prevl && (fold ? sort_foldeq(prevl, lns[i]) : streq(prevl, lns[i]))) continue;
                         print(lns[i]); print("\n");
                         prevl = lns[i];
                     }
@@ -1217,12 +1088,12 @@ static int run_command(char *line, char *cwd) {
                 }
                 free(buf);
             }
-        } else if (startswith(line, "tr ")) {              /* tr -d SET FILE (delete) | tr -s SET FILE (squeeze) | tr SET1 SET2 FILE (translate); SETs take a-z ranges */
+        } else if (startswith(line, "tr ")) {
             const char *p = line + 3; while (*p == ' ') p++;
             if (p[0] == '-' && p[1] == 'd' && p[2] == ' ') {
                 p += 3; while (*p == ' ') p++;
-                char del[128]; int dn = tr_expand(&p, del, 128);   /* SET to delete (chars + ranges) */
-                for (int z = 0; z < dn; z++) del[z] = SH_UNPROT(del[z]);   /* a quoted SET char (tr -d ' ') is protected */
+                char del[128]; int dn = tr_expand(&p, del, 128);
+                for (int z = 0; z < dn; z++) del[z] = SH_UNPROT(del[z]);
                 while (*p == ' ') p++;
                 long n; char *buf = slurp(p, &n);
                 if (!buf) { perr("tr: no such file: "); print(p); print("\n"); }
@@ -1231,11 +1102,11 @@ static int run_command(char *line, char *cwd) {
                     for (long i = 0; i < n; i++) {
                         int drop = 0;
                         for (int j = 0; j < dn; j++) if (buf[i] == del[j]) { drop = 1; break; }
-                        if (!drop) buf[oi++] = buf[i];          /* compact in place (oi <= i) */
+                        if (!drop) buf[oi++] = buf[i];
                     }
                     buf[oi] = 0; print(buf); free(buf);
                 }
-            } else if (p[0] == '-' && p[1] == 's' && p[2] == ' ') {   /* tr -s SET FILE: squeeze runs of a repeated SET char to one (M1825) */
+            } else if (p[0] == '-' && p[1] == 's' && p[2] == ' ') {
                 p += 3; while (*p == ' ') p++;
                 char sq[128]; int sn = tr_expand(&p, sq, 128);
                 for (int z = 0; z < sn; z++) sq[z] = SH_UNPROT(sq[z]);
@@ -1247,16 +1118,16 @@ static int run_command(char *line, char *cwd) {
                     for (long i = 0; i < n; i++) {
                         int in_set = 0;
                         for (int j = 0; j < sn; j++) if (buf[i] == sq[j]) { in_set = 1; break; }
-                        if (in_set && prev_in && buf[i] == prev) continue;   /* collapse a repeat of the same SET char */
+                        if (in_set && prev_in && buf[i] == prev) continue;
                         buf[oi++] = buf[i]; prev_in = in_set; prev = buf[i];
                     }
                     buf[oi] = 0; print(buf); free(buf);
                 }
             } else {
                 char s1[128], s2[128];
-                int n1 = tr_expand(&p, s1, 128); while (*p == ' ') p++;   /* SET1 */
-                int n2 = tr_expand(&p, s2, 128); while (*p == ' ') p++;   /* SET2 (shorter set: last char repeats) */
-                for (int z = 0; z < n1; z++) s1[z] = SH_UNPROT(s1[z]);    /* reveal quoted SET chars (tr ' ' _) */
+                int n1 = tr_expand(&p, s1, 128); while (*p == ' ') p++;
+                int n2 = tr_expand(&p, s2, 128); while (*p == ' ') p++;
+                for (int z = 0; z < n1; z++) s1[z] = SH_UNPROT(s1[z]);
                 for (int z = 0; z < n2; z++) s2[z] = SH_UNPROT(s2[z]);
                 long n; char *buf = slurp(p, &n);
                 if (!buf || n1 == 0 || n2 == 0) { print("usage: tr SET1 SET2 FILE  |  tr -d SET FILE  |  tr -s SET FILE   (SETs: chars or a-z ranges)\n"); if (buf) free(buf); }
@@ -1267,15 +1138,15 @@ static int run_command(char *line, char *cwd) {
                     print(buf); free(buf);
                 }
             }
-        } else if (startswith(line, "sed ")) {            /* sed [-i] 's/RE/REPL/[gi]' [file] : regex stream substitution (RE like grep: ^ $ . * [..] \) */
+        } else if (startswith(line, "sed ")) {
             const char *p = line + 4; while (*p == ' ') p++;
-            int inplace = 0;                              /* sed -i FILE : rewrite the file in place instead of printing (M1810) */
+            int inplace = 0;
             if (p[0] == '-' && p[1] == 'i' && (p[2] == ' ' || p[2] == 0)) { inplace = 1; p += 2; while (*p == ' ') p++; }
-            char scr[256]; int sn = 0;                    /* the script (first arg; a quoted script's spaces arrive sentinel-protected) */
+            char scr[256]; int sn = 0;
             while (*p && *p != ' ' && sn < (int)sizeof(scr) - 1) scr[sn++] = SH_UNPROT(*p++);
             scr[sn] = 0;
-            while (*p == ' ') p++;                         /* the rest is the file (a pipe appends PIPE.TMP) */
-            char fname[160]; int fni = 0; { const char *fp = p; while (*fp && fni < 159) fname[fni++] = SH_UNPROT(*fp++); } fname[fni] = 0;   /* unprotected file path for -i write-back */
+            while (*p == ' ') p++;
+            char fname[160]; int fni = 0; { const char *fp = p; while (*fp && fni < 159) fname[fni++] = SH_UNPROT(*fp++); } fname[fni] = 0;
             while (fni > 0 && fname[fni-1] == ' ') fname[--fni] = 0;
             if (scr[0] != 's' || sn < 4) { print("usage: sed [-i] 's/RE/REPL/[gi]' [file]   (-i edits in place; RE: ^ $ . * [..] \\)\n"); g_status = 2; }
             else if (inplace && !fname[0]) { print("sed: -i needs a file\n"); g_status = 2; }
@@ -1283,53 +1154,53 @@ static int run_command(char *line, char *cwd) {
                 char delim = scr[1];
                 char re[160], repl[160]; int rn = 0, pn = 0;
                 const char *q = scr + 2;
-                while (*q && *q != delim && rn < (int)sizeof(re) - 2) {             /* RE up to the delimiter */
-                    if (*q == '\\' && q[1] == delim) { re[rn++] = delim; q += 2; }       /* \<delim> -> literal delim */
-                    else if (*q == '\\' && q[1]) { re[rn++] = '\\'; re[rn++] = q[1]; q += 2; }  /* keep \. \* \[ for the regex */
+                while (*q && *q != delim && rn < (int)sizeof(re) - 2) {
+                    if (*q == '\\' && q[1] == delim) { re[rn++] = delim; q += 2; }
+                    else if (*q == '\\' && q[1]) { re[rn++] = '\\'; re[rn++] = q[1]; q += 2; }
                     else re[rn++] = *q++;
                 }
                 re[rn] = 0; if (*q == delim) q++;
-                while (*q && *q != delim && pn < (int)sizeof(repl) - 2) {           /* REPL up to the delimiter (escapes kept; sed_sub expands them) */
+                while (*q && *q != delim && pn < (int)sizeof(repl) - 2) {
                     if (*q == '\\' && q[1]) { repl[pn++] = '\\'; repl[pn++] = q[1]; q += 2; }
                     else repl[pn++] = *q++;
                 }
                 repl[pn] = 0; if (*q == delim) q++;
                 int g = 0, ci = 0;
                 for (; *q; q++) { if (*q == 'g') g = 1; else if (*q == 'i' || *q == 'I') ci = 1; }
-                if (re[0] == '^') g = 0;                   /* ^ anchors to line start, so substitute once per line */
+                if (re[0] == '^') g = 0;
                 long n; char *buf = slurp(p, &n);
                 if (!buf) { perr("sed: no such file: "); print(p); print("\n"); g_status = 2; }
                 else {
-                    char *out = 0; long outlen = 0, outcap = 0;   /* -i: accumulate the whole result, then write it back */
+                    char *out = 0; long outlen = 0, outcap = 0;
                     long i = 0;
-                    while (i < n) {                        /* one line at a time, flushed (no whole-output cap) */
+                    while (i < n) {
                         long ls = i; while (i < n && buf[i] != '\n') i++;
                         int had_nl = (i < n);
                         char saved = buf[i]; buf[i] = 0;
-                        long osz = (i - ls + 1) * (pn + 2) + 64;   /* generous; sed_sub is bounds-safe regardless */
+                        long osz = (i - ls + 1) * (pn + 2) + 64;
                         if (osz > (1L << 20)) osz = 1L << 20;
                         char *ob = malloc(osz);
                         if (ob) {
                             sed_sub(buf + ls, re, repl, g, ci, ob, osz);
-                            if (inplace) {                 /* grow `out` and append this line + its newline */
+                            if (inplace) {
                                 long oblen = (long)ustrlen(ob), need = outlen + oblen + 2;
                                 if (need > outcap) { outcap = need + (need >> 1) + 256; char *no = realloc(out, (unsigned long)outcap); if (no) out = no; }
                                 if (out && outcap >= need) { for (long k = 0; k < oblen; k++) out[outlen++] = ob[k]; if (had_nl) out[outlen++] = '\n'; }
                             } else { print(ob); if (had_nl) print("\n"); }
                             free(ob);
-                        } else if (!inplace && had_nl) print("\n");   /* OOM: preserve the blank line for the stream form */
+                        } else if (!inplace && had_nl) print("\n");
                         buf[i] = saved;
                         if (!had_nl) break;
                         i++;
                     }
-                    if (inplace) {                         /* write the transformed file back over itself */
+                    if (inplace) {
                         if (sys_writefile(fname, out ? out : "", (unsigned long)outlen) < 0) { perr("sed: cannot write: "); print(fname); print("\n"); g_status = 2; }
                         free(out);
                     }
                     free(buf);
                 }
             }
-        } else if (startswith(line, "fold ")) {           /* fold [-w]N FILE : wrap each line at N columns (default 60) */
+        } else if (startswith(line, "fold ")) {
             const char *p = line + 5; while (*p == ' ') p++;
             int w = 0;
             if (p[0] == '-' && p[1] == 'w') p += 2;
@@ -1341,36 +1212,36 @@ static int run_command(char *line, char *cwd) {
             if (!buf) { perr("fold: no such file: "); print(p); print("\n"); }
             else {
                 buf[n] = 0;
-                char lbuf[202]; int li = 0, col = 0;       /* one physical line at a time (w <= 200) — flushed as we go, so no whole-output cap */
+                char lbuf[202]; int li = 0, col = 0;
                 for (long i = 0; i < n; i++) {
                     char c = buf[i];
                     if (c == '\n') { lbuf[li] = 0; print(lbuf); print("\n"); li = 0; col = 0; continue; }
                     lbuf[li++] = c; col++;
                     if (col >= w) { lbuf[li] = 0; print(lbuf); print("\n"); li = 0; col = 0; }
                 }
-                if (li > 0) { lbuf[li] = 0; print(lbuf); print("\n"); }   /* trailing partial line */
+                if (li > 0) { lbuf[li] = 0; print(lbuf); print("\n"); }
                 free(buf);
             }
-        } else if (startswith(line, "cut ")) {            /* cut -cN[-M] FILE (char range) | cut -fN[-M] [-dX] FILE (delimited fields, default tab) */
+        } else if (startswith(line, "cut ")) {
             const char *p = line + 4;
             int mode = 0, nr = 0; int rfrom[8], rto[8], roe[8]; char delim = '\t';
-            while (1) {                                    /* parse leading -c/-f/-d flags, any order */
+            while (1) {
                 while (*p == ' ') p++;
                 if (*p != '-') break;
                 char fl = p[1]; p += 2;
-                if (fl == 'c' || fl == 'f') {              /* -cLIST / -fLIST : comma list of N or N-M ranges (e.g. 1,3-5) */
+                if (fl == 'c' || fl == 'f') {
                     mode = fl; nr = 0;
                     for (;;) {
                         int rf = 0, rt = 0, oe = 0;
-                        while (*p >= '0' && *p <= '9') { if (rf < 100000000) rf = rf * 10 + (*p - '0'); p++; }   /* cap: no int overflow on absurd N */
+                        while (*p >= '0' && *p <= '9') { if (rf < 100000000) rf = rf * 10 + (*p - '0'); p++; }
                         if (*p == '-') { p++; if (*p >= '0' && *p <= '9') { while (*p >= '0' && *p <= '9') { if (rt < 100000000) rt = rt * 10 + (*p - '0'); p++; } } else oe = 1; }
-                        else rt = rf;                      /* N alone = just that column/field */
+                        else rt = rf;
                         if (rf < 1) rf = 1;
                         if (nr < 8) { rfrom[nr] = rf; rto[nr] = rt; roe[nr] = oe; nr++; }
-                        if (*p == ',') p++; else break;    /* another range in the list? */
+                        if (*p == ',') p++; else break;
                     }
-                } else if (fl == 'd') { if (*p) delim = SH_UNPROT(*p++); }   /* single-char field delimiter (may be a quoted space: cut -d' ') */
-                else break;                                /* unknown flag */
+                } else if (fl == 'd') { if (*p) delim = SH_UNPROT(*p++); }
+                else break;
             }
             while (*p == ' ') p++;
             if ((mode != 'c' && mode != 'f') || nr == 0) { print("usage: cut -cLIST <file>  |  cut -fLIST [-dX] <file>   (LIST: N, N-M, or 1,3-5; fields default to tab)\n"); }
@@ -1384,25 +1255,25 @@ static int run_command(char *line, char *cwd) {
                         char c = buf[k];
                         if (c == '\n') { out[oi] = 0; print(out); print("\n"); oi = 0; col = 0; field = 1; dirty = 0; out_any = 0; continue; }
                         dirty = 1;
-                        if (mode == 'c') {                            /* char list */
+                        if (mode == 'c') {
                             col++;
                             if (cut_sel(col, rfrom, rto, roe, nr) && oi < 255) out[oi++] = c;
-                        } else if (c == delim) {                      /* field sep: emit the output delim before the NEXT selected field — joins non-adjacent fields and keeps empty ones */
+                        } else if (c == delim) {
                             field++;
                             if (cut_sel(field, rfrom, rto, roe, nr) && out_any && oi < 255) out[oi++] = delim;
                         } else if (cut_sel(field, rfrom, rto, roe, nr) && oi < 255) {
-                            out[oi++] = c; out_any = 1;               /* field content */
+                            out[oi++] = c; out_any = 1;
                         }
                     }
-                    if (dirty) { out[oi] = 0; print(out); print("\n"); }   /* trailing line w/o newline */
+                    if (dirty) { out[oi] = 0; print(out); print("\n"); }
                 }
                 free(buf);
             }
         } else if (streq(line, "js") || startswith(line, "js ")) {
-            static char src[8192];                   /* demo / inline code (the shell line is <=128 bytes) */
+            static char src[8192];
             char *jsrc = src, *filesrc = 0;
             int have = 0;
-            if (streq(line, "js")) {                 /* no file: run a built-in demo */
+            if (streq(line, "js")) {
                 const char *demo =
                     "print(\"Hello from from-scratch JavaScript!\");\n"
                     "function fib(n){ return n<2 ? n : fib(n-1)+fib(n-2); }\n"
@@ -1419,47 +1290,24 @@ static int run_command(char *line, char *cwd) {
                     "print(\"json reviver: \"+JSON.parse('{\"n\":21}',function(k,v){return typeof v==\"number\"?v*2:v;}).n);\n";
                 int i = 0; while (demo[i] && i < (int)sizeof(src) - 1) { src[i] = demo[i]; i++; } src[i] = 0;
                 have = 1;
-            } else if (startswith(line, "js -e ")) {     /* inline: js -e <code> */
+            } else if (startswith(line, "js -e ")) {
                 const char *code = line + 6;
                 int i = 0; while (code[i] && i < (int)sizeof(src) - 1) { src[i] = code[i]; i++; } src[i] = 0;
                 have = 1;
             } else {
-                sh_unprot_buf(line + 3);                 /* quoted JS filename (e.g. js "my prog.js") */
-                long n; filesrc = slurp(line + 3, &n);   /* whole JS file (was capped at 8KB) */
+                sh_unprot_buf(line + 3);
+                long n; filesrc = slurp(line + 3, &n);
                 if (!filesrc) { perr("js: no such file: "); print(line + 3); print("\n"); }
                 else { jsrc = filesrc; have = 1; }
             }
             if (have) {
-                char *out = malloc(1u << 20);            /* 1MB JS output buffer (was 8KB) */
-                if (out) {
-                    /* Run JS in RING 3 via the jsrun program (the JS engine is no longer
-                     * executed in the kernel for the shell path): hand it the source via
-                     * JSIN.JS, wait for it, read back its JSOUT.TXT. Fall back to the
-                     * in-kernel SYS_js only if the spawn fails. */
-                    long jl = 0; while (jsrc[jl]) jl++;
-                    long pid = -1;
-                    if (sys_writefile("JSIN.JS", jsrc, (unsigned long)jl) >= 0) {
-                        pid = sys_fork();                     /* fork sets us as parent so waitpid blocks */
-                        if (pid == 0) { sys_exec("jsrun", 0); sys_exit(1); }   /* child becomes jsrun (ring 3) */
-                    }
-                    if (pid > 0) {
-                        int st = 0; sys_waitpid((int)pid, &st);               /* block until jsrun exits */
-                        long n = sys_readfile("JSOUT.TXT", out, (1u << 20) - 1);
-                        if (n < 0) n = 0;
-                        out[n] = 0; print(out);
-                    } else {                                  /* fork/write failed: in-kernel fallback */
-                        sys_js(jsrc, out, (1u << 20) - 1); out[(1u << 20) - 1] = 0; print(out);
-                    }
-                    free(out);
-                }
-                else perr("js: out of memory\n");
+                run_js(jsrc);
             }
-            free(filesrc);                               /* free(NULL) safe */
+            free(filesrc);
         } else if (streq(line, "beep")) {
             sys_beep(880, 150);
             print("beep!\n");
         } else if (startswith(line, "morse ")) {
-            /* print AND beep the Morse code for the text (a-z, 0-9, space) */
             static const char *M[36] = {
                 ".-","-...","-.-.","-..",".","..-.","--.","....","..",".---","-.-",".-..","--",
                 "-.","---",".--.","--.-",".-.","...","-","..-","...-",".--","-..-","-.--","--..",
@@ -1476,24 +1324,24 @@ static int run_command(char *line, char *cwd) {
                 if (!code) continue;
                 print(code); print(" ");
                 for (const char *s = code; *s; s++) {
-                    sys_beep(700, *s == '-' ? 240 : 80);   /* dash long, dot short */
-                    sys_sleep(80);                          /* intra-character gap */
+                    sys_beep(700, *s == '-' ? 240 : 80);
+                    sys_sleep(80);
                 }
-                sys_sleep(150);                             /* inter-character gap */
+                sys_sleep(150);
             }
             print("\n");
         } else if (startswith(line, "factor ")) {
             const char *q = line + 7; while (*q == ' ') q++;
             long n = 0; int any = 0;
-            while (*q >= '0' && *q <= '9' && n < 900000000000000000L) { n = n * 10 + (*q - '0'); q++; any = 1; }   /* bound so n*10+digit can't overflow long */
+            while (*q >= '0' && *q <= '9' && n < 900000000000000000L) { n = n * 10 + (*q - '0'); q++; any = 1; }
             if (!any || n < 2) { print("usage: factor <n>  (n >= 2)\n"); }
             else {
                 printl(n); print(":");
                 long m = n;
                 while (m % 2 == 0) { print(" 2"); m /= 2; }
-                for (long d = 3; d <= 3000000L && d <= m / d; d += 2)   /* trial division to ~sqrt, capped */
+                for (long d = 3; d <= 3000000L && d <= m / d; d += 2)
                     while (m % d == 0) { print(" "); printl(d); m /= d; }
-                if (m > 1) { print(" "); printl(m); }                  /* remaining prime (or a large factor) */
+                if (m > 1) { print(" "); printl(m); }
                 print("\n");
             }
         } else if (startswith(line, "roll ")) {
@@ -1501,7 +1349,7 @@ static int run_command(char *line, char *cwd) {
             int a = 0; while (*q >= '0' && *q <= '9' && a < 100000000) { a = a * 10 + (*q - '0'); q++; }
             int n, sides;
             if (*q == 'd' || *q == 'D') { q++; sides = 0; while (*q >= '0' && *q <= '9' && sides < 100000000) { sides = sides * 10 + (*q - '0'); q++; } n = a ? a : 1; }
-            else { n = 1; sides = a; }                         /* "roll 6" = 1d6 */
+            else { n = 1; sides = a; }
             if (n < 1) n = 1; if (n > 40) n = 40;
             if (sides < 2 || sides > 1000) { print("usage: roll NdM  (e.g. roll 2d6)\n"); }
             else {
@@ -1521,17 +1369,17 @@ static int run_command(char *line, char *cwd) {
             int m = 0; while (*q >= '0' && *q <= '9' && m < 100000) { m = m * 10 + (*q - '0'); q++; }
             if (m < 1) print("usage: seq <n>  (prints 1..n)\n");
             else {
-                if (m > 1000) m = 1000;                /* cap the output */
+                if (m > 1000) m = 1000;
                 char nb[12]; print(" ");
                 for (int i = 1; i <= m; i++) { itoa_simple(i, nb); print(nb); print(" "); }
                 print("\n");
             }
         } else if (streq(line, "todo") || startswith(line, "todo ")) {
-            static char buf[16384];   /* read-modify-write list: generous so edits don't truncate it (~400 items) */
+            static char buf[16384];
             long n = sys_readfile("TODO.TXT", buf, sizeof(buf) - 1);
             if (n < 0) n = 0;
             buf[n] = 0;
-            if (startswith(line, "todo add ")) {                  /* append a new item */
+            if (startswith(line, "todo add ")) {
                 const char *t = line + 9; while (*t == ' ') t++;
                 if (!*t) print("usage: todo add <text>\n");
                 else {
@@ -1543,7 +1391,7 @@ static int run_command(char *line, char *cwd) {
                     sys_writefile("TODO.TXT", buf, (unsigned long)p);
                     print("added.\n");
                 }
-            } else if (startswith(line, "todo done ")) {          /* toggle item N's checkbox */
+            } else if (startswith(line, "todo done ")) {
                 int target = 0; const char *d = line + 10; while (*d == ' ') d++;
                 while (*d >= '0' && *d <= '9') target = target * 10 + (*d++ - '0');
                 int item = 0, found = 0;
@@ -1557,20 +1405,20 @@ static int run_command(char *line, char *cwd) {
                 }
                 if (found) { sys_writefile("TODO.TXT", buf, (unsigned long)n); print("toggled.\n"); }
                 else print("todo: no such item\n");
-            } else if (streq(line, "todo clear")) {               /* drop completed ([x]) items */
+            } else if (streq(line, "todo clear")) {
                 int w = 0;
                 for (int i = 0; i < (int)n; ) {
                     int ls = i; while (i < (int)n && buf[i] != '\n') i++;
                     int le = i; if (i < (int)n) i++;
                     if (!(le - ls >= 3 && buf[ls] == '[' && buf[ls + 1] == 'x' && buf[ls + 2] == ']')) {
-                        for (int j = ls; j < le; j++) buf[w++] = buf[j];   /* compact in place (w <= ls) */
+                        for (int j = ls; j < le; j++) buf[w++] = buf[j];
                         buf[w++] = '\n';
                     }
                 }
                 buf[w] = 0;
                 sys_writefile("TODO.TXT", buf, (unsigned long)w);
                 print("cleared completed items.\n");
-            } else {                                              /* list */
+            } else {
                 if (n == 0) print("  (empty; add with: todo add <text>)\n");
                 else {
                     int item = 0;
@@ -1588,7 +1436,7 @@ static int run_command(char *line, char *cwd) {
             char info[128];
             if (sys_netinfo(info, sizeof(info)) > 0) print(info);
             else print("ifconfig: unavailable\n");
-        } else if (streq(line, "dhcp")) {            /* lease IP/gateway/DNS from the DHCP server (DORA) */
+        } else if (streq(line, "dhcp")) {
             print("dhcp: requesting a lease (DISCOVER -> OFFER -> REQUEST -> ACK)...\n");
             if (sys_dhcp() < 0) { print("dhcp: no response from a DHCP server\n"); g_status = 1; }
             else {
@@ -1596,12 +1444,12 @@ static int run_command(char *line, char *cwd) {
                 char info[128];
                 if (sys_netinfo(info, sizeof(info)) > 0) print(info);
             }
-        } else if (startswith(line, "tftp get ")) {   /* tftp get REMOTE [LOCAL] -- fetch a file over TFTP from the gateway */
+        } else if (startswith(line, "tftp get ")) {
             const char *a = line + 9; while (*a == ' ') a++;
             char remote[96]; int j = 0; while (*a && *a != ' ' && j < 95) remote[j++] = *a++; remote[j] = 0; sh_unprot_buf(remote);
             while (*a == ' ') a++;
             char local[96]; int k = 0; while (*a && *a != ' ' && k < 95) local[k++] = *a++; local[k] = 0; sh_unprot_buf(local);
-            unsigned long cap = 1u << 20; char *buf = malloc(cap);   /* up to 1 MiB */
+            unsigned long cap = 1u << 20; char *buf = malloc(cap);
             long n = buf ? sys_tftp(remote, buf, cap - 1) : -1;
             if (n < 0) { print("tftp: transfer failed (no server / not found / too big)\n"); g_status = 1; }
             else if (local[0]) {
@@ -1609,7 +1457,7 @@ static int run_command(char *line, char *cwd) {
                 else { print("tftp: saved "); printl(n); print(" bytes to "); print(local); print("\n"); }
             } else { buf[n] = 0; print(buf); }
             free(buf);
-        } else if (streq(line, "fw") || startswith(line, "fw ")) {   /* packet filter: `fw` lists, `fw <verb>` adds/flushes a rule */
+        } else if (streq(line, "fw") || startswith(line, "fw ")) {
             if (streq(line, "fw")) {
                 long n; char *b = slurp("/proc/fw", &n);
                 if (b) { print(b); free(b); } else print("fw: unavailable\n");
@@ -1626,7 +1474,6 @@ static int run_command(char *line, char *cwd) {
                 print("gateway 10.0.2.2: "); print(c); print("/3 replies\n");
             }
         } else if (startswith(line, "ping ")) {
-            /* ping a host by name: resolve (also shows the IP), then ICMP-echo */
             char host[64]; char *p = line + 5; while (*p == ' ') p++;
             int i = 0; while (*p && *p != ' ' && i < 63) host[i++] = *p++; host[i] = 0; sh_unprot_buf(host);
             if (host[0] == 0) { print("usage: ping <host>\n"); }
@@ -1634,7 +1481,7 @@ static int run_command(char *line, char *cwd) {
                 char ip[40];
                 if (sys_resolve(host, ip, sizeof(ip)) < 0) { perr("ping: cannot resolve "); print(host); print("\n"); }
                 else {
-                    for (int k = 0; ip[k]; k++) if (ip[k] == '\n') ip[k] = 0;   /* inline the IP */
+                    for (int k = 0; ip[k]; k++) if (ip[k] == '\n') ip[k] = 0;
                     print("PING "); print(host); print(" ("); print(ip); print(") ...\n");
                     long n = sys_ping_host(host);
                     if (n < 0) print("ping: no route to host\n");
@@ -1648,43 +1495,37 @@ static int run_command(char *line, char *cwd) {
         } else if (streq(line, "pwd")) {
             print(cwd); print("\n");
         } else if (streq(line, "true")) {
-            /* exit status 0 (already set) — useful with && / || */
         } else if (streq(line, "false")) {
-            g_status = 1;                          /* exit status 1 — useful with && / || */
+            g_status = 1;
         } else if (startswith(line, "test ") || (line[0] == '[' && line[1] == ' ')) {
-            /* test EXPR / [ EXPR ] -> set $? (0 = true). Args are already
-             * variable-expanded by run_line. The evaluator (sh_test_eval in
-             * shtest.h, host-tested by tests/shtest) handles STR (non-empty),
-             * -z/-n STR, -e/-f/-d/-s/-r/-w/-x FILE, A OP B (= == != -eq..-ge),
-             * a leading ! (negate), and -a (AND) / -o (OR) combiners. */
             const char *p = line + (line[0] == '[' ? 1 : 4);
             char *av[16]; static char tok[256]; int ac = 0, ti = 0;
             while (*p && ac < 16) {
                 while (*p == ' ') p++;
                 if (!*p) break;
-                if (ti >= 255) break;        /* no room for another token + its NUL: stop (else tok[ti++]=0 writes past tok[256] + stores a dangling av[]) */
+                if (ti >= 255) break;
                 av[ac++] = tok + ti;
                 while (*p && *p != ' ' && ti < 255) tok[ti++] = *p++;
                 tok[ti++] = 0;
             }
-            for (int i = 0; i < ac; i++) sh_unprot_buf(av[i]);            /* restore quoted bytes in each arg */
-            if (line[0] == '[' && ac > 0 && streq(av[ac-1], "]")) ac--;   /* drop closing ] */
+            for (int i = 0; i < ac; i++) sh_unprot_buf(av[i]);
+            if (line[0] == '[' && ac > 0 && streq(av[ac-1], "]")) ac--;
             g_status = sh_test_eval(av, ac, cwd) ? 0 : 1;
-        } else if (streq(line, "alias")) {         /* list aliases */
+        } else if (streq(line, "alias")) {
             for (int i = 0; i < g_nalias; i++) { print(g_alias[i].name); print("='"); print(g_alias[i].val); print("'\n"); }
             if (!g_nalias) print("(no aliases)\n");
-        } else if (startswith(line, "alias ")) {   /* alias name=value  (or `alias name` to show one) */
+        } else if (startswith(line, "alias ")) {
             const char *p = line + 6; while (*p == ' ') p++;
             int nl = 0; while (p[nl] && p[nl] != '=' && p[nl] != ' ') nl++;
             if (p[nl] == '=' && nl > 0) { sh_unprot_buf((char *)p + nl + 1); alias_set(p, nl, p + nl + 1); }
             else { const char *v = alias_get(p, nl); if (v) { print(p); print("='"); print(v); print("'\n"); } else { print("alias: not set\n"); g_status = 1; } }
         } else if (startswith(line, "unalias ")) {
             char *p = line + 8; while (*p == ' ') p++; sh_unprot_buf(p); alias_del(p);
-        } else if (streq(line, "clip")) {          /* print the system clipboard (GUI selection -> shell) */
+        } else if (streq(line, "clip")) {
             char cb[2048]; int n = sys_clip_get(cb, sizeof cb);
             if (n <= 0) print("(clipboard empty)\n");
             else { cb[n] = 0; print(cb); if (cb[n-1] != '\n') print("\n"); }
-        } else if (startswith(line, "clip ")) {    /* clip <file>: set the clipboard from a file (or a pipe) */
+        } else if (startswith(line, "clip ")) {
             char *fn = line + 5; while (*fn == ' ') fn++; sh_unprot_buf(fn);
             long n; char *buf = slurp(fn, &n);
             if (!buf) { perr("clip: no such file: "); print(fn); print("\n"); }
@@ -1695,10 +1536,6 @@ static int run_command(char *line, char *cwd) {
                 print("copied "); print(nb); print(" bytes to clipboard\n");
             }
         } else if (startswith(line, "source ") || startswith(line, ". ")) {
-            /* Run shell commands from a file: each line goes through the same
-             * ';' split + &&/|| layer as interactive input. '#' lines and blank
-             * lines are skipped. The filename is copied out first because the
-             * nested run_line() reuses run_line's static expand/glob buffers. */
             char fn[128]; const char *p = line + (line[0] == '.' ? 2 : 7);
             while (*p == ' ') p++;
             int fi = 0; while (*p && *p != ' ' && fi < 127) fn[fi++] = *p++; fn[fi] = 0; sh_unprot_buf(fn);
@@ -1709,11 +1546,11 @@ static int run_command(char *line, char *cwd) {
             while (*p && *p != ' ' && i < 31) fn[i++] = *p++;
             fn[i] = 0; sh_unprot_buf(fn);
             while (*p == ' ') p++;
-            sh_unprot_buf(p);                                 /* the password may be quoted */
+            sh_unprot_buf(p);
             if (fn[0] == 0 || *p == 0) print("usage: crypt <file> <pass>\n");
             else if (sys_crypt(fn, p) < 0) perr("crypt: failed\n");
             else { print("crypt: "); print(fn); print(" (run again to reverse)\n"); }
-        } else if (startswith(line, "base64 -d ")) {       /* decode base64 -> bytes, written to a file */
+        } else if (startswith(line, "base64 -d ")) {
             char *q = line + 10; while (*q == ' ') q++;
             char src[64]; int si = 0; while (*q && *q != ' ' && si < 63) src[si++] = *q++; src[si] = 0; sh_unprot_buf(src);
             while (*q == ' ') q++;
@@ -1721,7 +1558,7 @@ static int run_command(char *line, char *cwd) {
             if (*q) { while (*q && *q != ' ' && di < 63) dst[di++] = *q++; dst[di] = 0; sh_unprot_buf(dst); }
             else { dst[0]='O'; dst[1]='U'; dst[2]='T'; dst[3]=0; }
             long n = -1; char *inb = src[0] ? slurp(src, &n) : 0;
-            char *outb = inb ? malloc((unsigned long)n + 1) : 0;   /* decoded output is <= 3/4 of the base64 input */
+            char *outb = inb ? malloc((unsigned long)n + 1) : 0;
             if (!inb || !outb) print("base64: no such file (usage: base64 -d <file> [out])\n");
             else {
                 unsigned acc = 0; int nbits = 0, op = 0;
@@ -1738,7 +1575,7 @@ static int run_command(char *line, char *cwd) {
             }
             free(inb); free(outb);
         } else if (startswith(line, "base64 ")) {
-            char *a = line + 7; while (*a == ' ') a++;     /* trim spaces so `base64 F > OUT` works */
+            char *a = line + 7; while (*a == ' ') a++;
             char fn[64]; int fi = 0; while (*a && *a != ' ' && fi < 63) fn[fi++] = *a++; fn[fi] = 0; sh_unprot_buf(fn);
             long n = -1; char *buf = fn[0] ? slurp(fn, &n) : 0;
             if (!buf) { print("base64: no such file\n"); }
@@ -1760,7 +1597,7 @@ static int run_command(char *line, char *cwd) {
                 free(buf);
             }
         } else if (startswith(line, "sha1 ")) {
-            const char *p = line + 5; int any = 0;       /* hash each space-separated file (M1848) */
+            const char *p = line + 5; int any = 0;
             while (*p) {
                 while (*p == ' ') p++;
                 if (!*p) break;
@@ -1771,7 +1608,7 @@ static int run_command(char *line, char *cwd) {
             }
             if (!any) print("usage: sha1 <file>...\n");
         } else if (startswith(line, "sha256 ")) {
-            const char *p = line + 7; int any = 0;       /* hash each space-separated file */
+            const char *p = line + 7; int any = 0;
             while (*p) {
                 while (*p == ' ') p++;
                 if (!*p) break;
@@ -1792,10 +1629,10 @@ static int run_command(char *line, char *cwd) {
                 else { print("  "); print(hex); print("  "); print(fn); print("\n"); }
             }
             if (!any) print("usage: sha512 <file>...\n");
-        } else if (streq(line, "cas") || startswith(line, "cas ")) {   /* content-addressed store: blobs keyed by SHA-256 */
+        } else if (streq(line, "cas") || startswith(line, "cas ")) {
             const char *p = streq(line, "cas") ? "" : line + 4;
             while (*p == ' ') p++;
-            if (startswith(p, "store ")) {                /* cas store FILE -> stores it, prints its SHA-256 key */
+            if (startswith(p, "store ")) {
                 const char *f = p + 6; while (*f == ' ') f++;
                 char fn[64]; int j = 0; while (f[j] && f[j] != ' ' && j < 63) { fn[j] = f[j]; j++; } fn[j] = 0;
                 long n; char *buf = slurp(fn, &n);
@@ -1806,11 +1643,11 @@ static int run_command(char *line, char *cwd) {
                     else {
                         static const char *HX = "0123456789abcdef";
                         char hex[66]; for (int i = 0; i < 32; i++) { hex[i*2] = HX[h[i] >> 4]; hex[i*2+1] = HX[h[i] & 15]; } hex[64] = '\n'; hex[65] = 0;
-                        print(hex);   /* bare key (== `sha256 FILE`), so `cas fetch $(cas store FILE)` round-trips */
+                        print(hex);
                     }
                     free(buf);
                 }
-            } else if (startswith(p, "fetch ")) {         /* cas fetch <64-hex-key> -> prints the blob */
+            } else if (startswith(p, "fetch ")) {
                 const char *hx = p + 6; while (*hx == ' ') hx++;
                 unsigned char h[32]; int ok = 1;
                 for (int i = 0; i < 32 && ok; i++) {
@@ -1825,18 +1662,18 @@ static int run_command(char *line, char *cwd) {
                     else { out[n] = 0; print(out); }
                     free(out);
                 }
-            } else {                                      /* cas -> store stats */
+            } else {
                 long n; char *b = slurp("/proc/cas", &n);
                 if (b) { print(b); free(b); } else print("cas: store unavailable\n");
             }
-        } else if (startswith(line, "crc32 ")) {       /* CRC-32 (IEEE 802.3, as in zip/gzip/png) over each file */
+        } else if (startswith(line, "crc32 ")) {
             const char *fp = line + 6; int any = 0;
             while (*fp) {
                 while (*fp == ' ') fp++;
                 if (!*fp) break;
                 char fn[64]; int j = 0; while (*fp && *fp != ' ' && j < 63) fn[j++] = *fp++; fn[j] = 0; sh_unprot_buf(fn);
                 any = 1;
-                long cn; char *cbuf = slurp(fn, &cn);   /* slurp grows the buffer + sets $? on a missing file */
+                long cn; char *cbuf = slurp(fn, &cn);
                 if (!cbuf) { print("crc32: no such file: "); print(fn); print("\n"); continue; }
                 unsigned c = 0xFFFFFFFFu;
                 for (long i = 0; i < cn; i++) {
@@ -1851,21 +1688,21 @@ static int run_command(char *line, char *cwd) {
             }
             if (!any) print("usage: crc32 <file>...\n");
         } else if (startswith(line, "grep ")) {
-            char *p = line + 5; char pats[8][40]; int npat = 0, ci = 0, nn = 0, cc = 0, vv = 0, ll = 0, actx = 0, bctx = 0, oo = 0, wm = 0, qq = 0, xm = 0;  /* -A/-B/-C N context; -o matched part; -w word; -q quiet; -x whole-line match */
+            char *p = line + 5; char pats[8][40]; int npat = 0, ci = 0, nn = 0, cc = 0, vv = 0, ll = 0, actx = 0, bctx = 0, oo = 0, wm = 0, qq = 0, xm = 0;
             while (*p == ' ') p++;
-            while (p[0] == '-' && p[1] && p[1] != ' ') {   /* flags -i (case-insens), -n (line#s), -c (count), -v (invert); combinable as -in. -e <pat> adds a pattern: a line matches ANY (the alternation the tiny regex lacks, and avoids the shell `|` = pipe clash) */
-                if (p[1] == '-' && (p[2] == ' ' || p[2] == 0)) { p += 2; while (*p == ' ') p++; break; }  /* "--": end of flags (pattern may then start with '-') */
-                if (p[1] == 'e' && (p[2] == ' ' || p[2] == 0)) {   /* -e <pattern> (repeatable) */
+            while (p[0] == '-' && p[1] && p[1] != ' ') {
+                if (p[1] == '-' && (p[2] == ' ' || p[2] == 0)) { p += 2; while (*p == ' ') p++; break; }
+                if (p[1] == 'e' && (p[2] == ' ' || p[2] == 0)) {
                     p += 2; while (*p == ' ') p++;
                     int q = 0; while (*p && *p != ' ') { if (npat < 8 && q < 39) pats[npat][q++] = *p; p++; }
                     if (npat < 8) { pats[npat][q] = 0; sh_unprot_buf(pats[npat]); npat++; }
                     while (*p == ' ') p++;
                     continue;
                 }
-                if ((p[1] == 'A' || p[1] == 'B' || p[1] == 'C') && (p[2] == ' ' || (p[2] >= '0' && p[2] <= '9'))) {   /* -A/-B/-C N: after/before/both context lines */
+                if ((p[1] == 'A' || p[1] == 'B' || p[1] == 'C') && (p[2] == ' ' || (p[2] >= '0' && p[2] <= '9'))) {
                     char which = p[1]; p += 2; while (*p == ' ') p++;
                     int v = 0; while (*p >= '0' && *p <= '9') v = v * 10 + (*p++ - '0');
-                    if (v > 16) v = 16;                          /* before-context ring cap */
+                    if (v > 16) v = 16;
                     if (which == 'A' || which == 'C') actx = v;
                     if (which == 'B' || which == 'C') bctx = v;
                     while (*p == ' ') p++;
@@ -1873,21 +1710,21 @@ static int run_command(char *line, char *cwd) {
                 }
                 int t, valid = 1;
                 for (t = 1; p[t] && p[t] != ' '; t++) if (p[t] != 'i' && p[t] != 'n' && p[t] != 'c' && p[t] != 'v' && p[t] != 'l' && p[t] != 'o' && p[t] != 'w' && p[t] != 'q' && p[t] != 'x') valid = 0;
-                if (!valid) break;                          /* not a flag token (e.g. a pattern starting with '-') */
-                for (t = 1; p[t] && p[t] != ' '; t++) { if (p[t] == 'i') ci = 1; else if (p[t] == 'n') nn = 1; else if (p[t] == 'c') cc = 1; else if (p[t] == 'v') vv = 1; else if (p[t] == 'l') ll = 1; else if (p[t] == 'w') wm = 1; else if (p[t] == 'q') qq = 1; else if (p[t] == 'x') xm = 1; else oo = 1; }   /* -l filenames; -w word; -q quiet; -x whole-line; -o matched part */
+                if (!valid) break;
+                for (t = 1; p[t] && p[t] != ' '; t++) { if (p[t] == 'i') ci = 1; else if (p[t] == 'n') nn = 1; else if (p[t] == 'c') cc = 1; else if (p[t] == 'v') vv = 1; else if (p[t] == 'l') ll = 1; else if (p[t] == 'w') wm = 1; else if (p[t] == 'q') qq = 1; else if (p[t] == 'x') xm = 1; else oo = 1; }
                 p += t; while (*p == ' ') p++;
             }
-            if (npat == 0) {                                /* no -e given: the first non-flag word is the pattern */
+            if (npat == 0) {
                 int i = 0; while (*p && *p != ' ' && i < 39) pats[0][i++] = *p++;
                 pats[0][i] = 0; sh_unprot_buf(pats[0]); if (i) npat = 1;
                 while (*p == ' ') p++;
             }
             if (npat == 0 || *p == 0) { print("usage: grep [-incvlo] [-e pat] [-A/B/C N]... <pattern> <file>...  (regex: ^ $ . * [..] \\)\n"); g_status = 1; }
             else {
-                const char *cq = p; int fcount = 0;               /* count files: prefix names only if >1 */
+                const char *cq = p; int fcount = 0;
                 while (*cq) { while (*cq == ' ') cq++; if (!*cq) break; fcount++; while (*cq && *cq != ' ') cq++; }
                 int hits = 0;
-                while (*p) {                                       /* grep each space-separated file */
+                while (*p) {
                     while (*p == ' ') p++;
                     if (!*p) break;
                     char name[64]; int j = 0;
@@ -1897,51 +1734,51 @@ static int run_command(char *line, char *cwd) {
                     if (!buf) { perr("grep: no such file: "); print(name); print("\n"); continue; }
                     buf[n] = 0;
                     int ls = 0, lno = 0;
-                    int after = 0, last_printed = 0;            /* -A/-C after-context counter; lno dedup */
-                    int bls[16], bend[16], blno[16], bn = 0;    /* -B/-C before-context ring of recent lines */
+                    int after = 0, last_printed = 0;
+                    int bls[16], bend[16], blno[16], bn = 0;
                     for (long k = 0; k <= n; k++) {
                         if (k == n || buf[k] == '\n') {
                             lno++;
-                            char save = buf[k]; buf[k] = 0;   /* NUL-terminate this line for matching + printing */
-                            int found = 0;                 /* ^ $ . * + literal/escape (tiny regex); match ANY -e pattern */
-                            for (int pi = 0; pi < npat; pi++) if ((xm ? gr_match_line : wm ? gr_match_word : gr_match)(pats[pi], buf + ls, ci)) { found = 1; break; }   /* -x whole-line, -w whole-word, else substring */
-                            int hit = vv ? !found : found;   /* -v inverts: act on non-matching lines */
-                            if (qq) { buf[k] = save; if (hit) { hits = 1; break; } ls = (int)k + 1; continue; }   /* -q: no output, stop at the first match */
-                            if (oo) {                       /* -o: print just the matched part(s), each on its own line */
+                            char save = buf[k]; buf[k] = 0;
+                            int found = 0;
+                            for (int pi = 0; pi < npat; pi++) if ((xm ? gr_match_line : wm ? gr_match_word : gr_match)(pats[pi], buf + ls, ci)) { found = 1; break; }
+                            int hit = vv ? !found : found;
+                            if (qq) { buf[k] = save; if (hit) { hits = 1; break; } ls = (int)k + 1; continue; }
+                            if (oo) {
                                 if (found) {
                                     hits++;
                                     if (!cc && !ll) {
                                         const char *lp = buf + ls;
                                         for (;;) {
                                             const char *bms = 0, *bme = 0; int got = 0;
-                                            for (int pi = 0; pi < npat; pi++) {   /* leftmost (then longest) match across patterns */
+                                            for (int pi = 0; pi < npat; pi++) {
                                                 const char *ms, *me;
                                                 if (gr_match_span(pats[pi], lp, ci, &ms, &me))
                                                     if (!got || ms < bms || (ms == bms && me > bme)) { got = 1; bms = ms; bme = me; }
                                             }
                                             if (!got) break;
                                             if (bme > bms) { char es = *bme; *(char *)bme = 0; grep_emit(name, fcount, nn, lno, bms, ':'); *(char *)bme = es; lp = bme; }
-                                            else { if (!*lp) break; lp++; }   /* empty match: step past one char */
+                                            else { if (!*lp) break; lp++; }
                                         }
                                     }
                                 }
                             } else if (hit) {
                                 hits++;
-                                if (ll) { print(streq(name, "PIPE.TMP") ? "(standard input)" : name); print("\n"); buf[k] = save; break; }   /* -l: this file matches; name once (piped input has no real name), next file */
-                                if (!cc) {                  /* -c: count only, don't print the line */
-                                    for (int z = 0; z < bn; z++) if (blno[z] > last_printed) {   /* -B/-C: print buffered before-context */
+                                if (ll) { print(streq(name, "PIPE.TMP") ? "(standard input)" : name); print("\n"); buf[k] = save; break; }
+                                if (!cc) {
+                                    for (int z = 0; z < bn; z++) if (blno[z] > last_printed) {
                                         char bs = buf[bend[z]]; buf[bend[z]] = 0;
                                         grep_emit(name, fcount, nn, blno[z], buf + bls[z], '-');
                                         buf[bend[z]] = bs; last_printed = blno[z];
                                     }
-                                    grep_emit(name, fcount, nn, lno, buf + ls, ':');   /* the matching line */
+                                    grep_emit(name, fcount, nn, lno, buf + ls, ':');
                                     last_printed = lno; after = actx;
                                 }
-                            } else if (after > 0 && !cc) {  /* -A/-C: print an after-context line */
+                            } else if (after > 0 && !cc) {
                                 grep_emit(name, fcount, nn, lno, buf + ls, '-');
                                 last_printed = lno; after--;
                             }
-                            if (bctx > 0) {                 /* remember this line for any later match's before-context */
+                            if (bctx > 0) {
                                 if (bn < bctx) { bls[bn] = ls; bend[bn] = (int)k; blno[bn] = lno; bn++; }
                                 else { for (int z = 1; z < bctx; z++) { bls[z-1] = bls[z]; bend[z-1] = bend[z]; blno[z-1] = blno[z]; } bls[bctx-1] = ls; bend[bctx-1] = (int)k; blno[bctx-1] = lno; }
                             }
@@ -1950,28 +1787,28 @@ static int run_command(char *line, char *cwd) {
                         }
                     }
                     free(buf);
-                    if (qq && hits) break;            /* -q: first match anywhere is enough */
+                    if (qq && hits) break;
                 }
-                if (qq) { /* -q: no output at all, just the exit status below */ }
-                else if (ll) { /* -l already printed the matching filenames; no summary line */ }
+                if (qq) { }
+                else if (ll) { }
                 else if (cc) { char cb[12]; itoa_simple(hits, cb); print("  "); print(cb); print("\n"); }
-                else if (!hits && !cap_active()) print("  (no matches)\n");   /* screen-only note; would otherwise pollute a pipe/$() */
-                g_status = hits ? 0 : 1;          /* exit status like real grep: 0 if any line matched, else 1 */
+                else if (!hits && !cap_active()) print("  (no matches)\n");
+                g_status = hits ? 0 : 1;
             }
         } else if (startswith(line, "wc ")) {
             const char *p = line + 3; char num[12];
             int tl = 0, tw = 0, nfiles = 0, tL = 0; long tb = 0;
-            int wl = 0, ww = 0, wcb = 0, wL = 0;           /* -l/-w/-c counts (none = all three); -L = longest line length */
+            int wl = 0, ww = 0, wcb = 0, wL = 0;
             while (*p == ' ') p++;
             while (p[0] == '-' && p[1] && p[1] != ' ') {
                 int t, valid = 1;
                 for (t = 1; p[t] && p[t] != ' '; t++) if (p[t] != 'l' && p[t] != 'w' && p[t] != 'c' && p[t] != 'L') valid = 0;
-                if (!valid) break;                          /* not a flag token (e.g. a filename) */
+                if (!valid) break;
                 for (t = 1; p[t] && p[t] != ' '; t++) { if (p[t] == 'l') wl = 1; else if (p[t] == 'w') ww = 1; else if (p[t] == 'c') wcb = 1; else wL = 1; }
                 p += t; while (*p == ' ') p++;
             }
-            if (!wl && !ww && !wcb && !wL) { wl = ww = wcb = 1; }   /* no flag at all = lines+words+bytes (not -L) */
-            while (*p) {                                   /* count each space-separated file */
+            if (!wl && !ww && !wcb && !wL) { wl = ww = wcb = 1; }
+            while (*p) {
                 while (*p == ' ') p++;
                 if (!*p) break;
                 char name[64]; int j = 0;
@@ -1987,12 +1824,12 @@ static int run_command(char *line, char *cwd) {
                     if (c == ' ' || c == '\t' || c == '\n' || c == '\r') inword = 0;
                     else if (!inword) { inword = 1; words++; }
                 }
-                if (cur > longest) longest = cur;             /* last line without a trailing newline */
+                if (cur > longest) longest = cur;
                 if (wl) { print("  lines "); itoa_simple(lines, num); print(num); }
                 if (ww) { print("  words "); itoa_simple(words, num); print(num); }
                 if (wcb) { print("  bytes "); itoa_simple((int)n, num); print(num); }
                 if (wL) { print("  longest "); itoa_simple(longest, num); print(num); }
-                if (!streq(name, "PIPE.TMP")) { print("  "); print(name); }   /* don't echo the internal pipe scratch file's name (`cmd | wc`) */
+                if (!streq(name, "PIPE.TMP")) { print("  "); print(name); }
                 print("\n");
                 tl += lines; tw += words; tb += n; nfiles++; if (longest > tL) tL = longest;
                 free(buf);
@@ -2019,7 +1856,7 @@ static int run_command(char *line, char *cwd) {
                 const char *H = "0123456789abcdef";
                 for (long off = 0; off < n; off += 8) {
                     char h[56]; int p = 0;
-                    for (int s = 28; s >= 0; s -= 4) h[p++] = H[(off >> s) & 0xF];   /* 8-hex-digit offset (files can exceed 64KB now) */
+                    for (int s = 28; s >= 0; s -= 4) h[p++] = H[(off >> s) & 0xF];
                     h[p++] = ' '; h[p++] = ' ';
                     for (int i = 0; i < 8; i++) {
                         if (off + i < n) { unsigned char c = (unsigned char)buf[off+i];
@@ -2033,24 +1870,24 @@ static int run_command(char *line, char *cwd) {
                         h[p++] = (c >= 32 && c < 127) ? (char)c : '.';
                     }
                     h[p++] = '\n'; h[p] = 0;
-                    { char sv = h[8];  h[8]  = 0; sys_setcolor(8); print(h);      h[8]  = sv; }   /* offset grey (M1325) */
-                    { char sv = h[35]; h[35] = 0; sys_setcolor(0); print(h + 8);  h[35] = sv; }   /* hex bytes default */
-                    sys_setcolor(4); print(h + 35); sys_setcolor(0);                              /* ASCII pane cyan */
+                    { char sv = h[8];  h[8]  = 0; sys_setcolor(8); print(h);      h[8]  = sv; }
+                    { char sv = h[35]; h[35] = 0; sys_setcolor(0); print(h + 8);  h[35] = sv; }
+                    sys_setcolor(4); print(h + 35); sys_setcolor(0);
                 }
                 free(buf);
             }
             if (!any) print("usage: hexdump <file>...\n");
         } else if (startswith(line, "find ")) {
             static char fb[2048];
-            sh_unprot_buf(line + 5);                      /* quoted multi-word substring (e.g. find "my doc") */
+            sh_unprot_buf(line + 5);
             long n = sys_find(line + 5, fb, sizeof(fb));
-            if (n > 0) { fb[n] = 0; print_tree_colored(fb); } else if (!cap_active()) print("(no matches)\n");   /* colourised by type (M1315); colour is a terminal attr, so $(find) stays clean */
+            if (n > 0) { fb[n] = 0; print_tree_colored(fb); } else if (!cap_active()) print("(no matches)\n");
         } else if (streq(line, "tree")) {
             static char tb[2048];
             long n = sys_tree(tb, sizeof(tb));
             if (n <= 0) print("(empty)\n"); else { tb[n] = 0; print_tree_colored(tb); }
         } else if (startswith(line, "mkdir ")) {
-            const char *p = line + 6; int any = 0, parents = 0;   /* -p: make parents as needed, no error if any exist */
+            const char *p = line + 6; int any = 0, parents = 0;
             while (*p == ' ') p++;
             if (p[0] == '-' && p[1] == 'p' && (p[2] == ' ' || p[2] == 0)) { parents = 1; p += 2; while (*p == ' ') p++; }
             while (*p) {
@@ -2059,23 +1896,23 @@ static int run_command(char *line, char *cwd) {
                 char name[128]; int j = 0;
                 while (*p && *p != ' ' && j < 127) name[j++] = *p++;
                 name[j] = 0; sh_unprot_buf(name); any = 1;
-                if (parents) {                            /* create each path prefix in turn, ignoring "already exists" */
+                if (parents) {
                     char partial[128]; int pi = 0;
                     for (int k = 0; k <= j; k++) {
                         if (name[k] == '/' || name[k] == 0) {
-                            if (pi > 0) { partial[pi] = 0; sys_mkdir(partial); }   /* best-effort; a pre-existing dir is fine */
-                            if (name[k] == '/' && pi < 127) partial[pi++] = '/';   /* keep the slash for the next prefix */
+                            if (pi > 0) { partial[pi] = 0; sys_mkdir(partial); }
+                            if (name[k] == '/' && pi < 127) partial[pi++] = '/';
                         } else if (pi < 127) partial[pi++] = name[k];
                     }
                 } else if (sys_mkdir(name) < 0) { perr("mkdir: failed (exists?): "); print(name); print("\n"); g_status = 1; }
                 else { print("created "); print(name); print("/\n"); }
             }
             if (!any) print("usage: mkdir [-p] <dir>...\n");
-        } else if (startswith(line, "ln -s ") || startswith(line, "ln ")) {  /* ln -s TARGET LINK (symlink: /tmp or an ext2 /diskN mount) */
+        } else if (startswith(line, "ln -s ") || startswith(line, "ln ")) {
             const char *p = line + 3;
             while (*p == ' ') p++;
             int is_sym = 0;
-            if (p[0] == '-' && p[1] == 's') { is_sym = 1; p += 2; while (*p == ' ') p++; }   /* -s => symlink */
+            if (p[0] == '-' && p[1] == 's') { is_sym = 1; p += 2; while (*p == ' ') p++; }
             char target[96]; int j = 0;
             while (*p && *p != ' ' && j < 95) target[j++] = *p++;
             target[j] = 0; sh_unprot_buf(target);
@@ -2087,7 +1924,7 @@ static int run_command(char *line, char *cwd) {
             else if (is_sym) { if (sys_symlink(link, target) < 0) { perr("ln: symlink failed (linkpath under /tmp or an ext2 /diskN mount)\n"); g_status = 1; } }
             else if (sys_link(target, link) < 0) { perr("ln: hard link failed (both paths must be on the same ext2 /diskN mount)\n"); g_status = 1; }
             else { print(link); print(" -> "); print(target); print("\n"); }
-        } else if (startswith(line, "stat ")) {   /* stat <path>: file metadata via statx (M1173) */
+        } else if (startswith(line, "stat ")) {
             const char *p = line + 5; while (*p == ' ') p++;
             char fn[96]; int j = 0; while (*p && *p != ' ' && j < 95) fn[j++] = *p++; fn[j] = 0; sh_unprot_buf(fn);
             struct statx st;
@@ -2098,11 +1935,11 @@ static int run_command(char *line, char *cwd) {
                 sys_setcolor(4); print("  Type: "); sys_setcolor(0); print(t == S_IFDIR ? "directory" : (t == S_IFLNK ? "symlink" : "regular file")); print("\n");
                 sys_setcolor(4); print("  Size: "); sys_setcolor(0); printl((long)st.stx_size); sys_setcolor(4); print("   Blocks: "); sys_setcolor(0); printl((long)st.stx_blocks);
                 sys_setcolor(4); print("   Links: "); sys_setcolor(0); printl((long)st.stx_nlink); print("\n");
-                unsigned m = st.stx_mode & 0777;     /* print real octal digits (printl is decimal) */
+                unsigned m = st.stx_mode & 0777;
                 sys_setcolor(4); print("  Mode: 0"); sys_setcolor(0); printl((m >> 6) & 7); printl((m >> 3) & 7); printl(m & 7);
                 sys_setcolor(4); print("   Mtime(epoch): "); sys_setcolor(0); printl((long)st.stx_mtime); print("\n");
             }
-        } else if (startswith(line, "fiemap ")) {   /* fiemap <path>: a file's physical on-disk extent map (ext2 mounts) (M1152) */
+        } else if (startswith(line, "fiemap ")) {
             const char *p = line + 7; while (*p == ' ') p++;
             char fn[96]; int j = 0; while (*p && *p != ' ' && j < 95) fn[j++] = *p++; fn[j] = 0; sh_unprot_buf(fn);
             struct fiemap_extent ext[16];
@@ -2118,7 +1955,7 @@ static int run_command(char *line, char *cwd) {
                     print("\n");
                 }
             }
-        } else if (startswith(line, "fallocate ")) {   /* fallocate punch <path> <off> <len>: punch a sparse hole (ext2) (M1153) */
+        } else if (startswith(line, "fallocate ")) {
             const char *p = line + 10; while (*p == ' ') p++;
             if (startswith(p, "punch ")) {
                 p += 6; while (*p == ' ') p++;
@@ -2134,7 +1971,7 @@ static int run_command(char *line, char *cwd) {
                     else { print("punched "); printl(r); print(r == 1 ? " block (hole)\n" : " blocks (hole)\n"); }
                 }
             } else print("usage: fallocate punch <path> <offset> <len>\n");
-        } else if (startswith(line, "jail ")) {   /* jail <prog> <promise>... : spawn prog pre-confined (pledge) */
+        } else if (startswith(line, "jail ")) {
             const char *p = line + 5; while (*p == ' ') p++;
             char prog[32]; int j = 0;
             while (*p && *p != ' ' && j < 31) prog[j++] = *p++;
@@ -2146,7 +1983,7 @@ static int run_command(char *line, char *cwd) {
             if (!prog[0] || !proms[0]) print("usage: jail <prog> <promise>...   (e.g. jail clock stdio rpath)\n");
             else if (sys_jail(prog, proms, "") < 0) { print("jail: failed (bad promise or no such prog)\n"); g_status = 1; }
             else { print("jailed "); print(prog); print(" -> pledge("); print(proms); print(")\n"); }
-        } else if (startswith(line, "bind ")) {   /* bind <from> <to>: graft FROM's subtree onto path TO (Plan 9) */
+        } else if (startswith(line, "bind ")) {
             const char *p = line + 5; while (*p == ' ') p++;
             char from[64]; int j = 0; while (*p && *p != ' ' && j < 63) from[j++] = *p++;
             from[j] = 0; sh_unprot_buf(from);
@@ -2156,40 +1993,40 @@ static int run_command(char *line, char *cwd) {
             if (!from[0] || !to[0]) print("usage: bind <from> <to>   (both absolute; e.g. bind /tmp /scratch)\n");
             else if (sys_bind(from, to) < 0) { print("bind: failed (absolute paths only, table full?)\n"); g_status = 1; }
             else { print("bound "); print(to); print(" -> "); print(from); print("\n"); }
-        } else if (streq(line, "cd -")) {                        /* swap to the previous directory */
+        } else if (streq(line, "cd -")) {
             if (!prevcwd[0]) { print("cd: no previous directory\n"); g_status = 1; }
             else {
                 char tmp[128]; scpy(tmp, cwd);
                 if (sys_chdir(prevcwd) < 0) { print("cd: previous directory gone\n"); g_status = 1; }
                 else { scpy(cwd, prevcwd); scpy(prevcwd, tmp); print(cwd); print("\n"); }
             }
-        } else if (streq(line, "cd") || streq(line, "cd ~")) {   /* cd with no arg -> home (root) */
+        } else if (streq(line, "cd") || streq(line, "cd ~")) {
             scpy(prevcwd, cwd);
             sys_chdir("/"); cwd[0] = '/'; cwd[1] = 0;
         } else if (startswith(line, "cd ")) {
-            char *path = line + 3; while (*path == ' ') path++;            /* skip extra spaces after `cd` */
-            { int pl = (int)ustrlen(path); while (pl > 0 && path[pl-1] == ' ') path[--pl] = 0; }   /* trim trailing spaces */
-            sh_unprot_buf(path);                                           /* reveal a quoted dir name (cd "my dir") — chdir, not slurp */
+            char *path = line + 3; while (*path == ' ') path++;
+            { int pl = (int)ustrlen(path); while (pl > 0 && path[pl-1] == ' ') path[--pl] = 0; }
+            sh_unprot_buf(path);
             if (sys_chdir(path) < 0) { print("cd: no such directory\n"); g_status = 1; }
             else {
-                scpy(prevcwd, cwd);                              /* remember where we came from */
-                char np[128]; normpath(cwd, path, np); scpy(cwd, np);   /* normalize . / .. / // (display path matches the kernel cwd) */
+                scpy(prevcwd, cwd);
+                char np[128]; normpath(cwd, path, np); scpy(cwd, np);
             }
         } else if (streq(line, "ps")) {
             char buf[512];
             long n = sys_ps(buf, sizeof(buf));
-            if (n > 0) { buf[n] = 0; print("  PID STATE  NAME\n"); print_ps_colored(buf); }   /* STATE coloured by state (M1317) */
+            if (n > 0) { buf[n] = 0; print("  PID STATE  NAME\n"); print_ps_colored(buf); }
             else print("ps: none\n");
         } else if (streq(line, "history")) {
             char buf[640];
             long n = sys_history(buf, sizeof(buf));
             if (n > 0) {
                 buf[n] = 0;
-                for (int i = 0; buf[i]; ) {                              /* colour each line's index grey (M1356) */
+                for (int i = 0; buf[i]; ) {
                     int eol = i; while (buf[eol] && buf[eol] != '\n') eol++;
                     int ns = i; while (ns < eol && buf[ns] == ' ') ns++;
-                    while (ns < eol && buf[ns] >= '0' && buf[ns] <= '9') ns++;     /* the index digits */
-                    while (ns < eol && buf[ns] == ' ') ns++;                       /* spaces after the index */
+                    while (ns < eol && buf[ns] >= '0' && buf[ns] <= '9') ns++;
+                    while (ns < eol && buf[ns] == ' ') ns++;
                     char seg[200]; int s = 0;
                     for (int k = i; k < ns && s < 199; k++) seg[s++] = buf[k]; seg[s] = 0; sys_setcolor(8); print(seg); sys_setcolor(0);
                     s = 0; for (int k = ns; k < eol && s < 199; k++) seg[s++] = buf[k]; seg[s] = 0; print(seg);
@@ -2200,64 +2037,63 @@ static int run_command(char *line, char *cwd) {
         } else if (streq(line, "df")) {
             char b[96]; long n = sys_df(b, sizeof(b));
             if (n > 0) {
-                b[n] = 0;                                                    /* colour the "free" amount green (M1318) */
-                int i = 0; while (b[i] && !(b[i] >= '0' && b[i] <= '9')) i++; /* "disk: " */
+                b[n] = 0;
+                int i = 0; while (b[i] && !(b[i] >= '0' && b[i] <= '9')) i++;
                 char hd[24]; int s = 0; for (int k = 0; k < i && s < 23; k++) hd[s++] = b[k]; hd[s] = 0; print(hd);
-                int j = i; while (b[j] >= '0' && b[j] <= '9') j++;            /* the free number */
+                int j = i; while (b[j] >= '0' && b[j] <= '9') j++;
                 char fr[16]; s = 0; for (int k = i; k < j && s < 15; k++) fr[s++] = b[k]; fr[s] = 0;
                 sys_setcolor(9); print(fr); sys_setcolor(0);
-                print(b + j);                                                /* " KiB free / N KiB total" */
-                /* a colour-coded disk-usage bar (M1330; shared helper M1331) */
+                print(b + j);
                 long freev = 0; for (int k = i; k < j; k++) freev = freev * 10 + (b[k] - '0');
                 long totv = 0; { int k = j; while (b[k] && !(b[k] >= '0' && b[k] <= '9')) k++;
                                  while (b[k] >= '0' && b[k] <= '9') totv = totv * 10 + (b[k++] - '0'); }
                 print_usage_bar(totv > freev ? totv - freev : 0, totv);
             } else print("df: no disk\n");
         } else if (streq(line, "lspci")) {
-            char buf[4096];                 /* every PCI device as one text line (kernel caps at 64) */
+            char buf[4096];
             long n = sys_lspci(buf, sizeof(buf));
             if (n > 0) { buf[n] = 0; print_lspci_colored(buf); } else print("lspci: no devices\n");
         } else if (streq(line, "lsblk")) {
-            char buf[8192];                 /* block devices + each FAT32 volume's root files */
+            char buf[8192];
             long n = sys_lsblk(buf, sizeof(buf));
             if (n > 0) { buf[n] = 0; print_indented_ls(buf); } else print("lsblk: no block devices\n");
-        } else if (streq(line, "mount")) {  /* list the read-only secondary-disk mounts (cd /diskN to browse) */
+        } else if (streq(line, "mount")) {
             char buf[2048];
             long n = sys_mounts(buf, sizeof(buf));
             if (n > 0) { buf[n] = 0; print_firsttok_cyan(buf); print("  (cd into one to browse, e.g. cd /disk2)\n"); }
             else print("mount: no disk volumes\n");
-        } else if (startswith(line, "losetup ")) {  /* mount a FAT/ext2 image FILE as a loop block device */
+        } else if (startswith(line, "losetup ")) {
             const char *f = line + 8; while (*f == ' ') f++;
             char fn[96]; int j = 0; while (*f && *f != ' ' && j < 95) fn[j++] = *f++; fn[j] = 0; sh_unprot_buf(fn);
             long idx = sys_losetup(fn);
             if (idx < 0) { print("losetup: not a FAT/ext2 image (or unreadable / too big)\n"); g_status = 1; }
             else { print("losetup: mounted "); print(fn); print(" as /disk"); printl(idx + 1); print("  (cd /disk"); printl(idx + 1); print(" to browse)\n"); }
-        } else if (streq(line, "dmesg")) {  /* the kernel log ring buffer, read back from /proc/kmsg */
+        } else if (streq(line, "dmesg")) {
             long n; char *b = slurp("/proc/kmsg", &n);
             if (b) { print_dmesg_colored(b); if (n > 0 && b[n - 1] != '\n') print("\n"); free(b); }
             else print("dmesg: kernel log unavailable\n");
-        } else if (streq(line, "measure")) {  /* measured-boot PCRs + attestation event log (/proc/measure) */
+        } else if (streq(line, "measure")) {
             long n; char *b = slurp("/proc/measure", &n);
             if (b) { print(b); free(b); }
             else print("measure: unavailable\n");
-        } else if (streq(line, "top")) {    /* live per-task CPU view (/proc/sched) until a key is pressed */
+        } else if (streq(line, "top")) {
             int quit = 0;
             while (!quit) {
                 sys_clear();
                 long n; char *b = slurp("/proc/sched", &n);
                 if (b) { print(b); free(b); } else { print("top: /proc/sched unavailable\n"); break; }
                 print("\n(press any key to exit)\n");
-                for (int t = 0; t < 10; t++) {           /* refresh ~once a second */
+                for (int t = 0; t < 10; t++) {
                     if (sys_pollkey() != -1) { quit = 1; break; }
                     sys_sleep(100);
                 }
             }
-        } else if (streq(line, "mmaptest")) {  /* demonstrate demand-paged mmap (kernel maps pages lazily on fault) */
-            unsigned long len = 64 * 1024;     /* 16 pages, none mapped up front */
+        } else if (streq(line, "mmaptest")) {
+            unsigned long len = 64 * 1024;
             unsigned char *m = (unsigned char *)sys_mmap(len);
             if (!m) { perr("mmaptest: mmap failed\n"); g_status = 1; }
             else {
-                for (unsigned long i = 0; i < len; i++) m[i] = (unsigned char)(i * 7 + 1);  /* first touch of each page demand-faults */
+                for (unsigned long i = 0; i < len; i++) m[i] = (unsigned char)(i * 7 + 1);
                 int ok = 1;
                 for (unsigned long i = 0; i < len; i++) if (m[i] != (unsigned char)(i * 7 + 1)) { ok = 0; break; }
                 print("mmap "); printl((long)(len / 4096)); print(" pages: ");
@@ -2265,35 +2101,35 @@ static int run_command(char *line, char *cwd) {
                 sys_munmap(m, len); print("munmap: freed\n");
                 if (!ok) g_status = 1;
             }
-        } else if (streq(line, "madvisetest")) {  /* demonstrate madvise(MADV_DONTNEED): reclaim resident pages now */
-            unsigned long len = 256 * 1024;       /* 64 pages */
+        } else if (streq(line, "madvisetest")) {
+            unsigned long len = 256 * 1024;
             unsigned char *m = (unsigned char *)sys_mmap(len);
             if (!m) { perr("madvisetest: mmap failed\n"); g_status = 1; }
             else {
-                for (unsigned long i = 0; i < len; i++) m[i] = 0xAB;   /* fault in + dirty every page */
+                for (unsigned long i = 0; i < len; i++) m[i] = 0xAB;
                 print("touched "); printl((long)(len / 4096)); print(" pages (each byte = 0xAB)\n");
-                long dropped = sys_madvise(m, len, 4 /* MADV_DONTNEED */);
+                long dropped = sys_madvise(m, len, 4 );
                 print("madvise(DONTNEED): reclaimed "); printl(dropped); print(" resident pages\n");
-                int zeroed = 1;                    /* re-touch: must re-fault as fresh ZERO pages */
+                int zeroed = 1;
                 for (unsigned long i = 0; i < len; i += 4096) if (m[i] != 0) { zeroed = 0; break; }
                 print(zeroed ? "  re-read after DONTNEED is ZERO -> pages reclaimed + re-faulted fresh\n"
                              : "  VERIFY FAILED: stale data survived DONTNEED\n");
                 if (!zeroed || dropped <= 0) g_status = 1;
                 sys_munmap(m, len);
             }
-        } else if (streq(line, "pageouttest")) {  /* madvise(MADV_PAGEOUT): proactively swap a range out to zram (M1158) */
+        } else if (streq(line, "pageouttest")) {
             unsigned long np = 32, len = np * 4096;
             unsigned char *m = (unsigned char *)sys_mmap(len);
             unsigned char vec[32];
             if (!m) { perr("pageouttest: mmap failed\n"); g_status = 1; }
             else {
-                for (unsigned long i = 0; i < len; i++) m[i] = (unsigned char)(i * 29 + 3);  /* fault in + fill */
+                for (unsigned long i = 0; i < len; i++) m[i] = (unsigned char)(i * 29 + 3);
                 sys_mincore(m, len, vec);
                 long r0 = 0; for (unsigned long i = 0; i < np; i++) r0 += vec[i];
-                long paged = sys_madvise(m, len, MADV_PAGEOUT);                 /* page the range out NOW */
+                long paged = sys_madvise(m, len, MADV_PAGEOUT);
                 sys_mincore(m, len, vec);
                 long r1 = 0; for (unsigned long i = 0; i < np; i++) r1 += vec[i];
-                int intact = 1;                                                /* re-touch -> faults back in from zram */
+                int intact = 1;
                 for (unsigned long i = 0; i < len; i++) if (m[i] != (unsigned char)(i * 29 + 3)) { intact = 0; break; }
                 print("resident before: "); printl(r0); print("/"); printl((long)np);
                 print("   madvise(PAGEOUT) swapped: "); printl(paged);
@@ -2304,23 +2140,23 @@ static int run_command(char *line, char *cwd) {
                 if (!ok) g_status = 1;
                 sys_munmap(m, len);
             }
-        } else if (streq(line, "mincoretest")) {  /* mincore: observe which mmap pages RAM actually backs (M1147) */
+        } else if (streq(line, "mincoretest")) {
             unsigned long np = 16, len = np * 4096;
             unsigned char *m = (unsigned char *)sys_mmap(len);
             unsigned char vec[16];
             if (!m) { perr("mincoretest: mmap failed\n"); g_status = 1; }
             else if (sys_mincore(m, len, vec) < 0) { perr("mincoretest: mincore failed\n"); g_status = 1; sys_munmap(m, len); }
             else {
-                long r0 = 0; for (unsigned long i = 0; i < np; i++) r0 += vec[i];   /* fresh mmap: nothing faulted yet */
+                long r0 = 0; for (unsigned long i = 0; i < np; i++) r0 += vec[i];
                 print("fresh mmap of "); printl((long)np); print(" pages, resident now: "); printl(r0); print(" (lazy => 0)\n");
-                for (unsigned long i = 0; i < np; i += 2) m[i * 4096] = 1;          /* fault in only the EVEN pages */
+                for (unsigned long i = 0; i < np; i += 2) m[i * 4096] = 1;
                 sys_mincore(m, len, vec);
                 print("after touching evens:   ");
                 for (unsigned long i = 0; i < np; i++) print(vec[i] ? "R" : ".");
                 print("\n");
                 long re = 0; int patt = 1;
                 for (unsigned long i = 0; i < np; i++) { re += vec[i]; if (vec[i] != (unsigned char)((i % 2) ? 0 : 1)) patt = 0; }
-                sys_madvise(m, len, 4 /* MADV_DONTNEED */);                          /* reclaim them all */
+                sys_madvise(m, len, 4 );
                 sys_mincore(m, len, vec);
                 long after = 0; for (unsigned long i = 0; i < np; i++) after += vec[i];
                 print("after madvise(DONTNEED): resident "); printl(after); print(" (=> 0)\n");
@@ -2329,31 +2165,27 @@ static int run_command(char *line, char *cwd) {
                 if (!ok) g_status = 1;
                 sys_munmap(m, len);
             }
-        } else if (streq(line, "mlocktest")) {  /* mlock pins pages against reclaim; verify via mincore (M1149) */
+        } else if (streq(line, "mlocktest")) {
             unsigned long np = 8, len = np * 4096;
-            unsigned char *lk = (unsigned char *)sys_mmap(len);   /* this region gets mlock'd */
-            unsigned char *un = (unsigned char *)sys_mmap(len);   /* this one stays unlocked */
+            unsigned char *lk = (unsigned char *)sys_mmap(len);
+            unsigned char *un = (unsigned char *)sys_mmap(len);
             unsigned char v1[8], v2[8];
             if (!lk || !un) { perr("mlocktest: mmap failed\n"); g_status = 1; }
             else {
-                sys_mlock(lk, len);                                          /* pin the first region */
-                for (unsigned long i = 0; i < len; i++) { lk[i] = 1; un[i] = 1; }  /* fault both fully in */
-                sys_madvise(lk, len, 4 /* MADV_DONTNEED */);                 /* try to reclaim both... */
+                sys_mlock(lk, len);
+                for (unsigned long i = 0; i < len; i++) { lk[i] = 1; un[i] = 1; }
+                sys_madvise(lk, len, 4 );
                 sys_madvise(un, len, 4);
-                sys_mincore(lk, len, v1); sys_mincore(un, len, v2);          /* ...and see what survived */
+                sys_mincore(lk, len, v1); sys_mincore(un, len, v2);
                 long rl = 0, ru = 0;
                 for (unsigned long i = 0; i < np; i++) { rl += v1[i]; ru += v2[i]; }
                 print("locked region resident after reclaim:   "); printl(rl); print("/"); printl((long)np); print("\n");
                 print("unlocked region resident after reclaim: "); printl(ru); print("/"); printl((long)np); print("\n");
-                int ok = (rl == (long)np && ru == 0);   /* locked: all pinned; unlocked: all dropped */
+                int ok = (rl == (long)np && ru == 0);
                 print(ok ? "mlock: locked pages pinned through reclaim OK\n" : "mlock: VERIFY FAILED\n");
                 if (!ok) g_status = 1;
                 sys_munlock(lk, len); sys_munmap(lk, len); sys_munmap(un, len);
             }
-            /* RLIMIT_MEMLOCK (M1550): cap mlock()'d bytes -- a CHILD again, so
-             * the shell's own (just-verified-unlocked) mlock ability is
-             * untouched. A 1-page cap: locking exactly one page must succeed,
-             * a second page must be denied (would exceed it). */
             long ml = sys_fork();
             if (ml == 0) {
                 struct rlimit mll; mll.rlim_cur = 4096; mll.rlim_max = 4096; sys_setrlimit(RLIMIT_MEMLOCK, &mll);
@@ -2367,13 +2199,13 @@ static int run_command(char *line, char *cwd) {
                 print(mlst == 0 ? "RLIMIT_MEMLOCK: 2nd mlock denied past the 1-page cap OK\n" : "RLIMIT_MEMLOCK: VERIFY FAILED\n");
                 if (mlst != 0) g_status = 1;
             }
-        } else if (streq(line, "usagetest")) {  /* getrusage: per-process resource accounting (M1150) */
+        } else if (streq(line, "usagetest")) {
             struct rusage a, b;
             sys_getrusage(RUSAGE_SELF, &a);
-            unsigned long len = 100 * 4096;              /* fault in 100 fresh pages => ~100 minor faults */
+            unsigned long len = 100 * 4096;
             unsigned char *m = (unsigned char *)sys_mmap(len);
             if (m) for (unsigned long i = 0; i < len; i += 4096) m[i] = 1;
-            volatile unsigned long sink = 0;             /* burn some user-mode CPU so utime is visibly nonzero */
+            volatile unsigned long sink = 0;
             for (unsigned long i = 0; i < 80000000UL; i++) sink += i;
             sys_getrusage(RUSAGE_SELF, &b);
             print("getrusage(self):\n");
@@ -2388,18 +2220,18 @@ static int run_command(char *line, char *cwd) {
             print(ok ? "getrusage: the minor-fault counter tracks demand paging OK\n" : "getrusage: VERIFY FAILED\n");
             if (!ok) g_status = 1;
             if (m) sys_munmap(m, len);
-        } else if (streq(line, "smaps")) {   /* /proc/self/smaps: per-region Rss/Pss/Dirty/Swap (M1151) */
-            unsigned long len = 64 * 4096;               /* mmap + touch 64 pages so a region shows real Rss */
+        } else if (streq(line, "smaps")) {
+            unsigned long len = 64 * 4096;
             unsigned char *m = (unsigned char *)sys_mmap(len);
             if (m) for (unsigned long i = 0; i < len; i += 4096) m[i] = 1;
             long n; char *bb = slurp("/proc/self/smaps", &n);
             if (bb && n > 0) { bb[n] = 0; print(bb); free(bb); } else { print("smaps: read failed\n"); g_status = 1; }
             if (m) sys_munmap(m, len);
-        } else if (streq(line, "mqtest")) {   /* POSIX priority message queue: highest-priority-first delivery (M1154) */
+        } else if (streq(line, "mqtest")) {
             int q = (int)sys_mq_open("/demo", 8, 64);
             if (q < 0) { perr("mqtest: mq_open failed\n"); g_status = 1; }
             else {
-                sys_mq_send(q, "low", 3, 1);            /* enqueue out of priority order... */
+                sys_mq_send(q, "low", 3, 1);
                 sys_mq_send(q, "high", 4, 9);
                 sys_mq_send(q, "mid", 3, 5);
                 print("sent 3 msgs (priorities 1, 9, 5); receiving:\n");
@@ -2416,9 +2248,6 @@ static int run_command(char *line, char *cwd) {
                 }
                 print(ok ? "mqueue: highest-priority-first delivery OK\n" : "mqueue: VERIFY FAILED\n");
                 if (!ok) g_status = 1;
-                /* priority > 255 (M1623): mqmsg used to store prio in a uint8_t while
-                 * mq_send's own param is a full unsigned int, so 300 and 200 wrapped to
-                 * 44 and 200 -- the WRONG one (200) would have come out first. */
                 int pok = 1;
                 sys_mq_send(q, "lo300", 5, 300);
                 sys_mq_send(q, "hi200", 5, 200);
@@ -2430,44 +2259,35 @@ static int run_command(char *line, char *cwd) {
                   if (n2 < 0) pok = 0; else { b2[n2] = 0; if (p2 != 200 || !streq(b2, "hi200")) pok = 0; } }
                 print(pok ? "mqueue: priority 300 (>255) still beats 200 -- OK\n" : "mqueue: priority>255 VERIFY FAILED\n");
                 if (!pok) g_status = 1;
-                /* mq_getattr/mq_setattr (M1571): maxmsg/msgsize are static from
-                 * mq_open, curmsgs tracks real occupancy, and O_NONBLOCK (set via
-                 * mq_setattr) makes a full/empty queue fail send/receive
-                 * immediately instead of blocking -- the real risk here is a bug
-                 * that HANGS the whole test forever rather than just failing it. */
                 struct mq_attr attr, oldattr, newattr;
                 int aok = 1;
                 if (sys_mq_getattr(q, &attr) != 0) aok = 0;
                 if (attr.mq_maxmsg != 8 || attr.mq_msgsize != 64 || attr.mq_curmsgs != 0 || attr.mq_flags != 0) aok = 0;
-                newattr.mq_flags = 1;   /* O_NONBLOCK */
+                newattr.mq_flags = 1;
                 if (sys_mq_setattr(q, &newattr, &oldattr) != 0 || oldattr.mq_flags != 0) aok = 0;
-                for (int i = 0; i < 8; i++) sys_mq_send(q, "x", 1, 0);   /* fill to maxmsg */
+                for (int i = 0; i < 8; i++) sys_mq_send(q, "x", 1, 0);
                 if (sys_mq_getattr(q, &attr) != 0 || attr.mq_curmsgs != 8) aok = 0;
-                if (sys_mq_send(q, "y", 1, 0) != -1) aok = 0;            /* full + O_NONBLOCK -> fail now, not hang */
-                for (int i = 0; i < 8; i++) { char b[8]; sys_mq_receive(q, b, sizeof b, 0); }   /* drain everything */
+                if (sys_mq_send(q, "y", 1, 0) != -1) aok = 0;
+                for (int i = 0; i < 8; i++) { char b[8]; sys_mq_receive(q, b, sizeof b, 0); }
                 char eb[8];
-                if (sys_mq_receive(q, eb, sizeof eb, 0) != -1) aok = 0;  /* empty + O_NONBLOCK -> fail now, not hang */
-                newattr.mq_flags = 0; sys_mq_setattr(q, &newattr, 0);   /* restore blocking -- /demo is find-or-create by name */
+                if (sys_mq_receive(q, eb, sizeof eb, 0) != -1) aok = 0;
+                newattr.mq_flags = 0; sys_mq_setattr(q, &newattr, 0);
                 print(aok ? "mq_getattr/mq_setattr: maxmsg/msgsize/curmsgs correct, O_NONBLOCK fails a full/empty queue immediately -- OK\n"
                           : "mqtest: mq_getattr/mq_setattr VERIFY FAILED\n");
                 if (!aok) g_status = 1;
-                /* mq_unlink (M1593): mqueue_open's create path had no removal path
-                 * anywhere before now -- exhaust+unlink+reopen all MQ_N=16 slots is
-                 * the real regression proof, plus confirming it wakes a receiver
-                 * already blocked on the exact queue being removed */
                 int uok = (sys_mq_unlink("/demo") == 0);
-                if (sys_mq_unlink("/no-such-mq") != -1) uok = 0;   /* unlinking an absent name -> -1 */
+                if (sys_mq_unlink("/no-such-mq") != -1) uok = 0;
                 int eok = 1;
                 for (int i = 0; i < 16; i++) {
                     char qn[3] = { 'M', (char)(i < 10 ? ('0' + i) : ('A' + i - 10)), 0 };
                     if (sys_mq_open(qn, 4, 16) < 0) { eok = 0; break; }
                 }
-                if (sys_mq_open("MX", 4, 16) >= 0) eok = 0;         /* table genuinely full -> a 17th distinct name fails */
+                if (sys_mq_open("MX", 4, 16) >= 0) eok = 0;
                 for (int i = 0; i < 16; i++) {
                     char qn[3] = { 'M', (char)(i < 10 ? ('0' + i) : ('A' + i - 10)), 0 };
                     if (sys_mq_unlink(qn) != 0) eok = 0;
                 }
-                int reopen = (int)sys_mq_open("MX", 4, 16);         /* slots freed -> a distinct name succeeds now */
+                int reopen = (int)sys_mq_open("MX", 4, 16);
                 if (reopen < 0) eok = 0;
                 if (reopen >= 0) sys_mq_unlink("MX");
                 int wake_ok = 1;
@@ -2479,10 +2299,10 @@ static int run_command(char *line, char *cwd) {
                     if (!stk) wake_ok = 0;
                     else {
                         long tid = sys_clone((void *)mq_unlink_wait_thread_fn, stk + 64 * 1024, 0);
-                        sys_sleep(150);                              /* let the thread reach mq_receive and block */
+                        sys_sleep(150);
                         if (sys_mq_unlink("/mqwake") != 0) wake_ok = 0;
-                        sys_sleep(150);                              /* let the woken thread run + record its result */
-                        if (tid <= 0 || g_mq_recv_result != -1) wake_ok = 0;   /* woken, reports gone (not a message) */
+                        sys_sleep(150);
+                        if (tid <= 0 || g_mq_recv_result != -1) wake_ok = 0;
                         free(stk);
                     }
                 }
@@ -2491,19 +2311,19 @@ static int run_command(char *line, char *cwd) {
                           : "mqtest: mq_unlink VERIFY FAILED\n");
                 if (!uok) g_status = 1;
             }
-        } else if (streq(line, "semtest")) {   /* SysV semaphores: count + IPC_NOWAIT + atomic all-or-nothing (M1159) */
+        } else if (streq(line, "semtest")) {
             int id = (int)sys_semget(IPC_PRIVATE, 2, IPC_CREAT);
             if (id < 0) { perr("semtest: semget failed\n"); g_status = 1; }
             else {
-                sys_semctl(id, 0, SETVAL, 3);                  /* sem0 = 3 */
-                sys_semctl(id, 1, SETVAL, 0);                  /* sem1 = 0 */
+                sys_semctl(id, 0, SETVAL, 3);
+                sys_semctl(id, 1, SETVAL, 0);
                 struct sembuf op; op.sem_num = 0; op.sem_op = -2; op.sem_flg = 0;
-                sys_semop(id, &op, 1);                         /* sem0: 3 -> 1 */
+                sys_semop(id, &op, 1);
                 int v0 = (int)sys_semctl(id, 0, GETVAL, 0);
-                op.sem_op = -2; op.sem_flg = IPC_NOWAIT;       /* take 2 from sem0(=1): would block -> EAGAIN, no change */
+                op.sem_op = -2; op.sem_flg = IPC_NOWAIT;
                 long nw = sys_semop(id, &op, 1);
                 int v0b = (int)sys_semctl(id, 0, GETVAL, 0);
-                struct sembuf two[2];                          /* {sem0 -1 ok, sem1 -1 would block}: all-or-nothing -> refuse, sem0 untouched */
+                struct sembuf two[2];
                 two[0].sem_num = 0; two[0].sem_op = -1; two[0].sem_flg = IPC_NOWAIT;
                 two[1].sem_num = 1; two[1].sem_op = -1; two[1].sem_flg = IPC_NOWAIT;
                 long an = sys_semop(id, two, 2);
@@ -2516,12 +2336,12 @@ static int run_command(char *line, char *cwd) {
                 if (!ok) g_status = 1;
                 sys_semctl(id, 0, IPC_RMID, 0);
             }
-        } else if (streq(line, "semopentest")) {   /* POSIX named semaphores: sem_open/wait/trywait/post/close/unlink/getvalue (M1575) */
+        } else if (streq(line, "semopentest")) {
             int ok = 1;
-            int s = sys_sem_open("/demo2", O_CREAT, 0);   /* starts at 0 -- a real rendezvous, not pre-signalled */
+            int s = sys_sem_open("/demo2", O_CREAT, 0);
             if (s < 0) ok = 0;
             else {
-                if (sys_sem_trywait(s) != -1) ok = 0;         /* value=0 -> must fail immediately (EAGAIN), not block */
+                if (sys_sem_trywait(s) != -1) ok = 0;
                 int val = -1;
                 if (sys_sem_getvalue(s, &val) != 0 || val != 0) ok = 0;
 
@@ -2531,8 +2351,8 @@ static int run_command(char *line, char *cwd) {
                 else {
                     sh[0] = 0; sh[1] = 0;
                     long c = sys_fork();
-                    if (c == 0) {                              /* child: blocks in sem_wait until the parent posts */
-                        int cs = sys_sem_open("/demo2", 0, 0);   /* the SAME named semaphore (already exists, no O_CREAT needed) */
+                    if (c == 0) {
+                        int cs = sys_sem_open("/demo2", 0, 0);
                         volatile unsigned long *m = (volatile unsigned long *)sys_shmat((int)shmid);
                         unsigned long t0 = sys_uptime_ms();
                         int r = sys_sem_wait(cs);
@@ -2541,29 +2361,29 @@ static int run_command(char *line, char *cwd) {
                         sys_sem_close(cs);
                         sys_exit(0);
                     }
-                    sys_sleep(200);                             /* let the child reach sem_wait first */
+                    sys_sleep(200);
                     if (sys_sem_post(s) != 0) ok = 0;
                     int st; if (c > 0) sys_waitpid((int)c, &st);
                     unsigned long elapsed = sh[0]; int waited_ok = (int)sh[1];
-                    if (!(elapsed >= 150 && waited_ok)) ok = 0;   /* really blocked ~the parent's sleep, then succeeded */
+                    if (!(elapsed >= 150 && waited_ok)) ok = 0;
                     sys_shmdt((void *)sh);
                 }
                 sys_sem_close(s);
                 sys_sem_unlink("/demo2");
-                if (sys_sem_open("/demo2", 0, 0) != -1) ok = 0;   /* unlinked -- a fresh open with no O_CREAT must fail now */
+                if (sys_sem_open("/demo2", 0, 0) != -1) ok = 0;
             }
             print(ok ? "POSIX named semaphores: sem_open/trywait(EAGAIN)/wait(blocks+wakes via post)/getvalue/unlink all correct -- OK\n"
                      : "semopentest: VERIFY FAILED\n");
             if (!ok) g_status = 1;
-        } else if (streq(line, "msgtest")) {   /* SysV message queue: mtype-selective receive (M1160) */
-            int id = (int)sys_msgget(42, IPC_CREAT);       /* fixed key -> reusable across runs (empty after) */
+        } else if (streq(line, "msgtest")) {
+            int id = (int)sys_msgget(42, IPC_CREAT);
             if (id < 0) { perr("msgtest: msgget failed\n"); g_status = 1; }
             else {
                 struct { long mtype; char data[8]; } m;
-                m.mtype = 3; m.data[0] = '3'; sys_msgsnd(id, &m, 1, 0);   /* send in order: type 3, 1, 2 */
+                m.mtype = 3; m.data[0] = '3'; sys_msgsnd(id, &m, 1, 0);
                 m.mtype = 1; m.data[0] = '1'; sys_msgsnd(id, &m, 1, 0);
                 m.mtype = 2; m.data[0] = '2'; sys_msgsnd(id, &m, 1, 0);
-                long sel[3] = { 0, 2, -2 };                /* selectors: oldest, exact-2, lowest<=2 */
+                long sel[3] = { 0, 2, -2 };
                 long et[3] = { 3, 2, 1 }; char ed[3] = { '3', '2', '1' };
                 int ok = 1;
                 for (int i = 0; i < 3; i++) {
@@ -2576,17 +2396,17 @@ static int run_command(char *line, char *cwd) {
                 print(ok ? "SysV msgq: selection (oldest / exact-type / lowest-type) OK\n" : "msgtest: VERIFY FAILED\n");
                 if (!ok) g_status = 1;
             }
-        } else if (streq(line, "shmsysvtest")) {   /* SysV shared memory: two attaches share one backing (M1161) */
+        } else if (streq(line, "shmsysvtest")) {
             int id = (int)sys_shmget(IPC_PRIVATE, 4096, IPC_CREAT);
             if (id < 0) { perr("shmsysvtest: shmget failed\n"); g_status = 1; }
             else {
                 char *a = (char *)sys_shmat(id);
-                char *b = (char *)sys_shmat(id);           /* second attach of the SAME segment */
+                char *b = (char *)sys_shmat(id);
                 if (!a || !b) { perr("shmsysvtest: shmat failed\n"); g_status = 1; }
                 else {
-                    for (int i = 0; i < 64; i++) a[i] = (char)(i + 1);   /* write through attach A */
+                    for (int i = 0; i < 64; i++) a[i] = (char)(i + 1);
                     int shared = 1;
-                    for (int i = 0; i < 64; i++) if (b[i] != (char)(i + 1)) { shared = 0; break; }   /* read through attach B */
+                    for (int i = 0; i < 64; i++) if (b[i] != (char)(i + 1)) { shared = 0; break; }
                     print("shmget + shmat x2 -> VAs "); print(a != b ? "distinct" : "SAME");
                     print(", A's writes "); print(shared ? "visible via B" : "NOT visible"); print("\n");
                     int ok = (a != b && shared);
@@ -2595,24 +2415,18 @@ static int run_command(char *line, char *cwd) {
                     sys_shmdt(a); sys_shmdt(b);
                 }
             }
-            sys_shmctl(id, IPC_RMID);   /* free the id (M1576) -- this test's IPC_PRIVATE would otherwise leak one slot every run */
-        } else if (streq(line, "sysvctltest")) {   /* msgctl/shmctl(IPC_RMID): frees an id table that could previously never shrink (M1576) */
+            sys_shmctl(id, IPC_RMID);
+        } else if (streq(line, "sysvctltest")) {
             int ok = 1;
-            /* Don't assume the tables start empty (an earlier command in the same
-             * boot may have its own leaked ids) -- create IPC_PRIVATE ones until
-             * creation genuinely fails, proving a real, reachable cap exists,
-             * then free ONE and confirm a fresh create succeeds again. Cleans up
-             * everything it creates either way, so later SysV tests in the same
-             * session aren't left with a permanently-shrunk table. */
             int sids[40]; int nshm = 0;
             while (nshm < 40) { int id2 = (int)sys_shmget(IPC_PRIVATE, 4096, IPC_CREAT); if (id2 < 0) break; sids[nshm++] = id2; }
-            if (nshm == 0 || nshm == 40) ok = 0;                          /* never hit a real cap -- wrong assumption or a real regression */
-            if (sys_shmget(IPC_PRIVATE, 4096, IPC_CREAT) != -1) ok = 0;   /* table is full -- one more must fail cleanly */
+            if (nshm == 0 || nshm == 40) ok = 0;
+            if (sys_shmget(IPC_PRIVATE, 4096, IPC_CREAT) != -1) ok = 0;
             if (nshm > 0 && sys_shmctl(sids[0], IPC_RMID) != 0) ok = 0;
             int reshm = (nshm > 0) ? (int)sys_shmget(IPC_PRIVATE, 4096, IPC_CREAT) : -1;
-            if (reshm < 0) ok = 0;                                        /* the freed id is reusable, not lost forever */
+            if (reshm < 0) ok = 0;
             if (reshm >= 0) sys_shmctl(reshm, IPC_RMID);
-            for (int i = 1; i < nshm; i++) sys_shmctl(sids[i], IPC_RMID); /* full cleanup */
+            for (int i = 1; i < nshm; i++) sys_shmctl(sids[i], IPC_RMID);
 
             int mids[40]; int nmsg = 0;
             while (nmsg < 40) { int id2 = (int)sys_msgget(IPC_PRIVATE, IPC_CREAT); if (id2 < 0) break; mids[nmsg++] = id2; }
@@ -2627,10 +2441,6 @@ static int run_command(char *line, char *cwd) {
             print(ok ? "msgctl/shmctl(IPC_RMID): both tables genuinely cap out, a freed id is reusable, cleaned up after -- OK\n"
                      : "sysvctltest: VERIFY FAILED\n");
             if (!ok) g_status = 1;
-            /* shmctl(IPC_RMID) actually freeing shm.c's own (smaller, separate)
-             * object table too (M1592) -- the id-table loop above never calls
-             * shmat, so it can't exercise this at all; far more than shm.c's own
-             * SHM_N=8 only passes if each iteration truly frees its slot there */
             int leak_ok = 1;
             for (int i = 0; i < 20; i++) {
                 int id2 = (int)sys_shmget(IPC_PRIVATE, 4096, IPC_CREAT);
@@ -2640,64 +2450,62 @@ static int run_command(char *line, char *cwd) {
                 sys_shmdt(va);
                 if (sys_shmctl(id2, IPC_RMID) != 0) { leak_ok = 0; break; }
             }
-            if (sys_shmget(IPC_PRIVATE, 512 * 1024, IPC_CREAT) != -1) leak_ok = 0;   /* between shmget's old
-                                    * 4 MiB cap and shm.c's real 256 KiB one -- must now be refused at shmget
-                                    * itself, not silently accepted and left to fail later at shmat */
+            if (sys_shmget(IPC_PRIVATE, 512 * 1024, IPC_CREAT) != -1) leak_ok = 0;
             print(leak_ok ? "shmctl(IPC_RMID): 20 create+attach+detach+remove cycles all succeed; "
                              "an over-cap size is refused at shmget -- OK\n"
                            : "sysvctltest: shm.c leak/size-cap VERIFY FAILED\n");
             if (!leak_ok) g_status = 1;
-        } else if (streq(line, "pvmtest")) {   /* process_vm_read: read another process's memory cross-AS (M1162) */
+        } else if (streq(line, "pvmtest")) {
             static char sentinel[64];
-            for (int i = 0; i < 64; i++) sentinel[i] = (char)(i ^ 0x5A);   /* parent fills it before forking */
+            for (int i = 0; i < 64; i++) sentinel[i] = (char)(i ^ 0x5A);
             int ppid = sys_getpid();
             long pid = sys_fork();
-            if (pid == 0) {                    /* child: read the PARENT's sentinel via its address space */
+            if (pid == 0) {
                 char buf[64];
                 long n = sys_process_vm_read(ppid, (unsigned long)sentinel, buf, 64);
                 int ok = (n == 64);
                 for (int i = 0; ok && i < 64; i++) if (buf[i] != (char)(i ^ 0x5A)) ok = 0;
-                sys_exit(ok ? 0 : 1);          /* report the cross-read verdict via exit status */
-            } else if (pid > 0) {              /* parent: collect the child's verdict */
+                sys_exit(ok ? 0 : 1);
+            } else if (pid > 0) {
                 int st = -1; sys_waitpid((int)pid, &st);
                 print(st == 0 ? "process_vm_read: child read the parent's memory cross-AS OK\n"
                               : "process_vm_read: VERIFY FAILED\n");
                 if (st != 0) g_status = 1;
             } else { perr("pvmtest: fork failed\n"); g_status = 1; }
-        } else if (streq(line, "pvwtest")) {   /* process_vm_write: poke another process's memory cross-AS (M1165) */
+        } else if (streq(line, "pvwtest")) {
             static char wbuf[64];
-            for (int i = 0; i < 64; i++) wbuf[i] = (char)(i + 1);    /* pattern1 (parent fills before forking) */
+            for (int i = 0; i < 64; i++) wbuf[i] = (char)(i + 1);
             int sid = (int)sys_semget(IPC_PRIVATE, 1, IPC_CREAT);
             struct sembuf op;
             long pid = sys_fork();
-            if (pid == 0) {                     /* child: block until poked, then verify wbuf changed */
+            if (pid == 0) {
                 op.sem_num = 0; op.sem_op = -1; op.sem_flg = 0; sys_semop(sid, &op, 1);
                 int ok = 1;
-                for (int i = 0; i < 64; i++) if (wbuf[i] != (char)(0xC0 + i)) ok = 0;   /* expect pattern2 */
+                for (int i = 0; i < 64; i++) if (wbuf[i] != (char)(0xC0 + i)) ok = 0;
                 sys_exit(ok ? 0 : 1);
-            } else if (pid > 0) {               /* parent: write pattern2 into the child's wbuf, then wake it */
+            } else if (pid > 0) {
                 char nd[64]; for (int i = 0; i < 64; i++) nd[i] = (char)(0xC0 + i);
                 long n = sys_process_vm_write((int)pid, (unsigned long)wbuf, nd, 64);
                 op.sem_num = 0; op.sem_op = 1; op.sem_flg = 0; sys_semop(sid, &op, 1);
                 int st = -1; sys_waitpid((int)pid, &st);
                 int ok = (n == 64 && st == 0);
                 print(ok ? "process_vm_write: parent poked the child's memory cross-AS OK\n" : "process_vm_write: VERIFY FAILED\n");
-                int iso = 1; for (int i = 0; i < 64; i++) if (wbuf[i] != (char)(i + 1)) iso = 0;   /* parent's copy intact */
+                int iso = 1; for (int i = 0; i < 64; i++) if (wbuf[i] != (char)(i + 1)) iso = 0;
                 print(iso ? "  parent's own copy untouched -> COW isolation correct\n" : "  BROKEN: parent's copy was clobbered!\n");
                 if (!ok || !iso) g_status = 1;
                 sys_semctl(sid, 0, IPC_RMID, 0);
             } else { perr("pvwtest: fork failed\n"); g_status = 1; }
-        } else if (streq(line, "pmadvtest")) {   /* process_madvise: MADV_COLD on ANOTHER process via a pidfd (M1555) */
+        } else if (streq(line, "pmadvtest")) {
             unsigned long len = 8 * 4096;
             unsigned char *mm = (unsigned char *)sys_mmap(len);
             int ppid = sys_getpid();
             int ok = (mm != 0);
-            if (mm) for (unsigned long i = 0; i < len; i += 4096) mm[i] = 1;   /* touch all 8 pages -> Accessed set */
+            if (mm) for (unsigned long i = 0; i < len; i += 4096) mm[i] = 1;
             long pid = ok ? sys_fork() : -1;
-            if (pid == 0) {                       /* child: cold-advise the PARENT's range via a pidfd */
+            if (pid == 0) {
                 int pfd = sys_pidfd_open(ppid, 0);
                 long n = pfd >= 0 ? sys_process_madvise(pfd, mm, len, MADV_COLD) : -1;
-                int bad = (int)sys_process_madvise(2 /* stdout fd, not a pidfd */, mm, len, MADV_COLD);   /* must be denied */
+                int bad = (int)sys_process_madvise(2 , mm, len, MADV_COLD);
                 sys_exit((n == 8 && bad == -1) ? 0 : 1);
             } else if (pid > 0) {
                 int st = -1; sys_waitpid((int)pid, &st);
@@ -2706,43 +2514,43 @@ static int run_command(char *line, char *cwd) {
                 if (st != 0) g_status = 1;
                 sys_munmap(mm, len);
             } else { perr("pmadvtest: fork/mmap failed\n"); g_status = 1; }
-        } else if (streq(line, "wchantest")) {   /* /proc/sched WCHAN: name the kernel routine a blocked task sleeps in (M1166) */
+        } else if (streq(line, "wchantest")) {
             int sid = (int)sys_semget(IPC_PRIVATE, 1, IPC_CREAT);
             struct sembuf op;
             long pid = sys_fork();
-            if (pid == 0) {                       /* child: P a zero-valued sem -> parks inside sysv_semop */
+            if (pid == 0) {
                 op.sem_num = 0; op.sem_op = -1; op.sem_flg = 0; sys_semop(sid, &op, 1);
-                sys_exit(0);                      /* released by the parent's V below */
-            } else if (pid > 0) {                 /* parent: let the child block, then read its WCHAN from /proc/sched */
-                sys_sleep(200);                   /* give the child time to reach task_block() */
+                sys_exit(0);
+            } else if (pid > 0) {
+                sys_sleep(200);
                 long n; char *buf = slurp("/proc/sched", &n);
                 int found = 0;
                 if (buf) {
-                    for (char *q = buf; *q; q++) {     /* inline substring scan (sh_substr is defined later) */
+                    for (char *q = buf; *q; q++) {
                         const char *w = "sysv_semop"; int i = 0;
                         while (w[i] && q[i] == w[i]) i++;
                         if (!w[i]) { found = 1; break; }
                     }
-                    print(buf); free(buf);            /* dump the table so the WCHAN column is visible */
+                    print(buf); free(buf);
                 }
-                op.sem_num = 0; op.sem_op = 1; op.sem_flg = 0; sys_semop(sid, &op, 1);   /* V: wake the child */
+                op.sem_num = 0; op.sem_op = 1; op.sem_flg = 0; sys_semop(sid, &op, 1);
                 int st = -1; sys_waitpid((int)pid, &st);
                 print(found ? "WCHAN: blocked child shown parked in sysv_semop OK\n" : "wchantest: VERIFY FAILED\n");
                 if (!found) g_status = 1;
                 sys_semctl(sid, 0, IPC_RMID, 0);
             } else { perr("wchantest: fork failed\n"); g_status = 1; }
-        } else if (streq(line, "pagemaptest")) {   /* /proc/<pid>/pagemap: per-page residency + PFN, proves demand paging (M1167) */
+        } else if (streq(line, "pagemaptest")) {
             const int K = 8;
             void *region = sys_mmap((unsigned long)K * 4096);
             if (!region) { perr("pagemaptest: mmap failed\n"); g_status = 1; }
             else {
-                long n1; char *b1 = slurp("/proc/self/pagemap", &n1);   /* fresh region: its pages are all absent */
+                long n1; char *b1 = slurp("/proc/self/pagemap", &n1);
                 int c1 = 0;
                 if (b1) { for (char *q = b1; q[0] && q[1] && q[2] && q[3]; q++)
                               if (q[0]=='p' && q[1]=='f' && q[2]=='n' && q[3]=='=') c1++;
                           free(b1); }
                 volatile char *vp = (volatile char *)region;
-                for (int i = 0; i < K; i++) vp[i * 4096] = (char)(i + 1);   /* fault each of the 8 pages in */
+                for (int i = 0; i < K; i++) vp[i * 4096] = (char)(i + 1);
                 long n2; char *b2 = slurp("/proc/self/pagemap", &n2);
                 int c2 = 0;
                 if (b2) { for (char *q = b2; q[0] && q[1] && q[2] && q[3]; q++)
@@ -2751,22 +2559,22 @@ static int run_command(char *line, char *cwd) {
                 char nb[12];
                 print("pagemap resident pages: before="); itoa_simple(c1, nb); print(nb);
                 print(", after touching 8="); itoa_simple(c2, nb); print(nb); print("\n");
-                int ok = (c2 - c1 >= K);   /* heap pages never drop, mmap gains exactly K -> delta >= K */
+                int ok = (c2 - c1 >= K);
                 print(ok ? "pagemap: 8 demand-paged pages now resident with PFNs OK\n" : "pagemaptest: VERIFY FAILED\n");
                 if (!ok) g_status = 1;
                 sys_munmap(region, (unsigned long)K * 4096);
             }
-        } else if (streq(line, "thptest")) {   /* MADV_COLLAPSE: fold 512 4KiB pages into one 2MiB hugepage (M1168) */
-            unsigned long SZ = 2UL * 1024 * 1024;          /* 2 MiB = 512 x 4 KiB */
-            void *region = sys_mmap(SZ);                    /* 2 MiB-aligned (M1168), demand-paged 4 KiB pages */
+        } else if (streq(line, "thptest")) {
+            unsigned long SZ = 2UL * 1024 * 1024;
+            void *region = sys_mmap(SZ);
             if (!region) { perr("thptest: mmap failed\n"); g_status = 1; }
             else {
                 volatile unsigned char *vp = (volatile unsigned char *)region;
-                for (int pg = 0; pg < 512; pg++) vp[pg * 4096] = (unsigned char)(pg * 7 + 1);   /* fault in + tag each page */
-                long n = sys_madvise(region, SZ, MADV_COLLAPSE);                                 /* collapse to a hugepage */
+                for (int pg = 0; pg < 512; pg++) vp[pg * 4096] = (unsigned char)(pg * 7 + 1);
+                long n = sys_madvise(region, SZ, MADV_COLLAPSE);
                 int intact = 1;
                 for (int pg = 0; pg < 512; pg++) if (vp[pg * 4096] != (unsigned char)(pg * 7 + 1)) intact = 0;
-                int huge = 0; long mn; char *mb = slurp("/proc/self/maps", &mn);   /* positive proof: now [mmap-huge] */
+                int huge = 0; long mn; char *mb = slurp("/proc/self/maps", &mn);
                 if (mb) { const char *needle = "mmap-huge";
                           for (char *q = mb; *q; q++) { int j = 0; while (needle[j] && q[j] == needle[j]) j++;
                                                         if (!needle[j]) { huge = 1; break; } }
@@ -2780,77 +2588,60 @@ static int run_command(char *line, char *cwd) {
                 sys_munmap(region, SZ);
             }
         } else if (streq(line, "sockabitest")) {
-            /* The socket behaviours the Linux ABI layer depends on (M1965).
-             *
-             * Every one of these was found by running real Node.js, and every
-             * one of them presented as something other than what it was: a
-             * half-close that did nothing became "the program hangs at exit",
-             * a listener name that outlived its socket became "the table is
-             * full", and an epoll_ctl that answered EINVAL instead of EEXIST
-             * became an abort() inside libuv. They are asserted here against
-             * the NATIVE syscalls so a regression is caught by `make check`
-             * rather than by a 20-minute Node run. */
             int ok = 1;
-            { /* (A) HALF-CLOSE. After a's shutdown(SHUT_WR): b reads EOF, a can
-               *     still RECEIVE, and a's own sends now fail. */
+            {
                 int sv[2];
                 if (sys_socketpair(sv) != 0) { ok = 0; }
                 else {
                     if (sys_unix_send(sv[0], "hi", 2) != 2) ok = 0;
-                    if (sys_unix_shutdown(sv[0], 1 /*SHUT_WR*/) != 0) ok = 0;
+                    if (sys_unix_shutdown(sv[0], 1 ) != 0) ok = 0;
                     char b[8];
-                    if (sys_unix_recv(sv[1], b, sizeof b) != 2) ok = 0;   /* buffered bytes survive the shutdown */
-                    if (sys_unix_recv(sv[1], b, sizeof b) != 0) ok = 0;   /* THEN EOF -- the whole point */
-                    if (sys_unix_send(sv[0], "x", 1) != -1) ok = 0;       /* our write side is closed */
-                    if (sys_unix_send(sv[1], "yo", 2) != 2) ok = 0;       /* the peer may still write to us */
-                    if (sys_unix_recv(sv[0], b, sizeof b) != 2) ok = 0;   /* and we may still read: HALF, not full */
+                    if (sys_unix_recv(sv[1], b, sizeof b) != 2) ok = 0;
+                    if (sys_unix_recv(sv[1], b, sizeof b) != 0) ok = 0;
+                    if (sys_unix_send(sv[0], "x", 1) != -1) ok = 0;
+                    if (sys_unix_send(sv[1], "yo", 2) != 2) ok = 0;
+                    if (sys_unix_recv(sv[0], b, sizeof b) != 2) ok = 0;
                     sys_unix_close(sv[0]); sys_unix_close(sv[1]);
                 }
             }
-            { /* (B) A LISTENER'S NAME IS RELEASED on unlisten, and re-bindable. */
+            {
                 int lid = sys_unix_listen("/run/sabi");
                 if (lid < 0) ok = 0;
                 else {
                     if (sys_unix_unlisten(lid) != 0) ok = 0;
-                    if (sys_unix_connect("/run/sabi") != -1) ok = 0;   /* nobody is listening any more */
-                    int l2 = sys_unix_listen("/run/sabi");             /* the name is free for reuse */
+                    if (sys_unix_connect("/run/sabi") != -1) ok = 0;
+                    int l2 = sys_unix_listen("/run/sabi");
                     if (l2 < 0) ok = 0; else sys_unix_unlisten(l2);
                 }
             }
-            { /* (C) AN OVER-LONG NAME IS REFUSED, not silently truncated -- a
-               *     truncated bind succeeds and then no connect ever matches. */
+            {
                 char big[200]; int i = 0;
                 big[i++] = '/'; while (i < 199) big[i++] = 'n'; big[i] = 0;
                 if (sys_unix_listen(big) != -1) ok = 0;
             }
-            { /* (D) epoll_ctl reports WHICH error. libuv treats EEXIST as
-               *     "already watching, MOD it" and aborts on anything else. */
+            {
                 int fds[2]; int ep = sys_epoll_create1(0);
                 if (ep < 3 || sys_pipe(fds) != 0) ok = 0;
                 else {
                     struct epoll_event ev = { POLLIN, 1 };
                     if (sys_epoll_ctl(ep, EPOLL_CTL_ADD, fds[0], &ev) != 0) ok = 0;
-                    if (sys_epoll_ctl(ep, EPOLL_CTL_ADD, fds[0], &ev) != -17) ok = 0;  /* -EEXIST */
-                    if (sys_epoll_ctl(ep, EPOLL_CTL_MOD, fds[1], &ev) != -2)  ok = 0;  /* -ENOENT */
-                    if (sys_epoll_ctl(ep, EPOLL_CTL_DEL, fds[1], 0)   != -2)  ok = 0;  /* -ENOENT */
+                    if (sys_epoll_ctl(ep, EPOLL_CTL_ADD, fds[0], &ev) != -17) ok = 0;
+                    if (sys_epoll_ctl(ep, EPOLL_CTL_MOD, fds[1], &ev) != -2)  ok = 0;
+                    if (sys_epoll_ctl(ep, EPOLL_CTL_DEL, fds[1], 0)   != -2)  ok = 0;
                     sys_fdclose(ep); sys_fdclose(fds[0]); sys_fdclose(fds[1]);
                 }
             }
-            { /* (E) /dev and /proc FILES can be opened and read. The
-               *     directories always stat'd; their contents never did, so
-               *     open() refused every synthetic file in the tree. */
+            {
                 char b[64];
                 int dn = sys_open("/dev/null");
                 if (dn < 0) ok = 0;
-                else { if (sys_fdread(dn, b, sizeof b) != 0) ok = 0; sys_fdclose(dn); }   /* /dev/null: immediate EOF */
+                else { if (sys_fdread(dn, b, sizeof b) != 0) ok = 0; sys_fdclose(dn); }
                 int mi = sys_open("/proc/meminfo");
                 if (mi < 0) ok = 0;
-                else { if (sys_fdread(mi, b, sizeof b) <= 0) ok = 0; sys_fdclose(mi); }   /* generated content */
+                else { if (sys_fdread(mi, b, sizeof b) <= 0) ok = 0; sys_fdclose(mi); }
                 int ur = sys_open("/dev/urandom");
                 if (ur < 0) ok = 0;
                 else {
-                    /* A char device is a STREAM: a second read must produce
-                     * more bytes, not the EOF a file's offset logic would give. */
                     if (sys_fdread(ur, b, 16) != 16) ok = 0;
                     if (sys_fdread(ur, b, 16) != 16) ok = 0;
                     sys_fdclose(ur);
@@ -2859,24 +2650,24 @@ static int run_command(char *line, char *cwd) {
             print(ok ? "sockabi: half-close(peer EOF, reverse still open) + listener name released/rebindable + long name refused + epoll_ctl EEXIST/ENOENT + /dev,/proc files open (urandom streams) -- OK\n"
                      : "sockabitest: VERIFY FAILED\n");
             if (!ok) g_status = 1;
-        } else if (streq(line, "unixtest")) {   /* AF_UNIX path-keyed stream sockets: cross-fork byte round-trip (M1169) */
-            int lid = sys_unix_listen("/run/ut");           /* bind BEFORE forking so the child can connect */
+        } else if (streq(line, "unixtest")) {
+            int lid = sys_unix_listen("/run/ut");
             if (lid < 0) { perr("unixtest: listen failed\n"); g_status = 1; }
             else {
                 long pid = sys_fork();
-                if (pid == 0) {                              /* child = client */
+                if (pid == 0) {
                     int ep = sys_unix_connect("/run/ut");
                     int ok = 0;
                     if (ep >= 0) {
                         sys_unix_send(ep, "ping", 4);
-                        char b[8]; long n = sys_unix_recv(ep, b, sizeof(b));   /* expect "pong" back */
+                        char b[8]; long n = sys_unix_recv(ep, b, sizeof(b));
                         ok = (n == 4 && b[0]=='p' && b[1]=='o' && b[2]=='n' && b[3]=='g');
                         sys_unix_close(ep);
                     }
                     sys_exit(ok ? 0 : 1);
-                } else if (pid > 0) {                        /* parent = server */
-                    int ep = sys_unix_accept(lid);           /* blocks until the child connects */
-                    char b[8]; long n = sys_unix_recv(ep, b, sizeof(b));       /* expect "ping" */
+                } else if (pid > 0) {
+                    int ep = sys_unix_accept(lid);
+                    char b[8]; long n = sys_unix_recv(ep, b, sizeof(b));
                     int got = (n == 4 && b[0]=='p' && b[1]=='i' && b[2]=='n' && b[3]=='g');
                     if (got) sys_unix_send(ep, "pong", 4);
                     int st = -1; sys_waitpid((int)pid, &st);
@@ -2886,28 +2677,28 @@ static int run_command(char *line, char *cwd) {
                     if (!ok) g_status = 1;
                 } else { perr("unixtest: fork failed\n"); g_status = 1; }
             }
-        } else if (streq(line, "unixpolltest")) {   /* unix_wait_any: poll/epoll-style readiness over 2 sockets (M1170) */
+        } else if (streq(line, "unixpolltest")) {
             int lid = sys_unix_listen("/run/up");
             if (lid < 0) { perr("unixpolltest: listen failed\n"); g_status = 1; }
             else {
                 long pid = sys_fork();
-                if (pid == 0) {                          /* child: two connections, traffic on the 2nd only */
+                if (pid == 0) {
                     int c0 = sys_unix_connect("/run/up");
                     int c1 = sys_unix_connect("/run/up");
                     int ok = 0;
                     if (c0 >= 0 && c1 >= 0) {
                         sys_unix_send(c1, "x", 1);
-                        char a = 0; long n = sys_unix_recv(c1, &a, 1);   /* await the parent's ack (keeps c0 open) */
+                        char a = 0; long n = sys_unix_recv(c1, &a, 1);
                         ok = (n == 1 && a == 'y');
                     }
                     sys_exit(ok ? 0 : 1);
-                } else if (pid > 0) {                    /* parent: accept both, poll — expect only the 2nd ready */
+                } else if (pid > 0) {
                     int s0 = sys_unix_accept(lid);
                     int s1 = sys_unix_accept(lid);
                     int eps[2]; eps[0] = s0; eps[1] = s1;
-                    int idx = sys_unix_wait_any(eps, 2);                 /* only s1 has data -> index 1 */
+                    int idx = sys_unix_wait_any(eps, 2);
                     char b = 0; long n = (idx >= 0) ? sys_unix_recv(eps[idx], &b, 1) : -1;
-                    sys_unix_send(s1, "y", 1);                           /* always ack so the child's recv unblocks */
+                    sys_unix_send(s1, "y", 1);
                     int st = -1; sys_waitpid((int)pid, &st);
                     sys_unix_close(s0); sys_unix_close(s1);
                     char nb[12]; print("unix_wait_any -> readable index "); itoa_simple(idx, nb); print(nb); print("\n");
@@ -2916,41 +2707,40 @@ static int run_command(char *line, char *cwd) {
                     if (!ok) g_status = 1;
                 } else { perr("unixpolltest: fork failed\n"); g_status = 1; }
             }
-        } else if (streq(line, "nicetest")) {   /* CFS weighted fair scheduling: nice 0 vs nice 10 CPU share (M1171) */
-            long shmid = sys_shmget(IPC_PRIVATE, 4096, IPC_CREAT);   /* shared counters, read by the parent after the run */
+        } else if (streq(line, "nicetest")) {
+            long shmid = sys_shmget(IPC_PRIVATE, 4096, IPC_CREAT);
             if (shmid < 0) { perr("nicetest: shmget failed\n"); g_status = 1; }
             else {
                 long a = sys_fork();
-                if (a == 0) {                            /* child A: nice 0 (high weight -> more CPU) */
+                if (a == 0) {
                     volatile unsigned long *m = (volatile unsigned long *)sys_shmat((int)shmid);
                     if (m) { sys_nice(0); unsigned long dl = sys_uptime_ms() + 2000;
                              while (sys_uptime_ms() < dl) for (int k = 0; k < 50000; k++) m[0]++; }
                     sys_exit(0);
                 }
                 long b = sys_fork();
-                if (b == 0) {                            /* child B: nice 10 (low weight -> less CPU) */
+                if (b == 0) {
                     volatile unsigned long *m = (volatile unsigned long *)sys_shmat((int)shmid);
                     if (m) { sys_nice(10); unsigned long dl = sys_uptime_ms() + 2000;
                              while (sys_uptime_ms() < dl) for (int k = 0; k < 50000; k++) m[1]++; }
                     sys_exit(0);
                 }
-                int st;                                  /* parent: off-CPU in waitpid so the two spinners share it */
+                int st;
                 if (a > 0) sys_waitpid((int)a, &st);
                 if (b > 0) sys_waitpid((int)b, &st);
-                volatile unsigned long *sh = (volatile unsigned long *)sys_shmat((int)shmid);   /* attach AFTER fork -> clean read */
+                volatile unsigned long *sh = (volatile unsigned long *)sys_shmat((int)shmid);
                 unsigned long ca = sh ? sh[0] : 0, cb = sh ? sh[1] : 0;
                 unsigned long ratio = cb ? ca / cb : 0;
                 char nb[24];
                 print("CFS nice0 vs nice10 work (Mops): "); itoa_simple((int)(ca / 1000000UL), nb); print(nb);
                 print(" vs "); itoa_simple((int)(cb / 1000000UL), nb); print(nb);
                 print(", ratio "); itoa_simple((int)ratio, nb); print(nb); print("x\n");
-                int ok = (ca > cb * 2);                  /* nice0 clearly out-ran nice10 (expect ~9x by weight) */
+                int ok = (ca > cb * 2);
                 print(ok ? "CFS: lower nice got proportionally more CPU (weighted fair scheduling) OK\n" : "nicetest: VERIFY FAILED\n");
                 if (!ok) g_status = 1;
                 if (sh) sys_shmdt((void *)sh);
             }
-        } else if (streq(line, "schedtest")) {   /* SCHED_FIFO real-time priority ordering (M1172) */
-            /* sched_get_priority_max/min (M1589): the range task_set_sched itself clamps to */
+        } else if (streq(line, "schedtest")) {
             int rng_ok = (sys_sched_get_priority_max(SCHED_FIFO) == 99 && sys_sched_get_priority_min(SCHED_FIFO) == 1 &&
                           sys_sched_get_priority_max(SCHED_RR) == 99 && sys_sched_get_priority_min(SCHED_RR) == 1 &&
                           sys_sched_get_priority_max(SCHED_OTHER) == 0 && sys_sched_get_priority_min(SCHED_OTHER) == 0 &&
@@ -2958,12 +2748,10 @@ static int run_command(char *line, char *cwd) {
             print(rng_ok ? "sched_get_priority_max/min: FIFO/RR 1..99, OTHER 0..0, bad policy -1 -- OK\n"
                          : "schedtest: sched_get_priority_max/min VERIFY FAILED\n");
             if (!rng_ok) g_status = 1;
-            /* sched_getscheduler/sched_getparam/sched_rr_get_interval (M1591) */
-            int getset_ok = (sys_sched_getscheduler() == SCHED_OTHER && sys_sched_getparam() == 0);  /* this
-                                                    * shell never called sched_setscheduler -> still its default */
+            int getset_ok = (sys_sched_getscheduler() == SCHED_OTHER && sys_sched_getparam() == 0);
             if (sys_sched_setscheduler(SCHED_FIFO, 42) == 0) {
                 if (sys_sched_getscheduler() != SCHED_FIFO || sys_sched_getparam() != 42) getset_ok = 0;
-                sys_sched_setscheduler(SCHED_OTHER, 0);       /* restore -- don't leave this interactive shell RT */
+                sys_sched_setscheduler(SCHED_OTHER, 0);
             } else getset_ok = 0;
             long rrsec = -1, rrnsec = -1;
             if (sys_sched_rr_get_interval(&rrsec, &rrnsec) != 0 || rrsec != 0 || rrnsec <= 0) getset_ok = 0;
@@ -2976,18 +2764,18 @@ static int run_command(char *line, char *cwd) {
             volatile unsigned long *sh = (shmid >= 0) ? (volatile unsigned long *)sys_shmat((int)shmid) : 0;
             if (sid < 0 || !sh) { print("schedtest: ipc setup failed\n"); g_status = 1; }
             else {
-                sh[0] = 0; sh[1] = 0; sh[2] = 0;             /* [0]=order counter, [1]=Lo finish slot, [2]=Hi finish slot */
+                sh[0] = 0; sh[1] = 0; sh[2] = 0;
                 struct sembuf op; op.sem_num = 0; op.sem_flg = 0;
                 long lo = sys_fork();
-                if (lo == 0) {                               /* child Lo: real-time FIFO priority 10 */
+                if (lo == 0) {
                     volatile unsigned long *m = (volatile unsigned long *)sys_shmat((int)shmid);
                     sys_sched_setscheduler(SCHED_FIFO, 10);
-                    op.sem_op = -1; sys_semop(sid, &op, 1);  /* block on the barrier until released */
-                    if (m) m[1] = ++m[0];                     /* record my finish order */
+                    op.sem_op = -1; sys_semop(sid, &op, 1);
+                    if (m) m[1] = ++m[0];
                     sys_exit(0);
                 }
                 long hi = sys_fork();
-                if (hi == 0) {                               /* child Hi: real-time FIFO priority 50 */
+                if (hi == 0) {
                     volatile unsigned long *m = (volatile unsigned long *)sys_shmat((int)shmid);
                     sys_sched_setscheduler(SCHED_FIFO, 50);
                     op.sem_op = -1; sys_semop(sid, &op, 1);
@@ -2995,30 +2783,30 @@ static int run_command(char *line, char *cwd) {
                     sys_exit(0);
                 }
                 if (lo > 0 && hi > 0) {
-                    sys_sleep(150);                          /* let both children reach + block on the barrier */
-                    op.sem_op = 2; sys_semop(sid, &op, 1);   /* release both at once -> scheduler picks by RT priority */
+                    sys_sleep(150);
+                    op.sem_op = 2; sys_semop(sid, &op, 1);
                     int st; sys_waitpid((int)lo, &st); sys_waitpid((int)hi, &st);
                     unsigned long ordLo = sh[1], ordHi = sh[2];
                     char nb[12];
                     print("SCHED_FIFO finish order: prio50="); itoa_simple((int)ordHi, nb); print(nb);
                     print(", prio10="); itoa_simple((int)ordLo, nb); print(nb); print("\n");
-                    int ok = (ordHi == 1 && ordLo == 2);     /* the higher-priority RT task ran to completion first */
+                    int ok = (ordHi == 1 && ordLo == 2);
                     print(ok ? "RT sched: higher-priority FIFO ran before lower (real-time priority) OK\n" : "schedtest: VERIFY FAILED\n");
                     if (!ok) g_status = 1;
                 } else { perr("schedtest: fork failed\n"); g_status = 1; }
                 sys_shmdt((void *)sh);
                 sys_semctl(sid, 0, IPC_RMID, 0);
             }
-        } else if (streq(line, "affinitytest")) {   /* sched_setaffinity/getaffinity: real per-core enforcement (M1557) */
+        } else if (streq(line, "affinitytest")) {
             long shmid = sys_shmget(IPC_PRIVATE, 4096, IPC_CREAT);
             volatile unsigned long *sh0 = (shmid >= 0) ? (volatile unsigned long *)sys_shmat((int)shmid) : 0;
             if (!sh0) { perr("affinitytest: shmget failed\n"); g_status = 1; }
             else {
                 sh0[0] = sh0[1] = sh0[2] = 0;
-                unsigned defmask = sys_sched_getaffinity();   /* whatever cores are online, before any restriction */
+                unsigned defmask = sys_sched_getaffinity();
 
                 long a = sys_fork();
-                if (a == 0) {                          /* child A: pin to core 0, prove every sample stays there */
+                if (a == 0) {
                     volatile unsigned long *m = (volatile unsigned long *)sys_shmat((int)shmid);
                     int ok = (sys_sched_setaffinity(1) == 0) && (sys_sched_getaffinity() == 1);
                     for (int i = 0; i < 200 && ok; i++) {
@@ -3029,16 +2817,14 @@ static int run_command(char *line, char *cwd) {
                     sys_exit(0);
                 }
                 long b = sys_fork();
-                if (b == 0) {                          /* child B: exclude the core it's CURRENTLY on -- must move
-                                                          * off it right away, not just "eventually" (M1557's forced
-                                                          * task_yield when self-excluding, the trickiest part of the fix) */
+                if (b == 0) {
                     volatile unsigned long *m = (volatile unsigned long *)sys_shmat((int)shmid);
                     int before = sys_sched_getcpu();
                     int ok;
-                    if (before < 0 || before >= 32) ok = 1;         /* not a small bit-index -- nothing to safely check */
+                    if (before < 0 || before >= 32) ok = 1;
                     else {
                         unsigned want = defmask & ~(1u << before);
-                        if (!want) ok = 1;                          /* only one core online -- nowhere to evict to */
+                        if (!want) ok = 1;
                         else {
                             ok = (sys_sched_setaffinity(want) == 0);
                             int after = sys_sched_getcpu();
@@ -3049,7 +2835,7 @@ static int run_command(char *line, char *cwd) {
                     sys_exit(0);
                 }
                 long c = sys_fork();
-                if (c == 0) {                          /* child C: a mask naming no real core is rejected, no side effect */
+                if (c == 0) {
                     volatile unsigned long *m = (volatile unsigned long *)sys_shmat((int)shmid);
                     unsigned orig = sys_sched_getaffinity();
                     int ok = (sys_sched_setaffinity(0) == -1) && (sys_sched_setaffinity(1u << 30) == -1);
@@ -3066,15 +2852,15 @@ static int run_command(char *line, char *cwd) {
                 if (!ok) g_status = 1;
                 sys_shmdt((void *)sh0);
             }
-        } else if (streq(line, "rawkey")) {   /* TTY raw mode: read ONE keystroke unbuffered, no Enter (M1174) */
+        } else if (streq(line, "rawkey")) {
             struct termios old, raw;
             if (sys_tcgetattr(&old) != 0) { print("rawkey: tcgetattr failed\n"); g_status = 1; }
             else {
-                raw = old; raw.c_lflag &= ~(unsigned)ICANON;   /* raw: per-keystroke delivery (ECHO kept) */
+                raw = old; raw.c_lflag &= ~(unsigned)ICANON;
                 sys_tcsetattr(&raw);
                 print("raw mode on: press one key (NO Enter)... ");
                 char ch = 0; long r = sys_read(0, &ch, 1);
-                sys_tcsetattr(&old);                            /* restore cooked line editing */
+                sys_tcsetattr(&old);
                 print("\n");
                 if (r == 1) {
                     const char *H = "0123456789abcdef"; char hx[3] = { H[(ch >> 4) & 15], H[ch & 15], 0 };
@@ -3083,24 +2869,24 @@ static int run_command(char *line, char *cwd) {
                     print("TTY raw line discipline OK (cooked mode restored)\n");
                 } else { print("rawkey: read returned "); printl(r); print("\n"); g_status = 1; }
             }
-        } else if (streq(line, "jobtest")) {   /* job control: kill(-pgid) signals a whole process group (M1176) */
+        } else if (streq(line, "jobtest")) {
             long a = sys_fork();
-            if (a == 0) {                            /* child A */
-                sys_signal(2, jobtest_sigint);       /* SIGINT(2) -> exit(42) */
-                for (int i = 0; i < 200; i++) sys_sleep(20);   /* bounded: self-exit 0 if no signal (no hang) */
+            if (a == 0) {
+                sys_signal(2, jobtest_sigint);
+                for (int i = 0; i < 200; i++) sys_sleep(20);
                 sys_exit(0);
             }
             long b = sys_fork();
-            if (b == 0) {                            /* child B */
+            if (b == 0) {
                 sys_signal(2, jobtest_sigint);
                 for (int i = 0; i < 200; i++) sys_sleep(20);
                 sys_exit(0);
             }
             if (a > 0 && b > 0) {
-                sys_setpgid((int)a, (int)a);         /* A leads a NEW group (isolated from the shell) */
-                sys_setpgid((int)b, (int)a);         /* B joins A's group */
-                sys_sleep(300);                      /* let both install their SIGINT handler */
-                int n = sys_killpg((int)a, 2);       /* kill(-pgid, SIGINT): the whole group */
+                sys_setpgid((int)a, (int)a);
+                sys_setpgid((int)b, (int)a);
+                sys_sleep(300);
+                int n = sys_killpg((int)a, 2);
                 int sa = -1, sb = -1; sys_waitpid((int)a, &sa); sys_waitpid((int)b, &sb);
                 char nb[12];
                 print("killpg signalled "); itoa_simple(n, nb); print(nb); print(" procs; child statuses ");
@@ -3109,16 +2895,12 @@ static int run_command(char *line, char *cwd) {
                 print(ok ? "job control: kill(-pgid) delivered SIGINT to the whole group OK\n" : "jobtest: VERIFY FAILED\n");
                 if (!ok) g_status = 1;
             } else { perr("jobtest: fork failed\n"); g_status = 1; }
-            int saved_fg = sys_tcgetpgrp();          /* tcgetpgrp (M1558): round-trip against tcsetpgrp, then
-                                                       * restore -- this is real console state (fg_pgid), shared
-                                                       * by the whole system, not per-process like the rest of
-                                                       * this test, so leaving it mutated would misroute this
-                                                       * interactive shell's own future ^C after the test returns */
+            int saved_fg = sys_tcgetpgrp();
             int pg_ok = (sys_tcsetpgrp(1234) == 0) && (sys_tcgetpgrp() == 1234);
             sys_tcsetpgrp(saved_fg);
             print(pg_ok ? "tcgetpgrp: reads back exactly what tcsetpgrp set OK\n" : "jobtest: tcgetpgrp VERIFY FAILED\n");
             if (!pg_ok) g_status = 1;
-            long sidshmid = sys_shmget(IPC_PRIVATE, 4096, IPC_CREAT);            /* getsid (M1580) */
+            long sidshmid = sys_shmget(IPC_PRIVATE, 4096, IPC_CREAT);
             volatile long *sidsh = (sidshmid >= 0) ? (volatile long *)sys_shmat((int)sidshmid) : 0;
             int sid_ok = (sidsh != 0);
             if (sid_ok) {
@@ -3126,12 +2908,12 @@ static int run_command(char *line, char *cwd) {
                 long gc = sys_fork();
                 if (gc == 0) {
                     volatile long *m = (volatile long *)sys_shmat((int)sidshmid);
-                    int mysid = sys_setsid();                      /* becomes session+group leader; sid = own pid */
-                    if (m) { m[0] = mysid; m[1] = sys_getsid(0); }  /* pid==0 -> the caller's own */
-                    sys_sleep(300);                                /* stay alive long enough for the parent to query us */
+                    int mysid = sys_setsid();
+                    if (m) { m[0] = mysid; m[1] = sys_getsid(0); }
+                    sys_sleep(300);
                     sys_exit(0);
                 }
-                sys_sleep(100);                                    /* let the child setsid before we query it */
+                sys_sleep(100);
                 long remote_sid = (gc > 0) ? sys_getsid((int)gc) : -1;
                 int st = -1; if (gc > 0) sys_waitpid((int)gc, &st);
                 sid_ok = (gc > 0 && sidsh[0] > 0 && sidsh[0] == sidsh[1] && sidsh[0] == gc && remote_sid == gc);
@@ -3140,48 +2922,48 @@ static int run_command(char *line, char *cwd) {
             print(sid_ok ? "getsid: a setsid()'d child's own sid==its pid; the parent's getsid(child_pid) reads the same value -- OK\n"
                          : "jobtest: getsid VERIFY FAILED\n");
             if (!sid_ok) g_status = 1;
-        } else if (streq(line, "sigsuspendtest")) {   /* sigsuspend: atomically unblock + wait + re-block (M1561) */
+        } else if (streq(line, "sigsuspendtest")) {
             long c = sys_fork();
             if (c == 0) {
-                sys_signal(10 /*SIGUSR1*/, sh_sigsuspend_handler);
-                sys_sigprocmask(0 /*SIG_BLOCK*/, 1u << 10);   /* baseline: blocked before the wait, like real usage */
-                long rc = sys_sigsuspend(0);                   /* unblock everything for the wait, re-block on return */
-                unsigned mask_after = sys_sigprocmask(0 /*SIG_BLOCK*/, 0);   /* empty set -> pure peek at the current mask */
+                sys_signal(10 , sh_sigsuspend_handler);
+                sys_sigprocmask(0 , 1u << 10);
+                long rc = sys_sigsuspend(0);
+                unsigned mask_after = sys_sigprocmask(0 , 0);
                 sys_exit((rc == -1 && g_sigsuspend_fired && (mask_after & (1u << 10))) ? 42 : 10);
             }
-            sys_sleep(150);                          /* let the child install the handler + reach sigsuspend first */
+            sys_sleep(150);
             int st = -1;
-            if (c > 0) { sys_sigqueue((int)c, 10, 0); sys_waitpid((int)c, &st); }   /* sys_kill() has no signal-number arg -- it's a WM close request, not POSIX kill(2) */
+            if (c > 0) { sys_sigqueue((int)c, 10, 0); sys_waitpid((int)c, &st); }
             int ok = (c > 0 && st == 42);
             print(ok ? "sigsuspend: blocked SIGUSR1, sigsuspend(0) unblocked+waited+delivered it, mask restored after -- OK\n"
                      : "sigsuspendtest: VERIFY FAILED\n");
             if (!ok) g_status = 1;
-        } else if (streq(line, "pdeathsigtest")) {   /* SIGCHLD-on-exit + prctl(PR_SET_PDEATHSIG) (M1562) */
+        } else if (streq(line, "pdeathsigtest")) {
             long shmid = sys_shmget(IPC_PRIVATE, 4096, IPC_CREAT);
             volatile unsigned long *sh = (shmid >= 0) ? (volatile unsigned long *)sys_shmat((int)shmid) : 0;
             if (!sh) { perr("pdeathsigtest: shmget failed\n"); g_status = 1; }
             else {
-                sh[0] = 0;                                       /* grandchild G's own pdeathsig result */
-                g_sigchld_fired = 0;                              /* explicit reset -- a rerun in the same session must not inherit a stale 1 */
-                sys_signal(17 /*SIGCHLD*/, sh_sigchld_handler);
+                sh[0] = 0;
+                g_sigchld_fired = 0;
+                sys_signal(17 , sh_sigchld_handler);
                 long p = sys_fork();
-                if (p == 0) {                                     /* P: forks G, then dies immediately, abandoning it */
+                if (p == 0) {
                     long g = sys_fork();
-                    if (g == 0) {                                  /* G: asks to be signalled when P (its parent) dies */
+                    if (g == 0) {
                         volatile unsigned long *m = (volatile unsigned long *)sys_shmat((int)shmid);
-                        g_pdeathsig_fired = 0;                      /* same reset concern -- G is a fresh COW copy of a long-lived shell */
-                        sys_signal(10 /*SIGUSR1*/, sh_pdeathsig_handler);
+                        g_pdeathsig_fired = 0;
+                        sys_signal(10 , sh_pdeathsig_handler);
                         sys_prctl(PR_SET_PDEATHSIG, 10);
                         int ok = 0;
                         for (int i = 0; i < 100 && !ok; i++) { sys_sleep(20); if (g_pdeathsig_fired) ok = 1; }
                         if (m) m[0] = (unsigned long)ok;
                         sys_exit(0);
                     }
-                    sys_exit(0);                                    /* P dies now -- G is still alive and waiting */
+                    sys_exit(0);
                 }
-                int st = -1; if (p > 0) sys_waitpid((int)p, &st);   /* reaps P -> app_reap's pdeathsig-notify path runs for G */
+                int st = -1; if (p > 0) sys_waitpid((int)p, &st);
                 int sigchld_ok = g_sigchld_fired;
-                sys_signal(17, 0);                                  /* disable again -- don't leak a handler into later commands */
+                sys_signal(17, 0);
                 int pd_ok = 0;
                 for (int i = 0; i < 100 && !pd_ok; i++) { if (sh[0]) { pd_ok = 1; break; } sys_sleep(20); }
                 int ok = sigchld_ok && pd_ok;
@@ -3190,44 +2972,41 @@ static int run_command(char *line, char *cwd) {
                 if (!ok) g_status = 1;
                 sys_shmdt((void *)sh);
             }
-        } else if (streq(line, "pausetest")) {   /* pause(): block until a signal, current mask unchanged (M1563) */
+        } else if (streq(line, "pausetest")) {
             long shmid = sys_shmget(IPC_PRIVATE, 4096, IPC_CREAT);
             volatile unsigned long *sh = (shmid >= 0) ? (volatile unsigned long *)sys_shmat((int)shmid) : 0;
             if (!sh) { perr("pausetest: shmget failed\n"); g_status = 1; }
             else {
-                sh[0] = 0;                                    /* elapsed ms the child measured around pause() */
+                sh[0] = 0;
                 long c = sys_fork();
                 if (c == 0) {
                     volatile unsigned long *m = (volatile unsigned long *)sys_shmat((int)shmid);
-                    sys_signal(10 /*SIGUSR1*/, sh_sigsuspend_handler);   /* a handler must exist or app_request_signal
-                                                                          * drops it and pause() blocks forever; its
-                                                                          * flag isn't read here -- elapsed time is
-                                                                          * the actual proof pause() really blocked */
+                    sys_signal(10 , sh_sigsuspend_handler);
                     unsigned long t0 = sys_uptime_ms();
                     sys_pause();
                     unsigned long t1 = sys_uptime_ms();
                     if (m) m[0] = t1 - t0;
                     sys_exit(0);
                 }
-                sys_sleep(200);                                /* let the child install the handler + reach pause() */
+                sys_sleep(200);
                 if (c > 0) { sys_sigqueue((int)c, 10, 0); int st; sys_waitpid((int)c, &st); }
                 unsigned long elapsed = sh[0];
-                int ok = (c > 0 && elapsed >= 150);             /* blocked for roughly the parent's sleep, not an instant return */
+                int ok = (c > 0 && elapsed >= 150);
                 print("pause: blocked "); printl((int)elapsed); print("ms until signalled (parent slept ~200ms) -- ");
                 sys_setcolor(ok ? 10 : 4); print(ok ? "OK\n" : "VERIFY FAILED\n"); sys_setcolor(0);
                 if (!ok) g_status = 1;
                 sys_shmdt((void *)sh);
             }
-        } else if (streq(line, "flocktest")) {   /* advisory whole-file locks: conflict then free on unlock (M1177) */
+        } else if (streq(line, "flocktest")) {
             const char *path = "/tmp/lck";
-            int r1 = sys_flock(path, LOCK_EX);                  /* parent takes an exclusive lock */
+            int r1 = sys_flock(path, LOCK_EX);
             long c1 = sys_fork();
-            if (c1 == 0) { int r = sys_flock(path, LOCK_EX | LOCK_NB); sys_exit(r < 0 ? 10 : 11); }   /* held -> conflict -> -1 */
+            if (c1 == 0) { int r = sys_flock(path, LOCK_EX | LOCK_NB); sys_exit(r < 0 ? 10 : 11); }
             int s1 = -1; if (c1 > 0) sys_waitpid((int)c1, &s1);
-            sys_flock(path, LOCK_UN);                            /* release it */
+            sys_flock(path, LOCK_UN);
             long c2 = sys_fork();
-            if (c2 == 0) { int r = sys_flock(path, LOCK_EX | LOCK_NB); sys_exit(r == 0 ? 20 : 21); }   /* now free -> 0 */
-            int s2 = -1; if (c2 > 0) sys_waitpid((int)c2, &s2);  /* c2 exits holding it -> app_reap releases it */
+            if (c2 == 0) { int r = sys_flock(path, LOCK_EX | LOCK_NB); sys_exit(r == 0 ? 20 : 21); }
+            int s2 = -1; if (c2 > 0) sys_waitpid((int)c2, &s2);
             char nb[12];
             print("flock: acquire="); itoa_simple(r1, nb); print(nb);
             print(", child-while-held="); itoa_simple(s1, nb); print(nb);
@@ -3235,28 +3014,28 @@ static int run_command(char *line, char *cwd) {
             int ok = (r1 == 0 && s1 == 10 && s2 == 20);
             print(ok ? "flock: exclusive lock conflicts while held, frees on unlock OK\n" : "flocktest: VERIFY FAILED\n");
             if (!ok) g_status = 1;
-        } else if (streq(line, "stoptest")) {   /* SIGTSTP/SIGCONT job suspend/resume (M1178) */
+        } else if (streq(line, "stoptest")) {
             long shmid = sys_shmget(IPC_PRIVATE, 4096, IPC_CREAT);
             volatile unsigned long *sh = shmid >= 0 ? (volatile unsigned long *)sys_shmat((int)shmid) : 0;
             if (!sh) { perr("stoptest: shm failed\n"); g_status = 1; }
             else {
-                sh[0] = 0; sh[1] = 0;                /* [0]=counter, [1]=exit-flag (init before fork) */
+                sh[0] = 0; sh[1] = 0;
                 long c = sys_fork();
-                if (c == 0) {                        /* child: spin incrementing the shared counter */
+                if (c == 0) {
                     volatile unsigned long *m = (volatile unsigned long *)sys_shmat((int)shmid);
                     if (m) while (!m[1]) { for (int k = 0; k < 30000; k++) m[0]++; }
                     sys_exit(0);
                 }
                 if (c > 0) {
-                    volatile unsigned long *ps = (volatile unsigned long *)sys_shmat((int)shmid);   /* post-fork attach (COW-safe writes) */
-                    sys_setpgid((int)c, (int)c);     /* child leads its own group, so killpg targets only it */
-                    sys_sleep(150);                  /* let it run */
-                    sys_killpg((int)c, SIGTSTP);     /* suspend the group */
+                    volatile unsigned long *ps = (volatile unsigned long *)sys_shmat((int)shmid);
+                    sys_setpgid((int)c, (int)c);
+                    sys_sleep(150);
+                    sys_killpg((int)c, SIGTSTP);
                     sys_sleep(60);
-                    unsigned long c1 = ps[0]; sys_sleep(150); unsigned long c2 = ps[0];   /* frozen while stopped */
-                    sys_killpg((int)c, SIGCONT);     /* resume */
-                    sys_sleep(150); unsigned long c3 = ps[0];                              /* advances after cont */
-                    ps[1] = 1;                       /* tell the now-running child to exit */
+                    unsigned long c1 = ps[0]; sys_sleep(150); unsigned long c2 = ps[0];
+                    sys_killpg((int)c, SIGCONT);
+                    sys_sleep(150); unsigned long c3 = ps[0];
+                    ps[1] = 1;
                     int st = -1; sys_waitpid((int)c, &st);
                     char nb[20];
                     print("counter ran to "); itoa_simple((int)(c1 / 1000), nb); print(nb);
@@ -3269,16 +3048,16 @@ static int run_command(char *line, char *cwd) {
                 } else { perr("stoptest: fork failed\n"); g_status = 1; }
                 sys_shmdt((void *)sh);
             }
-        } else if (streq(line, "mremaptest")) {   /* mremap: grow-in-place + MREMAP_MAYMOVE relocation (M1179) */
+        } else if (streq(line, "mremaptest")) {
             unsigned long P = 4096;
             int moved_ok = 0, grew_ok = 0;
             volatile unsigned char *A = (volatile unsigned char *)sys_mmap(P);
-            volatile unsigned char *B = (volatile unsigned char *)sys_mmap(P);   /* blocks the space just above A */
+            volatile unsigned char *B = (volatile unsigned char *)sys_mmap(P);
             if (A && B) {
                 A[0] = 0x11; A[100] = 0x22;
                 volatile unsigned char *A2 = (volatile unsigned char *)sys_mremap((void *)A, P, 4 * P, MREMAP_MAYMOVE);
                 if (A2) {
-                    A2[3 * P] = 0x33;   /* a freshly-grown (demand-paged) page */
+                    A2[3 * P] = 0x33;
                     moved_ok = (A2 != A && A2[0] == 0x11 && A2[100] == 0x22 && A2[3 * P] == 0x33);
                     sys_munmap((void *)A2, 4 * P);
                 }
@@ -3287,9 +3066,9 @@ static int run_command(char *line, char *cwd) {
             volatile unsigned char *C = (volatile unsigned char *)sys_mmap(P);
             if (C) {
                 C[0] = 0x44; C[50] = 0x55;
-                volatile unsigned char *C2 = (volatile unsigned char *)sys_mremap((void *)C, P, 2 * P, 0);   /* no MAYMOVE */
+                volatile unsigned char *C2 = (volatile unsigned char *)sys_mremap((void *)C, P, 2 * P, 0);
                 if (C2) {
-                    C2[P] = 0x66;       /* the grown page */
+                    C2[P] = 0x66;
                     grew_ok = (C2 == C && C2[0] == 0x44 && C2[50] == 0x55 && C2[P] == 0x66);
                     sys_munmap((void *)C2, 2 * P);
                 }
@@ -3299,8 +3078,8 @@ static int run_command(char *line, char *cwd) {
             int ok = moved_ok && grew_ok;
             print(ok ? "mremap: grow-in-place + MAYMOVE move (data preserved) OK\n" : "mremaptest: VERIFY FAILED\n");
             if (!ok) g_status = 1;
-        } else if (streq(line, "cfrtest")) {   /* copy_file_range: in-kernel file copy, byte-identical (M1181) */
-            long n = sys_copy_file_range("MOTD.TXT", "/tmp/cfr_out", 0);   /* FAT root -> RAM /tmp, in-kernel */
+        } else if (streq(line, "cfrtest")) {
+            long n = sys_copy_file_range("MOTD.TXT", "/tmp/cfr_out", 0);
             long sa = -1, sb = -1; char *a = slurp("MOTD.TXT", &sa); char *b = slurp("/tmp/cfr_out", &sb);
             int ok = (n > 0 && a && b && sa == sb && sa == n);
             if (ok) for (long i = 0; i < sa; i++) if (a[i] != b[i]) { ok = 0; break; }
@@ -3310,7 +3089,7 @@ static int run_command(char *line, char *cwd) {
             print(ok ? "copy_file_range: in-kernel file copy OK\n" : "cfrtest: VERIFY FAILED\n");
             if (!ok) g_status = 1;
             if (a) free(a); if (b) free(b);
-        } else if (startswith(line, "xattr ")) {   /* user.* extended attributes on ext2 /diskN files (M1182) */
+        } else if (startswith(line, "xattr ")) {
             char *p = line + 6; while (*p == ' ') p++;
             char sub[8]; int si = 0; while (*p && *p != ' ' && si < 7) sub[si++] = *p++; sub[si] = 0;
             while (*p == ' ') p++;
@@ -3331,7 +3110,7 @@ static int run_command(char *line, char *cwd) {
             } else if (streq(sub, "set") && path[0]) {
                 char name[80]; int ni = 0; while (*p && *p != ' ' && ni < 79) name[ni++] = *p++; name[ni] = 0;
                 while (*p == ' ') p++;
-                unsigned long vl = 0; while (p[vl]) vl++;                  /* value = rest of line (may have spaces) */
+                unsigned long vl = 0; while (p[vl]) vl++;
                 long n = sys_setxattr(path, name, p, vl);
                 if (n < 0) { print("xattr: set failed (needs an ext2 256-byte-inode file; name=user.* ; small value)\n"); g_status = 1; }
                 else print("xattr set\n");
@@ -3340,85 +3119,69 @@ static int run_command(char *line, char *cwd) {
                 if (sys_removexattr(path, name) < 0) { print("xattr: remove failed (not found?)\n"); g_status = 1; }
                 else print("xattr removed\n");
             } else print("usage: xattr get|set|rm|list PATH [user.NAME [VALUE]]\n");
-        } else if (streq(line, "ptytest")) {   /* pseudoterminal line discipline (M1185) */
+        } else if (streq(line, "ptytest")) {
             int m = sys_pty_open();
             if (m < 0) { perr("ptytest: pty_open failed\n"); g_status = 1; }
             else {
                 int s = m | 1; char b[80]; long n; int ok = 1;
-                sys_pty_ctl(m, PTY_SETFG, 99999);   /* INTR -> a bogus pgid: exercise the path, signal nobody */
-                /* 1) cooked: a line written to the master is readable by the slave */
+                sys_pty_ctl(m, PTY_SETFG, 99999);
                 sys_pty_write(m, "hi\n", 3);
                 n = sys_pty_read(s, b, sizeof b);
                 if (!(n == 3 && b[0]=='h' && b[1]=='i' && b[2]=='\n')) ok = 0;
-                /* 2) ECHO returned the typed line to the master */
                 n = sys_pty_read(m, b, sizeof b);
                 if (!(n >= 3 && b[0]=='h' && b[1]=='i')) ok = 0;
-                /* 3) ERASE (backspace): "ab\bc\n" -> slave sees "ac\n" */
                 sys_pty_write(m, "ab\bc\n", 5);
                 n = sys_pty_read(s, b, sizeof b);
                 if (!(n == 3 && b[0]=='a' && b[1]=='c' && b[2]=='\n')) ok = 0;
-                sys_pty_read(m, b, sizeof b);        /* drain the editing echo (one read grabs it all) */
-                /* 4) INTR (^C) flushes the pending line and echoes ^C */
+                sys_pty_read(m, b, sizeof b);
                 sys_pty_write(m, "xy\x03", 3);
                 n = sys_pty_read(m, b, sizeof b);
                 int sawC = 0; for (long i = 0; i + 1 < n; i++) if (b[i]=='^' && b[i+1]=='C') sawC = 1;
                 if (!sawC) ok = 0;
-                sys_pty_write(m, "z\n", 2);          /* a fresh line: "xy" must have been discarded */
+                sys_pty_write(m, "z\n", 2);
                 n = sys_pty_read(s, b, sizeof b);
                 if (!(n == 2 && b[0]=='z' && b[1]=='\n')) ok = 0;
-                sys_pty_read(m, b, sizeof b);        /* drain the "z\n" echo */
-                /* 5) raw mode (no ICANON/ECHO): bytes pass through immediately */
+                sys_pty_read(m, b, sizeof b);
                 sys_pty_ctl(m, PTY_SETMODE, 0);
                 sys_pty_write(m, "R", 1);
                 n = sys_pty_read(s, b, sizeof b);
                 if (!(n == 1 && b[0]=='R')) ok = 0;
-                /* 6) slave output is readable by the master */
                 sys_pty_write(s, "OUT", 3);
                 n = sys_pty_read(m, b, sizeof b);
                 if (!(n == 3 && b[0]=='O' && b[1]=='U' && b[2]=='T')) ok = 0;
-                /* 7) VEOF (^D) on an empty line: back to cooked mode, ^D -> slave read sees
-                 * EOF (n==0), and the pty is still usable afterward once the master writes a
-                 * real line (basic EOF-signaling coverage; ptytest had none before this).
-                 * NOTE: this does NOT specifically prove EOF is a one-shot flag (M1663's real
-                 * fix) -- pr_cnt(r)>0 short-circuits pty_read's eof check the moment new data
-                 * lands in the ring either way, so a stuck/uncleared eof flag from the OLD bug
-                 * would still pass this exact sequence. Isolating that needs a genuinely
-                 * blocking second read with nothing new written, which risks hanging this
-                 * single-threaded test if the fix regresses -- not attempted here. */
-                sys_pty_ctl(m, PTY_SETMODE, 0x00B);   /* ICANON|ECHO|ISIG */
+                sys_pty_ctl(m, PTY_SETMODE, 0x00B);
                 sys_pty_write(m, "\x04", 1);
                 n = sys_pty_read(s, b, sizeof b);
                 if (n != 0) ok = 0;
                 sys_pty_write(m, "ok\n", 3);
                 n = sys_pty_read(s, b, sizeof b);
                 if (!(n == 3 && b[0]=='o' && b[1]=='k' && b[2]=='\n')) ok = 0;
-                sys_pty_read(m, b, sizeof b);        /* drain the "ok\n" echo */
+                sys_pty_read(m, b, sizeof b);
                 sys_pty_close(m); sys_pty_close(s);
                 print(ok ? "pty: cooked + echo + erase + INTR-flush + raw + slave-output + EOF all OK\n"
                          : "ptytest: VERIFY FAILED\n");
                 if (!ok) g_status = 1;
             }
-        } else if (streq(line, "pipetest")) {   /* anonymous pipe + per-process fd table across fork (M1187) */
+        } else if (streq(line, "pipetest")) {
             int fds[2];
             if (sys_pipe(fds) != 0) { print("pipetest: pipe() failed\n"); g_status = 1; }
             else {
                 long pid = sys_fork();
-                if (pid == 0) {                          /* child: the writer */
-                    sys_fdclose(fds[0]);                 /* close the read end it inherited */
+                if (pid == 0) {
+                    sys_fdclose(fds[0]);
                     sys_fdwrite(fds[1], "hello pipe", 10);
-                    sys_fdclose(fds[1]);                 /* drop the write end -> EOF for the parent */
+                    sys_fdclose(fds[1]);
                     sys_exit(0);
                 }
                 int ok = 1;
-                sys_fdclose(fds[1]);                     /* parent drops its write end so EOF can fire */
+                sys_fdclose(fds[1]);
                 char b[32];
-                long n = sys_fdread(fds[0], b, sizeof b);    /* blocks until the child writes */
+                long n = sys_fdread(fds[0], b, sizeof b);
                 if (!(n == 10 && b[0] == 'h' && b[6] == 'p')) ok = 0;
-                long e = sys_fdread(fds[0], b, sizeof b);     /* child closed + exited -> EOF */
+                long e = sys_fdread(fds[0], b, sizeof b);
                 if (e != 0) ok = 0;
                 sys_fdclose(fds[0]);
                 int st = 0; sys_waitpid((int)pid, &st);
-                /* dup2: a 2nd pipe, write via a dup'd write fd, read the original */
                 int ok2 = 0, f2[2];
                 if (sys_pipe(f2) == 0) {
                     if (sys_dup2(f2[1], 9) == 9) {
@@ -3428,11 +3191,10 @@ static int run_command(char *line, char *cwd) {
                     }
                     sys_fdclose(9); sys_fdclose(f2[0]); sys_fdclose(f2[1]);
                 }
-                /* dup (M1587): onto the LOWEST free fd, unlike dup2's explicit target */
                 int ok3 = 0, f3[2];
                 if (sys_pipe(f3) == 0) {
                     int d = sys_dup(f3[1]);
-                    if (d > f3[1]) {                              /* the lowest free fd is always above both pipe ends */
+                    if (d > f3[1]) {
                         sys_fdwrite(d, "dp2", 3);
                         char c2[8]; long dn2 = sys_fdread(f3[0], c2, sizeof c2);
                         ok3 = (dn2 == 3 && c2[0] == 'd' && c2[2] == '2');
@@ -3443,36 +3205,35 @@ static int run_command(char *line, char *cwd) {
                 print((ok && ok2 && ok3) ? "pipe: fork round-trip + EOF + dup2 + dup all OK\n" : "pipetest: VERIFY FAILED\n");
                 if (!(ok && ok2 && ok3)) g_status = 1;
             }
-        } else if (streq(line, "sigpipetest")) {   /* write() with no readers left -> -1 (EPIPE) AND SIGPIPE (M1581) */
+        } else if (streq(line, "sigpipetest")) {
             int ok = 1;
             int fds[2];
             if (sys_pipe(fds) != 0) { print("sigpipetest: pipe() failed\n"); g_status = 1; }
             else {
                 g_sigpipe_fired = 0;
-                sys_signal(13 /*SIGPIPE*/, sh_sigpipe_handler);
-                sys_fdclose(fds[0]);                          /* drop the read end -> no readers left */
+                sys_signal(13 , sh_sigpipe_handler);
+                sys_fdclose(fds[0]);
                 char c = 'x';
                 long w = sys_fdwrite(fds[1], &c, 1);
                 ok = (w == -1 && g_sigpipe_fired);
                 sys_fdclose(fds[1]);
-                sys_signal(13, 0);                             /* disable again -- don't leak a handler into later commands */
+                sys_signal(13, 0);
             }
             print(ok ? "write() to a pipe with no readers left: -1 (EPIPE) AND SIGPIPE delivered -- OK\n"
                      : "sigpipetest: VERIFY FAILED\n");
             if (!ok) g_status = 1;
-        } else if (streq(line, "polltest")) {   /* poll(2) readiness multiplex over the fd table (M1210) */
+        } else if (streq(line, "polltest")) {
             int ok = 1, fds[2];
             if (sys_pipe(fds) != 0) { print("polltest: pipe() failed\n"); g_status = 1; }
             else {
                 long pid = sys_fork();
-                if (pid == 0) {                      /* child: make the read end readable */
+                if (pid == 0) {
                     sys_fdclose(fds[0]);
                     sys_fdwrite(fds[1], "P", 1);
                     sys_fdclose(fds[1]);
                     sys_exit(0);
                 }
-                sys_fdclose(fds[1]);                 /* parent drops its write end */
-                /* (A) block in poll until the child writes -> 1, POLLIN set */
+                sys_fdclose(fds[1]);
                 struct pollfd p = { fds[0], POLLIN, 0 };
                 long r = sys_poll(&p, 1, 1000);
                 if (!(r == 1 && (p.revents & POLLIN))) ok = 0;
@@ -3480,36 +3241,32 @@ static int run_command(char *line, char *cwd) {
                 if (!(n == 1 && b[0] == 'P')) ok = 0;
                 sys_fdclose(fds[0]);
                 int st = 0; sys_waitpid((int)pid, &st);
-                /* (B) idle read end (writer still open) + short timeout -> 0, no revents */
                 int f2[2];
                 if (sys_pipe(f2) == 0) {
                     struct pollfd q = { f2[0], POLLIN, (short)0xFF };
                     if (!(sys_poll(&q, 1, 30) == 0 && q.revents == 0)) ok = 0;
-                    /* (C) the empty write end is immediately POLLOUT-ready (timeout 0) */
                     struct pollfd w = { f2[1], POLLOUT, 0 };
                     if (!(sys_poll(&w, 1, 0) == 1 && (w.revents & POLLOUT))) ok = 0;
                     sys_fdclose(f2[0]); sys_fdclose(f2[1]);
                 } else ok = 0;
-                /* (D) a never-opened fd -> POLLNVAL (counts toward the ready total) */
                 struct pollfd bad = { 999, POLLIN, 0 };
                 if (!(sys_poll(&bad, 1, 0) == 1 && (bad.revents & POLLNVAL))) ok = 0;
                 print(ok ? "poll: blocking POLLIN + timeout=0 + POLLOUT + POLLNVAL all OK\n"
                          : "polltest: VERIFY FAILED\n");
                 if (!ok) g_status = 1;
             }
-        } else if (streq(line, "selecttest")) {   /* select(2): fd_set-shaped readiness multiplex (M1584) */
+        } else if (streq(line, "selecttest")) {
             int ok = 1, fds[2];
             if (sys_pipe(fds) != 0) { print("selecttest: pipe() failed\n"); g_status = 1; }
             else {
                 long pid = sys_fork();
-                if (pid == 0) {                      /* child: make the read end readable */
+                if (pid == 0) {
                     sys_fdclose(fds[0]);
                     sys_fdwrite(fds[1], "S", 1);
                     sys_fdclose(fds[1]);
                     sys_exit(0);
                 }
-                sys_fdclose(fds[1]);                 /* parent drops its write end */
-                /* (A) block in select until the child writes -> 1, the bit set */
+                sys_fdclose(fds[1]);
                 fd_set rset; FD_ZERO(&rset); FD_SET(fds[0], &rset);
                 struct timeval tv1 = { 1, 0 };
                 long r = sys_select(fds[0] + 1, &rset, 0, 0, &tv1);
@@ -3518,20 +3275,16 @@ static int run_command(char *line, char *cwd) {
                 if (!(n == 1 && b[0] == 'S')) ok = 0;
                 sys_fdclose(fds[0]);
                 int st = 0; sys_waitpid((int)pid, &st);
-                /* (B) idle read end (writer still open) + short timeout -> 0, bit cleared */
                 int f2[2];
                 if (sys_pipe(f2) == 0) {
                     fd_set rset2; FD_ZERO(&rset2); FD_SET(f2[0], &rset2);
                     struct timeval tv2 = { 0, 30000 };
                     if (!(sys_select(f2[0] + 1, &rset2, 0, 0, &tv2) == 0 && !FD_ISSET(f2[0], &rset2))) ok = 0;
-                    /* (C) the empty write end is immediately writable (timeout 0) */
                     fd_set wset; FD_ZERO(&wset); FD_SET(f2[1], &wset);
                     struct timeval tv3 = { 0, 0 };
                     if (!(sys_select(f2[1] + 1, 0, &wset, 0, &tv3) == 1 && FD_ISSET(f2[1], &wset))) ok = 0;
                     sys_fdclose(f2[0]); sys_fdclose(f2[1]);
                 } else ok = 0;
-                /* (D) an fd beyond the fd table's own range -> -1 (EBADF-equivalent), matching
-                 * real select; unlike polltest's arbitrary 999, must stay < FD_SETSIZE (32) */
                 fd_set badset; FD_ZERO(&badset); FD_SET(30, &badset);
                 struct timeval tv4 = { 0, 0 };
                 if (sys_select(31, &badset, 0, 0, &tv4) != -1) ok = 0;
@@ -3539,7 +3292,7 @@ static int run_command(char *line, char *cwd) {
                          : "selecttest: VERIFY FAILED\n");
                 if (!ok) g_status = 1;
             }
-        } else if (streq(line, "ppolltest")) {   /* ppoll: like poll, but signal-interruptible (M1573) */
+        } else if (streq(line, "ppolltest")) {
             int ok = 1, fds[2];
             if (sys_pipe(fds) != 0) { print("ppolltest: pipe() failed\n"); g_status = 1; }
             else {
@@ -3548,13 +3301,13 @@ static int run_command(char *line, char *cwd) {
                 if (!sh) ok = 0;
                 else {
                     sh[0] = 0; sh[1] = 0;
-                    long c = sys_fork();     /* fork inherits fds[0] -- nobody ever writes to it, so it never becomes ready on its own */
+                    long c = sys_fork();
                     if (c == 0) {
-                        sys_signal(10 /*SIGUSR1*/, sh_sigsuspend_handler);   /* required, or the signal is dropped */
+                        sys_signal(10 , sh_sigsuspend_handler);
                         volatile unsigned long *m = (volatile unsigned long *)sys_shmat((int)shmid);
                         struct pollfd p = { fds[0], POLLIN, 0 };
                         unsigned long t0 = sys_uptime_ms();
-                        long r = sys_ppoll(&p, 1, 10000, 0);   /* 10s timeout, unblock everything for the wait */
+                        long r = sys_ppoll(&p, 1, 10000, 0);
                         unsigned long elapsed = sys_uptime_ms() - t0;
                         if (m) { m[0] = elapsed; m[1] = (unsigned long)(r == -1 ? 1 : 0); }
                         sys_exit(0);
@@ -3562,7 +3315,7 @@ static int run_command(char *line, char *cwd) {
                     sys_sleep(200);
                     if (c > 0) { sys_sigqueue((int)c, 10, 0); int st; sys_waitpid((int)c, &st); }
                     unsigned long elapsed = sh[0]; int interrupted = (int)sh[1];
-                    ok = (elapsed < 2000 && interrupted);   /* returned in well under the 10s timeout, reporting -1 */
+                    ok = (elapsed < 2000 && interrupted);
                     print("ppoll: a 10s-timeout wait interrupted by a signal after "); printl((int)elapsed); print("ms -- ");
                     sys_setcolor(ok ? 10 : 4); print(ok ? "OK\n" : "VERIFY FAILED\n"); sys_setcolor(0);
                     if (!ok) g_status = 1;
@@ -3570,19 +3323,18 @@ static int run_command(char *line, char *cwd) {
                 }
                 sys_fdclose(fds[0]); sys_fdclose(fds[1]);
             }
-        } else if (streq(line, "iovtest")) {   /* readv/writev: scatter-gather over an fd (M1574) */
+        } else if (streq(line, "iovtest")) {
             int ok = 1, fds[2];
             if (sys_pipe(fds) != 0) { perr("iovtest: pipe failed\n"); g_status = 1; }
             else {
-                char a[7] = "Hello, ", b[6] = "world!";       /* 7 + 6 = 13 bytes: "Hello, world!" */
+                char a[7] = "Hello, ", b[6] = "world!";
                 struct iovec wiov[2] = { { a, 7 }, { b, 6 } };
                 long wn = sys_writev(fds[1], wiov, 2);
                 if (wn != 13) ok = 0;
-                char r1[5] = {0}, r2[8] = {0};                 /* differently-sized read segments: 5 + 8 = 13 */
+                char r1[5] = {0}, r2[8] = {0};
                 struct iovec riov[2] = { { r1, 5 }, { r2, 8 } };
                 long rn = sys_readv(fds[0], riov, 2);
                 if (rn != 13) ok = 0;
-                /* "Hello, world!" split across the two DIFFERENTLY-sized buffers: "Hello" + ", world!" */
                 if (!(r1[0] == 'H' && r1[4] == 'o')) ok = 0;
                 if (!(r2[0] == ',' && r2[7] == '!')) ok = 0;
                 sys_fdclose(fds[0]); sys_fdclose(fds[1]);
@@ -3590,27 +3342,24 @@ static int run_command(char *line, char *cwd) {
             print(ok ? "readv/writev: two-segment scatter-gather over a pipe, byte-exact join/split -- OK\n"
                      : "iovtest: VERIFY FAILED\n");
             if (!ok) g_status = 1;
-        } else if (streq(line, "splicetest")) {  /* splice/tee: zero-copy pipe->pipe movement (M1211) */
+        } else if (streq(line, "splicetest")) {
             int ok = 1, a[2], b[2];
             if (sys_pipe(a) != 0 || sys_pipe(b) != 0) { print("splicetest: pipe() failed\n"); g_status = 1; }
             else {
-                /* splice: move "hello world" from a -> b, CONSUMING a */
                 sys_fdwrite(a[1], "hello world", 11);
                 if (sys_splice(a[0], b[1], 100) != 11) ok = 0;
                 char buf[32]; long n = sys_fdread(b[0], buf, sizeof buf);
                 if (!(n == 11 && buf[0] == 'h' && buf[10] == 'd')) ok = 0;
-                /* the source is now drained (splice consumed it): poll says not readable */
                 struct pollfd pf = { a[0], POLLIN, 0 };
                 if (sys_poll(&pf, 1, 0) != 0) ok = 0;
                 sys_fdclose(a[0]); sys_fdclose(a[1]); sys_fdclose(b[0]); sys_fdclose(b[1]);
-                /* tee: copy "abc" from c -> d WITHOUT consuming c */
                 int c[2], d[2];
                 if (sys_pipe(c) == 0 && sys_pipe(d) == 0) {
                     sys_fdwrite(c[1], "abc", 3);
                     if (sys_tee(c[0], d[1], 100) != 3) ok = 0;
-                    char e[8]; long dn = sys_fdread(d[0], e, sizeof e);   /* dest got the copy */
+                    char e[8]; long dn = sys_fdread(d[0], e, sizeof e);
                     if (!(dn == 3 && e[0] == 'a' && e[2] == 'c')) ok = 0;
-                    char f[8]; long cn = sys_fdread(c[0], f, sizeof f);   /* source STILL readable */
+                    char f[8]; long cn = sys_fdread(c[0], f, sizeof f);
                     if (!(cn == 3 && f[0] == 'a' && f[2] == 'c')) ok = 0;
                     sys_fdclose(c[0]); sys_fdclose(c[1]); sys_fdclose(d[0]); sys_fdclose(d[1]);
                 } else ok = 0;
@@ -3618,39 +3367,34 @@ static int run_command(char *line, char *cwd) {
                          : "splicetest: VERIFY FAILED\n");
                 if (!ok) g_status = 1;
             }
-        } else if (streq(line, "memfdtest")) {  /* memfd_create + F_SEAL file seals (M1212) */
+        } else if (streq(line, "memfdtest")) {
             int ok = 1;
             int fd = sys_memfd_create("scratch", MFD_ALLOW_SEALING);
             if (fd < 3) { perr("memfdtest: memfd_create failed\n"); g_status = 1; }
             else {
-                /* write, rewind, read back */
                 if (sys_fdwrite(fd, "hello world", 11) != 11) ok = 0;
                 sys_lseek(fd, 0, SEEK_SET);
                 char b[32]; long n = sys_fdread(fd, b, sizeof b);
                 if (!(n == 11 && b[0] == 'h' && b[10] == 'd')) ok = 0;
-                /* SEAL_GROW: can't grow, but a shrink is still allowed */
                 if (sys_memfd_seal(fd, F_SEAL_GROW) < 0) ok = 0;
-                if (sys_ftruncate(fd, 100) != -1) ok = 0;        /* grow rejected */
-                if (sys_ftruncate(fd, 5) != 0) ok = 0;           /* shrink ok -> "hello" */
-                /* SEAL_SHRINK: now a shrink is rejected too */
+                if (sys_ftruncate(fd, 100) != -1) ok = 0;
+                if (sys_ftruncate(fd, 5) != 0) ok = 0;
                 if (sys_memfd_seal(fd, F_SEAL_SHRINK) < 0) ok = 0;
-                if (sys_ftruncate(fd, 2) != -1) ok = 0;          /* shrink rejected */
-                /* SEAL_WRITE: writes rejected, contents intact */
+                if (sys_ftruncate(fd, 2) != -1) ok = 0;
                 if (sys_memfd_seal(fd, F_SEAL_WRITE) < 0) ok = 0;
                 sys_lseek(fd, 0, SEEK_SET);
-                if (sys_fdwrite(fd, "X", 1) != -1) ok = 0;       /* write rejected */
+                if (sys_fdwrite(fd, "X", 1) != -1) ok = 0;
                 sys_lseek(fd, 0, SEEK_SET);
                 char c[16]; long cn = sys_fdread(fd, c, sizeof c);
-                if (!(cn == 5 && c[0] == 'h' && c[4] == 'o')) ok = 0;   /* unchanged "hello" */
-                /* SEAL_SEAL: no further seals can be added */
+                if (!(cn == 5 && c[0] == 'h' && c[4] == 'o')) ok = 0;
                 if (sys_memfd_seal(fd, F_SEAL_SEAL) < 0) ok = 0;
-                if (sys_memfd_seal(fd, F_SEAL_WRITE) != -1) ok = 0;     /* sealing is sealed */
+                if (sys_memfd_seal(fd, F_SEAL_WRITE) != -1) ok = 0;
                 sys_fdclose(fd);
                 print(ok ? "memfd: rw + ftruncate + SEAL_GROW/SHRINK/WRITE/SEAL all enforced -- OK\n"
                          : "memfdtest: VERIFY FAILED\n");
                 if (!ok) g_status = 1;
             }
-        } else if (streq(line, "fsynctest")) {   /* fsync/fdatasync/sync_file_range: real for a file fd, denied otherwise (M1566) */
+        } else if (streq(line, "fsynctest")) {
             int ok = 1;
             sys_writefile("/tmp/FS.TXT", "durable", 7);
             int fd = sys_open("/tmp/FS.TXT");
@@ -3662,37 +3406,23 @@ static int run_command(char *line, char *cwd) {
                 sys_fdclose(fd);
             }
             sys_delete("/tmp/FS.TXT");
-            int mfd = sys_memfd_create("m", 0);            /* no notion of "reached stable storage" for a memfd here -- must be denied */
+            int mfd = sys_memfd_create("m", 0);
             if (mfd < 0 || sys_fsync(mfd) != -1) ok = 0;
             if (mfd >= 0) sys_fdclose(mfd);
-            sys_sync();                                    /* sync (M1588): no fd, no return value to check -- real
-                                                              * POSIX sync() has no failure mode either; the only
-                                                              * thing to prove is that it returns at all rather than
-                                                              * hanging, which this command finishing and printing
-                                                              * its own result right below already demonstrates */
+            sys_sync();
             print(ok ? "fsync/fdatasync/sync_file_range: 0 on a real file fd (write-through already durable), -1 on a memfd; sync() returns -- OK\n"
                      : "fsynctest: VERIFY FAILED\n");
             if (!ok) g_status = 1;
         } else if (streq(line, "lxabitest")) {
-            /* M1938: execute the `syscall` INSTRUCTION from ring 3 and prove it
-             * lands in the Linux ABI dispatcher, not the native int 0x80 one.
-             *
-             * Before this the instruction was unarmed (EFER.SCE clear), so it
-             * raised #UD and killed the task -- which is also the failure mode
-             * if any part of the entry path is wrong, since a bad stack switch
-             * cannot return. Reaching the next line at all is most of the test.
-             *
-             * The write() output goes through the kernel console, so unlike
-             * ring-3 print() it reaches COM1 and a headless run can grep it. */
             long pid = -1, nosys = 0, wrote = -1;
             static const char msg[] = "[lxabi] hello from a LINUX syscall in ring 3\n";
 
-            __asm__ volatile("syscall" : "=a"(pid)   : "a"(39L)   : "rcx", "r11", "memory");   /* Linux getpid */
-            __asm__ volatile("syscall" : "=a"(nosys) : "a"(9999L) : "rcx", "r11", "memory");   /* unimplemented */
+            __asm__ volatile("syscall" : "=a"(pid)   : "a"(39L)   : "rcx", "r11", "memory");
+            __asm__ volatile("syscall" : "=a"(nosys) : "a"(9999L) : "rcx", "r11", "memory");
             __asm__ volatile("syscall"
                              : "=a"(wrote)
                              : "a"(1L), "D"(1L), "S"(msg), "d"((long)sizeof msg - 1)
-                             : "rcx", "r11", "memory");                                        /* Linux write */
+                             : "rcx", "r11", "memory");
 
             int ok = 1;
             if (pid <= 0)                       { print("lxabitest: getpid via syscall returned nothing sane\n"); ok = 0; }
@@ -3704,21 +3434,12 @@ static int run_command(char *line, char *cwd) {
                 print(", unknown call -> -ENOSYS, write echoed to the kernel console -- OK\n");
             } else print("lxabitest: VERIFY FAILED\n");
         } else if (startswith(line, "ext2caps")) {
-            /* M1937: the Phase-1 completion bar for the self-hosting campaign --
-             * everything a borrowed userland needs from a filesystem and the
-             * boot FAT32 volume cannot provide at all: long mixed-case names,
-             * deep paths, symlinks, hard links, case SENSITIVITY, a directory
-             * with far more entries than one block, and a file far larger than
-             * any buffer. Runs on the ext2 volume; pass a different mount as an
-             * argument if it is not /disk2. */
             const char *M = "/disk2";
             { const char *q = line + 8; while (*q == ' ') q++; if (*q) M = q; }
             int ok = 1;
             char p[192], p2[192];
             int ml = 0; while (M[ml] && ml < 64) ml++;
 
-            /* (1) case SENSITIVITY: FAT32 folds case, so Foo/foo are one file
-             *     there. On ext2 they must be two, with distinct contents. */
             { int n = 0; for (int i = 0; i < ml; i++) p[n++] = M[i];
               for (const char *t = "/Case.txt"; *t; t++) p[n++] = *t; p[n] = 0; }
             { int n = 0; for (int i = 0; i < ml; i++) p2[n++] = M[i];
@@ -3734,8 +3455,6 @@ static int run_command(char *line, char *cwd) {
                 }
             }
 
-            /* (2) a DEEP path: 7 nested 20-char directories, ~160 chars total.
-             *     The boot volume's 8.3 names cannot express this at all. */
             if (ok) {
                 int n = 0; for (int i = 0; i < ml; i++) p[n++] = M[i];
                 for (int d = 0; d < 7 && ok; d++) {
@@ -3755,7 +3474,6 @@ static int run_command(char *line, char *cwd) {
                 }
             }
 
-            /* (3) symlink: created, read back UNFOLLOWED, and followed on read */
             if (ok) {
                 int n = 0; for (int i = 0; i < ml; i++) p2[n++] = M[i];
                 for (const char *t = "/link-to-case"; *t; t++) p2[n++] = *t; p2[n] = 0;
@@ -3770,8 +3488,6 @@ static int run_command(char *line, char *cwd) {
                 }
             }
 
-            /* (4) hard link: a second name for the SAME inode -- the contents
-             *     must survive unlinking the original name */
             if (ok) {
                 int n = 0; for (int i = 0; i < ml; i++) p[n++] = M[i];
                 for (const char *t = "/hl-a.txt"; *t; t++) p[n++] = *t; p[n] = 0;
@@ -3781,14 +3497,12 @@ static int run_command(char *line, char *cwd) {
                 if (sys_writefile(p, "shared-inode", 12) < 0) { print("ext2caps: hardlink setup failed\n"); ok = 0; }
                 else if (sys_link(p, p2) < 0) { print("ext2caps: hard link failed\n"); ok = 0; }
                 else {
-                    sys_delete(p);                       /* drop the ORIGINAL name */
+                    sys_delete(p);
                     char g[16]; long r = sys_readfile(p2, g, sizeof g);
                     if (r != 12 || g[0] != 's') { print("ext2caps: hard link did not survive unlinking the original\n"); ok = 0; }
                 }
             }
 
-            /* (5) 400 files in ONE directory: ~170 entries fit a 4 KiB block,
-             *     so this needs the directory to GROW (M1933) */
             int made = 0;
             if (ok) {
                 int base = 0; for (int i = 0; i < ml; i++) p[base++] = M[i];
@@ -3813,10 +3527,6 @@ static int run_command(char *line, char *cwd) {
                 print(mb); print(" files in one directory -- OK\n"); }
             else print("ext2caps: VERIFY FAILED\n");
         } else if (startswith(line, "fdcaptest")) {
-            /* M1936: the raised process/fd/path caps. 24 fds (21 usable after
-             * stdio) is below what ordinary tools open at startup, and the
-             * per-fd path was 64 bytes with SILENT truncation -- which would
-             * mangle any moderately nested source path. */
             int ok = 1, opened = 0;
             static int fds[120];
             sys_writefile("/tmp/CAP.TXT", "x", 1);
@@ -3832,20 +3542,13 @@ static int run_command(char *line, char *cwd) {
                 print("fdcaptest: only "); print(ob); print(" concurrent fds (want >=100)\n"); ok = 0;
             }
 
-            /* A path longer than the old 64-byte buffer must survive a
-             * round-trip -- truncation would either fail or, far worse,
-             * silently read and write a DIFFERENT file. */
             if (ok) {
-                /* On the EXT2 volume, not /tmp: tmpfs caps names at 64 chars,
-                 * so a 100-char basename cannot round-trip there at all (the
-                 * first version of this test used /tmp and failed for that
-                 * reason, not because of the fd path). ext2 allows 255. */
                 const char *D = "/disk2";
                 { const char *q = line + 9; while (*q == ' ') q++; if (*q) D = q; }
                 char lp[160]; int n2 = 0;
                 for (const char *t = D; *t; t++) lp[n2++] = *t;
                 lp[n2++] = '/';
-                for (int k = 0; k < 100; k++) lp[n2++] = (char)('a' + (k % 26));   /* 100-char basename */
+                for (int k = 0; k < 100; k++) lp[n2++] = (char)('a' + (k % 26));
                 lp[n2] = 0;
                 if (sys_writefile(lp, "deep-path-payload", 17) < 0) { print("fdcaptest: long-path write failed\n"); ok = 0; }
                 else {
@@ -3856,8 +3559,6 @@ static int run_command(char *line, char *cwd) {
                         if (fd2 < 0) { print("fdcaptest: long path not openable as an fd\n"); ok = 0; }
                         else {
                             char g[32]; long rn = sys_fdread(fd2, g, sizeof g);
-                            /* the fd remembers its OWN copy of the path -- this is
-                             * what the 64-byte buffer used to truncate */
                             if (rn != 17 || g[0] != 'd') { print("fdcaptest: fd on a long path read wrong data\n"); ok = 0; }
                             sys_fdclose(fd2);
                         }
@@ -3865,15 +3566,10 @@ static int run_command(char *line, char *cwd) {
                     sys_delete(lp);
                 }
             }
-            /* M1937: a path too long to REPRESENT must be refused, not
-             * truncated. Truncation is the dangerous outcome -- a shortened
-             * path names a DIFFERENT file, so the call "succeeds" against the
-             * wrong target. Before the guard this created a file at the
-             * truncated name and returned success. */
             if (ok) {
                 char xl[400]; int n3 = 0;
                 for (const char *t = "/disk2/"; *t; t++) xl[n3++] = *t;
-                for (int k = 0; k < 300; k++) xl[n3++] = 'z';     /* ~307 chars > VFS_PATH_MAX */
+                for (int k = 0; k < 300; k++) xl[n3++] = 'z';
                 xl[n3] = 0;
                 if (sys_writefile(xl, "nope", 4) >= 0) {
                     print("fdcaptest: a 307-char path was ACCEPTED (silently truncated to another name)\n");
@@ -3886,17 +3582,6 @@ static int run_command(char *line, char *cwd) {
                 print(" concurrent fds, 105-char path round-trips, 307-char path refused not truncated -- OK\n");
             } else print("fdcaptest: VERIFY FAILED\n");
         } else if (startswith(line, "streamtest")) {
-            /* M1935: build a file FAR larger than any buffer we hold, through
-             * the ordinary fd path, on the ext2 volume. Before this, every
-             * write through a file fd read-modify-wrote the WHOLE file and was
-             * hard-capped at 1 MiB (FILEFD_CAP), so a 4 MiB file was simply
-             * not expressible -- which is also why no toolchain could ever run
-             * here. 4 MiB in 64 KiB chunks is 64 writes; the whole point is
-             * that peak memory stays at one chunk. */
-            /* Optional path argument; defaults to the ext2 volume. Which /diskN
-             * that is depends on how many drives precede it in the scan (the
-             * FAT32 boot disk takes /disk1, so ext2 lands on /disk2) -- so the
-             * path is an argument rather than a hardcoded guess. */
             const char *P = "/disk2/stream.bin";
             { const char *q = line + 10; while (*q == ' ') q++; if (*q) P = q; }
             const unsigned long CH = 64ul * 1024, TOTAL = 4ul * 1024 * 1024;
@@ -3904,7 +3589,7 @@ static int run_command(char *line, char *cwd) {
             int ok = 1;
             if (!bufp) { print("streamtest: out of memory\n"); ok = 0; }
             if (ok) {
-                sys_delete(P);                              /* start clean if a previous run left it */
+                sys_delete(P);
                 int fd = sys_openat(AT_FDCWD, P, O_WRONLY | O_CREAT);
                 if (fd < 0) {
                     print("streamtest: cannot create "); print(P);
@@ -3922,7 +3607,7 @@ static int run_command(char *line, char *cwd) {
                     sys_fdclose(fd);
                 }
             }
-            if (ok) {   /* verify by POSITION, including well past the old 1 MiB cap */
+            if (ok) {
                 int rfd = sys_open(P);
                 if (rfd < 0) { print("streamtest: reopen failed\n"); ok = 0; }
                 else {
@@ -3939,7 +3624,6 @@ static int run_command(char *line, char *cwd) {
                                 print("streamtest: wrong byte at "); print(ob); print("\n"); ok = 0; break;
                             }
                     }
-                    /* and the file must END exactly at TOTAL, not run on */
                     char g2[8];
                     if (ok && sys_pread(rfd, g2, 8, (long)TOTAL) != 0) { print("streamtest: file longer than written\n"); ok = 0; }
                     sys_fdclose(rfd);
@@ -3949,114 +3633,100 @@ static int run_command(char *line, char *cwd) {
             if (ok) { print("streamtest: wrote 4 MiB to "); print(P);
                       print(" in 64 KiB chunks (4x the old 1 MiB fd cap), 4 offsets byte-exact -- OK\n"); }
             else    print("streamtest: VERIFY FAILED\n");
-        } else if (streq(line, "preadwritetest")) {   /* pread/pwrite: explicit offset, cursor never moves (M1572) */
+        } else if (streq(line, "preadwritetest")) {
             int ok = 1;
             sys_writefile("/tmp/PW.TXT", "0123456789", 10);
             int fd = sys_openat(AT_FDCWD, "/tmp/PW.TXT", O_WRONLY);
             if (fd < 0) ok = 0;
             else {
-                if (sys_pwrite(fd, "BBBB", 4, 4096) != 4) ok = 0;   /* out of order: high offset first... */
-                if (sys_pwrite(fd, "AAAA", 4, 0) != 4) ok = 0;      /* ...then low offset */
-                if (sys_lseek(fd, 0, SEEK_CUR) != 0) ok = 0;        /* neither pwrite moved the cursor (started at 0) */
+                if (sys_pwrite(fd, "BBBB", 4, 4096) != 4) ok = 0;
+                if (sys_pwrite(fd, "AAAA", 4, 0) != 4) ok = 0;
+                if (sys_lseek(fd, 0, SEEK_CUR) != 0) ok = 0;
                 sys_fdclose(fd);
                 int rfd = sys_open("/tmp/PW.TXT");
-                char buf[10]; long n = (rfd >= 0) ? sys_fdread(rfd, buf, sizeof buf) : -1;   /* a REGULAR read -- advances the cursor to 10 */
-                /* "AAAA456789": the first 4 bytes overwritten, "456789" left untouched */
+                char buf[10]; long n = (rfd >= 0) ? sys_fdread(rfd, buf, sizeof buf) : -1;
                 if (n != 10 || buf[0] != 'A' || buf[3] != 'A' || buf[4] != '4' || buf[9] != '9') ok = 0;
-                long cur_before = (rfd >= 0) ? sys_lseek(rfd, 0, SEEK_CUR) : -1;   /* whatever the regular read left it at (10) */
+                long cur_before = (rfd >= 0) ? sys_lseek(rfd, 0, SEEK_CUR) : -1;
                 char big[8]; long n2 = (rfd >= 0) ? sys_pread(rfd, big, sizeof big, 4096) : -1;
-                if (n2 != 4 || big[0] != 'B' || big[3] != 'B') ok = 0;   /* the high-offset write landed too */
-                if (rfd >= 0 && sys_lseek(rfd, 0, SEEK_CUR) != cur_before) ok = 0;   /* pread left the cursor EXACTLY where it already was */
+                if (n2 != 4 || big[0] != 'B' || big[3] != 'B') ok = 0;
+                if (rfd >= 0 && sys_lseek(rfd, 0, SEEK_CUR) != cur_before) ok = 0;
                 if (rfd >= 0) sys_fdclose(rfd);
             }
             sys_delete("/tmp/PW.TXT");
             print(ok ? "pread/pwrite: out-of-order offsets land correctly, neither moves the fd cursor -- OK\n"
                      : "preadwritetest: VERIFY FAILED\n");
             if (!ok) g_status = 1;
-        } else if (streq(line, "piovtest")) {   /* preadv/pwritev: scatter-gather at an explicit offset, cursor untouched (M1577) */
+        } else if (streq(line, "piovtest")) {
             int ok = 1;
             sys_writefile("/tmp/PIOV.TXT", "0123456789ABCDEF", 16);
             int fd = sys_openat(AT_FDCWD, "/tmp/PIOV.TXT", O_WRONLY);
             if (fd < 0) ok = 0;
             else {
                 char w1[4] = "WXYZ", w2[3] = "!@#";
-                struct iovec wiov[2] = { { w1, 4 }, { w2, 3 } };   /* 7 bytes total, at offset 5 */
+                struct iovec wiov[2] = { { w1, 4 }, { w2, 3 } };
                 if (sys_pwritev(fd, wiov, 2, 5) != 7) ok = 0;
-                if (sys_lseek(fd, 0, SEEK_CUR) != 0) ok = 0;        /* pwritev never moved the cursor */
+                if (sys_lseek(fd, 0, SEEK_CUR) != 0) ok = 0;
                 sys_fdclose(fd);
 
                 int rfd = sys_open("/tmp/PIOV.TXT");
-                char buf[16] = {0}; long n = sys_fdread(rfd, buf, sizeof buf);   /* a regular read -- advances rfd's cursor to 16 */
-                /* "0123456789ABCDEF" with [5,12) overwritten by "WXYZ!@#" -> "01234WXYZ!@#CDEF" */
+                char buf[16] = {0}; long n = sys_fdread(rfd, buf, sizeof buf);
                 if (n != 16 || buf[0]!='0' || buf[4]!='4' || buf[5]!='W' || buf[8]!='Z' || buf[9]!='!' || buf[11]!='#' || buf[12]!='C' || buf[15]!='F') ok = 0;
 
-                long cur_before = sys_lseek(rfd, 0, SEEK_CUR);      /* whatever the regular read left it at (16) */
+                long cur_before = sys_lseek(rfd, 0, SEEK_CUR);
                 char r1[3] = {0}, r2[4] = {0};
-                struct iovec riov[2] = { { r1, 3 }, { r2, 4 } };     /* differently-sized read segments, at offset 5 again */
+                struct iovec riov[2] = { { r1, 3 }, { r2, 4 } };
                 long rn = sys_preadv(rfd, riov, 2, 5);
                 if (rn != 7) ok = 0;
-                if (!(r1[0]=='W' && r1[2]=='Y')) ok = 0;              /* r1 = "WXY" */
-                if (!(r2[0]=='Z' && r2[3]=='#')) ok = 0;              /* r2 = "Z!@#" */
-                if (sys_lseek(rfd, 0, SEEK_CUR) != cur_before) ok = 0;   /* preadv left the cursor exactly where it already was */
+                if (!(r1[0]=='W' && r1[2]=='Y')) ok = 0;
+                if (!(r2[0]=='Z' && r2[3]=='#')) ok = 0;
+                if (sys_lseek(rfd, 0, SEEK_CUR) != cur_before) ok = 0;
                 sys_fdclose(rfd);
             }
             sys_delete("/tmp/PIOV.TXT");
             print(ok ? "preadv/pwritev: scatter-gather at an explicit offset lands correctly, cursor never moves -- OK\n"
                      : "piovtest: VERIFY FAILED\n");
             if (!ok) g_status = 1;
-        } else if (streq(line, "fxattrtest")) {   /* f{set,get,list,remove}xattr: fd-based siblings of *xattr (M1569) */
+        } else if (streq(line, "fxattrtest")) {
             int ok = 1;
             sys_writefile("/tmp/FX.TXT", "hi", 2);
             int fd = sys_open("/tmp/FX.TXT");
             if (fd < 0) ok = 0;
             else {
-                /* FAT32-only boot disk (no ext2 volume) -- same honest limitation as
-                 * M1553's fchmodat/fchownat: what's verifiable here is that the fd->path
-                 * resolution reaches vfs_*xattr and denies cleanly, the SAME way the
-                 * path-based call on the SAME file already does -- not the success path. */
                 char buf[32];
                 if (sys_fsetxattr(fd, "user.x", "v", 1) != -1) ok = 0;
                 if (sys_fgetxattr(fd, "user.x", buf, sizeof buf) != -1) ok = 0;
                 if (sys_flistxattr(fd, buf, sizeof buf) != -1) ok = 0;
                 if (sys_fremovexattr(fd, "user.x") != -1) ok = 0;
-                if (sys_setxattr("/tmp/FX.TXT", "user.x", "v", 1) != -1) ok = 0;   /* path-based: same denial */
+                if (sys_setxattr("/tmp/FX.TXT", "user.x", "v", 1) != -1) ok = 0;
                 sys_fdclose(fd);
             }
             sys_delete("/tmp/FX.TXT");
-            int mfd = sys_memfd_create("mx", 0);          /* a non-FILE fd: app_fd_path returns 0, must deny too */
+            int mfd = sys_memfd_create("mx", 0);
             if (mfd < 0 || sys_fsetxattr(mfd, "user.x", "v", 1) != -1) ok = 0;
             if (mfd >= 0) sys_fdclose(mfd);
             print(ok ? "f{set,get,list,remove}xattr: fd->path resolution reaches vfs_*xattr (denies cleanly on FAT32, same as path-based; denies a non-file fd too) -- OK\n"
                      : "fxattrtest: VERIFY FAILED\n");
             if (!ok) g_status = 1;
-        } else if (streq(line, "tcflushtest")) {   /* tcflush/tcdrain (M1570) */
+        } else if (streq(line, "tcflushtest")) {
             int ok = 1;
-            /* The actual input-discard behavior needs a pending keystroke already
-             * sitting in iq[] to discard -- but nothing ring-3-reachable can inject
-             * one there (app_paste is desktop.c-only, triggered by a real middle-
-             * click; the raw hardware handler is the ONLY other writer). What's
-             * honestly, deterministically testable from a scripted shell command:
-             * the three real queue selectors are accepted, a bogus one is denied,
-             * and tcdrain (a no-op here -- console output is synchronous, same
-             * reasoning as M1566's fsync) always succeeds. */
             if (sys_tcflush(TCIFLUSH) != 0) ok = 0;
             if (sys_tcflush(TCOFLUSH) != 0) ok = 0;
             if (sys_tcflush(TCIOFLUSH) != 0) ok = 0;
-            if (sys_tcflush(99 /* bogus selector */) != -1) ok = 0;
+            if (sys_tcflush(99 ) != -1) ok = 0;
             if (sys_tcdrain() != 0) ok = 0;
             print(ok ? "tcflush/tcdrain: TCIFLUSH/TCOFLUSH/TCIOFLUSH accepted, a bad selector denied, tcdrain OK -- OK\n"
                      : "tcflushtest: VERIFY FAILED\n");
             if (!ok) g_status = 1;
-        } else if (streq(line, "prlimittest")) {  /* prlimit(2) get/set + /proc/<pid>/limits (M1214) */
-            sys_prlimit(0, RLIMIT_NPROC, 7, 1);              /* set self's NPROC limit = 7 */
-            long got = sys_prlimit(0, RLIMIT_NPROC, 0, 0);   /* query it back */
+        } else if (streq(line, "prlimittest")) {
+            sys_prlimit(0, RLIMIT_NPROC, 7, 1);
+            long got = sys_prlimit(0, RLIMIT_NPROC, 0, 0);
             char lb[512]; long n = sys_readfile("/proc/self/limits", lb, sizeof lb - 1);
             int has7 = 0; for (long i = 0; i < n; i++) if (lb[i] == '7') { has7 = 1; break; }
-            int ok = (got == 7) && (n > 0) && has7;          /* round-trip + the file rendered it */
+            int ok = (got == 7) && (n > 0) && has7;
             print(ok ? "prlimit: set self NPROC=7, query returns 7, /proc/self/limits shows it -- OK\n"
                      : "prlimittest: VERIFY FAILED\n");
             if (!ok) g_status = 1;
-        } else if (streq(line, "auxvtest")) {   /* synthetic ELF auxv via /proc/self/auxv (M1215) */
+        } else if (streq(line, "auxvtest")) {
             unsigned char ab[256]; long n = sys_readfile("/proc/self/auxv", ab, sizeof ab);
             int pagesz_ok = 0, entry_ok = 0, sawnull = 0;
             for (long i = 0; i + 16 <= n; i += 16) {
@@ -4071,7 +3741,7 @@ static int run_command(char *line, char *cwd) {
             print(ok ? "auxv: /proc/self/auxv has AT_PAGESZ=4096 + AT_ENTRY!=0, AT_NULL-terminated -- OK\n"
                      : "auxvtest: VERIFY FAILED\n");
             if (!ok) g_status = 1;
-        } else if (streq(line, "kmsgtest")) {   /* /dev/kmsg writer -> kernel log ring (M1216) */
+        } else if (streq(line, "kmsgtest")) {
             const char *marker = "M1216-kmsg-userspace-probe";
             int ml = 0; while (marker[ml]) ml++;
             long w = sys_writefile("/dev/kmsg", marker, ml);
@@ -4085,36 +3755,30 @@ static int run_command(char *line, char *cwd) {
             print(ok ? "kmsg: wrote a line to /dev/kmsg, read it back from /proc/kmsg (dmesg) -- OK\n"
                      : "kmsgtest: VERIFY FAILED\n");
             if (!ok) g_status = 1;
-        } else if (streq(line, "timerfdtest")) {  /* timerfd: a pollable one-shot timer fd, composed with poll (M1217) */
+        } else if (streq(line, "timerfdtest")) {
             int ok = 1;
             int tfd = sys_timerfd_create();
             if (tfd < 3) { perr("timerfdtest: create failed\n"); g_status = 1; }
             else {
-                sys_timerfd_settime(tfd, 80, 0);             /* one-shot: fire in 80 ms */
-                /* (A) immediately, before expiry: poll timeout 0 -> not ready */
+                sys_timerfd_settime(tfd, 80, 0);
                 struct pollfd p = { tfd, POLLIN, 0 };
                 if (sys_poll(&p, 1, 0) != 0) ok = 0;
-                /* (B) poll with a 1s timeout -> becomes POLLIN-ready after ~80 ms */
                 struct pollfd q = { tfd, POLLIN, 0 };
                 if (!(sys_poll(&q, 1, 1000) == 1 && (q.revents & POLLIN))) ok = 0;
-                /* (C) read the 8-byte expiration count (== 1) */
                 unsigned char eb[8]; long nrd = sys_fdread(tfd, eb, sizeof eb);
                 if (!(nrd == 8 && eb[0] == 1)) ok = 0;
-                /* (D) one-shot: after the read it disarms -> poll timeout 0 -> not ready */
                 struct pollfd w = { tfd, POLLIN, 0 };
                 if (sys_poll(&w, 1, 0) != 0) ok = 0;
                 sys_fdclose(tfd);
-                /* (E) periodic (M1302): re-arms itself; reading after several intervals
-                 * returns the missed-firing count (>1), and it stays armed afterward. */
                 int pfd = sys_timerfd_create();
                 if (pfd < 3) ok = 0;
                 else {
-                    sys_timerfd_settime(pfd, 40, 40);        /* first fire 40ms, then every 40ms */
-                    sys_sleep(170);                          /* ~4 firings elapse before we read */
+                    sys_timerfd_settime(pfd, 40, 40);
+                    sys_sleep(170);
                     unsigned char pb[8]; long pn = sys_fdread(pfd, pb, sizeof pb);
                     unsigned long pc = 0; for (int i = 0; i < 8; i++) pc |= (unsigned long)pb[i] << (i * 8);
-                    if (!(pn == 8 && pc >= 2)) ok = 0;       /* accumulated multiple missed firings */
-                    sys_sleep(60);                           /* still armed: next interval makes it ready again */
+                    if (!(pn == 8 && pc >= 2)) ok = 0;
+                    sys_sleep(60);
                     struct pollfd pp = { pfd, POLLIN, 0 };
                     if (!(sys_poll(&pp, 1, 1000) == 1 && (pp.revents & POLLIN))) ok = 0;
                     sys_fdclose(pfd);
@@ -4123,42 +3787,40 @@ static int run_command(char *line, char *cwd) {
                          : "timerfdtest: VERIFY FAILED\n");
                 if (!ok) g_status = 1;
             }
-        } else if (streq(line, "fcntltest")) {  /* fd hygiene: FD_CLOEXEC + dup3 + close_range + fcntl (M1218) */
+        } else if (streq(line, "fcntltest")) {
             int ok = 1, fds[2];
             if (sys_pipe(fds) != 0) { print("fcntltest: pipe() failed\n"); g_status = 1; }
             else {
-                if (sys_fcntl(fds[0], F_GETFD, 0) != 0) ok = 0;             /* not cloexec initially */
+                if (sys_fcntl(fds[0], F_GETFD, 0) != 0) ok = 0;
                 if (sys_fcntl(fds[0], F_SETFD, FD_CLOEXEC) != 0) ok = 0;
-                if (sys_fcntl(fds[0], F_GETFD, 0) != FD_CLOEXEC) ok = 0;    /* round-trips */
-                if (sys_dup3(fds[0], fds[0], 0) != -1) ok = 0;             /* dup3 EINVAL on old==new */
+                if (sys_fcntl(fds[0], F_GETFD, 0) != FD_CLOEXEC) ok = 0;
+                if (sys_dup3(fds[0], fds[0], 0) != -1) ok = 0;
                 if (sys_dup3(fds[1], 9, O_CLOEXEC) != 9) ok = 0;
-                if (sys_fcntl(9, F_GETFD, 0) != FD_CLOEXEC) ok = 0;        /* dup3 O_CLOEXEC set it */
-                int d = sys_fcntl(fds[1], F_DUPFD, 5);                      /* lowest free fd >= 5 */
+                if (sys_fcntl(9, F_GETFD, 0) != FD_CLOEXEC) ok = 0;
+                int d = sys_fcntl(fds[1], F_DUPFD, 5);
                 if (d < 5) ok = 0;
-                if (sys_close_range(5, 20, 0) != 0) ok = 0;                /* close 5..20 (incl. d and 9) */
-                if (sys_fcntl(d, F_GETFD, 0) != -1) ok = 0;                /* d is now closed */
+                if (sys_close_range(5, 20, 0) != 0) ok = 0;
+                if (sys_fcntl(d, F_GETFD, 0) != -1) ok = 0;
                 sys_fdclose(fds[0]); sys_fdclose(fds[1]);
                 print(ok ? "fd-hygiene: FD_CLOEXEC get/set + dup3(O_CLOEXEC; EINVAL old==new) + F_DUPFD + close_range -- OK\n"
                          : "fcntltest: VERIFY FAILED\n");
                 if (!ok) g_status = 1;
             }
-        } else if (streq(line, "sendfiletest")) {  /* sendfile(2): zero-copy fd->fd (M1219) */
+        } else if (streq(line, "sendfiletest")) {
             int ok = 1;
             sys_writefile("/tmp/SF.TXT", "hello sendfile world", 20);
             int in = sys_open("/tmp/SF.TXT"); int fds[2];
             if (in < 3 || sys_pipe(fds) != 0) { perr("sendfiletest: setup failed\n"); g_status = 1; }
             else {
-                /* sequential (cursor) sendfile: whole file -> pipe */
-                if (sys_sendfile(fds[1], in, 0, 100) != 20) ok = 0;     /* NULL off -> cursor; 20 bytes then EOF */
+                if (sys_sendfile(fds[1], in, 0, 100) != 20) ok = 0;
                 char b[32]; long r = sys_fdread(fds[0], b, sizeof b);
                 if (!(r == 20 && b[0] == 'h' && b[6] == 's' && b[19] == 'd')) ok = 0;
-                /* positioned sendfile: offset 6, 8 bytes ("sendfile") -> a 2nd pipe; cursor untouched */
                 int f2[2]; long off = 6;
                 if (sys_pipe(f2) == 0) {
                     long n2 = sys_sendfile(f2[1], in, &off, 8);
                     if (!(n2 == 8 && off == 14)) ok = 0;
                     char c[16]; long r2 = sys_fdread(f2[0], c, sizeof c);
-                    if (!(r2 == 8 && c[0] == 's' && c[7] == 'e')) ok = 0;   /* "sendfile" */
+                    if (!(r2 == 8 && c[0] == 's' && c[7] == 'e')) ok = 0;
                     sys_fdclose(f2[0]); sys_fdclose(f2[1]);
                 } else ok = 0;
                 sys_fdclose(in); sys_fdclose(fds[0]); sys_fdclose(fds[1]);
@@ -4167,7 +3829,7 @@ static int run_command(char *line, char *cwd) {
                          : "sendfiletest: VERIFY FAILED\n");
                 if (!ok) g_status = 1;
             }
-        } else if (streq(line, "epolltest")) {  /* epoll: scalable readiness multiplexing (M1220) */
+        } else if (streq(line, "epolltest")) {
             int ok = 1, fds[2];
             int ep = sys_epoll_create1(0);
             if (ep < 3 || sys_pipe(fds) != 0) { perr("epolltest: setup failed\n"); g_status = 1; }
@@ -4175,50 +3837,43 @@ static int run_command(char *line, char *cwd) {
                 struct epoll_event ev = { POLLIN, 0xABCD };
                 if (sys_epoll_ctl(ep, EPOLL_CTL_ADD, fds[0], &ev) != 0) ok = 0;
                 struct epoll_event got[4];
-                /* (A) nothing written -> epoll_wait timeout 0 returns 0 */
                 if (sys_epoll_wait(ep, got, 4, 0) != 0) ok = 0;
-                /* (B) write -> epoll_wait returns 1 with POLLIN + the userdata echoed back */
                 sys_fdwrite(fds[1], "x", 1);
                 int n = sys_epoll_wait(ep, got, 4, 1000);
                 if (!(n == 1 && (got[0].events & POLLIN) && got[0].data == 0xABCD)) ok = 0;
-                /* (C) DEL -> the fd is no longer watched -> timeout 0 returns 0 (despite pending data) */
                 if (sys_epoll_ctl(ep, EPOLL_CTL_DEL, fds[0], 0) != 0) ok = 0;
                 if (sys_epoll_wait(ep, got, 4, 0) != 0) ok = 0;
-                /* (D) EPOLLET (M1545): re-add edge-triggered, write once (on top of the
-                 * still-undrained byte from B -- harmless, this only checks readiness,
-                 * not byte count), then call epoll_wait TWICE without draining. Level-
-                 * triggered would fire both times; edge must fire only the first. */
                 struct epoll_event evet = { POLLIN | EPOLLET, 0xDCBA };
                 if (sys_epoll_ctl(ep, EPOLL_CTL_ADD, fds[0], &evet) != 0) ok = 0;
                 sys_fdwrite(fds[1], "y", 1);
                 int n1 = sys_epoll_wait(ep, got, 4, 1000);
                 int n2 = sys_epoll_wait(ep, got, 4, 0);
                 if (!(n1 == 1 && (got[0].events & POLLIN) && got[0].data == 0xDCBA)) ok = 0;
-                if (n2 != 0) ok = 0;                        /* the edge already fired -- must stay silent */
+                if (n2 != 0) ok = 0;
                 sys_fdclose(ep); sys_fdclose(fds[0]); sys_fdclose(fds[1]);
                 print(ok ? "epoll: create + ctl(ADD) + wait(timeout 0=none, then POLLIN+data) + ctl(DEL) + EPOLLET(fires once, not again until re-armed) -- OK\n"
                          : "epolltest: VERIFY FAILED\n");
                 if (!ok) g_status = 1;
             }
-        } else if (streq(line, "epollpwaittest")) {   /* epoll_pwait: like epoll_wait, but signal-interruptible (M1567) */
+        } else if (streq(line, "epollpwaittest")) {
             int ok = 1, fds[2];
             int ep = sys_epoll_create1(0);
             if (ep < 3 || sys_pipe(fds) != 0) { perr("epollpwaittest: setup failed\n"); g_status = 1; }
             else {
                 struct epoll_event ev = { POLLIN, 0 };
-                sys_epoll_ctl(ep, EPOLL_CTL_ADD, fds[0], &ev);   /* never written to -- never becomes ready on its own */
+                sys_epoll_ctl(ep, EPOLL_CTL_ADD, fds[0], &ev);
                 long shmid = sys_shmget(IPC_PRIVATE, 4096, IPC_CREAT);
                 volatile unsigned long *sh = (shmid >= 0) ? (volatile unsigned long *)sys_shmat((int)shmid) : 0;
                 if (!sh) ok = 0;
                 else {
                     sh[0] = 0; sh[1] = 0;
-                    long c = sys_fork();     /* fork inherits ep/fds[0]/fds[1] -- same underlying kernel objects */
+                    long c = sys_fork();
                     if (c == 0) {
-                        sys_signal(10 /*SIGUSR1*/, sh_sigsuspend_handler);   /* required, or the signal is dropped */
+                        sys_signal(10 , sh_sigsuspend_handler);
                         volatile unsigned long *m = (volatile unsigned long *)sys_shmat((int)shmid);
                         struct epoll_event got[4];
                         unsigned long t0 = sys_uptime_ms();
-                        int n = sys_epoll_pwait(ep, got, 4, 10000, 0);   /* 10s timeout, unblock everything for the wait */
+                        int n = sys_epoll_pwait(ep, got, 4, 10000, 0);
                         unsigned long elapsed = sys_uptime_ms() - t0;
                         if (m) { m[0] = elapsed; m[1] = (unsigned long)(n == -1 ? 1 : 0); }
                         sys_exit(0);
@@ -4226,7 +3881,7 @@ static int run_command(char *line, char *cwd) {
                     sys_sleep(200);
                     if (c > 0) { sys_sigqueue((int)c, 10, 0); int st; sys_waitpid((int)c, &st); }
                     unsigned long elapsed = sh[0]; int interrupted = (int)sh[1];
-                    ok = (elapsed < 2000 && interrupted);   /* returned in well under the 10s timeout, reporting -1 */
+                    ok = (elapsed < 2000 && interrupted);
                     print("epoll_pwait: a 10s-timeout wait interrupted by a signal after "); printl((int)elapsed); print("ms -- ");
                     sys_setcolor(ok ? 10 : 4); print(ok ? "OK\n" : "VERIFY FAILED\n"); sys_setcolor(0);
                     if (!ok) g_status = 1;
@@ -4234,23 +3889,23 @@ static int run_command(char *line, char *cwd) {
                 }
                 sys_fdclose(ep); sys_fdclose(fds[0]); sys_fdclose(fds[1]);
             }
-        } else if (streq(line, "locktest")) {   /* POSIX fcntl byte-range record locks (M1221) */
+        } else if (streq(line, "locktest")) {
             int ok = 1, rp[2];
             sys_writefile("/tmp/LK.TXT", "0123456789abcdefghij", 20);
             int fd = sys_open("/tmp/LK.TXT");
             if (fd < 3 || sys_pipe(rp) != 0) { perr("locktest: setup failed\n"); g_status = 1; }
             else {
-                struct flock l = { F_WRLCK, 0, 0, 10, 0 };           /* parent write-locks [0,10) */
+                struct flock l = { F_WRLCK, 0, 0, 10, 0 };
                 if (sys_fcntl(fd, F_SETLK, (long)&l) != 0) ok = 0;
                 long pid = sys_fork();
-                if (pid == 0) {                                      /* child = a different owner, contends */
+                if (pid == 0) {
                     sys_fdclose(rp[0]);
                     int cok = 1;
-                    struct flock c1 = { F_WRLCK, 0, 5, 10, 0 };      /* [5,15) overlaps [0,10) -> conflict */
+                    struct flock c1 = { F_WRLCK, 0, 5, 10, 0 };
                     if (sys_fcntl(fd, F_SETLK, (long)&c1) != -1) cok = 0;
-                    struct flock c2 = { F_WRLCK, 0, 10, 10, 0 };     /* [10,20) disjoint -> ok */
+                    struct flock c2 = { F_WRLCK, 0, 10, 10, 0 };
                     if (sys_fcntl(fd, F_SETLK, (long)&c2) != 0) cok = 0;
-                    struct flock g = { F_WRLCK, 0, 0, 5, 0 };        /* F_GETLK [0,5) -> reports the parent */
+                    struct flock g = { F_WRLCK, 0, 0, 5, 0 };
                     if (sys_fcntl(fd, F_GETLK, (long)&g) != 0) cok = 0;
                     if (!(g.l_type == F_WRLCK && g.l_pid > 0)) cok = 0;
                     sys_fdwrite(rp[1], cok ? "P" : "F", 1);
@@ -4260,16 +3915,12 @@ static int run_command(char *line, char *cwd) {
                 char res = 0; sys_fdread(rp[0], &res, 1);
                 if (res != 'P') ok = 0;
                 int st = 0; sys_waitpid((int)pid, &st);
-                struct flock u = { F_UNLCK, 0, 0, 10, 0 };           /* parent releases [0,10) */
+                struct flock u = { F_UNLCK, 0, 0, 10, 0 };
                 sys_fcntl(fd, F_SETLK, (long)&u);
                 sys_fdclose(rp[0]); sys_fdclose(fd); sys_delete("/tmp/LK.TXT");
                 print(ok ? "record-locks: WRLCK[0,10); child overlap[5,15)=conflict, disjoint[10,20)=ok, F_GETLK reports holder -- OK\n"
                          : "locktest: VERIFY FAILED\n");
                 if (!ok) g_status = 1;
-                /* F_SETLKW (M1597): genuinely blocks on a conflicting range instead
-                 * of failing immediately like F_SETLK -- measure elapsed time (not
-                 * just the return value) to prove it really parked, matching this
-                 * session's own established discipline for every timed-block test. */
                 int wok = 1;
                 sys_writefile("/tmp/LKW.TXT", "0123456789abcdefghij", 20);
                 int wfd = sys_open("/tmp/LKW.TXT");
@@ -4277,26 +3928,26 @@ static int run_command(char *line, char *cwd) {
                 volatile unsigned long *wsh = (wshmid >= 0) ? (volatile unsigned long *)sys_shmat((int)wshmid) : 0;
                 if (wfd < 3 || !wsh) wok = 0;
                 else {
-                    wsh[0] = 0; wsh[1] = 0;         /* [0]=child's measured elapsed, [1]=child's F_SETLKW success */
+                    wsh[0] = 0; wsh[1] = 0;
                     struct flock wl = { F_WRLCK, 0, 0, 10, 0 };
-                    if (sys_fcntl(wfd, F_SETLK, (long)&wl) != 0) wok = 0;   /* parent holds [0,10) */
+                    if (sys_fcntl(wfd, F_SETLK, (long)&wl) != 0) wok = 0;
                     long wpid = sys_fork();
                     if (wpid == 0) {
                         volatile unsigned long *m = (volatile unsigned long *)sys_shmat((int)wshmid);
                         int cfd = sys_open("/tmp/LKW.TXT");
-                        struct flock cl = { F_WRLCK, 0, 5, 10, 0 };   /* [5,15) overlaps the parent's [0,10) */
+                        struct flock cl = { F_WRLCK, 0, 5, 10, 0 };
                         unsigned long t0 = sys_uptime_ms();
                         long r = sys_fcntl(cfd, F_SETLKW, (long)&cl);
                         unsigned long elapsed = sys_uptime_ms() - t0;
                         if (m) { m[0] = elapsed; m[1] = (unsigned long)(r == 0 ? 1 : 0); }
                         sys_exit(0);
                     }
-                    sys_sleep(200);                  /* let the child reach F_SETLKW and block */
+                    sys_sleep(200);
                     struct flock wu = { F_UNLCK, 0, 0, 10, 0 };
-                    sys_fcntl(wfd, F_SETLK, (long)&wu);   /* release -> the child's F_SETLKW should now succeed */
+                    sys_fcntl(wfd, F_SETLK, (long)&wu);
                     int st2 = 0; if (wpid > 0) sys_waitpid((int)wpid, &st2);
                     unsigned long celapsed = wsh[0]; int cok = (int)wsh[1];
-                    if (!(wpid > 0 && cok && celapsed >= 150)) wok = 0;   /* really blocked ~the parent's sleep */
+                    if (!(wpid > 0 && cok && celapsed >= 150)) wok = 0;
                 }
                 if (wfd >= 3) sys_fdclose(wfd);
                 sys_delete("/tmp/LKW.TXT");
@@ -4304,19 +3955,17 @@ static int run_command(char *line, char *cwd) {
                           : "locktest: F_SETLKW VERIFY FAILED\n");
                 if (!wok) g_status = 1;
             }
-        } else if (streq(line, "pidfdtest")) {  /* pidfd: a pollable process-exit handle (M1222) */
+        } else if (streq(line, "pidfdtest")) {
             int ok = 1;
             long pid = sys_fork();
-            if (pid == 0) {                          /* child: stay alive a moment, then exit */
+            if (pid == 0) {
                 for (volatile long i = 0; i < 30000000; i++) {}
                 sys_exit(0);
             }
             int pf = sys_pidfd_open((int)pid, 0);
             if (pf < 3) ok = 0;
-            /* (A) child still running -> poll(timeout 0) returns 0 (not exited) */
             struct pollfd a0 = { pf, POLLIN, 0 };
             if (sys_poll(&a0, 1, 0) != 0) ok = 0;
-            /* (B) block until the child exits -> POLLIN */
             struct pollfd b0 = { pf, POLLIN, 0 };
             if (!(sys_poll(&b0, 1, 2000) == 1 && (b0.revents & POLLIN))) ok = 0;
             int st = 0; sys_waitpid((int)pid, &st);
@@ -4324,15 +3973,15 @@ static int run_command(char *line, char *cwd) {
             print(ok ? "pidfd: open a child handle -> poll blocks while alive, POLLIN on exit -- OK\n"
                      : "pidfdtest: VERIFY FAILED\n");
             if (!ok) g_status = 1;
-        } else if (streq(line, "getdentstest")) {  /* getdents64 + d_type (M1223) */
+        } else if (streq(line, "getdentstest")) {
             int ok = 1;
-            sys_mkdir("/GDT");                                /* a fresh, small test dir */
-            sys_mkdir("/GDT/SUB");                            /* -> DT_DIR */
-            sys_writefile("/GDT/F.TXT", "x", 1);             /* -> DT_REG */
+            sys_mkdir("/GDT");
+            sys_mkdir("/GDT/SUB");
+            sys_writefile("/GDT/F.TXT", "x", 1);
             if (sys_chdir("/GDT") < 0) { perr("getdentstest: chdir failed\n"); g_status = 1; }
             else {
                 char buf[2048];
-                long n = sys_getdents64(buf, sizeof buf, 0);   /* lists the cwd (/GDT) */
+                long n = sys_getdents64(buf, sizeof buf, 0);
                 int saw_dir = 0, saw_file = 0;
                 for (long off = 0; off + 19 <= n; ) {
                     struct dirent64 *de = (struct dirent64 *)(buf + off);
@@ -4348,42 +3997,41 @@ static int run_command(char *line, char *cwd) {
                          : "getdentstest: VERIFY FAILED\n");
                 if (!ok) g_status = 1;
             }
-        } else if (streq(line, "accesstest")) {  /* access(2) (M1224) */
+        } else if (streq(line, "accesstest")) {
             int ok = 1;
-            if (sys_access("/MOTD.TXT", F_OK) != 0) ok = 0;     /* an existing file */
-            if (sys_access("/MOTD.TXT", R_OK) != 0) ok = 0;     /* readable */
-            if (sys_access("/NOPE.XYZ", F_OK) != -1) ok = 0;    /* absent -> -1 */
-            if (sys_access("/", X_OK) != 0) ok = 0;             /* the root dir is searchable */
+            if (sys_access("/MOTD.TXT", F_OK) != 0) ok = 0;
+            if (sys_access("/MOTD.TXT", R_OK) != 0) ok = 0;
+            if (sys_access("/NOPE.XYZ", F_OK) != -1) ok = 0;
+            if (sys_access("/", X_OK) != 0) ok = 0;
             print(ok ? "access: F_OK/R_OK on /MOTD.TXT, /NOPE.XYZ absent=-1, / is X_OK -- OK\n"
                      : "accesstest: VERIFY FAILED\n");
             if (!ok) g_status = 1;
-            /* faccessat2 (M1556): the *at family's last remaining hole. */
             int ok2 = 1;
             if (sys_faccessat2(AT_FDCWD, "/MOTD.TXT", F_OK, 0) != 0) ok2 = 0;
             if (sys_faccessat2(AT_FDCWD, "/NOPE.XYZ", F_OK, 0) != -1) ok2 = 0;
             int dfd = sys_open("/");
             if (dfd < 0) ok2 = 0;
             else {
-                if (sys_faccessat2(dfd, "MOTD.TXT", R_OK, 0) != 0) ok2 = 0;   /* dirfd-relative, not AT_FDCWD */
+                if (sys_faccessat2(dfd, "MOTD.TXT", R_OK, 0) != 0) ok2 = 0;
                 if (sys_faccessat2(dfd, "NOPE.XYZ", F_OK, 0) != -1) ok2 = 0;
                 sys_fdclose(dfd);
             }
             print(ok2 ? "faccessat2: AT_FDCWD + a real dirfd, both present/absent cases -- OK\n"
                       : "accesstest: faccessat2 VERIFY FAILED\n");
             if (!ok2) g_status = 1;
-        } else if (streq(line, "prctltest")) {  /* prctl(PR_SET_NAME) + /proc/self/comm (M1225) */
+        } else if (streq(line, "prctltest")) {
             int ok = 1;
             sys_prctl(PR_SET_NAME, (unsigned long)"vacuum");
             char nm[20]; sys_prctl(PR_GET_NAME, (unsigned long)nm);
-            if (!streq(nm, "vacuum")) ok = 0;                       /* PR_GET_NAME round-trips */
+            if (!streq(nm, "vacuum")) ok = 0;
             char cb[64]; long n = sys_readfile("/proc/self/comm", cb, sizeof cb - 1);
             if (n > 0) { cb[n] = 0; if (n > 0 && cb[n-1] == '\n') cb[n-1] = 0; } else ok = 0;
-            if (!streq(cb, "vacuum")) ok = 0;                       /* /proc/self/comm shows it */
-            sys_prctl(PR_SET_NAME, (unsigned long)"Shell");        /* restore the window name */
+            if (!streq(cb, "vacuum")) ok = 0;
+            sys_prctl(PR_SET_NAME, (unsigned long)"Shell");
             print(ok ? "prctl: PR_SET_NAME=vacuum, PR_GET_NAME reads it, /proc/self/comm shows it -- OK\n"
                      : "prctltest: VERIFY FAILED\n");
             if (!ok) g_status = 1;
-        } else if (streq(line, "jointest")) {   /* set_tid_address futex-on-exit = a real blocking pthread_join (M1226) */
+        } else if (streq(line, "jointest")) {
             int ok = 1;
             char *stk = malloc(64 * 1024);
             if (!stk) { print("jointest: oom\n"); g_status = 1; }
@@ -4392,93 +4040,93 @@ static int run_command(char *line, char *cwd) {
                 long tid = sys_clone((void *)join_thread_fn, stk + 64 * 1024, 0);
                 if (tid <= 0) ok = 0;
                 else {
-                    g_jctid = (int)tid;                              /* the value the joiner blocks on */
-                    sys_futex((void *)&g_jctid, FUTEX_WAIT, (int)tid, -1);  /* block until the thread exits + clears it */
-                    if (g_jctid != 0) ok = 0;                        /* the kernel zeroed it on the thread's exit */
+                    g_jctid = (int)tid;
+                    sys_futex((void *)&g_jctid, FUTEX_WAIT, (int)tid, -1);
+                    if (g_jctid != 0) ok = 0;
                 }
                 free(stk);
                 print(ok ? "set_tid_address: thread registered ctid + exited -> futex woke the joiner, ctid=0 -- OK\n"
                          : "jointest: VERIFY FAILED\n");
                 if (!ok) g_status = 1;
             }
-        } else if (streq(line, "futextimeouttest")) {   /* FUTEX_WAIT bounded wait (M1578) */
+        } else if (streq(line, "futextimeouttest")) {
             unsigned long t0 = sys_uptime_ms();
-            long r1 = sys_futex((void *)&g_ftx_word, FUTEX_WAIT, 0, 200);  /* nobody ever wakes/changes it -> must time out */
+            long r1 = sys_futex((void *)&g_ftx_word, FUTEX_WAIT, 0, 200);
             unsigned long e1 = sys_uptime_ms() - t0;
-            int timeout_ok = (r1 == -1 && e1 >= 150 && e1 < 2000);   /* really blocked ~200ms, didn't hang forever */
+            int timeout_ok = (r1 == -1 && e1 >= 150 && e1 < 2000);
 
             char *stk = malloc(64 * 1024);
             int wake_ok = 0;
             if (stk) {
                 long tid = sys_clone((void *)ftx_wake_thread_fn, stk + 64 * 1024, 0);
                 unsigned long t1 = sys_uptime_ms();
-                long r2 = sys_futex((void *)&g_ftx_word, FUTEX_WAIT, 0, 5000);  /* generous bound; the thread wakes us ~150ms in */
+                long r2 = sys_futex((void *)&g_ftx_word, FUTEX_WAIT, 0, 5000);
                 unsigned long e2 = sys_uptime_ms() - t1;
-                wake_ok = (tid > 0 && r2 == 0 && e2 < 2000);         /* woken early by FUTEX_WAKE, not by hitting the 5s bound */
+                wake_ok = (tid > 0 && r2 == 0 && e2 < 2000);
                 free(stk);
             }
             int ok = timeout_ok && wake_ok;
             print(ok ? "futex(WAIT, timeout_ms): times out (~200ms) when nobody wakes it, resolves early via FUTEX_WAKE when one arrives -- OK\n"
                      : "futextimeouttest: VERIFY FAILED\n");
             if (!ok) g_status = 1;
-        } else if (streq(line, "waitidtest")) {  /* waitid(2) + WNOHANG (M1227) */
+        } else if (streq(line, "waitidtest")) {
             int ok = 1;
             long pid = sys_fork();
-            if (pid == 0) { for (volatile long i = 0; i < 30000000; i++) {} sys_exit(42); }   /* child: spin then exit 42 */
+            if (pid == 0) { for (volatile long i = 0; i < 30000000; i++) {} sys_exit(42); }
             struct siginfo si;
             si.si_pid = -1;
-            long r1 = sys_waitid(P_PID, (int)pid, &si, WNOHANG | WEXITED);   /* (A) child still running */
-            if (!(r1 == 0 && si.si_pid == 0)) ok = 0;                        /* WNOHANG: nothing reapable yet */
-            long r2 = sys_waitid(P_PID, (int)pid, &si, WEXITED);             /* (B) block until it exits */
+            long r1 = sys_waitid(P_PID, (int)pid, &si, WNOHANG | WEXITED);
+            if (!(r1 == 0 && si.si_pid == 0)) ok = 0;
+            long r2 = sys_waitid(P_PID, (int)pid, &si, WEXITED);
             if (!(r2 == 0 && si.si_pid == (int)pid && si.si_status == 42 && si.si_code == CLD_EXITED)) ok = 0;
             print(ok ? "waitid: WNOHANG=nothing-yet (si_pid=0), then blocking reap si_status=42 CLD_EXITED -- OK\n"
                      : "waitidtest: VERIFY FAILED\n");
             if (!ok) g_status = 1;
-        } else if (streq(line, "truncatetest")) {  /* truncate/ftruncate on real files (M1228) */
+        } else if (streq(line, "truncatetest")) {
             int ok = 1;
             sys_writefile("/tmp/T.TXT", "hello world", 11);
-            if (sys_truncate("/tmp/T.TXT", 5) != 0) ok = 0;              /* shrink */
+            if (sys_truncate("/tmp/T.TXT", 5) != 0) ok = 0;
             char b[32]; long n = sys_readfile("/tmp/T.TXT", b, sizeof b);
-            if (!(n == 5 && b[0] == 'h' && b[4] == 'o')) ok = 0;        /* "hello" */
-            if (sys_truncate("/tmp/T.TXT", 8) != 0) ok = 0;             /* grow (sparse) */
+            if (!(n == 5 && b[0] == 'h' && b[4] == 'o')) ok = 0;
+            if (sys_truncate("/tmp/T.TXT", 8) != 0) ok = 0;
             long n2 = sys_readfile("/tmp/T.TXT", b, sizeof b);
-            if (!(n2 == 8 && b[4] == 'o' && b[5] == 0 && b[7] == 0)) ok = 0;   /* "hello\0\0\0" */
-            int fd = sys_open("/tmp/T.TXT");                             /* ftruncate(fd) path */
+            if (!(n2 == 8 && b[4] == 'o' && b[5] == 0 && b[7] == 0)) ok = 0;
+            int fd = sys_open("/tmp/T.TXT");
             if (sys_ftruncate(fd, 3) != 0) ok = 0;
             sys_fdclose(fd);
             long n3 = sys_readfile("/tmp/T.TXT", b, sizeof b);
-            if (!(n3 == 3 && b[0] == 'h' && b[2] == 'l')) ok = 0;       /* "hel" */
+            if (!(n3 == 3 && b[0] == 'h' && b[2] == 'l')) ok = 0;
             sys_delete("/tmp/T.TXT");
             print(ok ? "truncate: shrink 11->5 + grow 5->8 (zero-fill) + ftruncate(fd) 8->3 -- OK\n"
                      : "truncatetest: VERIFY FAILED\n");
             if (!ok) g_status = 1;
-        } else if (streq(line, "seektest")) {   /* lseek SEEK_DATA / SEEK_HOLE (M1229) */
+        } else if (streq(line, "seektest")) {
             int ok = 1;
             sys_writefile("/tmp/SK.TXT", "0123456789", 10);
-            if (sys_truncate("/tmp/SK.TXT", 200) != 0) ok = 0;          /* grow (tmpfs zero-fills, no holes) */
+            if (sys_truncate("/tmp/SK.TXT", 200) != 0) ok = 0;
             int fd = sys_open("/tmp/SK.TXT");
             if (fd < 0) ok = 0;
             else {
-                if (sys_lseek(fd, 0,   SEEK_DATA) != 0)   ok = 0;       /* data starts at 0 */
-                if (sys_lseek(fd, 0,   SEEK_HOLE) != 200) ok = 0;       /* only hole is the implicit one at EOF */
-                if (sys_lseek(fd, 150, SEEK_DATA) != 150) ok = 0;       /* mid-file is data (filled) */
-                if (sys_lseek(fd, 200, SEEK_DATA) != -1)  ok = 0;       /* at EOF -> ENXIO */
-                if (sys_lseek(fd, 200, SEEK_HOLE) != -1)  ok = 0;       /* at EOF -> ENXIO */
+                if (sys_lseek(fd, 0,   SEEK_DATA) != 0)   ok = 0;
+                if (sys_lseek(fd, 0,   SEEK_HOLE) != 200) ok = 0;
+                if (sys_lseek(fd, 150, SEEK_DATA) != 150) ok = 0;
+                if (sys_lseek(fd, 200, SEEK_DATA) != -1)  ok = 0;
+                if (sys_lseek(fd, 200, SEEK_HOLE) != -1)  ok = 0;
                 sys_fdclose(fd);
             }
             sys_delete("/tmp/SK.TXT");
             print(ok ? "seek: SEEK_DATA(0)=0, SEEK_HOLE(0)=EOF, SEEK_DATA(mid)=mid, ENXIO past EOF -- OK\n"
                      : "seektest: VERIFY FAILED\n");
             if (!ok) g_status = 1;
-        } else if (streq(line, "utimestest")) {   /* utimensat / futimens (M1230) */
+        } else if (streq(line, "utimestest")) {
             int ok = 1;
             struct statx st;
             sys_writefile("/tmp/UT.TXT", "hi", 2);
-            if (sys_utimens("/tmp/UT.TXT", UTIME_OMIT, 0x40000000) != 0) ok = 0;   /* set mtime, leave atime */
+            if (sys_utimens("/tmp/UT.TXT", UTIME_OMIT, 0x40000000) != 0) ok = 0;
             if (sys_statx("/tmp/UT.TXT", &st) != 0 || (long)st.stx_mtime != 0x40000000) ok = 0;
-            if (sys_utimens("/tmp/UT.TXT", UTIME_OMIT, UTIME_NOW) != 0) ok = 0;     /* mtime -> now */
-            if (sys_statx("/tmp/UT.TXT", &st) != 0 || (long)st.stx_mtime <= 0x40000000) ok = 0;  /* advanced */
-            int fd = sys_open("/tmp/UT.TXT");                                       /* futimens(fd) path */
+            if (sys_utimens("/tmp/UT.TXT", UTIME_OMIT, UTIME_NOW) != 0) ok = 0;
+            if (sys_statx("/tmp/UT.TXT", &st) != 0 || (long)st.stx_mtime <= 0x40000000) ok = 0;
+            int fd = sys_open("/tmp/UT.TXT");
             if (fd < 0) ok = 0;
             else { if (sys_futimens(fd, UTIME_OMIT, 0x50000000) != 0) ok = 0; sys_fdclose(fd); }
             if (sys_statx("/tmp/UT.TXT", &st) != 0 || (long)st.stx_mtime != 0x50000000) ok = 0;
@@ -4486,11 +4134,6 @@ static int run_command(char *line, char *cwd) {
             print(ok ? "utimes: set mtime to a fixed epoch (statx reads it), UTIME_NOW advances it, futimens(fd) sets it -- OK\n"
                      : "utimestest: VERIFY FAILED\n");
             if (!ok) g_status = 1;
-            /* utimensat (M1559): the one *at family member still missing once
-             * fchmodat/fchownat/faccessat2 shipped. Same shape as fchownat --
-             * atime/mtime are the actual UTIME_NOW/OMIT values directly (M1230's
-             * own simplification), not a timespec[2]+flags pair -- so both an
-             * AT_FDCWD absolute path and a real dirfd are checked, same as attest. */
             int ok2 = 1;
             sys_writefile("/tmp/UT2.TXT", "z", 1);
             if (sys_utimensat(AT_FDCWD, "/tmp/UT2.TXT", UTIME_OMIT, 0x60000000) != 0) ok2 = 0;
@@ -4498,15 +4141,15 @@ static int run_command(char *line, char *cwd) {
             int dfd3 = sys_open("/tmp");
             if (dfd3 < 0) ok2 = 0;
             else {
-                if (sys_utimensat(dfd3, "UT2.TXT", UTIME_OMIT, 0x70000000) != 0) ok2 = 0;   /* dirfd-relative */
+                if (sys_utimensat(dfd3, "UT2.TXT", UTIME_OMIT, 0x70000000) != 0) ok2 = 0;
                 sys_fdclose(dfd3);
             }
-            if (sys_statx("/tmp/UT2.TXT", &st) != 0 || (long)st.stx_mtime != 0x70000000) ok2 = 0;   /* landed on the same file */
+            if (sys_statx("/tmp/UT2.TXT", &st) != 0 || (long)st.stx_mtime != 0x70000000) ok2 = 0;
             sys_delete("/tmp/UT2.TXT");
             print(ok2 ? "utimensat: sets mtime via AT_FDCWD + a real dirfd, same file both ways -- OK\n"
                       : "utimestest: utimensat VERIFY FAILED\n");
             if (!ok2) g_status = 1;
-        } else if (streq(line, "pidstattest")) {   /* /proc/<pid>/stat — the ps/top line (M1231) */
+        } else if (streq(line, "pidstattest")) {
             int ok = 1;
             char sb[256];
             long n = sys_readfile("/proc/self/stat", sb, sizeof sb - 1);
@@ -4514,32 +4157,31 @@ static int run_command(char *line, char *cwd) {
             else {
                 sb[n] = 0;
                 int i = 0, v = 0; while (sb[i] >= '0' && sb[i] <= '9') { v = v * 10 + (sb[i] - '0'); i++; }
-                if (v != sys_gettid()) ok = 0;                  /* field 1 == /proc/self's id (the task id) */
+                if (v != sys_gettid()) ok = 0;
                 int op = -1, cp = -1;
                 for (int k = 0; k < (int)n; k++) { if (sb[k] == '(') op = k; else if (sb[k] == ')') cp = k; }
-                if (op < 0 || cp < op) ok = 0;                  /* field 2: (comm) */
+                if (op < 0 || cp < op) ok = 0;
                 char stch = (cp >= 0 && cp + 2 < (int)n) ? sb[cp + 2] : 0;
-                if (!(stch == 'R' || stch == 'S' || stch == 'Z' || stch == 'T')) ok = 0;  /* field 3 */
+                if (!(stch == 'R' || stch == 'S' || stch == 'Z' || stch == 'T')) ok = 0;
                 int sp = 0; for (int k = 0; k < (int)n; k++) if (sb[k] == ' ') sp++;
-                if (sp < 23) ok = 0;                            /* >= 24 fields */
+                if (sp < 23) ok = 0;
             }
             print(ok ? "pidstat: /proc/self/stat -- field1==pid, (comm), state R/S/Z/T, >=24 fields -- OK\n"
                      : "pidstattest: VERIFY FAILED\n");
             if (!ok) g_status = 1;
-        } else if (streq(line, "readlinktest")) {   /* readlink(2) -- read a symlink's target, not followed (M1233) */
+        } else if (streq(line, "readlinktest")) {
             int ok = 1;
             const char *tgt = "/tmp/RL_TARGET.TXT";
             sys_delete("/tmp/RL.LNK");
-            if (sys_symlink("/tmp/RL.LNK", tgt) != 0) ok = 0;       /* create RL.LNK -> tgt */
+            if (sys_symlink("/tmp/RL.LNK", tgt) != 0) ok = 0;
             char b[64];
             long n = sys_readlink("/tmp/RL.LNK", b, sizeof b);
             int tl = 0; while (tgt[tl]) tl++;
-            if (n != tl) ok = 0;                                    /* readlink is NOT NUL-terminated -> exact byte count */
+            if (n != tl) ok = 0;
             else for (int k = 0; k < tl; k++) if (b[k] != tgt[k]) { ok = 0; break; }
             char rb2[16];
-            if (sys_readlink("/tmp", rb2, sizeof rb2) != -1) ok = 0;   /* a non-symlink -> -1 */
+            if (sys_readlink("/tmp", rb2, sizeof rb2) != -1) ok = 0;
             sys_delete("/tmp/RL.LNK");
-            /* symlinkat/readlinkat (M1582): same round-trip via AT_FDCWD, then again via a REAL dirfd */
             sys_delete("/tmp/RL2.LNK"); sys_delete("/tmp/RL3.LNK");
             int atok = (sys_symlinkat(tgt, AT_FDCWD, "/tmp/RL2.LNK") == 0);
             char b2[64];
@@ -4547,9 +4189,9 @@ static int run_command(char *line, char *cwd) {
             if (n2 != tl) atok = 0; else for (int k = 0; k < tl; k++) if (b2[k] != tgt[k]) { atok = 0; break; }
             int dfd = sys_open("/tmp");
             if (dfd >= 0) {
-                if (sys_symlinkat(tgt, dfd, "RL3.LNK") != 0) atok = 0;      /* dirfd-relative create */
+                if (sys_symlinkat(tgt, dfd, "RL3.LNK") != 0) atok = 0;
                 char b3[64];
-                long n3 = sys_readlinkat(dfd, "RL3.LNK", b3, sizeof b3);    /* dirfd-relative read */
+                long n3 = sys_readlinkat(dfd, "RL3.LNK", b3, sizeof b3);
                 if (n3 != tl) atok = 0; else for (int k = 0; k < tl; k++) if (b3[k] != tgt[k]) { atok = 0; break; }
                 sys_fdclose(dfd);
             } else atok = 0;
@@ -4559,46 +4201,42 @@ static int run_command(char *line, char *cwd) {
                        "symlinkat/readlinkat round-trip via AT_FDCWD + a real dirfd both OK -- OK\n"
                      : "readlinktest: VERIFY FAILED\n");
             if (!ok) g_status = 1;
-        } else if (streq(line, "linkattest")) {   /* linkat: hard link relative to dir fds (M1585); ext2-only
-                                                    * (like fchmodat/fchownat) and this interactive boot's only
-                                                    * disk is FAT32 -- proves the *at wiring reaches vfs_link via
-                                                    * BOTH AT_FDCWD and a real dirfd, denying cleanly rather than
-                                                    * crashing or silently succeeding on the wrong filesystem */
+        } else if (streq(line, "linkattest")) {
             int ok = 1;
             if (sys_linkat(AT_FDCWD, "/tmp/LA_OLD.TXT", AT_FDCWD, "/tmp/LA1.TXT") != -1) ok = 0;
             int dfd = sys_open("/tmp");
             if (dfd >= 0) {
-                if (sys_linkat(dfd, "LA_OLD.TXT", dfd, "LA2.TXT") != -1) ok = 0;   /* dirfd-relative, same denial */
+                if (sys_linkat(dfd, "LA_OLD.TXT", dfd, "LA2.TXT") != -1) ok = 0;
                 sys_fdclose(dfd);
             } else ok = 0;
             print(ok ? "linkat: AT_FDCWD + dirfd-relative both reach vfs_link, FAT32 (non-ext2) denies cleanly -- OK\n"
                      : "linkattest: VERIFY FAILED\n");
             if (!ok) g_status = 1;
-        } else if (streq(line, "nanosleeptest")) {   /* sched_yield + nanosleep (M1234) */
+        } else if (streq(line, "nanosleeptest")) {
             int ok = 1;
-            if (sys_sched_yield() != 0) ok = 0;                 /* yields, returns 0 */
+            if (sys_sched_yield() != 0) ok = 0;
             unsigned long t0 = sys_uptime_ms();
-            sys_nanosleep(0, 200000000);                        /* 200 ms */
+            sys_nanosleep(0, 200000000);
             unsigned long dt = sys_uptime_ms() - t0;
-            if (dt < 180) ok = 0;                               /* actually slept ~200ms (allow scheduler slack) */
+            if (dt < 180) ok = 0;
             if (ok) { sys_setcolor(9); print("nanosleep: sched_yield()=0 + nanosleep(200ms) elapsed ~"); printl((long)dt); print("ms -- OK\n"); sys_setcolor(0); }
             else { sys_setcolor(2); print("nanosleeptest: VERIFY FAILED\n"); sys_setcolor(0); }
             if (!ok) g_status = 1;
-        } else if (streq(line, "timestest")) {   /* times(2) -- per-process CPU accounting (M1235) */
+        } else if (streq(line, "timestest")) {
             int ok = 1;
             struct tms a, b;
             long r1 = sys_times(&a);
-            volatile unsigned long acc = 0;                      /* burn ring-3 CPU so utime accrues ticks */
+            volatile unsigned long acc = 0;
             for (unsigned long i = 0; i < 120000000UL; i++) acc += i;
             long r2 = sys_times(&b);
             (void)acc;
-            if (r2 < r1) ok = 0;                                 /* the returned real-time ticks are monotonic */
-            if (b.tms_utime < a.tms_utime) ok = 0;               /* user CPU time never decreases */
-            if (b.tms_utime <= a.tms_utime) ok = 0;              /* the busy loop charged measurable user ticks */
+            if (r2 < r1) ok = 0;
+            if (b.tms_utime < a.tms_utime) ok = 0;
+            if (b.tms_utime <= a.tms_utime) ok = 0;
             if (ok) { sys_setcolor(9); print("times: busy loop charged user CPU -- utime "); printl(a.tms_utime); print(" -> "); printl(b.tms_utime); print(" ticks, real-time monotonic -- OK\n"); sys_setcolor(0); }
             else { sys_setcolor(2); print("timestest: VERIFY FAILED\n"); sys_setcolor(0); }
             if (!ok) g_status = 1;
-        } else if (streq(line, "idtest")) {   /* uname + getppid/getuid/getgid (M1236) */
+        } else if (streq(line, "idtest")) {
             int ok = 1;
             struct utsname u;
             if (sys_uname(&u) != 0) ok = 0;
@@ -4606,110 +4244,108 @@ static int run_command(char *line, char *cwd) {
             if (sys_getuid() != 0 || sys_geteuid() != 0 || sys_getgid() != 0 || sys_getegid() != 0) ok = 0;
             int mypid = sys_getpid();
             long kid = sys_fork();
-            if (kid == 0) sys_exit(sys_getppid() == mypid ? 55 : 7);   /* child: getppid() == parent's pid? */
+            if (kid == 0) sys_exit(sys_getppid() == mypid ? 55 : 7);
             int st = -1; sys_waitpid((int)kid, &st);
             if (st != 55) ok = 0;
             if (ok) { sys_setcolor(9); print("id: uname='"); print(u.sysname); print(" "); print(u.machine); print(" "); print(u.release); print("', uid/gid=0, child getppid()==parent -- OK\n"); sys_setcolor(0); }
             else { sys_setcolor(2); print("idtest: VERIFY FAILED\n"); sys_setcolor(0); }
             if (!ok) g_status = 1;
-        } else if (streq(line, "hostnametest")) {   /* gethostname/sethostname + uname.nodename (M1237) */
+        } else if (streq(line, "hostnametest")) {
             int ok = 1;
             char h[64];
-            if (sys_gethostname(h, sizeof h) != 0) ok = 0;              /* initial read works */
-            if (sys_sethostname("os-dev-box", 10) != 0) ok = 0;        /* set a new name */
-            if (sys_gethostname(h, sizeof h) != 0 || !streq(h, "os-dev-box")) ok = 0;   /* read it back */
+            if (sys_gethostname(h, sizeof h) != 0) ok = 0;
+            if (sys_sethostname("os-dev-box", 10) != 0) ok = 0;
+            if (sys_gethostname(h, sizeof h) != 0 || !streq(h, "os-dev-box")) ok = 0;
             struct utsname u;
-            if (sys_uname(&u) != 0 || !streq(u.nodename, "os-dev-box")) ok = 0;   /* uname.nodename reflects it */
-            sys_sethostname("osdev", 5);                               /* restore the default */
+            if (sys_uname(&u) != 0 || !streq(u.nodename, "os-dev-box")) ok = 0;
+            sys_sethostname("osdev", 5);
             print(ok ? "hostname: sethostname('os-dev-box') -> gethostname + uname.nodename both reflect it -- OK\n"
                      : "hostnametest: VERIFY FAILED\n");
             if (!ok) g_status = 1;
-        } else if (streq(line, "priotest")) {   /* getentropy + getpriority/setpriority (M1238) */
+        } else if (streq(line, "priotest")) {
             int ok = 1;
             unsigned char eb[32]; for (int i = 0; i < 32; i++) eb[i] = 0;
-            if (sys_getentropy(eb, 32) != 0) ok = 0;                   /* fill 32 random bytes */
+            if (sys_getentropy(eb, 32) != 0) ok = 0;
             int nz = 0; for (int i = 0; i < 32; i++) if (eb[i]) nz++;
-            if (nz < 4) ok = 0;                                        /* not all-zero -> real entropy */
+            if (nz < 4) ok = 0;
             unsigned char big[8];
-            if (sys_getentropy(big, 300) != -1) ok = 0;               /* >256 rejected */
+            if (sys_getentropy(big, 300) != -1) ok = 0;
             int old = sys_getpriority(PRIO_PROCESS, 0);
-            if (sys_setpriority(PRIO_PROCESS, 0, 7) != 0) ok = 0;      /* set nice 7 (self) */
-            if (sys_getpriority(PRIO_PROCESS, 0) != 7) ok = 0;         /* read it back */
-            sys_setpriority(PRIO_PROCESS, 0, (old < -20 || old > 19) ? 0 : old);   /* restore */
+            if (sys_setpriority(PRIO_PROCESS, 0, 7) != 0) ok = 0;
+            if (sys_getpriority(PRIO_PROCESS, 0) != 7) ok = 0;
+            sys_setpriority(PRIO_PROCESS, 0, (old < -20 || old > 19) ? 0 : old);
             print(ok ? "prio: getentropy(32)=random (>256 rejected) + setpriority(7)/getpriority round-trip -- OK\n"
                      : "priotest: VERIFY FAILED\n");
             if (!ok) g_status = 1;
-        } else if (streq(line, "pipe2test")) {   /* pipe2 with atomic O_CLOEXEC (M1239) */
+        } else if (streq(line, "pipe2test")) {
             int ok = 1;
             int fds[2];
             if (sys_pipe2(fds, O_CLOEXEC) != 0) ok = 0;
             else {
-                if (sys_fcntl(fds[0], F_GETFD, 0) != FD_CLOEXEC) ok = 0;   /* both ends cloexec at creation */
+                if (sys_fcntl(fds[0], F_GETFD, 0) != FD_CLOEXEC) ok = 0;
                 if (sys_fcntl(fds[1], F_GETFD, 0) != FD_CLOEXEC) ok = 0;
-                sys_fdwrite(fds[1], "p2", 2);                             /* and data still flows */
+                sys_fdwrite(fds[1], "p2", 2);
                 char b[4]; long n = sys_fdread(fds[0], b, 2);
                 if (!(n == 2 && b[0] == 'p' && b[1] == '2')) ok = 0;
                 sys_fdclose(fds[0]); sys_fdclose(fds[1]);
             }
             int g[2];
-            if (sys_pipe2(g, 0) != 0) ok = 0;                            /* flags=0 -> NOT cloexec */
+            if (sys_pipe2(g, 0) != 0) ok = 0;
             else { if (sys_fcntl(g[0], F_GETFD, 0) != 0) ok = 0; sys_fdclose(g[0]); sys_fdclose(g[1]); }
             print(ok ? "pipe2: O_CLOEXEC sets FD_CLOEXEC on both ends + data flows; flags=0 -> not cloexec -- OK\n"
                      : "pipe2test: VERIFY FAILED\n");
             if (!ok) g_status = 1;
-        } else if (streq(line, "statfstest")) {   /* statfs(2) -- filesystem free/total (M1240) */
+        } else if (streq(line, "statfstest")) {
             int ok = 1;
             struct statvfs sv;
             if (sys_statfs("/", &sv) != 0) ok = 0;
             else {
-                if (sv.f_bsize == 0 || sv.f_blocks == 0) ok = 0;          /* real geometry */
-                if (sv.f_bavail > sv.f_blocks) ok = 0;                    /* free <= total */
+                if (sv.f_bsize == 0 || sv.f_blocks == 0) ok = 0;
+                if (sv.f_bavail > sv.f_blocks) ok = 0;
                 if (sv.f_namemax == 0) ok = 0;
             }
-            if (sys_statfs("/NOPE.XYZ", &sv) != -1) ok = 0;               /* absent path -> -1 */
+            if (sys_statfs("/NOPE.XYZ", &sv) != -1) ok = 0;
             if (ok) { print("statfs: / -> "); printl((long)(sv.f_bavail * sv.f_bsize / 1024)); print(" KiB free / ");
                       printl((long)(sv.f_blocks * sv.f_bsize / 1024)); print(" KiB total, namemax="); printl((long)sv.f_namemax);
                       print(" (absent path -> -1) -- OK\n"); }
             else { sys_setcolor(2); print("statfstest: VERIFY FAILED\n"); sys_setcolor(0); }
             if (!ok) g_status = 1;
-        } else if (streq(line, "eventfdtest")) {   /* eventfd counter fd (M1242); both fds below are EFD_NONBLOCK
-                                                     * so every "empty -> -1" assertion stays a synchronous check
-                                                     * even now that a plain (blocking) eventfd really blocks (M1579) */
+        } else if (streq(line, "eventfdtest")) {
             int ok = 1;
             unsigned char b[8]; unsigned long long v;
             int efd = sys_eventfd(5, EFD_NONBLOCK);
             if (efd < 0) ok = 0;
             else {
                 struct pollfd pf = { efd, POLLIN, 0 };
-                if (!(sys_poll(&pf, 1, 0) == 1 && (pf.revents & POLLIN))) ok = 0;   /* count 5 -> POLLIN */
+                if (!(sys_poll(&pf, 1, 0) == 1 && (pf.revents & POLLIN))) ok = 0;
                 long n = sys_fdread(efd, b, 8);
                 v = 0; for (int i = 0; i < 8; i++) v |= (unsigned long long)b[i] << (i * 8);
-                if (!(n == 8 && v == 5)) ok = 0;                                    /* read drains, returns 5 */
+                if (!(n == 8 && v == 5)) ok = 0;
                 pf.revents = 0;
-                if (sys_poll(&pf, 1, 0) != 0) ok = 0;                              /* counter 0 -> not ready */
+                if (sys_poll(&pf, 1, 0) != 0) ok = 0;
                 unsigned char w[8]; for (int i = 0; i < 8; i++) w[i] = (i == 0) ? 3 : 0;
-                if (sys_fdwrite(efd, w, 8) != 8) ok = 0;                            /* add 3 */
+                if (sys_fdwrite(efd, w, 8) != 8) ok = 0;
                 long n2 = sys_fdread(efd, b, 8);
                 v = 0; for (int i = 0; i < 8; i++) v |= (unsigned long long)b[i] << (i * 8);
                 if (!(n2 == 8 && v == 3)) ok = 0;
                 sys_fdclose(efd);
             }
-            int sfd = sys_eventfd(2, EFD_SEMAPHORE | EFD_NONBLOCK);                 /* semaphore mode */
+            int sfd = sys_eventfd(2, EFD_SEMAPHORE | EFD_NONBLOCK);
             if (sfd < 0) ok = 0;
             else {
                 long a1 = sys_fdread(sfd, b, 8); v = 0; for (int i = 0; i < 8; i++) v |= (unsigned long long)b[i] << (i * 8);
-                if (!(a1 == 8 && v == 1)) ok = 0;                                   /* returns 1, count 2->1 */
+                if (!(a1 == 8 && v == 1)) ok = 0;
                 long a2 = sys_fdread(sfd, b, 8); v = 0; for (int i = 0; i < 8; i++) v |= (unsigned long long)b[i] << (i * 8);
-                if (!(a2 == 8 && v == 1)) ok = 0;                                   /* returns 1, count 1->0 */
-                if (sys_fdread(sfd, b, 8) >= 0) ok = 0;                             /* drained -> would block (EAGAIN) */
+                if (!(a2 == 8 && v == 1)) ok = 0;
+                if (sys_fdread(sfd, b, 8) >= 0) ok = 0;
                 sys_fdclose(sfd);
             }
             print(ok ? "eventfd: count(5)->POLLIN->read 5->drained; +3->read 3; EFD_SEMAPHORE read 1,1 then empty -- OK\n"
                      : "eventfdtest: VERIFY FAILED\n");
             if (!ok) g_status = 1;
-        } else if (streq(line, "eventfdblocktest")) {   /* a plain (non-EFD_NONBLOCK) eventfd read really blocks (M1579) */
+        } else if (streq(line, "eventfdblocktest")) {
             int ok = 1;
-            int bfd = sys_eventfd(0, 0);                          /* no EFD_NONBLOCK -> read() blocks on an empty counter */
+            int bfd = sys_eventfd(0, 0);
             if (bfd < 0) ok = 0;
             else {
                 g_evfd_shared = bfd;
@@ -4719,10 +4355,10 @@ static int run_command(char *line, char *cwd) {
                     long tid = sys_clone((void *)evfd_wake_thread_fn, stk + 64 * 1024, 0);
                     unsigned char b[8]; unsigned long long v = 0;
                     unsigned long t0 = sys_uptime_ms();
-                    long n = sys_fdread(bfd, b, 8);                /* counter starts at 0 -> really blocks */
+                    long n = sys_fdread(bfd, b, 8);
                     unsigned long elapsed = sys_uptime_ms() - t0;
                     for (int i = 0; i < 8; i++) v |= (unsigned long long)b[i] << (i * 8);
-                    ok = (tid > 0 && n == 8 && v == 7 && elapsed >= 100);   /* really parked ~150ms, not an instant return */
+                    ok = (tid > 0 && n == 8 && v == 7 && elapsed >= 100);
                     free(stk);
                 }
                 sys_fdclose(bfd);
@@ -4730,10 +4366,10 @@ static int run_command(char *line, char *cwd) {
             print(ok ? "eventfd (no EFD_NONBLOCK): read() blocks on an empty counter, wakes + returns 7 once another thread writes it -- OK\n"
                      : "eventfdblocktest: VERIFY FAILED\n");
             if (!ok) g_status = 1;
-        } else if (streq(line, "iotest")) {   /* /proc/<pid>/io byte accounting (M1244) */
+        } else if (streq(line, "iotest")) {
             int ok = 1;
             char sb[256]; long w1 = -1, w2 = -1, n;
-            n = sys_readfile("/proc/self/io", sb, sizeof sb - 1);                  /* snapshot wchar */
+            n = sys_readfile("/proc/self/io", sb, sizeof sb - 1);
             if (n > 0) { sb[n] = 0; for (int k = 0; k + 6 < (int)n; k++)
                 if (sb[k]=='w'&&sb[k+1]=='c'&&sb[k+2]=='h'&&sb[k+3]=='a'&&sb[k+4]=='r'&&sb[k+5]==':') {
                     int j = k+6; while (sb[j]==' ') j++; long v=0; while (sb[j]>='0'&&sb[j]<='9'){v=v*10+(sb[j]-'0');j++;} w1=v; break; } }
@@ -4741,18 +4377,18 @@ static int run_command(char *line, char *cwd) {
             if (sys_pipe(pf) != 0) ok = 0;
             else {
                 char blob[64]; for (int i = 0; i < 64; i++) blob[i] = 'x';
-                if (sys_fdwrite(pf[1], blob, 64) != 64) ok = 0;                    /* a known 64-byte fd write */
-                n = sys_readfile("/proc/self/io", sb, sizeof sb - 1);             /* snapshot again */
+                if (sys_fdwrite(pf[1], blob, 64) != 64) ok = 0;
+                n = sys_readfile("/proc/self/io", sb, sizeof sb - 1);
                 if (n > 0) { sb[n] = 0; for (int k = 0; k + 6 < (int)n; k++)
                     if (sb[k]=='w'&&sb[k+1]=='c'&&sb[k+2]=='h'&&sb[k+3]=='a'&&sb[k+4]=='r'&&sb[k+5]==':') {
                         int j = k+6; while (sb[j]==' ') j++; long v=0; while (sb[j]>='0'&&sb[j]<='9'){v=v*10+(sb[j]-'0');j++;} w2=v; break; } }
                 char rb[64]; sys_fdread(pf[0], rb, 64); sys_fdclose(pf[0]); sys_fdclose(pf[1]);
             }
-            if (!(w1 >= 0 && w2 >= w1 + 64)) ok = 0;                               /* wchar grew by the write */
+            if (!(w1 >= 0 && w2 >= w1 + 64)) ok = 0;
             if (ok) { print("io: /proc/self/io wchar "); printl(w1); print(" -> "); printl(w2); print(" (grew >=64 after a 64-byte fd write) -- OK\n"); }
             else { sys_setcolor(2); print("iotest: VERIFY FAILED\n"); sys_setcolor(0); }
             if (!ok) g_status = 1;
-        } else if (streq(line, "statmtest")) {   /* /proc/<pid>/statm short memory line (M1245) */
+        } else if (streq(line, "statmtest")) {
             int ok = 1;
             char sb[128];
             long n = sys_readfile("/proc/self/statm", sb, sizeof sb - 1);
@@ -4766,47 +4402,45 @@ static int run_command(char *line, char *cwd) {
                     long v = 0; while (sb[i] >= '0' && sb[i] <= '9') { v = v * 10 + (sb[i] - '0'); i++; }
                     f[nf++] = v;
                 }
-                if (nf < 7) ok = 0;                                          /* seven fields */
-                else if (f[0] == 0 || f[1] == 0 || f[1] > f[0]) ok = 0;      /* size>0, resident>0, resident<=size */
+                if (nf < 7) ok = 0;
+                else if (f[0] == 0 || f[1] == 0 || f[1] > f[0]) ok = 0;
             }
             print(ok ? "statm: /proc/self/statm -- 7 fields, size>0, resident>0, resident<=size -- OK\n"
                      : "statmtest: VERIFY FAILED\n");
             if (!ok) g_status = 1;
-        } else if (streq(line, "getcputest")) {   /* sched_getcpu (M1246) */
+        } else if (streq(line, "getcputest")) {
             int ok = 1;
             int c = sys_sched_getcpu();
-            if (c < 0 || c >= 256) ok = 0;          /* a valid APIC id (ring-3 runs on the BSP) */
+            if (c < 0 || c >= 256) ok = 0;
             if (ok) { print("sched_getcpu: ring-3 runs on CPU "); printl(c); print(" (the BSP) -- OK\n"); }
             else { sys_setcolor(2); print("getcputest: VERIFY FAILED\n"); sys_setcolor(0); }
             if (!ok) g_status = 1;
-        } else if (streq(line, "pidwchantest")) {   /* /proc/<pid>/wchan per-pid file (M1247) */
+        } else if (streq(line, "pidwchantest")) {
             int ok = 1; char wb[64]; long n;
-            /* /proc keys on the TASK id (gettid), not the app pid (fork's return) -- M1231 --
-             * so the child hands us its tid before blocking, and we read /proc/<tid>/wchan. */
             int p1[2], p2[2];
             if (sys_pipe(p1) != 0 || sys_pipe(p2) != 0) ok = 0;
             else {
                 long kid = sys_fork();
-                if (kid == 0) {                                          /* child: announce tid, then block */
+                if (kid == 0) {
                     int tid = sys_gettid(); sys_fdwrite(p1[1], &tid, sizeof tid);
                     char c; sys_fdread(p2[0], &c, 1); sys_exit(0);
                 }
-                int ctid = 0; sys_fdread(p1[0], &ctid, sizeof ctid);     /* the child's task id */
-                sys_sleep(250);                                          /* let it reach the p2 blocking read */
+                int ctid = 0; sys_fdread(p1[0], &ctid, sizeof ctid);
+                sys_sleep(250);
                 char path[40]; int pp = 0; const char *pre = "/proc/", *suf = "/wchan"; char nb[12];
                 for (int i = 0; pre[i]; i++) path[pp++] = pre[i];
                 itoa_simple(ctid, nb); for (int i = 0; nb[i]; i++) path[pp++] = nb[i];
                 for (int i = 0; suf[i]; i++) path[pp++] = suf[i]; path[pp] = 0;
                 n = sys_readfile(path, wb, sizeof wb - 1);
-                if (n <= 0) ok = 0; else { wb[n] = 0; if (wb[0] == '0' && (wb[1] == '\n' || wb[1] == 0)) ok = 0; }  /* blocked -> a real symbol */
-                sys_fdwrite(p2[1], "x", 1);                              /* unblock the child */
+                if (n <= 0) ok = 0; else { wb[n] = 0; if (wb[0] == '0' && (wb[1] == '\n' || wb[1] == 0)) ok = 0; }
+                sys_fdwrite(p2[1], "x", 1);
                 int st; sys_waitpid((int)kid, &st);
                 sys_fdclose(p1[0]); sys_fdclose(p1[1]); sys_fdclose(p2[0]); sys_fdclose(p2[1]);
                 if (ok) { int k = 0; while (wb[k] && wb[k] != '\n') k++; wb[k] = 0;
                           print("wchan: a pipe-blocked child (/proc/"); printl(ctid); print("/wchan) is parked in '"); print(wb); print("' -- OK\n"); }
             }
             if (!ok) { sys_setcolor(2); print("pidwchantest: VERIFY FAILED\n"); sys_setcolor(0); g_status = 1; }
-        } else if (streq(line, "getcwdtest")) {   /* getcwd(2) (M1248) */
+        } else if (streq(line, "getcwdtest")) {
             int ok = 1; char cb[160];
             sys_chdir("/tmp");
             if (sys_getcwd(cb, sizeof cb) <= 0 || !streq(cb, "/tmp")) ok = 0;
@@ -4814,23 +4448,15 @@ static int run_command(char *line, char *cwd) {
             if (sys_getcwd(cb, sizeof cb) <= 0 || !streq(cb, "/proc")) ok = 0;
             sys_chdir("/");
             if (sys_getcwd(cb, sizeof cb) <= 0 || !streq(cb, "/")) ok = 0;
-            if (sys_getcwd(cb, 1) != -1) ok = 0;   /* "/" + NUL needs 2 bytes -> size 1 is ERANGE */
-            /* fchdir (M1586): chdir via an already-open directory fd, instead of a path string */
+            if (sys_getcwd(cb, 1) != -1) ok = 0;
             int fcok = 1;
             int dfd = sys_open("/tmp");
             if (dfd < 0 || sys_fchdir(dfd) != 0) fcok = 0;
             else if (sys_getcwd(cb, sizeof cb) <= 0 || !streq(cb, "/tmp")) fcok = 0;
             if (dfd >= 0) sys_fdclose(dfd);
-            int ffd = sys_open_mode("/tmp/FCD_FILE.TXT", O_WRONLY | O_CREAT | O_TRUNC);   /* a REGULAR
-                                                                * file -> vfs_chdir rejects it, not a dir */
+            int ffd = sys_open_mode("/tmp/FCD_FILE.TXT", O_WRONLY | O_CREAT | O_TRUNC);
             if (ffd >= 0) { if (sys_fchdir(ffd) != -1) fcok = 0; sys_fdclose(ffd); sys_delete("/tmp/FCD_FILE.TXT"); } else fcok = 0;
             sys_chdir("/");
-            /* absolute-path stat/open from a non-root cwd (M1622): vfs_stat's boot-
-             * FAT32 fallback used to strip the path to a bare basename and match it
-             * against vfs_list()'s listing of the CURRENT cwd, so an absolute
-             * root-level path silently reported not-found once cwd moved anywhere
-             * else -- open() calls vfs_stat first, so this broke plain open(), not
-             * just an explicit stat call. */
             int stok = 1;
             sys_chdir("/tmp");
             int sfd = sys_open("/README.TXT");
@@ -4842,64 +4468,53 @@ static int run_command(char *line, char *cwd) {
                        "open(\"/README.TXT\") from cwd=/tmp -- OK\n"
                      : "getcwdtest: VERIFY FAILED\n");
             if (!ok) g_status = 1;
-        } else if (streq(line, "procwdtest")) {   /* /proc/<pid>/cwd + /root (M1249) */
+        } else if (streq(line, "procwdtest")) {
             int ok = 1; char b[64]; long n;
             sys_chdir("/tmp");
             n = sys_readfile("/proc/self/cwd", b, sizeof b - 1);
-            if (n <= 0) ok = 0; else { b[n] = 0; if (!(b[0]=='/'&&b[1]=='t'&&b[2]=='m'&&b[3]=='p'&&(b[4]=='\n'||b[4]==0))) ok = 0; }  /* "/tmp" */
+            if (n <= 0) ok = 0; else { b[n] = 0; if (!(b[0]=='/'&&b[1]=='t'&&b[2]=='m'&&b[3]=='p'&&(b[4]=='\n'||b[4]==0))) ok = 0; }
             sys_chdir("/");
             n = sys_readfile("/proc/self/cwd", b, sizeof b - 1);
-            if (n <= 0) ok = 0; else { b[n] = 0; if (!(b[0]=='/'&&(b[1]=='\n'||b[1]==0))) ok = 0; }                                    /* "/" */
+            if (n <= 0) ok = 0; else { b[n] = 0; if (!(b[0]=='/'&&(b[1]=='\n'||b[1]==0))) ok = 0; }
             n = sys_readfile("/proc/self/root", b, sizeof b - 1);
-            if (n <= 0) ok = 0; else { b[n] = 0; if (!(b[0]=='/'&&(b[1]=='\n'||b[1]==0))) ok = 0; }                                    /* "/" (no chroot) */
+            if (n <= 0) ok = 0; else { b[n] = 0; if (!(b[0]=='/'&&(b[1]=='\n'||b[1]==0))) ok = 0; }
             print(ok ? "procwd: /proc/self/cwd tracks cd (/tmp then /); /proc/self/root == / -- OK\n"
                      : "procwdtest: VERIFY FAILED\n");
             if (!ok) g_status = 1;
-        } else if (streq(line, "exetest")) {   /* /proc/<pid>/exe (M1250) */
+        } else if (streq(line, "exetest")) {
             int ok = 1; char b[80];
             long n = sys_readfile("/proc/self/exe", b, sizeof b - 1);
             if (n <= 0) ok = 0;
-            else { b[n] = 0; int k = 0; while (b[k] && b[k] != '\n') k++; b[k] = 0;   /* strip newline */
-                   if (k == 0 || (k == 1 && b[0] == '?')) ok = 0; }                   /* a real image path, not the "?" placeholder */
+            else { b[n] = 0; int k = 0; while (b[k] && b[k] != '\n') k++; b[k] = 0;
+                   if (k == 0 || (k == 1 && b[0] == '?')) ok = 0; }
             if (ok) { print("exe: /proc/self/exe = '"); print(b); print("' (the shell's image path) -- OK\n"); }
             else { sys_setcolor(2); print("exetest: VERIFY FAILED\n"); sys_setcolor(0); }
             if (!ok) g_status = 1;
-        } else if (streq(line, "attest")) {   /* openat/unlinkat/mkdirat/fstatat (M1251) */
+        } else if (streq(line, "attest")) {
             int ok = 1; struct statx st;
-            /* AT_FDCWD with an absolute path: create, stat, unlink, confirm gone */
             int fd = sys_openat(AT_FDCWD, "/tmp/AT.TXT", O_CREAT | O_WRONLY);
             if (fd < 0) ok = 0; else { sys_fdwrite(fd, "at", 2); sys_fdclose(fd); }
             if (sys_fstatat(AT_FDCWD, "/tmp/AT.TXT", &st, 0) != 0) ok = 0;
             if (sys_unlinkat(AT_FDCWD, "/tmp/AT.TXT", 0) != 0) ok = 0;
-            if (sys_fstatat(AT_FDCWD, "/tmp/AT.TXT", &st, 0) == 0) ok = 0;          /* removed */
-            /* a REAL dir fd: open /tmp, create a file relative to it via openat */
+            if (sys_fstatat(AT_FDCWD, "/tmp/AT.TXT", &st, 0) == 0) ok = 0;
             int dfd = sys_open("/tmp");
             if (dfd < 0) ok = 0;
             else {
-                int f = sys_openat(dfd, "AT2.TXT", O_CREAT | O_WRONLY);            /* -> /tmp/AT2.TXT */
+                int f = sys_openat(dfd, "AT2.TXT", O_CREAT | O_WRONLY);
                 if (f < 0) ok = 0; else { sys_fdwrite(f, "x", 1); sys_fdclose(f); }
                 sys_fdclose(dfd);
-                if (sys_fstatat(AT_FDCWD, "/tmp/AT2.TXT", &st, 0) != 0) ok = 0;     /* the dirfd-relative create landed in /tmp */
+                if (sys_fstatat(AT_FDCWD, "/tmp/AT2.TXT", &st, 0) != 0) ok = 0;
                 sys_unlinkat(AT_FDCWD, "/tmp/AT2.TXT", 0);
             }
             print(ok ? "*at: AT_FDCWD openat/fstatat/unlinkat + dirfd-relative openat (open /tmp -> create AT2.TXT in it) -- OK\n"
                      : "attest: VERIFY FAILED\n");
             if (!ok) g_status = 1;
-            /* fchmodat/fchownat (M1553): the two *at family members M1251 didn't
-             * add. chmod/chown are ext2-only (blockdev_mount_chown denies any
-             * non-ext2 mount outright) and this interactive boot's only disk is
-             * FAT32 -- and, notably, chmod/chown THEMSELVES have no success-path
-             * test anywhere in this codebase either, on ANY path, at_ or not.
-             * What's honestly verifiable here: the *at dirfd-resolution wiring
-             * reaches vfs_chmod/vfs_chown correctly (both via AT_FDCWD and a
-             * real dirfd) and the ext2-only guard denies cleanly rather than
-             * crashing or silently succeeding on the wrong filesystem. */
             int ok2 = 1;
             int f2 = sys_openat(AT_FDCWD, "/tmp/AT3.TXT", O_CREAT | O_WRONLY);
             if (f2 < 0) ok2 = 0; else sys_fdclose(f2);
-            if (sys_fchmodat(AT_FDCWD, "/tmp/AT3.TXT", 0600) != -1) ok2 = 0;   /* tmpfs -> ext2-only guard denies */
+            if (sys_fchmodat(AT_FDCWD, "/tmp/AT3.TXT", 0600) != -1) ok2 = 0;
             if (sys_fchownat(AT_FDCWD, "/tmp/AT3.TXT", 7, 8) != -1) ok2 = 0;
-            int dfd2 = sys_open("/tmp");                                       /* same denial via a REAL dirfd */
+            int dfd2 = sys_open("/tmp");
             if (dfd2 < 0) ok2 = 0;
             else {
                 if (sys_fchmodat(dfd2, "AT3.TXT", 0600) != -1) ok2 = 0;
@@ -4910,29 +4525,29 @@ static int run_command(char *line, char *cwd) {
             print(ok2 ? "*at: fchmodat/fchownat reach vfs_chmod/vfs_chown via AT_FDCWD + a real dirfd (ext2-only guard denies cleanly on tmpfs) -- OK\n"
                       : "attest: fchmodat/fchownat VERIFY FAILED\n");
             if (!ok2) g_status = 1;
-        } else if (streq(line, "faulttest")) {   /* /proc/<pid>/stat minflt field is real now (M1252) */
+        } else if (streq(line, "faulttest")) {
             int ok = 1; char sb[256]; long m1 = -1, m2 = -1;
             unsigned long len = 100 * 4096;
-            unsigned char *mm = (unsigned char *)sys_mmap(len);        /* a fresh demand-paged anon region (like usagetest) */
+            unsigned char *mm = (unsigned char *)sys_mmap(len);
             for (int pass = 0; pass < 2; pass++) {
                 long n = sys_readfile("/proc/self/stat", sb, sizeof sb - 1); long mf = -1;
-                if (n > 0) { sb[n] = 0; int fld = 0, i = 0;            /* field 10 = minflt */
+                if (n > 0) { sb[n] = 0; int fld = 0, i = 0;
                     while (sb[i]) { while (sb[i] == ' ') i++; if (!sb[i]) break;
                         fld++; int s = i; while (sb[i] && sb[i] != ' ') i++;
                         if (fld == 10) { long v = 0; for (int k = s; k < i; k++) if (sb[k] >= '0' && sb[k] <= '9') v = v * 10 + (sb[k] - '0'); mf = v; break; } } }
-                if (pass == 0) { m1 = mf; if (mm) for (unsigned long i = 0; i < len; i += 4096) mm[i] = 1; }  /* fault 100 pages */
+                if (pass == 0) { m1 = mf; if (mm) for (unsigned long i = 0; i < len; i += 4096) mm[i] = 1; }
                 else m2 = mf;
             }
-            if (!(mm && m1 >= 0 && m2 - m1 >= 100)) ok = 0;            /* /proc/self/stat's minflt tracked the demand paging */
+            if (!(mm && m1 >= 0 && m2 - m1 >= 100)) ok = 0;
             if (ok) { print("faults: /proc/self/stat minflt "); printl(m1); print(" -> "); printl(m2); print(" after mmap+touch 100 pages (field 10 is the real counter, was hardcoded 0) -- OK\n"); }
             else { sys_setcolor(2); print("faulttest: VERIFY FAILED\n"); sys_setcolor(0); }
             if (!ok) g_status = 1;
-        } else if (streq(line, "statcputest")) {   /* /proc/stat is the real Linux cpu/ctxt/btime layout now (M1253) */
+        } else if (streq(line, "statcputest")) {
             char sb[512]; int ok = 1; long cpufields = 0;
             long n = sys_readfile("/proc/stat", sb, sizeof sb - 1);
             long ctxt1 = -1, btime = -1, prun = -1;
             if (n > 0) { sb[n] = 0;
-                if (sb[0] == 'c' && sb[1] == 'p' && sb[2] == 'u') {   /* first line: cpu <u> <n> <s> <i> ... -- count numeric fields */
+                if (sb[0] == 'c' && sb[1] == 'p' && sb[2] == 'u') {
                     int i = 3;
                     while (sb[i] && sb[i] != '\n') {
                         while (sb[i] == ' ') i++;
@@ -4944,7 +4559,7 @@ static int run_command(char *line, char *cwd) {
                 btime = sh_kvnum(sb, "btime");
                 prun  = sh_kvnum(sb, "procs_running");
             }
-            sys_sleep(60); sys_sched_yield();                  /* force scheduling so ctxt advances (monotonic counter) */
+            sys_sleep(60); sys_sched_yield();
             long n2 = sys_readfile("/proc/stat", sb, sizeof sb - 1); long ctxt2 = -1;
             if (n2 > 0) { sb[n2] = 0; ctxt2 = sh_kvnum(sb, "ctxt"); }
             if (!(cpufields >= 10 && ctxt1 > 0 && ctxt2 > ctxt1 && btime > 1500000000L && prun >= 1)) ok = 0;
@@ -4953,14 +4568,14 @@ static int run_command(char *line, char *cwd) {
                       print(" (real Linux layout w/ live ctxt+btime, was a 3-line blob) -- OK\n"); }
             else { sys_setcolor(2); print("statcputest: VERIFY FAILED\n"); sys_setcolor(0); }
             if (!ok) g_status = 1;
-        } else if (streq(line, "socketpairtest")) {   /* socketpair(2): a pre-connected AF_UNIX pair, no path/listen/accept (M1254) */
+        } else if (streq(line, "socketpairtest")) {
             int sv[2] = { -1, -1 }; int ok = 1; char rb[16];
             if (sys_socketpair(sv) != 0 || sv[0] < 0 || sv[1] < 0 || sv[0] == sv[1]) ok = 0;
             else {
-                long w1 = sys_unix_send(sv[0], "ping", 4);          /* A -> B */
+                long w1 = sys_unix_send(sv[0], "ping", 4);
                 long r1 = sys_unix_recv(sv[1], rb, sizeof rb);
                 int ab = (w1 == 4 && r1 == 4 && rb[0]=='p' && rb[1]=='i' && rb[2]=='n' && rb[3]=='g');
-                long w2 = sys_unix_send(sv[1], "pong", 4);          /* B -> A (same pair, other direction) */
+                long w2 = sys_unix_send(sv[1], "pong", 4);
                 long r2 = sys_unix_recv(sv[0], rb, sizeof rb);
                 int ba = (w2 == 4 && r2 == 4 && rb[0]=='p' && rb[1]=='o' && rb[2]=='n' && rb[3]=='g');
                 if (!(ab && ba)) ok = 0;
@@ -4970,15 +4585,15 @@ static int run_command(char *line, char *cwd) {
                       print(" -- A->B 'ping' + B->A 'pong' both delivered (pre-connected, bidirectional, no path/listen/accept) -- OK\n"); }
             else { sys_setcolor(2); print("socketpairtest: VERIFY FAILED\n"); sys_setcolor(0); }
             if (!ok) g_status = 1;
-        } else if (streq(line, "scmtest")) {   /* SCM_RIGHTS: pass an open fd over an AF_UNIX socketpair (M1265) */
+        } else if (streq(line, "scmtest")) {
             int ok = 1; int fds[2] = {-1,-1}, sv[2] = {-1,-1};
-            if (sys_pipe(fds) != 0) ok = 0;                       /* fds[0] read end, fds[1] write end */
+            if (sys_pipe(fds) != 0) ok = 0;
             else {
-                sys_fdwrite(fds[1], "SCM!", 4);                   /* park data in the pipe */
+                sys_fdwrite(fds[1], "SCM!", 4);
                 if (sys_socketpair(sv) != 0) ok = 0;
                 else {
-                    int snt = sys_sendfd(sv[0], fds[0]);          /* pass the pipe READ end across the socket */
-                    int nfd = sys_recvfd(sv[1]);                  /* peer receives it as a fresh fd */
+                    int snt = sys_sendfd(sv[0], fds[0]);
+                    int nfd = sys_recvfd(sv[1]);
                     char rb[8] = {0};
                     long n = (nfd >= 0) ? sys_fdread(nfd, rb, sizeof rb) : -1;
                     int match = (snt == 0 && nfd >= 0 && nfd != fds[0] && n == 4 &&
@@ -4992,44 +4607,41 @@ static int run_command(char *line, char *cwd) {
                 sys_fdclose(fds[0]); sys_fdclose(fds[1]);
             }
             if (!ok) { sys_setcolor(2); print("scmtest: VERIFY FAILED\n"); sys_setcolor(0); g_status = 1; }
-        } else if (streq(line, "inotifytest")) {   /* real pollable inotify fd (M1266) */
+        } else if (streq(line, "inotifytest")) {
             int ok = 1;
             int fd = sys_inotify_init();
             if (fd < 0) ok = 0;
-            int wd = (fd >= 0) ? sys_inotify_add_watch(fd, "INOTI", 2 /*IN_MODIFY*/) : -1;
+            int wd = (fd >= 0) ? sys_inotify_add_watch(fd, "INOTI", 2 ) : -1;
             if (wd < 0) ok = 0;
-            sys_writefile("/tmp/INOTI.TXT", "hi", 2);             /* a VFS write -> fsevents -> inotify event */
+            sys_writefile("/tmp/INOTI.TXT", "hi", 2);
             unsigned char eb[64]; long n = (fd >= 0) ? sys_fdread(fd, eb, sizeof eb) : -1;
             long emask = (n >= 48) ? (eb[4] | (eb[5]<<8) | (eb[6]<<16) | ((long)eb[7]<<24)) : -1;
             int  ewd  = (n >= 48) ? (eb[0] | (eb[1]<<8) | (eb[2]<<16) | (eb[3]<<24)) : -1;
-            int  nameok = (n >= 48 && eb[16]=='I' && eb[17]=='N' && eb[18]=='O');   /* basename "INOTI.TXT" */
+            int  nameok = (n >= 48 && eb[16]=='I' && eb[17]=='N' && eb[18]=='O');
             if (!(ok && n >= 48 && emask == 2 && ewd == wd && nameok)) ok = 0;
             if (ok) { print("inotify: watch \"INOTI\" -> writing /tmp/INOTI.TXT delivered an event on a pollable fd (wd ");
                       printl(ewd); print(", mask IN_MODIFY, name '");
                       for (int i = 16; i < 48 && eb[i]; i++) { char c[2] = {(char)eb[i], 0}; print(c); }
                       print("') -- inotify OK\n"); }
             else { sys_setcolor(2); print("inotifytest: VERIFY FAILED (n="); sys_setcolor(0); printl(n); print(" mask="); printl(emask); print(" wd="); printl(ewd); print(")\n"); g_status = 1; }
-            /* inotify_rm_watch (M1568): add a second watch, remove the FIRST, write to
-             * both paths, confirm only the still-registered watch's event arrives (and
-             * that it's the ONLY event -- proving the removed watch stayed silent). */
-            int wd2 = (fd >= 0) ? sys_inotify_add_watch(fd, "INOTI2", 2 /*IN_MODIFY*/) : -1;
+            int wd2 = (fd >= 0) ? sys_inotify_add_watch(fd, "INOTI2", 2 ) : -1;
             int rmok = (fd >= 0) ? (sys_inotify_rm_watch(fd, wd) == 0) : 0;
-            sys_writefile("/tmp/INOTI.TXT", "again", 5);    /* watch removed -- must NOT produce an event */
-            sys_writefile("/tmp/INOTI2.TXT", "hi2", 3);     /* still watched -- must produce an event */
+            sys_writefile("/tmp/INOTI.TXT", "again", 5);
+            sys_writefile("/tmp/INOTI2.TXT", "hi2", 3);
             unsigned char eb2[64]; long n2 = (fd >= 0) ? sys_fdread(fd, eb2, sizeof eb2) : -1;
             int ewd2 = (n2 >= 48) ? (int)(eb2[0] | (eb2[1]<<8) | (eb2[2]<<16) | (eb2[3]<<24)) : -1;
-            long n3 = (fd >= 0) ? sys_fdread(fd, eb2, sizeof eb2) : -1;   /* must be empty -- only one event ever queued */
+            long n3 = (fd >= 0) ? sys_fdread(fd, eb2, sizeof eb2) : -1;
             int rmtest_ok = wd2 >= 0 && rmok && n2 >= 48 && ewd2 == wd2 && n3 == 0;
             print("inotify_rm_watch: removed watch stays silent, the other watch still fires -- ");
             sys_setcolor(rmtest_ok ? 10 : 4); print(rmtest_ok ? "OK\n" : "VERIFY FAILED\n"); sys_setcolor(0);
             if (!rmtest_ok) g_status = 1;
             if (fd >= 0) sys_fdclose(fd);
-        } else if (streq(line, "diskstatstest")) {   /* /proc/diskstats: per-block-device I/O counters (M1256) */
+        } else if (streq(line, "diskstatstest")) {
             char sb[1024]; int ok = 1;
             long n = sys_readfile("/proc/diskstats", sb, sizeof sb - 1);
             long ndev = 0, tot_rd_ios = 0, tot_rd_sec = 0;
             if (n > 0) { sb[n] = 0; int i = 0;
-                while (sb[i]) {                       /* one device per line: maj min name rd_ios 0 rd_sectors ... */
+                while (sb[i]) {
                     int tok = 0, ls = i; long rdios = 0, rdsec = 0;
                     while (sb[i] && sb[i] != '\n') {
                         while (sb[i] == ' ') i++;
@@ -5042,86 +4654,81 @@ static int run_command(char *line, char *cwd) {
                     if (sb[i] == '\n') i++;
                 }
             }
-            if (!(ndev >= 1 && tot_rd_ios > 0)) ok = 0;   /* boot enumeration read LBA0 of each device -> rd_ios>0 */
+            if (!(ndev >= 1 && tot_rd_ios > 0)) ok = 0;
             if (ok) { print("diskstats: "); printl(ndev); print(" block device(s), total rd_ios="); printl(tot_rd_ios);
                       print(" rd_sectors="); printl(tot_rd_sec); print(" (real per-device I/O counters tallied in blockdev_read/write) -- OK\n"); }
             else { sys_setcolor(2); print("diskstatstest: VERIFY FAILED\n"); sys_setcolor(0); }
             if (!ok) g_status = 1;
-        } else if (streq(line, "clocknstest")) {   /* clock_nanosleep(TIMER_ABSTIME) + clock_getres (M1257) */
-            int ok = 1;                            /* clockid 1 = CLOCK_MONOTONIC, flag 1 = TIMER_ABSTIME */
+        } else if (streq(line, "clocknstest")) {
+            int ok = 1;
             long res = sys_clock_getres(1);
-            if (res != 10000000) ok = 0;                            /* 10ms tick resolution */
+            if (res != 10000000) ok = 0;
             unsigned long t0 = sys_uptime_ms();
-            unsigned long target = t0 + 150;                        /* absolute monotonic deadline 150 ms out */
+            unsigned long target = t0 + 150;
             sys_clock_nanosleep(1, 1, (long)(target / 1000), (long)((target % 1000) * 1000000));
             unsigned long dt = sys_uptime_ms() - t0;
-            if (dt < 130) ok = 0;                                   /* slept until the deadline (~150ms, allow slack) */
-            unsigned long t1 = sys_uptime_ms();                     /* a deadline already in the past returns immediately */
+            if (dt < 130) ok = 0;
+            unsigned long t1 = sys_uptime_ms();
             unsigned long past = t1 > 1000 ? t1 - 1000 : 0;
             sys_clock_nanosleep(1, 1, (long)(past / 1000), (long)((past % 1000) * 1000000));
             unsigned long dt2 = sys_uptime_ms() - t1;
-            if (dt2 > 50) ok = 0;                                   /* past deadline -> immediate, no sleep */
+            if (dt2 > 50) ok = 0;
             if (ok) { print("clock_nanosleep: getres="); printl(res); print("ns; ABSTIME +150ms slept ~"); printl((long)dt);
                       print("ms; past deadline returned ~"); printl((long)dt2); print("ms (immediate) -- OK\n"); }
             else { sys_setcolor(2); print("clocknstest: VERIFY FAILED\n"); sys_setcolor(0); }
             if (!ok) g_status = 1;
-        } else if (streq(line, "udptest")) {   /* userspace UDP sockets: a real DNS round-trip via sendto/recvfrom (M1258) */
-            unsigned char dns[4] = {10, 0, 2, 3};               /* QEMU slirp built-in DNS resolver */
+        } else if (streq(line, "udptest")) {
+            unsigned char dns[4] = {10, 0, 2, 3};
             unsigned char q[256]; int dl = 0;
-            q[dl++]=0x12; q[dl++]=0x34;                         /* id */
-            q[dl++]=0x01; q[dl++]=0x00;                         /* flags: recursion desired */
-            q[dl++]=0; q[dl++]=1;                               /* qdcount = 1 */
-            q[dl++]=0;q[dl++]=0; q[dl++]=0;q[dl++]=0; q[dl++]=0;q[dl++]=0;  /* an/ns/ar = 0 */
+            q[dl++]=0x12; q[dl++]=0x34;
+            q[dl++]=0x01; q[dl++]=0x00;
+            q[dl++]=0; q[dl++]=1;
+            q[dl++]=0;q[dl++]=0; q[dl++]=0;q[dl++]=0; q[dl++]=0;q[dl++]=0;
             const char *host = "example.com"; const char *p = host;
             while (*p) { int l=0; while (p[l] && p[l]!='.') l++; q[dl++]=(unsigned char)l;
                          for (int i=0;i<l;i++) q[dl++]=(unsigned char)p[i]; p+=l; if(*p=='.')p++; }
-            q[dl++]=0; q[dl++]=0;q[dl++]=1; q[dl++]=0;q[dl++]=1; /* root label + QTYPE A + QCLASS IN */
+            q[dl++]=0; q[dl++]=0;q[dl++]=1; q[dl++]=0;q[dl++]=1;
             int ok = 1; unsigned short sport = 0xB0B0;
             if (sys_udp_send(dns, 53, sport, q, dl) != 0) ok = 0;
             unsigned char resp[512]; unsigned char from[6] = {0};
             long n = sys_udp_recv(sport, resp, sizeof resp, from);
-            int idok = (n >= 12 && resp[0]==0x12 && resp[1]==0x34);   /* our query's reply came back */
-            int an = (n >= 8) ? ((resp[6]<<8)|resp[7]) : 0;           /* answer count */
-            long a0=-1,a1=-1,a2=-1,a3=-1;                             /* best-effort: pull the first A record */
+            int idok = (n >= 12 && resp[0]==0x12 && resp[1]==0x34);
+            int an = (n >= 8) ? ((resp[6]<<8)|resp[7]) : 0;
+            long a0=-1,a1=-1,a2=-1,a3=-1;
             if (idok && an >= 1) {
                 int o = 12;
                 while (o < n && resp[o]) { if ((resp[o]&0xC0)==0xC0){o++;break;} o += resp[o]+1; }
-                o++; o += 4;                                          /* end-of-name + QTYPE/QCLASS */
+                o++; o += 4;
                 for (int a=0; a<an && o+10<=n; a++) {
                     if ((resp[o]&0xC0)==0xC0) o+=2; else { while(o<n && resp[o]) o+=resp[o]+1; o++; }
                     if (o+10 > n) break;
-                    int type=(resp[o]<<8)|resp[o+1]; o+=2; o+=2; o+=4;   /* type, class, ttl */
+                    int type=(resp[o]<<8)|resp[o+1]; o+=2; o+=2; o+=4;
                     int rdlen=(resp[o]<<8)|resp[o+1]; o+=2;
                     if (type==1 && rdlen==4 && o+4<=n) { a0=resp[o];a1=resp[o+1];a2=resp[o+2];a3=resp[o+3]; break; }
                     o+=rdlen;
                 }
             }
-            if (!(ok && idok && an >= 1)) ok = 0;                     /* PASS = matching reply with >=1 answer */
+            if (!(ok && idok && an >= 1)) ok = 0;
             if (ok) { print("udp: sendto 10.0.2.3:53 DNS query, recvfrom got "); printl(n);
                       print("B reply (id matches, "); printl(an); print(" answer");
                       if (a0>=0){ print(", A="); printl(a0);print(".");printl(a1);print(".");printl(a2);print(".");printl(a3); }
                       print(") -- userspace UDP round-trip OK\n"); }
             else { sys_setcolor(2); print("udptest: VERIFY FAILED (no DNS reply -- needs slirp + host DNS)\n"); sys_setcolor(0); }
             if (!ok) g_status = 1;
-        } else if (streq(line, "insmodtest")) {   /* loadable kernel module lifecycle: insmod + /proc/modules + rmmod (M1261/M1262) */
+        } else if (streq(line, "insmodtest")) {
             int ok = 1; char mb[256];
-            long rv = sys_insmod();                 /* loads testmod.ko, returns mod_init()'s value */
-            if (rv != 42) ok = 0;                   /* 42 iff its imported timer_ms() resolved + ran */
-            long n1 = sys_readfile("/proc/modules", mb, sizeof mb - 1);   /* lsmod: must now list testmod */
+            long rv = sys_insmod();
+            if (rv != 42) ok = 0;
+            long n1 = sys_readfile("/proc/modules", mb, sizeof mb - 1);
             int listed = 0; if (n1 > 0) { mb[n1]=0; for (int i=0;i+7<=n1;i++) if (mb[i]=='t'&&mb[i+1]=='e'&&mb[i+2]=='s'&&mb[i+3]=='t'&&mb[i+4]=='m'&&mb[i+5]=='o'&&mb[i+6]=='d'){listed=1;break;} }
             if (!listed) ok = 0;
-            int un = sys_rmmod("testmod");           /* rmmod: runs mod_exit + frees the slot */
+            int un = sys_rmmod("testmod");
             if (un != 0) ok = 0;
-            long n2 = sys_readfile("/proc/modules", mb, sizeof mb - 1);   /* must now be gone */
+            long n2 = sys_readfile("/proc/modules", mb, sizeof mb - 1);
             int gone = 1; if (n2 > 0) { mb[n2]=0; for (int i=0;i+7<=n2;i++) if (mb[i]=='t'&&mb[i+1]=='e'&&mb[i+2]=='s'&&mb[i+3]=='t'&&mb[i+4]=='m'&&mb[i+5]=='o'&&mb[i+6]=='d'){gone=0;break;} }
             if (!gone) ok = 0;
             if (ok) print("insmod: testmod.ko loaded (ELF reloc + ksym resolution, mod_init=42), shown in /proc/modules, then rmmod ran mod_exit + removed it -- module lifecycle OK\n");
             else { sys_setcolor(2); print("insmodtest: VERIFY FAILED (rv="); sys_setcolor(0); printl(rv); print(" listed="); printl(listed); print(" gone="); printl(gone); print(")\n"); g_status = 1; }
-            /* insmod_path (M1595): the SAME testmod.ko content, loaded from a real
-             * file instead of the incbin'd blob -- mkfatfs copies build/testmod.ko
-             * onto the disk image as /TESTMOD.KO specifically so this can be
-             * proven in-guest, not just via a host-side module_load() unit test.
-             * The module name is derived from the path's own basename -> "TESTMOD". */
             int ok2 = 1;
             long rv2 = sys_insmod_path("/TESTMOD.KO");
             if (rv2 != 42) ok2 = 0;
@@ -5135,133 +4742,133 @@ static int run_command(char *line, char *cwd) {
             if (!gone2) ok2 = 0;
             if (ok2) print("insmod_path: /TESTMOD.KO loaded from a real file (name from its basename -> 'TESTMOD'), shown in /proc/modules, rmmod removed it -- OK\n");
             else { sys_setcolor(2); print("insmodtest: insmod_path VERIFY FAILED (rv2="); sys_setcolor(0); printl(rv2); print(" listed2="); printl(listed2); print(" gone2="); printl(gone2); print(")\n"); g_status = 1; }
-        } else if (streq(line, "dltest")) {   /* userspace dynamic linker: dlopen a .so from disk, dlsym + call (M1263) */
+        } else if (streq(line, "dltest")) {
             int ok = 1;
-            void *h = dlopen("DLTEST.SO");          /* read + map + relocate DLTEST.SO off the FAT disk */
+            void *h = dlopen("DLTEST.SO");
             if (!h) ok = 0;
             long ga = -1, an = -1;
             if (h) {
                 int (*greet)(int) = (int (*)(int))dlsym(h, "greet");
                 long (*answer)(void) = (long (*)(void))dlsym(h, "answer");
-                if (greet) ga = greet(40);          /* RIP-relative + global read -> 42 */
-                if (answer) an = answer();          /* indirect call through the RELOCATED GOT slot -> 42 */
+                if (greet) ga = greet(40);
+                if (answer) an = answer();
                 if (!greet || !answer) ok = 0;
             }
             if (!(ok && ga == 42 && an == 42)) ok = 0;
             if (ok) print("dl: dlopen(DLTEST.SO) mapped+relocated the shared object, dlsym(greet)(40)=42, dlsym(answer)()=42 (incl. a JUMP_SLOT reloc) -- userspace dynamic linker OK\n");
             else { sys_setcolor(2); print("dltest: VERIFY FAILED (h="); sys_setcolor(0); printl((long)(h!=0)); print(" greet="); printl(ga); print(" answer="); printl(an); print(")\n"); g_status = 1; }
-        } else if (streq(line, "dlxtest")) {   /* cross-object dynamic linking: an import resolved against an EARLIER dlopen()'d .so (M1539) */
+        } else if (streq(line, "dlxtest")) {
             int ok = 1;
-            void *hb = dlopen("DLBASE.SO");            /* the dependency: must load first, same as classic Unix load-order rules */
-            void *he = hb ? dlopen("DLEXT.SO") : 0;     /* imports base_mul as an undefined symbol -- resolved against DLBASE.SO's export */
+            void *hb = dlopen("DLBASE.SO");
+            void *he = hb ? dlopen("DLEXT.SO") : 0;
             if (!hb || !he) ok = 0;
             long mac = -1;
             if (he) {
                 int (*ext_mac)(int, int, int) = (int (*)(int, int, int))dlsym(he, "ext_mac");
-                if (ext_mac) mac = ext_mac(6, 7, 3);   /* base_mul(6,7)+3 = 45 -- a wrong pre-M1539 resolve (silently base+0) would crash or return garbage, not 45 */
+                if (ext_mac) mac = ext_mac(6, 7, 3);
                 else ok = 0;
             }
             if (!(ok && mac == 45)) ok = 0;
             if (ok) print("dl: dlopen(DLBASE.SO) then dlopen(DLEXT.SO), dlsym(ext_mac)(6,7,3)=45 -- import resolved against an earlier-loaded object, not misresolved to its own base -- cross-object dynamic linking OK\n");
             else { sys_setcolor(2); print("dlxtest: VERIFY FAILED (hb="); sys_setcolor(0); printl((long)(hb!=0)); print(" he="); printl((long)(he!=0)); print(" mac="); printl(mac); print(")\n"); g_status = 1; }
-        } else if (streq(line, "mmapsharedtest")) {   /* MAP_SHARED file-backed mmap: a write through the mapping reaches the file via msync (M1544) */
-            int ok = 1;
-            const char *path = "MOTD.TXT";              /* an existing, small boot-disk file */
-            char before[64];
-            long n0 = sys_readfile(path, before, sizeof before - 1);
-            if (n0 <= 0) ok = 0;
-            char *m = ok ? (char *)sys_mmap_file(path, 4096, 1) : 0;   /* shared=1: MAP_SHARED */
-            if (!m) ok = 0;
-            char orig = ok ? m[0] : 0;                  /* first touch faults the page in from the file */
-            char written = (char)(orig == 'X' ? 'Y' : 'X');   /* a byte distinct from whatever was already there */
-            if (ok) m[0] = written;
-            char after[64];
-            long n1 = -1;
-            if (ok) { sys_msync(m, 4096); n1 = sys_readfile(path, after, sizeof after - 1); }
-            if (!(ok && n1 == n0 && after[0] == written && written != orig)) ok = 0;
-            if (m) { m[0] = orig; sys_msync(m, 4096); }  /* restore the original byte so re-runs (and other tests) see an unchanged file */
-            if (ok) print("mmap: mmap_file(MOTD.TXT, MAP_SHARED) + write + msync -- a SEPARATE sys_readfile of the same path sees the write on disk -- shared page cache OK\n");
-            else { sys_setcolor(2); print("mmapsharedtest: VERIFY FAILED (m="); sys_setcolor(0); printl((long)(m!=0)); print(" n0="); printl(n0); print(" n1="); printl(n1); print(")\n"); g_status = 1; }
-        } else if (streq(line, "mmapmunmaptest")) {   /* munmap (or exit) a dirty MAP_SHARED page with NO explicit msync() first -- must still flush (M1602) */
+        } else if (streq(line, "mmapsharedtest")) {
             int ok = 1;
             const char *path = "MOTD.TXT";
             char before[64];
             long n0 = sys_readfile(path, before, sizeof before - 1);
             if (n0 <= 0) ok = 0;
-            char *m = ok ? (char *)sys_mmap_file(path, 4096, 1) : 0;   /* shared=1: MAP_SHARED */
+            char *m = ok ? (char *)sys_mmap_file(path, 4096, 1) : 0;
             if (!m) ok = 0;
             char orig = ok ? m[0] : 0;
             char written = (char)(orig == 'X' ? 'Y' : 'X');
             if (ok) m[0] = written;
-            if (ok && sys_munmap(m, 4096) != 0) ok = 0;    /* NO sys_msync call before this -- the fix under test */
+            char after[64];
+            long n1 = -1;
+            if (ok) { sys_msync(m, 4096); n1 = sys_readfile(path, after, sizeof after - 1); }
+            if (!(ok && n1 == n0 && after[0] == written && written != orig)) ok = 0;
+            if (m) { m[0] = orig; sys_msync(m, 4096); }
+            if (ok) print("mmap: mmap_file(MOTD.TXT, MAP_SHARED) + write + msync -- a SEPARATE sys_readfile of the same path sees the write on disk -- shared page cache OK\n");
+            else { sys_setcolor(2); print("mmapsharedtest: VERIFY FAILED (m="); sys_setcolor(0); printl((long)(m!=0)); print(" n0="); printl(n0); print(" n1="); printl(n1); print(")\n"); g_status = 1; }
+        } else if (streq(line, "mmapmunmaptest")) {
+            int ok = 1;
+            const char *path = "MOTD.TXT";
+            char before[64];
+            long n0 = sys_readfile(path, before, sizeof before - 1);
+            if (n0 <= 0) ok = 0;
+            char *m = ok ? (char *)sys_mmap_file(path, 4096, 1) : 0;
+            if (!m) ok = 0;
+            char orig = ok ? m[0] : 0;
+            char written = (char)(orig == 'X' ? 'Y' : 'X');
+            if (ok) m[0] = written;
+            if (ok && sys_munmap(m, 4096) != 0) ok = 0;
             char after[64];
             long n1 = -1;
             if (ok) n1 = sys_readfile(path, after, sizeof after - 1);
             if (!(ok && n1 == n0 && after[0] == written && written != orig)) ok = 0;
-            if (ok) {   /* restore the original byte via a fresh mapping so re-runs see an unchanged file */
+            if (ok) {
                 char *m2 = (char *)sys_mmap_file(path, 4096, 1);
                 if (m2) { m2[0] = orig; sys_msync(m2, 4096); sys_munmap(m2, 4096); }
             }
             if (ok) print("mmap: mmap_file(MOTD.TXT, MAP_SHARED) + write + munmap with NO msync -- the dirty page still flushed to disk on unmap -- OK\n");
             else { sys_setcolor(2); print("mmapmunmaptest: VERIFY FAILED (m="); sys_setcolor(0); printl((long)(m!=0)); print(" n0="); printl(n0); print(" n1="); printl(n1); print(")\n"); g_status = 1; }
-        } else if (streq(line, "fdleaktest")) {   /* a child that exits WITHOUT closing an owned fd must not leak its global table slot (M1602) */
+        } else if (streq(line, "fdleaktest")) {
             int ok = 1;
             int s = -1;
-            for (int i = 0; i < 3; i++) {           /* > TCPSOCK_N (2): would exhaust the global table if app_fd_release leaked */
+            for (int i = 0; i < 3; i++) {
                 long pid = sys_fork();
-                if (pid == 0) { sys_socket(2, 1); sys_exit(0); }   /* child: alloc a TCP socket fd, exit WITHOUT closing it */
+                if (pid == 0) { sys_socket(2, 1); sys_exit(0); }
                 if (pid < 0) { ok = 0; break; }
                 int status = 0;
-                sys_waitpid((int)pid, &status);     /* blocks until app_reap has already freed the child's fds */
+                sys_waitpid((int)pid, &status);
             }
-            if (ok) { s = sys_socket(2, 1); if (s < 0) ok = 0; }   /* table must NOT be exhausted by the 3 leaked-then-reaped children */
+            if (ok) { s = sys_socket(2, 1); if (s < 0) ok = 0; }
             if (s >= 0) sys_fdclose(s);
             if (ok) print("fdleak: 3x fork+socket()+exit-without-close, reaped each time -- TCP socket table NOT exhausted (leaked pre-M1602) -- OK\n");
             else { sys_setcolor(2); print("fdleaktest: VERIFY FAILED (s="); sys_setcolor(0); printl(s); print(")\n"); g_status = 1; }
-        } else if (streq(line, "dupaliastest")) {   /* a dup()'d inotify or TCP-socket fd must survive the ORIGINAL fd closing (M1603) */
+        } else if (streq(line, "dupaliastest")) {
             int ok = 1;
-            int iw = sys_inotify_init();                              /* inotify half */
-            int wd = (iw >= 0) ? sys_inotify_add_watch(iw, "DUPAL", 2 /*IN_MODIFY*/) : -1;
+            int iw = sys_inotify_init();
+            int wd = (iw >= 0) ? sys_inotify_add_watch(iw, "DUPAL", 2 ) : -1;
             int iw2 = (iw >= 0) ? sys_dup(iw) : -1;
             if (iw < 0 || wd < 0 || iw2 < 0) ok = 0;
-            if (ok) sys_fdclose(iw);                                  /* close the ORIGINAL -- iw2 must still work */
+            if (ok) sys_fdclose(iw);
             if (ok) sys_writefile("/tmp/DUPAL.TXT", "hi", 2);
             unsigned char eb[64]; long n = ok ? sys_fdread(iw2, eb, sizeof eb) : -1;
             int inot_ok = (n >= 48);
             if (!inot_ok) ok = 0;
             if (iw2 >= 0) sys_fdclose(iw2);
-            int s = sys_socket(2, 1);                                 /* TCP-socket half */
+            int s = sys_socket(2, 1);
             int one = 1;
             if (s >= 0) sys_setsockopt(s, SOL_SOCKET, SO_REUSEADDR, &one, sizeof(one));
             int s2 = (s >= 0) ? sys_dup(s) : -1;
             if (s < 0 || s2 < 0) ok = 0;
-            if (ok) sys_fdclose(s);            /* close the ORIGINAL -- s2 must still reference the SAME TCB */
+            if (ok) sys_fdclose(s);
             int rb = 0; unsigned len = 0;
             int tcp_ok = ok && sys_getsockopt(s2, SOL_SOCKET, SO_REUSEADDR, &rb, &len) == 0 && rb == 1;
             if (!tcp_ok) ok = 0;
             if (s2 >= 0) sys_fdclose(s2);
             if (ok) print("dupalias: dup()'d inotify + TCP-socket fds both survive the ORIGINAL fd closing -- no dangling alias (M1603) -- OK\n");
             else { sys_setcolor(2); print("dupaliastest: VERIFY FAILED (inot_ok="); sys_setcolor(0); printl(inot_ok); print(" tcp_ok="); printl(tcp_ok); print(")\n"); g_status = 1; }
-        } else if (streq(line, "lotest")) {   /* loopback (lo, 127.0.0.0/8): a UDP round-trip with NO NIC (M1264) */
+        } else if (streq(line, "lotest")) {
             unsigned char lo[4] = {127,0,0,1};
             int ok = 1;
-            if (sys_udp_send(lo, 7777, 8888, "loop!", 5) != 0) ok = 0;   /* -> 127.0.0.1:7777 from :8888 */
+            if (sys_udp_send(lo, 7777, 8888, "loop!", 5) != 0) ok = 0;
             unsigned char rb[32]; unsigned char from[6] = {0};
-            long n = sys_udp_recv(7777, rb, sizeof rb, from);            /* recv on the destination port */
+            long n = sys_udp_recv(7777, rb, sizeof rb, from);
             int match = (n == 5 && rb[0]=='l' && rb[1]=='o' && rb[2]=='o' && rb[3]=='p' && rb[4]=='!');
-            int fromlo = (from[0]==127 && from[3]==1);                   /* the datagram came from 127.0.0.1 */
+            int fromlo = (from[0]==127 && from[3]==1);
             if (!(match && fromlo)) ok = 0;
             if (ok) { print("lo: UDP to 127.0.0.1:7777 round-tripped through the loopback iface ("); printl(n);
                       print(" B, src 127.0.0.1) with NO NIC -- loopback OK\n"); }
             else { sys_setcolor(2); print("lotest: VERIFY FAILED (n="); sys_setcolor(0); printl(n); print(" from="); printl(from[0]); print(")\n"); g_status = 1; }
-        } else if (streq(line, "inettest")) {   /* AF_INET datagram sockets over loopback (M1267) */
+        } else if (streq(line, "inettest")) {
             int ok = 1;
-            int sa = sys_socket(2, 2);                       /* AF_INET, SOCK_DGRAM */
+            int sa = sys_socket(2, 2);
             int sb = sys_socket(2, 2);
             if (sa < 0 || sb < 0) ok = 0;
-            if (ok && sys_sock_bind(sa, 9999) != 0) ok = 0;  /* receiver bound to :9999 */
+            if (ok && sys_sock_bind(sa, 9999) != 0) ok = 0;
             unsigned char lo[4] = {127,0,0,1};
-            long snt = (ok) ? sys_sendto(sb, lo, 9999, "INET", 4) : -1;   /* sb -> 127.0.0.1:9999 over lo */
+            long snt = (ok) ? sys_sendto(sb, lo, 9999, "INET", 4) : -1;
             unsigned char rb[16] = {0}, from[6] = {0};
             long n = (ok) ? sys_recvfrom(sa, rb, sizeof rb, from) : -1;
             int match = (snt == 4 && n == 4 && rb[0]=='I'&&rb[1]=='N'&&rb[2]=='E'&&rb[3]=='T');
@@ -5273,19 +4880,17 @@ static int run_command(char *line, char *cwd) {
                       print(" -- BSD UDP sockets OK\n"); }
             else { sys_setcolor(2); print("inettest: VERIFY FAILED (snt="); sys_setcolor(0); printl(snt); print(" n="); printl(n); print(")\n"); g_status = 1; }
             if (sa >= 0) sys_fdclose(sa); if (sb >= 0) sys_fdclose(sb);
-        } else if (streq(line, "tcptest")) {   /* AF_INET TCP client socket: a real HTTP fetch (M1268) */
+        } else if (streq(line, "tcptest")) {
             int ok = 1;
             char ips[32]; long rr = sys_resolve("example.com", ips, sizeof ips);
             unsigned char ip[4] = {0,0,0,0};
-            if (rr == 0) { int oct=0,v=0,any=0;                  /* parse the dotted-quad */
+            if (rr == 0) { int oct=0,v=0,any=0;
                 for (int i=0;;i++){ char ch=ips[i];
                     if (ch>='0'&&ch<='9'){v=v*10+(ch-'0');any=1;}
                     else { if(any&&oct<4) ip[oct++]=(unsigned char)v; v=0;any=0; if(ch==0||oct>=4)break; } }
             } else ok = 0;
-            int s = ok ? sys_socket(2, 1) : -1;                  /* AF_INET, SOCK_STREAM */
+            int s = ok ? sys_socket(2, 1) : -1;
             if (s < 0) ok = 0;
-            /* setsockopt/getsockopt (M1554): needs no internet, checked before
-             * connect so it's exercised even when the fetch below can't be. */
             int sockopt_ok = 1;
             if (s >= 0) {
                 int one = 1, rb1 = 0, rb2 = 0; unsigned len = 0;
@@ -5293,34 +4898,25 @@ static int run_command(char *line, char *cwd) {
                 if (sys_getsockopt(s, IPPROTO_TCP, TCP_NODELAY, &rb1, &len) != 0 || rb1 != 1) sockopt_ok = 0;
                 if (sys_setsockopt(s, SOL_SOCKET, SO_REUSEADDR, &one, sizeof(one)) != 0) sockopt_ok = 0;
                 if (sys_getsockopt(s, SOL_SOCKET, SO_REUSEADDR, &rb2, &len) != 0 || rb2 != 1) sockopt_ok = 0;
-                if (sys_setsockopt(s, 999 /* bogus level */, TCP_NODELAY, &one, sizeof(one)) != -1) sockopt_ok = 0;
-                unsigned char pip0[4]; int pport0 = 0;                          /* getpeername (M1560): not connected yet -- must fail */
+                if (sys_setsockopt(s, 999 , TCP_NODELAY, &one, sizeof(one)) != -1) sockopt_ok = 0;
+                unsigned char pip0[4]; int pport0 = 0;
                 if (sys_getpeername(s, pip0, &pport0) != -1) sockopt_ok = 0;
             } else sockopt_ok = 0;
             print("setsockopt/getsockopt: TCP_NODELAY+SO_REUSEADDR set+readback, bad (level,optname) denied -- ");
             sys_setcolor(sockopt_ok ? 10 : 4); print(sockopt_ok ? "OK\n" : "VERIFY FAILED\n"); sys_setcolor(0);
             if (!sockopt_ok) g_status = 1;
             if (ok && sys_connect(s, ip, 80) != 0) ok = 0;
-            /* getsockname/getpeername (M1560): checked right after connect, independent
-             * of whether the HTTP fetch below succeeds -- only needs the TCP handshake. */
             int getname_ok = 1;
             if (ok) {
                 unsigned char lip[4] = {0,0,0,0}; int lport = 0;
-                if (sys_getsockname(s, lip, &lport) != 0 || lport == 0) getname_ok = 0;   /* connect() assigned a real ephemeral port */
+                if (sys_getsockname(s, lip, &lport) != 0 || lport == 0) getname_ok = 0;
                 unsigned char pip[4] = {0,0,0,0}; int pport = 0;
                 if (sys_getpeername(s, pip, &pport) != 0 || pport != 80) getname_ok = 0;
-                if (pip[0]!=ip[0] || pip[1]!=ip[1] || pip[2]!=ip[2] || pip[3]!=ip[3]) getname_ok = 0;   /* matches the resolved peer */
+                if (pip[0]!=ip[0] || pip[1]!=ip[1] || pip[2]!=ip[2] || pip[3]!=ip[3]) getname_ok = 0;
             } else getname_ok = 0;
             print("getsockname/getpeername: local port assigned post-connect, peer matches example.com:80 -- ");
             sys_setcolor(getname_ok ? 10 : 4); print(getname_ok ? "OK\n" : "VERIFY FAILED\n"); sys_setcolor(0);
             if (!getname_ok) g_status = 1;
-            /* SO_ERROR (M1564): 0 after a successful connect (checked on `s`, already
-             * connected above), and a real, specific error after a FAILED connect on a
-             * fresh socket -- port 1 (TCPMUX) is essentially never listening on a real
-             * host. Accepts either RST (ECONNREFUSED) or a firewall silently dropping it
-             * (ETIMEDOUT) since that's the remote's behavior, not this OS's; either way
-             * proves a real, distinguishable code came back, and it must clear to 0 on a
-             * second read (read-once, matching real SO_ERROR semantics). */
             int soerr_ok = 1;
             if (ok) { int err = -999; if (sys_getsockopt(s, SOL_SOCKET, SO_ERROR, &err, 0) != 0 || err != 0) soerr_ok = 0; }
             else soerr_ok = 0;
@@ -5336,9 +4932,6 @@ static int run_command(char *line, char *cwd) {
             print("SO_ERROR: 0 after a good connect, a real error after a bad one, clears on read (read-once) -- ");
             sys_setcolor(soerr_ok ? 10 : 4); print(soerr_ok ? "OK\n" : "VERIFY FAILED\n"); sys_setcolor(0);
             if (!soerr_ok) g_status = 1;
-            /* SO_RCVTIMEO (M1583): set a short bound, then read a connected-but-idle
-             * socket (no request ever sent -> nothing will ever arrive) and confirm
-             * the read returns near that bound, not the old hardcoded ~3s default. */
             int rcvto_ok = 1;
             int s3 = ok ? sys_socket(2, 1) : -1;
             if (s3 >= 0 && sys_connect(s3, ip, 80) == 0) {
@@ -5349,7 +4942,7 @@ static int run_command(char *line, char *cwd) {
                 char scratch[16];
                 long rn = sys_fdread(s3, scratch, sizeof scratch);
                 unsigned long elapsed = sys_uptime_ms() - t0;
-                if (!(rn <= 0 && elapsed >= 300 && elapsed < 2500)) rcvto_ok = 0;   /* near 400ms, nowhere near the old ~3s */
+                if (!(rn <= 0 && elapsed >= 300 && elapsed < 2500)) rcvto_ok = 0;
                 sys_fdclose(s3);
             } else rcvto_ok = 0;
             print("SO_RCVTIMEO: set+readback, idle-socket read returns near the new bound, not the old ~3s default -- ");
@@ -5357,7 +4950,7 @@ static int run_command(char *line, char *cwd) {
             if (!rcvto_ok) g_status = 1;
             const char *req = "GET / HTTP/1.0\r\nHost: example.com\r\nConnection: close\r\n\r\n";
             int rl = 0; while (req[rl]) rl++;
-            if (ok) sys_fdwrite(s, req, rl);                     /* send via the connected socket fd */
+            if (ok) sys_fdwrite(s, req, rl);
             char resp[512]; long n = ok ? sys_fdread(s, resp, sizeof resp - 1) : -1;
             int http = (n > 12 && resp[0]=='H'&&resp[1]=='T'&&resp[2]=='T'&&resp[3]=='P'&&resp[4]=='/');
             if (!(ok && http)) ok = 0;
@@ -5368,12 +4961,6 @@ static int run_command(char *line, char *cwd) {
                       print(" -- BSD TCP client OK\n"); }
             else { sys_setcolor(2); print("tcptest: VERIFY FAILED (rr="); sys_setcolor(0); printl(rr); print(" n="); printl(n); print(") -- needs internet\n"); g_status = 1; }
             if (s >= 0) sys_fdclose(s);
-            /* two concurrent sockets must not share reassembly/FIN state (M1606):
-             * interleave connect+send on BOTH before reading either, so if they
-             * still aliased one global instance under the hood, one's traffic
-             * would have a real chance to corrupt the other's in-flight state.
-             * Runs only now that `s` above is closed -- TCPSOCK_N is 2, and this
-             * needs both slots free for itself. */
             int twook = 1;
             int ta = ok ? sys_socket(2, 1) : -1, tb = ok ? sys_socket(2, 1) : -1;
             if (ta < 0 || tb < 0) twook = 0;
@@ -5392,51 +4979,50 @@ static int run_command(char *line, char *cwd) {
             print("tcp: 2 concurrent sockets, interleaved connect+send before either recv, both got clean independent HTTP responses -- ");
             sys_setcolor(twook ? 10 : 4); print(twook ? "OK\n" : "VERIFY FAILED\n"); sys_setcolor(0);
             if (!twook) g_status = 1;
-        } else if (streq(line, "hardentest")) {   /* CPU hardening: UMIP makes a ring-3 SGDT fault (M1269) */
+        } else if (streq(line, "hardentest")) {
             long pid = sys_fork();
             if (pid == 0) {
                 unsigned char gdtr[10];
-                __asm__ volatile("sgdt %0" : "=m"(gdtr));   /* privileged under UMIP -> #GP in ring 3 */
-                sys_exit(42);                                /* only reached if SGDT did NOT fault */
+                __asm__ volatile("sgdt %0" : "=m"(gdtr));
+                sys_exit(42);
             }
             int st = -1; sys_waitpid((int)pid, &st);
-            int ok = (st != 42);   /* child #GP'd at sgdt before exit(42) -> UMIP blocked it */
+            int ok = (st != 42);
             if (ok) print("harden: a ring-3 SGDT faulted (child terminated before exit42) -- UMIP active; SMEP also on (OS boots + make check 58-green under both) -- OK\n");
             else { sys_setcolor(2); print("hardentest: VERIFY FAILED (child ran SGDT + exited 42 -> UMIP not blocking ring-3)\n"); sys_setcolor(0); g_status = 1; }
-        } else if (streq(line, "siginfotest")) {   /* SA_SIGINFO: 3-arg handler inspects siginfo + ucontext (M1270) */
+        } else if (streq(line, "siginfotest")) {
             g_si_caught = 0; g_si_signo = 0; g_si_rip = 0;
-            sys_sigaction(10 /*SIGUSR1*/, si_handler, 4 /*SA_SIGINFO*/);
-            sys_raise(10);             /* deliver SIGUSR1 -> 3-arg handler runs, reads siginfo + ucontext */
-            int ok = (g_si_caught == 1 && g_si_signo == 10 && g_si_rip != 0);   /* saw the signal + a sane interrupted PC */
+            sys_sigaction(10 , si_handler, 4 );
+            sys_raise(10);
+            int ok = (g_si_caught == 1 && g_si_signo == 10 && g_si_rip != 0);
             if (ok) { print("siginfo: SA_SIGINFO 3-arg handler caught SIGUSR1, si_signo=10, read interrupted rip=0x");
-                      /* print g_si_rip in hex */
                       { unsigned long v=g_si_rip; char h[17]; int n=0; if(!v)h[n++]='0'; while(v){int d=v&0xf; h[n++]=d<10?('0'+d):('a'+d-10); v>>=4;} while(n){char c[2]={h[--n],0}; print(c);} }
                       print(" from the ucontext -- SA_SIGINFO + siginfo/ucontext OK\n"); }
             else { sys_setcolor(2); print("siginfotest: VERIFY FAILED (caught="); sys_setcolor(0); printl(g_si_caught); print(" signo="); printl(g_si_signo); print(" rip="); printl((long)g_si_rip); print(")\n"); g_status = 1; }
-        } else if (streq(line, "rtsigtest")) {   /* RT signals: sigqueue queues 3 payloads, delivered FIFO, not coalesced (M1271) */
+        } else if (streq(line, "rtsigtest")) {
             g_rt_n = 0; g_rt_code = 0;
-            sys_sigaction(SIGRTMIN, rt_handler, SA_SIGINFO);   /* 3-arg handler so si_value is delivered */
-            sys_sigqueue(0, SIGRTMIN, 0xAA11);                 /* pid 0 = self; queue 3 distinct payloads */
+            sys_sigaction(SIGRTMIN, rt_handler, SA_SIGINFO);
+            sys_sigqueue(0, SIGRTMIN, 0xAA11);
             sys_sigqueue(0, SIGRTMIN, 0xBB22);
             sys_sigqueue(0, SIGRTMIN, 0xCC33);
-            for (int i = 0; i < 200 && g_rt_n < 3; i++) sys_sched_yield();   /* let all 3 drain (one per return to ring 3) */
+            for (int i = 0; i < 200 && g_rt_n < 3; i++) sys_sched_yield();
             int ok = (g_rt_n == 3 && g_rt_code == SI_QUEUE &&
                       g_rt_vals[0] == 0xAA11 && g_rt_vals[1] == 0xBB22 && g_rt_vals[2] == 0xCC33);
             if (ok) print("rtsig: sigqueue queued 3 SIGRTMIN payloads -> handler got all 3 FIFO (si_value 0xAA11,0xBB22,0xCC33, si_code SI_QUEUE), NOT coalesced -- RT signals + sigqueue OK\n");
             else { sys_setcolor(2); print("rtsigtest: VERIFY FAILED (n="); sys_setcolor(0); printl(g_rt_n); print(" code="); printl(g_rt_code);
                    print(" vals="); for (int i=0;i<g_rt_n && i<3;i++){ printl((long)g_rt_vals[i]); print(" "); } print(")\n"); g_status = 1; }
-        } else if (streq(line, "timertest")) {   /* POSIX timer_create + SIGEV_SIGNAL fires through the sigqueue FIFO (M1272) */
+        } else if (streq(line, "timertest")) {
             g_tmr_n = 0; g_tmr_code = 0; g_tmr_val = 0;
-            sys_sigaction(SIGRTMIN, tmr_handler, SA_SIGINFO);          /* 3-arg handler so si_value arrives */
-            long id = sys_timer_create(CLOCK_MONOTONIC, SIGRTMIN, 0x7E57);   /* payload 0x7E57 */
-            int armed = (id >= 0) && (sys_timer_settime((int)id, 0, 40, 40) == 0);   /* fire at 40ms, then every 40ms */
-            unsigned long t0 = sys_uptime_ms();                        /* bound the wait by WALL time (yields alone don't advance it) */
+            sys_sigaction(SIGRTMIN, tmr_handler, SA_SIGINFO);
+            long id = sys_timer_create(CLOCK_MONOTONIC, SIGRTMIN, 0x7E57);
+            int armed = (id >= 0) && (sys_timer_settime((int)id, 0, 40, 40) == 0);
+            unsigned long t0 = sys_uptime_ms();
             while (sys_uptime_ms() - t0 < 250 && g_tmr_n < 5) sys_sched_yield();
-            long remaining = sys_timer_gettime((int)id);               /* sane: within one interval */
+            long remaining = sys_timer_gettime((int)id);
             sys_timer_delete((int)id);
-            for (int i = 0; i < 60; i++) sys_sched_yield();            /* drain any already-queued fires */
+            for (int i = 0; i < 60; i++) sys_sched_yield();
             int n1 = g_tmr_n;
-            for (int i = 0; i < 120 && (sys_uptime_ms() - t0) < 500; i++) sys_sched_yield();   /* confirm NO new fires post-delete */
+            for (int i = 0; i < 120 && (sys_uptime_ms() - t0) < 500; i++) sys_sched_yield();
             int ok = (armed && n1 >= 3 && g_tmr_n == n1 && g_tmr_code == SI_TIMER &&
                       g_tmr_val == 0x7E57 && remaining >= 0 && remaining <= 60);
             if (ok) { print("timer: timer_create+settime(40ms periodic) fired "); printl(n1);
@@ -5444,13 +5030,13 @@ static int run_command(char *line, char *cwd) {
                       print("ms, stopped after timer_delete -- POSIX timer_create + SIGEV_SIGNAL OK\n"); }
             else { sys_setcolor(2); print("timertest: VERIFY FAILED (armed="); sys_setcolor(0); printl(armed); print(" n="); printl(n1); print(" after="); printl(g_tmr_n);
                    print(" code="); printl(g_tmr_code); print(" val="); printl((long)g_tmr_val); print(" rem="); printl(remaining); print(")\n"); g_status = 1; }
-        } else if (streq(line, "hpettest")) {   /* HPET high-resolution clocksource (M1273) */
+        } else if (streq(line, "hpettest")) {
             unsigned long hz = sys_hpet(1);
             int present = (int)sys_hpet(3);
-            unsigned long a = sys_hpet(0);          /* nanoseconds */
-            sys_sleep(50);                          /* sleep 50 ms (PIT tick) — HPET measures the real elapsed time */
+            unsigned long a = sys_hpet(0);
+            sys_sleep(50);
             unsigned long b = sys_hpet(0);
-            unsigned long c = sys_hpet(0), d = sys_hpet(0);   /* back-to-back pair: fine-grained monotonic */
+            unsigned long c = sys_hpet(0), d = sys_hpet(0);
             long dms = (long)((b - a) / 1000000ul);
             int ok = present && hz >= 1000000ul && hz <= 1000000000ul && d > c && dms >= 40 && dms <= 90;
             if (ok) { print("hpet: ACPI-discovered HPET @ "); printl((long)hz); print(" Hz; ns counter advanced ");
@@ -5458,9 +5044,9 @@ static int run_command(char *line, char *cwd) {
                       print("ns) -- HPET high-res clocksource OK\n"); }
             else { sys_setcolor(2); print("hpettest: VERIFY FAILED (present="); sys_setcolor(0); printl(present); print(" hz="); printl((long)hz);
                    print(" dms="); printl(dms); print(" mono="); printl(d > c); print(")\n"); g_status = 1; }
-        } else if (streq(line, "ptmxtest")) {   /* Unix98 /dev/ptmx + /dev/pts/N over the M1185 pty engine (M1274) */
-            int mfd = sys_open("/dev/ptmx");               /* master end (intercept makes it read/write) */
-            long n = (mfd >= 0) ? sys_ptsname(mfd) : -1;   /* the slave's pts index */
+        } else if (streq(line, "ptmxtest")) {
+            int mfd = sys_open("/dev/ptmx");
+            long n = (mfd >= 0) ? sys_ptsname(mfd) : -1;
             char sp[24]; int L = 0; const char *pre = "/dev/pts/";
             while (pre[L]) { sp[L] = pre[L]; L++; }
             if (n < 0) sp[L++] = '?';
@@ -5470,11 +5056,11 @@ static int run_command(char *line, char *cwd) {
             int sfd = (n >= 0) ? sys_open(sp) : -1;
             if (mfd >= 0 && sfd >= 0) {
                 char rb[64];
-                sys_fdwrite(mfd, "hi\n", 3);               /* master write -> line discipline commits the line */
-                long sr = sys_fdread(sfd, rb, sizeof rb);  /* slave reads the cooked line */
+                sys_fdwrite(mfd, "hi\n", 3);
+                long sr = sys_fdread(sfd, rb, sizeof rb);
                 int slave_ok = (sr == 3 && rb[0] == 'h' && rb[1] == 'i' && rb[2] == '\n');
-                sys_fdwrite(sfd, "OK\n", 3);               /* slave output -> master-readable */
-                long mr = sys_fdread(mfd, rb, sizeof rb);  /* master reads (line echo + slave output) */
+                sys_fdwrite(sfd, "OK\n", 3);
+                long mr = sys_fdread(mfd, rb, sizeof rb);
                 int got_ok = 0; for (long i = 0; i + 1 < mr; i++) if (rb[i] == 'O' && rb[i + 1] == 'K') got_ok = 1;
                 if (slave_ok && got_ok) { print("ptmx: open(/dev/ptmx)=master fd, ptsname -> "); print(sp);
                     print("; master->slave line 'hi' read by slave, slave->master 'OK' read by master via the fd table -- Unix98 PTY (/dev/ptmx + /dev/pts/N) OK\n"); }
@@ -5482,139 +5068,139 @@ static int run_command(char *line, char *cwd) {
             } else { perr("ptmxtest: open failed (mfd="); printl(mfd); print(" pts='"); print(sp); print("' sfd="); printl(sfd); print(")\n"); g_status = 1; }
             if (sfd >= 0) sys_fdclose(sfd);
             if (mfd >= 0) sys_fdclose(mfd);
-        } else if (streq(line, "oomtest")) {   /* OOM killer: scoring + cooperative victim kill (M1275) */
+        } else if (streq(line, "oomtest")) {
             long pid = sys_fork();
-            if (pid == 0) {                              /* child: become the fattest, OOM-killable, then loop */
-                sys_oom(0, 1000);                        /* boost own oom_adj -> the preferred victim */
-                char *p = (char *)sys_mmap(1024 * 1024); /* 1 MB anon region */
-                if (p) for (int i = 0; i < 1024 * 1024; i += 4096) p[i] = (char)1;   /* touch -> real RSS */
-                for (;;) { sys_pollkey(); sys_sleep(10); }   /* stay alive; pollkey honors the kill flag */
-                sys_exit(0);                             /* unreachable */
+            if (pid == 0) {
+                sys_oom(0, 1000);
+                char *p = (char *)sys_mmap(1024 * 1024);
+                if (p) for (int i = 0; i < 1024 * 1024; i += 4096) p[i] = (char)1;
+                for (;;) { sys_pollkey(); sys_sleep(10); }
+                sys_exit(0);
             }
-            sys_sleep(250);                              /* let the child boost adj + balloon + enter its loop */
-            long score  = sys_oom(2, (int)pid);          /* the child's oom_score */
-            long victim = sys_oom(1, 0);                 /* invoke the OOM killer (sysrq-f style) */
-            int st = -1; long w = sys_waitpid((int)pid, &st);   /* the looping child returns here ONLY if it was killed */
+            sys_sleep(250);
+            long score  = sys_oom(2, (int)pid);
+            long victim = sys_oom(1, 0);
+            int st = -1; long w = sys_waitpid((int)pid, &st);
             int ok = (pid > 0 && score > 0 && victim == pid && w == pid);
             if (ok) { print("oom: forked a 1MB-RSS child (oom_adj=1000), oom_score="); printl(score);
                       print(" pages; OOM killer selected + cooperatively killed pid "); printl(victim);
                       print(", looping child reaped (system survived) -- OOM killer OK\n"); }
             else { sys_setcolor(2); print("oomtest: VERIFY FAILED (pid="); sys_setcolor(0); printl(pid); print(" score="); printl(score);
                    print(" victim="); printl(victim); print(" w="); printl(w); print(")\n"); g_status = 1; }
-        } else if (streq(line, "altstacktest")) {   /* sigaltstack + SA_ONSTACK: handler runs on the alt stack (M1276) */
-            static char altstk[8192];                    /* the alternate signal stack */
-            for (unsigned i = 0; i < sizeof altstk; i += 512) altstk[i] = 0;   /* fault it in so it's mapped/present */
+        } else if (streq(line, "altstacktest")) {
+            static char altstk[8192];
+            for (unsigned i = 0; i < sizeof altstk; i += 512) altstk[i] = 0;
             g_alt_lo = (unsigned long)altstk;
             g_alt_hi = (unsigned long)altstk + sizeof altstk;
             g_alt_on = -1;
             int sset = (int)sys_sigaltstack(altstk, sizeof altstk);
             sys_sigaction(SIGRTMIN, alt_handler, SA_SIGINFO | SA_ONSTACK);
-            sys_raise(SIGRTMIN);                         /* deliver -> handler should run ON the alt stack */
+            sys_raise(SIGRTMIN);
             int ok = (sset == 0 && g_alt_on == 1);
             if (ok) print("altstack: SA_ONSTACK handler for SIGRTMIN ran with its stack pointer inside the sigaltstack() region (8KB) -- sigaltstack OK\n");
             else { sys_setcolor(2); print("altstacktest: VERIFY FAILED (sset="); sys_setcolor(0); printl(sset); print(" on_alt="); printl(g_alt_on); print(")\n"); g_status = 1; }
-        } else if (streq(line, "oomscoretest")) {   /* /proc/<pid>/oom_score reflects RSS + oom_adj (M1277) */
+        } else if (streq(line, "oomscoretest")) {
             char sb[64];
             long n = sys_readfile("/proc/self/oom_score", sb, sizeof sb - 1);
             long base = -1;
             if (n > 0) { sb[n] = 0; base = 0; for (int i = 0; sb[i] >= '0' && sb[i] <= '9'; i++) base = base * 10 + (sb[i] - '0'); }
-            sys_oom(0, 100);                              /* bump our oom_adj -> score should rise by 100*256 = 25600 */
+            sys_oom(0, 100);
             long n2 = sys_readfile("/proc/self/oom_score", sb, sizeof sb - 1);
             long after = -1;
             if (n2 > 0) { sb[n2] = 0; after = 0; for (int i = 0; sb[i] >= '0' && sb[i] <= '9'; i++) after = after * 10 + (sb[i] - '0'); }
-            sys_oom(0, 0);                               /* restore default oom_adj */
-            int ok = (base > 0 && after - base >= 25000);   /* RSS-based + the +25600 adj bias landed */
+            sys_oom(0, 0);
+            int ok = (base > 0 && after - base >= 25000);
             if (ok) { print("oom_score: /proc/self/oom_score="); printl(base); print(" pages (RSS-based); after oom_adj+=100 -> "); printl(after); print(" (+25600 bias) -- /proc/<pid>/oom_score OK\n"); }
             else { sys_setcolor(2); print("oomscoretest: VERIFY FAILED (base="); sys_setcolor(0); printl(base); print(" after="); printl(after); print(")\n"); g_status = 1; }
-        } else if (streq(line, "sysrqtest")) {   /* magic SysRq over /proc/sysrq-trigger (M1278) */
-            long wm = sys_writefile("/proc/sysrq-trigger", "m", 1);   /* 'm' -> dump meminfo to the kernel log */
+        } else if (streq(line, "sysrqtest")) {
+            long wm = sys_writefile("/proc/sysrq-trigger", "m", 1);
             char kb[8192]; long kn = sys_readfile("/proc/kmsg", kb, sizeof kb - 1);
             int mem_ok = 0;
             if (kn > 0) { kb[kn] = 0; for (long i = 0; i + 5 < kn; i++)
                 if (kb[i] == 's' && kb[i+1] == 'y' && kb[i+2] == 's' && kb[i+3] == 'r' && kb[i+4] == 'q') { mem_ok = 1; break; } }
-            long pid = sys_fork();                                    /* 'f' -> OOM-kill the fattest process */
+            long pid = sys_fork();
             if (pid == 0) { sys_oom(0, 1000); for (;;) { sys_pollkey(); sys_sleep(10); } sys_exit(0); }
-            sys_sleep(150);                                           /* let the child boost adj + enter its loop */
-            long wf = sys_writefile("/proc/sysrq-trigger", "f", 1);   /* invoke the OOM killer via SysRq */
-            int st = -1; long w = sys_waitpid((int)pid, &st);         /* looping child returns here only if killed */
+            sys_sleep(150);
+            long wf = sys_writefile("/proc/sysrq-trigger", "f", 1);
+            int st = -1; long w = sys_waitpid((int)pid, &st);
             int ok = (wm == 1 && wf == 1 && mem_ok && pid > 0 && w == pid);
             if (ok) print("sysrq: echo m > /proc/sysrq-trigger -> meminfo in the kernel log; echo f -> OOM killer reaped the fattest child (pid match) -- magic SysRq OK\n");
             else { sys_setcolor(2); print("sysrqtest: VERIFY FAILED (wm="); sys_setcolor(0); printl(wm); print(" wf="); printl(wf); print(" mem="); printl(mem_ok); print(" w="); printl(w); print(")\n"); g_status = 1; }
-        } else if (streq(line, "winsztest")) {   /* pty TIOCSWINSZ/TIOCGWINSZ + SIGWINCH on resize (M1279) */
+        } else if (streq(line, "winsztest")) {
             g_winch = 0;
             sys_signal(SIGWINCH, winch_handler);
             int m = sys_pty_open();
-            if (m >= 0) sys_pty_ctl(m, 1, sys_getpid());                /* fg pgid = us, so the resize SIGWINCH targets us */
-            int set = (m >= 0) ? sys_pty_ctl(m, 2, (40 << 16) | 120) : -1;   /* TIOCSWINSZ: 40 rows x 120 cols */
-            int got = (m >= 0) ? sys_pty_ctl(m, 3, 0) : -1;                  /* TIOCGWINSZ: read it back */
+            if (m >= 0) sys_pty_ctl(m, 1, sys_getpid());
+            int set = (m >= 0) ? sys_pty_ctl(m, 2, (40 << 16) | 120) : -1;
+            int got = (m >= 0) ? sys_pty_ctl(m, 3, 0) : -1;
             int rows = (got >> 16) & 0xFFFF, cols = got & 0xFFFF;
             if (m >= 0) sys_pty_close(m);
             int ok = (m >= 0 && set == 0 && rows == 40 && cols == 120 && g_winch == 1);
             if (ok) print("winsz: pty TIOCSWINSZ 40x120 -> TIOCGWINSZ read back 40x120; SIGWINCH delivered to the foreground group on resize -- pty window size OK\n");
             else { sys_setcolor(2); print("winsztest: VERIFY FAILED (m="); sys_setcolor(0); printl(m); print(" set="); printl(set); print(" rows="); printl(rows); print(" cols="); printl(cols); print(" winch="); printl(g_winch); print(")\n"); g_status = 1; }
-        } else if (streq(line, "settimetest")) {   /* clock_settime(CLOCK_REALTIME) sets the wall clock (M1280) */
+        } else if (streq(line, "settimetest")) {
             struct timespec ts;
             clock_gettime(CLOCK_REALTIME, &ts); long orig = ts.tv_sec;
-            long target = 1700000000;                                /* a known epoch (2023-11-14 UTC) */
+            long target = 1700000000;
             long r = sys_clock_settime(CLOCK_REALTIME, target, 0);
             clock_gettime(CLOCK_REALTIME, &ts); long after = ts.tv_sec;
-            long mono = sys_clock_settime(CLOCK_MONOTONIC, 0, 0);     /* must be refused */
-            sys_clock_settime(CLOCK_REALTIME, orig, 0);              /* restore the real wall clock */
+            long mono = sys_clock_settime(CLOCK_MONOTONIC, 0, 0);
+            sys_clock_settime(CLOCK_REALTIME, orig, 0);
             int ok = (r == 0 && after >= target && after <= target + 2 && mono != 0);
             if (ok) { print("settime: clock_settime(CLOCK_REALTIME, 1700000000) -> clock_gettime read back "); printl(after);
                       print("; setting CLOCK_MONOTONIC refused; original time restored -- clock_settime OK\n"); }
             else { sys_setcolor(2); print("settimetest: VERIFY FAILED (r="); sys_setcolor(0); printl(r); print(" after="); printl(after); print(" mono="); printl(mono); print(")\n"); g_status = 1; }
-        } else if (streq(line, "pidfdgetfdtest")) {   /* pidfd_getfd: grab an fd from another process (M1281) */
+        } else if (streq(line, "pidfdgetfdtest")) {
             sys_writefile("/tmp/PG.TXT", "0123456789ABCDEFGHIJ", 20);
-            int f = sys_open("/tmp/PG.TXT");             /* parent opens the file */
-            char t[16]; sys_fdread(f, t, 10);            /* parent's fd offset -> 10 */
+            int f = sys_open("/tmp/PG.TXT");
+            char t[16]; sys_fdread(f, t, 10);
             long pid = sys_fork();
-            if (pid == 0) { sys_sleep(400); sys_exit(0); }   /* child inherits f frozen at offset 10, holds it, self-exits */
-            sys_fdread(f, t, 5);                          /* DIVERGE: advance the PARENT's own copy of f -> offset 15 */
-            sys_sleep(150);                              /* let the child settle */
+            if (pid == 0) { sys_sleep(400); sys_exit(0); }
+            sys_fdread(f, t, 5);
+            sys_sleep(150);
             int pfd = sys_pidfd_open((int)pid, 0);
-            int newfd = (pfd >= 0) ? sys_pidfd_getfd(pfd, f, 0) : -1;   /* grab the CHILD's copy of f (still at offset 10) */
+            int newfd = (pfd >= 0) ? sys_pidfd_getfd(pfd, f, 0) : -1;
             char buf[8]; long n = (newfd >= 0) ? sys_fdread(newfd, buf, 5) : -1;
-            int match = (n == 5 && buf[0] == 'A' && buf[4] == 'E');     /* child's offset 10 -> "ABCDE" (NOT parent's offset 15 -> "FGHIJ") */
+            int match = (n == 5 && buf[0] == 'A' && buf[4] == 'E');
             if (newfd >= 0) sys_fdclose(newfd);
             if (pfd >= 0) sys_fdclose(pfd);
             sys_fdclose(f);
-            int st = -1; sys_waitpid((int)pid, &st);     /* child self-exits at ~400ms; reap it */
+            int st = -1; sys_waitpid((int)pid, &st);
             int ok = (f >= 0 && pid > 0 && pfd >= 0 && newfd >= 0 && match);
             if (ok) print("pidfd_getfd: parent advanced its own fd to offset 15; pidfd_getfd(pidfd,fd) grabbed the CHILD's copy (offset 10) and read 'ABCDE' (not the parent's 'FGHIJ') -- cross-process fd duplication OK\n");
             else { sys_setcolor(2); print("pidfdgetfdtest: VERIFY FAILED (f="); sys_setcolor(0); printl(f); print(" pid="); printl(pid); print(" pfd="); printl(pfd); print(" newfd="); printl(newfd); print(" n="); printl(n); print(")\n"); g_status = 1; }
-        } else if (streq(line, "oomadjtest")) {   /* /proc/<pid>/oom_score_adj read+write (M1282) */
+        } else if (streq(line, "oomadjtest")) {
             char b[40]; long n;
             n = sys_readfile("/proc/self/oom_score_adj", b, sizeof b - 1);
             long adj0 = -999; if (n > 0) { b[n] = 0; adj0 = 0; int i = 0, neg = 0; if (b[0] == '-') { neg = 1; i = 1; }
                 for (; b[i] >= '0' && b[i] <= '9'; i++) adj0 = adj0 * 10 + (b[i] - '0'); if (neg) adj0 = -adj0; }
-            long w = sys_writefile("/proc/self/oom_score_adj", "500", 3);   /* set the bias via the canonical /proc path */
+            long w = sys_writefile("/proc/self/oom_score_adj", "500", 3);
             n = sys_readfile("/proc/self/oom_score_adj", b, sizeof b - 1);
             long adj1 = -999; if (n > 0) { b[n] = 0; adj1 = 0; for (int i = 0; b[i] >= '0' && b[i] <= '9'; i++) adj1 = adj1 * 10 + (b[i] - '0'); }
-            n = sys_readfile("/proc/self/oom_score", b, sizeof b - 1);       /* oom_score should reflect +500*256 = 128000 */
+            n = sys_readfile("/proc/self/oom_score", b, sizeof b - 1);
             long score = -1; if (n > 0) { b[n] = 0; score = 0; for (int i = 0; b[i] >= '0' && b[i] <= '9'; i++) score = score * 10 + (b[i] - '0'); }
-            sys_writefile("/proc/self/oom_score_adj", "0", 1);              /* restore default */
+            sys_writefile("/proc/self/oom_score_adj", "0", 1);
             int ok = (adj0 == 0 && w == 3 && adj1 == 500 && score >= 128000);
             if (ok) { print("oom_score_adj: /proc/self/oom_score_adj 0 -> wrote 500 via /proc -> read back 500; oom_score rose to "); printl(score);
                       print(" (+128000 bias); restored -- /proc/<pid>/oom_score_adj rw OK\n"); }
             else { sys_setcolor(2); print("oomadjtest: VERIFY FAILED (adj0="); sys_setcolor(0); printl(adj0); print(" w="); printl(w); print(" adj1="); printl(adj1); print(" score="); printl(score); print(")\n"); g_status = 1; }
-        } else if (streq(line, "mlockalltest")) {   /* mlockall(MCL_CURRENT|MCL_FUTURE) + munlockall (M1283) */
+        } else if (streq(line, "mlockalltest")) {
             unsigned long np = 8, len = np * 4096;
-            unsigned char *A = (unsigned char *)sys_mmap(len);             /* a CURRENT region */
+            unsigned char *A = (unsigned char *)sys_mmap(len);
             unsigned char va[8], vb[8];
             if (!A) { print("mlockalltest: mmap A failed\n"); g_status = 1; }
             else {
-                for (unsigned long i = 0; i < len; i++) A[i] = 1;          /* fault A fully in */
-                sys_mlockall(MCL_CURRENT | MCL_FUTURE);                    /* pin A (current) + arm future */
-                unsigned char *B = (unsigned char *)sys_mmap(len);         /* a FUTURE region -> born locked */
+                for (unsigned long i = 0; i < len; i++) A[i] = 1;
+                sys_mlockall(MCL_CURRENT | MCL_FUTURE);
+                unsigned char *B = (unsigned char *)sys_mmap(len);
                 if (!B) { print("mlockalltest: mmap B failed\n"); g_status = 1; }
                 else {
-                    for (unsigned long i = 0; i < len; i++) B[i] = 1;      /* fault B in */
-                    sys_madvise(A, len, 4 /*MADV_DONTNEED*/); sys_madvise(B, len, 4);   /* try to reclaim; locked VMAs are skipped */
+                    for (unsigned long i = 0; i < len; i++) B[i] = 1;
+                    sys_madvise(A, len, 4 ); sys_madvise(B, len, 4);
                     sys_mincore(A, len, va); sys_mincore(B, len, vb);
                     long ra = 0, rb = 0; for (unsigned long i = 0; i < np; i++) { ra += va[i]; rb += vb[i]; }
-                    sys_munlockall();                                      /* release both + clear future */
-                    sys_madvise(A, len, 4); sys_madvise(B, len, 4);        /* now reclaimable */
+                    sys_munlockall();
+                    sys_madvise(A, len, 4); sys_madvise(B, len, 4);
                     sys_mincore(A, len, va); sys_mincore(B, len, vb);
                     long ra2 = 0, rb2 = 0; for (unsigned long i = 0; i < np; i++) { ra2 += va[i]; rb2 += vb[i]; }
                     int ok = (ra == (long)np && rb == (long)np && ra2 == 0 && rb2 == 0);
@@ -5624,14 +5210,14 @@ static int run_command(char *line, char *cwd) {
                 }
                 sys_munmap(A, len);
             }
-        } else if (streq(line, "amltest")) {   /* ACPI AML DSDT namespace parser (M1284) */
+        } else if (streq(line, "amltest")) {
             long total = sys_acpi(0), dev = sys_acpi(1), mth = sys_acpi(2), pci0 = sys_acpi(3), sb = sys_acpi(4);
             int ok = (total > 0 && dev >= 1 && (pci0 == 1 || sb == 1));
             if (ok) { print("aml: parsed QEMU's DSDT AML namespace -> "); printl(total); print(" objects, "); printl(dev);
                       print(" devices, "); printl(mth); print(" methods; found well-known "); print(pci0 ? "PCI0" : "_SB_");
                       print(" -- ACPI AML namespace parser OK\n"); }
             else { sys_setcolor(2); print("amltest: VERIFY FAILED (total="); sys_setcolor(0); printl(total); print(" dev="); printl(dev); print(" mth="); printl(mth); print(" pci0="); printl(pci0); print(" sb="); printl(sb); print(")\n"); g_status = 1; }
-        } else if (streq(line, "acpifstest")) {   /* /proc/acpi: browsable AML namespace (M1285) */
+        } else if (streq(line, "acpifstest")) {
             static char b[4096];
             long n = sys_readfile("/proc/acpi", b, sizeof b - 1);
             int has_pci0 = 0, has_dev = 0, has_hdr = 0;
@@ -5645,20 +5231,20 @@ static int run_command(char *line, char *cwd) {
             int ok = (n > 0 && has_hdr && has_dev && has_pci0);
             if (ok) { print("acpifs: cat /proc/acpi -> "); printl(n); print(" bytes listing the DSDT namespace incl. a Device named PCI0 -- /proc/acpi OK\n"); }
             else { sys_setcolor(2); print("acpifstest: VERIFY FAILED (n="); sys_setcolor(0); printl(n); print(" hdr="); printl(has_hdr); print(" dev="); printl(has_dev); print(" pci0="); printl(has_pci0); print(")\n"); g_status = 1; }
-        } else if (streq(line, "amlevaltest")) {   /* AML EVALUATION: eval \\_S5_ + cross-check vs acpi.c's byte-scan (M1286) */
-            long ev = sys_acpi(5), scan = sys_acpi(6);   /* ev = AML-evaluated _S5 package; scan = independent table byte-scan */
+        } else if (streq(line, "amlevaltest")) {
+            long ev = sys_acpi(5), scan = sys_acpi(6);
             int ok = (ev >= 0 && scan >= 0 && ev == scan);
             if (ok) { print("amleval: AML-evaluated the \\_S5_ package through the namespace -> SLP_TYP 0x");
                       { unsigned long v = (unsigned long)ev; char h[9]; int k = 0; if (!v) h[k++] = '0'; while (v) { int d = v & 0xf; h[k++] = d < 10 ? ('0' + d) : ('a' + d - 10); v >>= 4; } while (k) { char c[2] = { h[--k], 0 }; print(c); } }
                       print("; matches acpi.c's independent table byte-scan -- AML evaluation OK\n"); }
             else { sys_setcolor(2); print("amlevaltest: VERIFY FAILED (eval="); sys_setcolor(0); printl(ev); print(" scan="); printl(scan); print(")\n"); g_status = 1; }
-        } else if (streq(line, "aslrtest")) {   /* ASLR: independently-exec'd processes get different mmap bases (M1287) */
-            unsigned long self = sys_aslr(0);             /* the shell's randomized mmap base */
-            long pid2 = sys_spawn("shell");               /* a 2nd, independently app_spawn'd process -> a fresh CSPRNG base */
+        } else if (streq(line, "aslrtest")) {
+            unsigned long self = sys_aslr(0);
+            long pid2 = sys_spawn("shell");
             unsigned long base2 = (pid2 > 0) ? sys_aslr((int)pid2) : 0;
-            if (pid2 > 0) sys_kill((int)pid2);            /* tear down the helper window */
+            if (pid2 > 0) sys_kill((int)pid2);
             int in_range = (self >= 0x60000000ul && self < 0x64000000ul) &&
-                           (base2 >= 0x60000000ul && base2 < 0x64000000ul);   /* both inside the randomized window */
+                           (base2 >= 0x60000000ul && base2 < 0x64000000ul);
             int ok = (self != 0 && base2 != 0 && base2 != self && in_range);
             if (ok) {
                 print("aslr: two app_spawns landed mmap at 0x");
@@ -5667,29 +5253,27 @@ static int run_command(char *line, char *cwd) {
                 { unsigned long v=base2; char h[17]; int k=0; if(!v)h[k++]='0'; while(v){int d=v&0xf; h[k++]=d<10?('0'+d):('a'+d-10); v>>=4;} while(k){char c[2]={h[--k],0}; print(c);} }
                 print(" -- different per exec, both CSPRNG-randomized in the window -- ASLR OK\n");
             } else { sys_setcolor(2); print("aslrtest: VERIFY FAILED (self=0x"); sys_setcolor(0); printl((long)self); print(" base2=0x"); printl((long)base2); print(" inrange="); printl(in_range); print(" pid2="); printl(pid2); print(")\n"); g_status = 1; }
-        } else if (streq(line, "rawtest")) {   /* raw packet sockets: send a raw L2 frame + sniff inbound (M1259) */
+        } else if (streq(line, "rawtest")) {
             int ok = 1;
-            /* (1) raw TX: a broadcast ARP-request-shaped frame (proves ring 3 can ship a whole L2 frame). */
             unsigned char frame[42];
-            for (int i=0;i<6;i++) frame[i]=0xFF;            /* dst = broadcast */
+            for (int i=0;i<6;i++) frame[i]=0xFF;
             for (int i=6;i<42;i++) frame[i]=0;
-            frame[12]=0x08; frame[13]=0x06;                 /* ethertype = ARP */
-            frame[14]=0x00; frame[15]=0x01; frame[16]=0x08; frame[17]=0x00;  /* HTYPE eth / PTYPE IPv4 */
-            frame[18]=6; frame[19]=4; frame[20]=0x00; frame[21]=0x01;         /* HLEN PLEN OP=request */
+            frame[12]=0x08; frame[13]=0x06;
+            frame[14]=0x00; frame[15]=0x01; frame[16]=0x08; frame[17]=0x00;
+            frame[18]=6; frame[19]=4; frame[20]=0x00; frame[21]=0x01;
             if (sys_raw_send(frame, 42) != 0) ok = 0;
-            /* (2) raw RX: generate guaranteed inbound traffic (a DNS query -> a reply frame), then sniff it. */
             unsigned char dns[4] = {10,0,2,3};
             unsigned char q[32]; int dl=0;
             q[dl++]=0x33;q[dl++]=0x44; q[dl++]=0x01;q[dl++]=0x00; q[dl++]=0;q[dl++]=1;
-            q[dl++]=0;q[dl++]=0; q[dl++]=0;q[dl++]=0; q[dl++]=0;q[dl++]=0;     /* an/ns/ar=0 */
+            q[dl++]=0;q[dl++]=0; q[dl++]=0;q[dl++]=0; q[dl++]=0;q[dl++]=0;
             q[dl++]=1; q[dl++]='a'; q[dl++]=3; q[dl++]='c';q[dl++]='o';q[dl++]='m'; q[dl++]=0;
-            q[dl++]=0;q[dl++]=1; q[dl++]=0;q[dl++]=1;        /* QTYPE A / QCLASS IN */
+            q[dl++]=0;q[dl++]=1; q[dl++]=0;q[dl++]=1;
             sys_udp_send(dns, 53, 0xC0C0, q, dl);
             unsigned char fr[1600]; long flen=-1; int et=-1, got=0;
             for (int tries=0; tries<4 && !got; tries++) {
                 long n = sys_raw_recv(fr, sizeof fr);
                 if (n >= 14) { et = (fr[12]<<8)|fr[13]; flen=n;
-                               if (et==0x0800 || et==0x0806) got=1; }   /* captured a real IPv4/ARP frame */
+                               if (et==0x0800 || et==0x0806) got=1; }
             }
             if (!got) ok = 0;
             if (ok) { print("raw: TX 42B ARP frame ok; sniffed "); printl(flen);
@@ -5697,23 +5281,23 @@ static int run_command(char *line, char *cwd) {
                       print(et==0x0800?" (IPv4)":" (ARP)"); print(" -- raw packet socket OK\n"); }
             else { sys_setcolor(2); print("rawtest: VERIFY FAILED\n"); sys_setcolor(0); }
             if (!ok) g_status = 1;
-        } else if (streq(line, "fifotest")) {   /* named pipe (mkfifo) rendezvous by pathname (M1188) */
+        } else if (streq(line, "fifotest")) {
             if (sys_mkfifo("fifotest.pipe") != 0) { perr("fifotest: mkfifo failed\n"); g_status = 1; }
             else {
                 long pid = sys_fork();
-                if (pid == 0) {                          /* child: open the FIFO BY NAME for writing */
+                if (pid == 0) {
                     int w = sys_fifo_open("fifotest.pipe", 1);
                     if (w >= 0) { sys_fdwrite(w, "fifo!", 5); sys_fdclose(w); }
                     sys_exit(0);
                 }
                 int ok = 1;
-                int rfd = sys_fifo_open("fifotest.pipe", 0);   /* parent opens the SAME name for reading */
+                int rfd = sys_fifo_open("fifotest.pipe", 0);
                 if (rfd < 0) ok = 0;
                 else {
                     char b[32];
-                    long n = sys_fdread(rfd, b, sizeof b);      /* blocks until the child connects + writes */
+                    long n = sys_fdread(rfd, b, sizeof b);
                     if (!(n == 5 && b[0] == 'f' && b[4] == '!')) ok = 0;
-                    long e = sys_fdread(rfd, b, sizeof b);      /* child closed write end + exited -> EOF */
+                    long e = sys_fdread(rfd, b, sizeof b);
                     if (e != 0) ok = 0;
                     sys_fdclose(rfd);
                 }
@@ -5721,12 +5305,12 @@ static int run_command(char *line, char *cwd) {
                 print(ok ? "fifo: mkfifo + open-by-name rendezvous + EOF OK\n" : "fifotest: VERIFY FAILED\n");
                 if (!ok) g_status = 1;
             }
-        } else if (streq(line, "syscount") || streq(line, "syscount on")) {   /* syscall profiler: load a count-by-number eBPF probe (M1203) */
+        } else if (streq(line, "syscount") || streq(line, "syscount on")) {
             struct bpf_insn prog[] = {
-                { BPF_LDCTX,  0, 0, 0, 0 },     /* r0 = syscall nr */
-                { BPF_MAPINC, 0, 0, 0, 0 },     /* map[nr]++ */
-                { BPF_LDI,    1, 0, 0, 1 },     /* r1 = 1 */
-                { BPF_RET,    1, 0, 0, 0 },     /* pass */
+                { BPF_LDCTX,  0, 0, 0, 0 },
+                { BPF_MAPINC, 0, 0, 0, 0 },
+                { BPF_LDI,    1, 0, 0, 1 },
+                { BPF_RET,    1, 0, 0, 0 },
             };
             if (sys_bpf_trace(prog, sizeof prog) == 0)
                 print("syscount: counting syscalls system-wide -- `cat /proc/syscalls` for the histogram, `syscount off` to stop\n");
@@ -5734,101 +5318,98 @@ static int run_command(char *line, char *cwd) {
         } else if (streq(line, "syscount off")) {
             sys_bpf_trace(0, 0);
             print("syscount: stopped (histogram cleared)\n");
-        } else if (streq(line, "bpftracetest")) {   /* eBPF syscall tracepoint: count syscalls by number into a BPF map (M1202) */
-            /* program: r0 = ctx field 0 (the syscall number); bpf_map[r0]++; return 1 (pass) */
+        } else if (streq(line, "bpftracetest")) {
             struct bpf_insn prog[] = {
-                { BPF_LDCTX,  0, 0, 0, 0 },     /* r0 = syscall nr */
-                { BPF_MAPINC, 0, 0, 0, 0 },     /* map[nr]++ */
-                { BPF_LDI,    1, 0, 0, 1 },     /* r1 = 1 */
-                { BPF_RET,    1, 0, 0, 0 },     /* pass */
+                { BPF_LDCTX,  0, 0, 0, 0 },
+                { BPF_MAPINC, 0, 0, 0, 0 },
+                { BPF_LDI,    1, 0, 0, 1 },
+                { BPF_RET,    1, 0, 0, 0 },
             };
             if (sys_bpf_trace(prog, sizeof prog) != 0) { print("bpf-trace: load failed\n"); g_status = 1; }
             else {
                 unsigned long before = sys_bpf_map_get(SYS_getpid);
-                for (int i = 0; i < 5; i++) (void)sys_getpid();      /* 5 known syscalls -> map[getpid] += 5 */
+                for (int i = 0; i < 5; i++) (void)sys_getpid();
                 unsigned long after = sys_bpf_map_get(SYS_getpid);
-                sys_bpf_trace(0, 0);                                 /* stop tracing + clear the histogram */
+                sys_bpf_trace(0, 0);
                 if (after >= before + 5)
                     print("bpf-trace: histogram probe on every syscall; 5x getpid -> map[getpid] counted -- OK\n");
                 else { print("bpf-trace: FAILED (the histogram did not count the calls)\n"); g_status = 1; }
             }
-        } else if (streq(line, "ptracetest")) {   /* ptrace: trace a child — stop, peek/poke mem, snapshot regs, continue (M1199) */
+        } else if (streq(line, "ptracetest")) {
             volatile long x = 111;
             long pid = sys_fork();
-            if (pid == 0) {                         /* child = tracee */
+            if (pid == 0) {
                 sys_ptrace(PT_TRACEME, 0, 0, 0);
-                sys_raise(SIGSTOP);                 /* stop here; the tracer pokes x while we're stopped */
-                sys_exit(x == 222 ? 7 : 8);         /* the tracer should have changed x: 111 -> 222 */
+                sys_raise(SIGSTOP);
+                sys_exit(x == 222 ? 7 : 8);
             }
-            long sig    = sys_ptrace(PT_WAIT, (int)pid, 0, 0);                      /* block until the child stops */
-            long before = sys_ptrace(PT_PEEKDATA, (int)pid, (unsigned long)&x, 0);  /* read the child's x (=111) */
-            sys_ptrace(PT_POKEDATA, (int)pid, (unsigned long)&x, 222);              /* overwrite it in the child */
-            long after  = sys_ptrace(PT_PEEKDATA, (int)pid, (unsigned long)&x, 0);  /* read it back (=222) */
+            long sig    = sys_ptrace(PT_WAIT, (int)pid, 0, 0);
+            long before = sys_ptrace(PT_PEEKDATA, (int)pid, (unsigned long)&x, 0);
+            sys_ptrace(PT_POKEDATA, (int)pid, (unsigned long)&x, 222);
+            long after  = sys_ptrace(PT_PEEKDATA, (int)pid, (unsigned long)&x, 0);
             unsigned long regs[40];
-            long gr     = sys_ptrace(PT_GETREGS, (int)pid, (unsigned long)regs, 0); /* snapshot the child's registers */
-            long sr     = sys_ptrace(PT_SETREGS, (int)pid, (unsigned long)regs, 0); /* write them back: a non-destructive round-trip */
-            sys_ptrace(PT_SINGLESTEP, (int)pid, 0, 0);                              /* run one instruction, then re-stop */
-            long sig2   = sys_ptrace(PT_WAIT, (int)pid, 0, 0);                      /* the single-step trap (SIGTRAP) */
-            sys_ptrace(PT_CONT, (int)pid, 0, 0);                                    /* resume the child to completion */
+            long gr     = sys_ptrace(PT_GETREGS, (int)pid, (unsigned long)regs, 0);
+            long sr     = sys_ptrace(PT_SETREGS, (int)pid, (unsigned long)regs, 0);
+            sys_ptrace(PT_SINGLESTEP, (int)pid, 0, 0);
+            long sig2   = sys_ptrace(PT_WAIT, (int)pid, 0, 0);
+            sys_ptrace(PT_CONT, (int)pid, 0, 0);
             int st = -1; sys_waitpid((int)pid, &st);
             if (sig == SIGSTOP && before == 111 && after == 222 && gr == 0 && sr == 0 && sig2 == SIGTRAP && st == 7)
                 print("ptrace: stop + PEEK(111)/POKE(222) + GET/SETREGS + SINGLESTEP(SIGTRAP) + CONT -> child exit 7 -- OK\n");
             else { print("ptrace: FAILED\n"); g_status = 1; }
-        } else if (streq(line, "seccomptest")) {   /* self-imposed BPF syscall filter: DENY + KILL (M1190/M1192) */
+        } else if (streq(line, "seccomptest")) {
             int ok = 1;
-            /* part 1 (M1190): a DENY filter -> the blocked syscall returns -1, the process continues */
             long pid = sys_fork();
             if (pid == 0) {
-                struct bpf_insn prog[] = {           /* deny SYS_writefile, allow the rest */
+                struct bpf_insn prog[] = {
                     { BPF_LDI,   1, 0, 0, SECCOMP_RET_ALLOW },
-                    { BPF_LDCTX, 0, 0, 0, 0 },                       /* r0 = syscall nr */
-                    { BPF_JEQ,   0, 1, 0, (int32_t)SYS_writefile },  /* nr==writefile? -> skip to the deny RET */
-                    { BPF_RET,   1, 0, 0, 0 },                       /* allow */
+                    { BPF_LDCTX, 0, 0, 0, 0 },
+                    { BPF_JEQ,   0, 1, 0, (int32_t)SYS_writefile },
+                    { BPF_RET,   1, 0, 0, 0 },
                     { BPF_LDI,   1, 0, 0, SECCOMP_RET_DENY },
-                    { BPF_RET,   1, 0, 0, 0 },                       /* deny (-1) */
+                    { BPF_RET,   1, 0, 0, 0 },
                 };
                 if (sys_seccomp_filter(prog, sizeof prog) != 0) sys_exit(2);
-                long denied = sys_writefile("/tmp/sec_probe", "x", 1);   /* blocked -> -1 */
-                long allowed = sys_getpid();                             /* still works */
+                long denied = sys_writefile("/tmp/sec_probe", "x", 1);
+                long allowed = sys_getpid();
                 sys_exit((denied < 0 && allowed > 0) ? 42 : 1);
             }
             int st = -1; sys_waitpid((int)pid, &st);
             if (st != 42) ok = 0;
-            /* part 2 (M1192): a KILL filter -> the process is TERMINATED on the forbidden syscall */
             long kpid = sys_fork();
             if (kpid == 0) {
-                struct bpf_insn prog[] = {           /* kill on SYS_writefile, allow the rest */
+                struct bpf_insn prog[] = {
                     { BPF_LDI,   1, 0, 0, SECCOMP_RET_ALLOW },
                     { BPF_LDCTX, 0, 0, 0, 0 },
-                    { BPF_JEQ,   0, 1, 0, (int32_t)SYS_writefile },  /* nr==writefile? -> skip to the kill RET */
-                    { BPF_RET,   1, 0, 0, 0 },                       /* allow */
+                    { BPF_JEQ,   0, 1, 0, (int32_t)SYS_writefile },
+                    { BPF_RET,   1, 0, 0, 0 },
                     { BPF_LDI,   1, 0, 0, SECCOMP_RET_KILL },
-                    { BPF_RET,   1, 0, 0, 0 },                       /* kill */
+                    { BPF_RET,   1, 0, 0, 0 },
                 };
                 if (sys_seccomp_filter(prog, sizeof prog) != 0) sys_exit(2);
-                sys_writefile("/tmp/sec_probe2", "x", 1);   /* -> KILLED here (never returns) */
-                sys_exit(7);                                 /* unreachable if the kill worked */
+                sys_writefile("/tmp/sec_probe2", "x", 1);
+                sys_exit(7);
             }
             int kst = -99; sys_waitpid((int)kpid, &kst);
-            if (kst == 7) ok = 0;                            /* reached exit 7 => NOT killed => fail */
+            if (kst == 7) ok = 0;
             print(ok ? "seccomp: DENY blocks (-1) + allowed runs; KILL terminates the violator -- OK\n"
                      : "seccomptest: VERIFY FAILED\n");
             if (!ok) g_status = 1;
-        } else if (streq(line, "stdiotest")) {   /* stdio over the fd table: print()->fd1->pipe->fd0->readline() (M1191) */
-            long h = sys_fork();                  /* a harness child runs the whole producer|consumer pipeline */
-            if (h == 0) {                         /* (so the shell's own fd 0/1 are never redirected) */
+        } else if (streq(line, "stdiotest")) {
+            long h = sys_fork();
+            if (h == 0) {
                 int p[2];
                 if (sys_pipe(p) != 0) sys_exit(2);
                 long pr = sys_fork();
-                if (pr == 0) {                    /* producer: redirect stdout to the pipe, then print() */
+                if (pr == 0) {
                     sys_dup2(p[1], 1);
                     sys_fdclose(p[0]); sys_fdclose(p[1]);
-                    print("piped-via-stdout\n");  /* -> sys_write(1) -> the pipe */
+                    print("piped-via-stdout\n");
                     sys_exit(0);
                 }
-                sys_dup2(p[0], 0);                /* consumer: redirect stdin from the pipe, then readline() */
+                sys_dup2(p[0], 0);
                 sys_fdclose(p[0]); sys_fdclose(p[1]);
-                char buf[64]; int n = readline(buf, sizeof buf);   /* -> sys_read(0) -> the pipe */
+                char buf[64]; int n = readline(buf, sizeof buf);
                 int ok = (n == 16 && streq(buf, "piped-via-stdout"));
                 int cst = 0; sys_waitpid((int)pr, &cst);
                 sys_exit(ok ? 42 : 1);
@@ -5837,36 +5418,36 @@ static int run_command(char *line, char *cwd) {
             print(st == 42 ? "stdio-fd: print() -> redirected fd1 -> pipe -> fd0 -> readline() round-trip OK\n"
                            : "stdiotest: VERIFY FAILED\n");
             if (st != 42) g_status = 1;
-        } else if (streq(line, "filefdtest")) {   /* read-only file descriptors: open/read/lseek (M1193) */
-            const char *content = "0123456789ABCDEFGHIJ";          /* 20 known bytes */
+        } else if (streq(line, "filefdtest")) {
+            const char *content = "0123456789ABCDEFGHIJ";
             sys_writefile("/tmp/ffd.txt", content, 20);
             int fd = sys_open("/tmp/ffd.txt");
             int ok = (fd >= 3);
             if (ok) {
                 char b[8];
-                long n1 = sys_read(fd, b, 5);                      /* [0,5) = "01234" */
+                long n1 = sys_read(fd, b, 5);
                 if (!(n1 == 5 && b[0] == '0' && b[4] == '4')) ok = 0;
-                long n2 = sys_read(fd, b, 5);                      /* [5,10) = "56789" (offset advanced) */
+                long n2 = sys_read(fd, b, 5);
                 if (!(n2 == 5 && b[0] == '5' && b[4] == '9')) ok = 0;
-                if (sys_lseek(fd, 16, SEEK_SET) != 16) ok = 0;     /* seek to 16 */
-                long n3 = sys_read(fd, b, 8);                      /* [16,20) = "GHIJ" (4, then EOF) */
+                if (sys_lseek(fd, 16, SEEK_SET) != 16) ok = 0;
+                long n3 = sys_read(fd, b, 8);
                 if (!(n3 == 4 && b[0] == 'G' && b[3] == 'J')) ok = 0;
-                if (sys_read(fd, b, 8) != 0) ok = 0;               /* at end -> EOF (0) */
-                if (sys_lseek(fd, -2, SEEK_END) != 18) ok = 0;     /* size-2 = 18 */
-                long n5 = sys_read(fd, b, 8);                      /* [18,20) = "IJ" */
+                if (sys_read(fd, b, 8) != 0) ok = 0;
+                if (sys_lseek(fd, -2, SEEK_END) != 18) ok = 0;
+                long n5 = sys_read(fd, b, 8);
                 if (!(n5 == 2 && b[0] == 'I' && b[1] == 'J')) ok = 0;
                 sys_fdclose(fd);
             }
             print(ok ? "file-fd: open + chunked read (offset advances) + lseek SET/END + EOF all OK\n"
                      : "filefdtest: VERIFY FAILED\n");
             if (!ok) g_status = 1;
-        } else if (streq(line, "procfdtest")) {   /* /proc/self/fd lists the fd table (M1194) */
+        } else if (streq(line, "procfdtest")) {
             sys_writefile("/tmp/pf.txt", "x", 1);
-            int p[2]; int havp = (sys_pipe(p) == 0);          /* 2 pipe fds */
-            int ff = sys_open("/tmp/pf.txt");                  /* a file fd */
+            int p[2]; int havp = (sys_pipe(p) == 0);
+            int ff = sys_open("/tmp/pf.txt");
             char buf[512]; long n = sys_readfile("/proc/self/fd", buf, sizeof buf - 1);
             if (n < 0) n = 0; buf[n] = 0;
-            int sawpipe = 0, sawfile = 0;                      /* the listing must mention both */
+            int sawpipe = 0, sawfile = 0;
             for (long i = 0; i + 4 <= n; i++) {
                 if (buf[i]=='p'&&buf[i+1]=='i'&&buf[i+2]=='p'&&buf[i+3]=='e') sawpipe = 1;
                 if (buf[i]=='f'&&buf[i+1]=='i'&&buf[i+2]=='l'&&buf[i+3]=='e') sawfile = 1;
@@ -5876,18 +5457,18 @@ static int run_command(char *line, char *cwd) {
             int ok = (havp && ff >= 3 && sawpipe && sawfile);
             print(ok ? "/proc/self/fd: lists open pipe + file fds OK\n" : "procfdtest: VERIFY FAILED\n");
             if (!ok) g_status = 1;
-        } else if (streq(line, "filewrtest")) {   /* write/append file fds (M1195) */
+        } else if (streq(line, "filewrtest")) {
             int ok = 1;
             int fd = sys_open_mode("/tmp/fw.txt", O_WRONLY | O_CREAT | O_TRUNC);
             if (fd < 3) ok = 0;
             else {
-                sys_fdwrite(fd, "Hello World", 11);            /* "Hello World" */
-                sys_lseek(fd, 6, SEEK_SET);                    /* seek into the middle */
-                sys_fdwrite(fd, "There", 5);                   /* positioned overwrite -> "Hello There" */
+                sys_fdwrite(fd, "Hello World", 11);
+                sys_lseek(fd, 6, SEEK_SET);
+                sys_fdwrite(fd, "There", 5);
                 sys_fdclose(fd);
-                int af = sys_open_mode("/tmp/fw.txt", O_WRONLY | O_APPEND);   /* reopen for append */
+                int af = sys_open_mode("/tmp/fw.txt", O_WRONLY | O_APPEND);
                 if (af < 3) ok = 0;
-                else { sys_fdwrite(af, "!", 1); sys_fdclose(af); }            /* -> "Hello There!" */
+                else { sys_fdwrite(af, "!", 1); sys_fdclose(af); }
                 char b[32]; long n = sys_readfile("/tmp/fw.txt", b, sizeof b - 1);
                 if (n < 0) n = 0; b[n] = 0;
                 if (!(n == 12 && streq(b, "Hello There!"))) ok = 0;
@@ -5895,86 +5476,72 @@ static int run_command(char *line, char *cwd) {
             print(ok ? "file-wr: open(WR|CREAT|TRUNC) + positioned overwrite + O_APPEND all OK\n"
                      : "filewrtest: VERIFY FAILED\n");
             if (!ok) g_status = 1;
-        } else if (streq(line, "rlimittest")) {   /* RLIMIT_NPROC: cap forks — fork-bomb protection (M1163) */
+        } else if (streq(line, "rlimittest")) {
             struct rlimit rl; sys_getrlimit(RLIMIT_NPROC, &rl);
             print("RLIMIT_NPROC default: "); print(rl.rlim_cur == RLIM_INFINITY ? "infinity\n" : "(limited)\n");
-            rl.rlim_cur = 1; rl.rlim_max = 1; sys_setrlimit(RLIMIT_NPROC, &rl);   /* allow 1 live child */
+            rl.rlim_cur = 1; rl.rlim_max = 1; sys_setrlimit(RLIMIT_NPROC, &rl);
             long c1 = sys_fork();
-            if (c1 == 0) { sys_sleep(700); sys_exit(0); }   /* child #1: stay alive while the parent forks again */
-            long c2 = sys_fork();                            /* 1 live child >= limit 1 -> must be denied */
+            if (c1 == 0) { sys_sleep(700); sys_exit(0); }
+            long c2 = sys_fork();
             if (c2 == 0) { sys_exit(0); }
             int st = 0;
             if (c1 > 0) sys_waitpid((int)c1, &st);
-            if (c2 > 0) sys_waitpid((int)c2, &st);           /* clean up if it was wrongly allowed */
+            if (c2 > 0) sys_waitpid((int)c2, &st);
             print("set NPROC=1: fork #1 "); print(c1 > 0 ? "ok" : "FAILED"); print(", fork #2 ");
             print(c2 < 0 ? "DENIED" : "WRONGLY ALLOWED"); print("\n");
             int ok = (c1 > 0 && c2 < 0);
             print(ok ? "RLIMIT_NPROC: 2nd fork capped (fork-bomb protection) OK\n" : "rlimittest: VERIFY FAILED\n");
             if (!ok) g_status = 1;
-            rl.rlim_cur = RLIM_INFINITY; rl.rlim_max = RLIM_INFINITY; sys_setrlimit(RLIMIT_NPROC, &rl);   /* restore */
-            /* RLIMIT_AS: cap mmap address space (in-process toggle — mmap can't break the shell's heap) */
+            rl.rlim_cur = RLIM_INFINITY; rl.rlim_max = RLIM_INFINITY; sys_setrlimit(RLIMIT_NPROC, &rl);
             rl.rlim_cur = 4096; rl.rlim_max = 4096; sys_setrlimit(RLIMIT_AS, &rl);
-            void *as1 = sys_mmap(64 * 1024);                 /* 64 KiB > 4 KiB limit -> denied */
+            void *as1 = sys_mmap(64 * 1024);
             rl.rlim_cur = RLIM_INFINITY; rl.rlim_max = RLIM_INFINITY; sys_setrlimit(RLIMIT_AS, &rl);
-            void *as2 = sys_mmap(64 * 1024);                 /* unlimited -> allowed */
+            void *as2 = sys_mmap(64 * 1024);
             int as_ok = (as1 == 0 && as2 != 0);
             if (as2) sys_munmap(as2, 64 * 1024);
             print(as_ok ? "RLIMIT_AS: mmap denied over limit, allowed unlimited OK\n" : "RLIMIT_AS: VERIFY FAILED\n");
             if (!as_ok) g_status = 1;
-            /* RLIMIT_DATA: cap the heap — done in a CHILD so the shell's own heap is untouched */
             long dc = sys_fork();
             if (dc == 0) {
                 struct rlimit dl; dl.rlim_cur = 4096; dl.rlim_max = 4096; sys_setrlimit(RLIMIT_DATA, &dl);
-                void *big = malloc(1 << 20);                 /* 1 MiB needs sbrk past 4 KiB -> capped -> NULL */
-                sys_exit(big == 0 ? 0 : 1);                  /* 0 = correctly denied */
+                void *big = malloc(1 << 20);
+                sys_exit(big == 0 ? 0 : 1);
             } else if (dc > 0) {
                 int dst = -1; sys_waitpid((int)dc, &dst);
                 print(dst == 0 ? "RLIMIT_DATA: heap growth capped (malloc failed in child) OK\n" : "RLIMIT_DATA: VERIFY FAILED\n");
                 if (dst != 0) g_status = 1;
             }
-            /* RLIMIT_NOFILE (M1547): cap open fds — a CHILD again, so the shell's
-             * own fd table is untouched. limit=4 (beyond stdio) fits exactly 2
-             * pipes (each needs 2 slots); a 3rd pipe must be denied. */
             long fc = sys_fork();
             if (fc == 0) {
                 struct rlimit fl; fl.rlim_cur = 4; fl.rlim_max = 4; sys_setrlimit(RLIMIT_NOFILE, &fl);
                 int pfds[8][2]; int opened = 0;
                 for (int i = 0; i < 8; i++) { if (sys_pipe(pfds[i]) != 0) break; opened++; }
-                sys_exit(opened == 2 ? 0 : 1);           /* 0 = correctly capped at exactly 2 pipes (4 fds) */
+                sys_exit(opened == 2 ? 0 : 1);
             } else if (fc > 0) {
                 int fst = -1; sys_waitpid((int)fc, &fst);
                 print(fst == 0 ? "RLIMIT_NOFILE: fd allocation capped (3rd pipe denied past the limit) OK\n" : "RLIMIT_NOFILE: VERIFY FAILED\n");
                 if (fst != 0) g_status = 1;
             }
-            /* RLIMIT_CPU (M1548): cap CPU time -- a CHILD again. Its own
-             * utime_ms/stime_ms is BSP-tick-sampled (the same basis getrusage
-             * already uses), so a generous wall-clock safety cap (not a tight
-             * one) absorbs however long it takes to actually land enough
-             * ticks on the BSP core across a real multi-core scheduler. */
             long xc = sys_fork();
             if (xc == 0) {
-                sys_signal(25 /* SIGXCPU */, sh_xcpu_handler);
-                struct rlimit xl; xl.rlim_cur = 1; xl.rlim_max = 1; sys_setrlimit(RLIMIT_CPU, &xl);   /* 1 CPU-second */
+                sys_signal(25 , sh_xcpu_handler);
+                struct rlimit xl; xl.rlim_cur = 1; xl.rlim_max = 1; sys_setrlimit(RLIMIT_CPU, &xl);
                 long start = sys_uptime_ms();
-                while (!g_xcpu_fired && sys_uptime_ms() - start < 8000) { }   /* burn CPU; generous wall-clock cap */
+                while (!g_xcpu_fired && sys_uptime_ms() - start < 8000) { }
                 sys_exit(g_xcpu_fired ? 0 : 1);
             } else if (xc > 0) {
                 int xst = -1; sys_waitpid((int)xc, &xst);
                 print(xst == 0 ? "RLIMIT_CPU: SIGXCPU delivered once CPU time exceeded the limit OK\n" : "RLIMIT_CPU: VERIFY FAILED\n");
                 if (xst != 0) g_status = 1;
             }
-            /* RLIMIT_FSIZE (M1549): cap max file size -- a CHILD again, so no
-             * shared fd/file state with the shell. A 4-byte limit: writing
-             * exactly up to it must succeed, one more byte must be denied
-             * AND raise SIGXFSZ (opt-in, like every signal here). */
             long fz = sys_fork();
             if (fz == 0) {
-                sys_signal(26 /* SIGXFSZ */, sh_xfsz_handler);
+                sys_signal(26 , sh_xfsz_handler);
                 int wf = sys_open_mode("/tmp/fsizetest.txt", O_WRONLY | O_CREAT | O_TRUNC);
                 if (wf < 3) sys_exit(1);
                 struct rlimit fzl; fzl.rlim_cur = 4; fzl.rlim_max = 4; sys_setrlimit(RLIMIT_FSIZE, &fzl);
-                long w1 = sys_fdwrite(wf, "abcd", 4);   /* exactly at the limit -> allowed */
-                long w2 = sys_fdwrite(wf, "e", 1);      /* one more byte -> denied + SIGXFSZ */
+                long w1 = sys_fdwrite(wf, "abcd", 4);
+                long w2 = sys_fdwrite(wf, "e", 1);
                 sys_fdclose(wf);
                 sys_exit((w1 == 4 && w2 < 0 && g_xfsz_fired) ? 0 : 1);
             } else if (fz > 0) {
@@ -5982,14 +5549,6 @@ static int run_command(char *line, char *cwd) {
                 print(fzst == 0 ? "RLIMIT_FSIZE: write denied + SIGXFSZ delivered past the limit OK\n" : "RLIMIT_FSIZE: VERIFY FAILED\n");
                 if (fzst != 0) g_status = 1;
             }
-            /* RLIMIT_CORE (M1551): cap core-dump size. Baseline first (no
-             * rlim_core set -> just the existing CORE_MAX ceiling), then a
-             * capped run at half that size -- proving the cap actually
-             * shrinks the written dump, without hardcoding a specific byte
-             * count that would drift if app_core_dump's fixed overhead
-             * (ELF header + PT_NOTE) ever changes. Each child deliberately
-             * NULL-derefs (same technique as user/crash.c) to trigger the
-             * kernel's fault handler, which writes /tmp/core. */
             long crf1 = sys_fork();
             if (crf1 == 0) { volatile int *p = (volatile int *)0; *p = 0x1234; sys_exit(1); }
             if (crf1 > 0) { int crst1 = -1; sys_waitpid((int)crf1, &crst1); }
@@ -6008,19 +5567,19 @@ static int run_command(char *line, char *cwd) {
             int cr_ok = (sz_full > 0 && sz_capped > 0 && sz_capped <= sz_full / 2);
             print(cr_ok ? "RLIMIT_CORE: core dump shrunk to fit the cap OK\n" : "RLIMIT_CORE: VERIFY FAILED\n");
             if (!cr_ok) g_status = 1;
-        } else if (streq(line, "hugetest")) {   /* 2 MiB hugepage: ONE fault maps all 512 pages (M1155) */
-            unsigned long len = 2 * 1024 * 1024;            /* one 2 MiB huge page */
+        } else if (streq(line, "hugetest")) {
+            unsigned long len = 2 * 1024 * 1024;
             unsigned char *m = (unsigned char *)sys_mmap_huge(len);
             if (!m) { perr("hugetest: mmap_huge failed (need 2 MiB contiguous RAM)\n"); g_status = 1; }
             else {
                 struct rusage ra, rb;
                 sys_getrusage(RUSAGE_SELF, &ra);
-                for (unsigned long i = 0; i < len; i += 4096) m[i] = (unsigned char)((i >> 12) & 0xFF);  /* touch all 512 pages */
+                for (unsigned long i = 0; i < len; i += 4096) m[i] = (unsigned char)((i >> 12) & 0xFF);
                 sys_getrusage(RUSAGE_SELF, &rb);
                 int ok = 1;
                 for (unsigned long i = 0; i < len; i += 4096) if (m[i] != (unsigned char)((i >> 12) & 0xFF)) { ok = 0; break; }
                 long faults = rb.ru_minflt - ra.ru_minflt;
-                int aligned = (((unsigned long)m & (len - 1)) == 0);   /* a hugepage base must be 2 MiB-aligned */
+                int aligned = (((unsigned long)m & (len - 1)) == 0);
                 print("touched 512 pages of a 2 MiB hugepage; minor faults: "); printl(faults); print(" (expect ~1, not 512)\n");
                 print(aligned ? "  base is 2 MiB-aligned: yes\n" : "  base is 2 MiB-aligned: NO\n");
                 int good = (ok && aligned && faults <= 2);
@@ -6028,19 +5587,19 @@ static int run_command(char *line, char *cwd) {
                 if (!good) g_status = 1;
                 sys_munmap(m, len);
             }
-        } else if (streq(line, "swaptest")) {  /* zram: compress pages into RAM, fault back in intact (M1156) */
-            unsigned long len = 256 * 1024;       /* 64 pages */
+        } else if (streq(line, "swaptest")) {
+            unsigned long len = 256 * 1024;
             unsigned char *m = (unsigned char *)sys_mmap(len);
             if (!m) { perr("swaptest: mmap failed\n"); g_status = 1; }
             else {
-                for (unsigned long i = 0; i < len; i++) m[i] = (unsigned char)((i / 64) & 0x0F);   /* compressible: long byte-runs */
+                for (unsigned long i = 0; i < len; i++) m[i] = (unsigned char)((i / 64) & 0x0F);
                 long out = sys_swapout(m, len);
                 if (out < 0) { perr("swaptest: swapout failed\n"); g_status = 1; }
                 else {
                     print("paged out "); printl(out); print(" pages to zram (compressed RAM)\n");
-                    long n; char *b = slurp("/proc/swaps", &n);   /* read stats AT PEAK (before fault-in releases slots) */
+                    long n; char *b = slurp("/proc/swaps", &n);
                     if (b && n > 0) { b[n] = 0; print(b); free(b); }
-                    int ok = 1;                    /* re-touch each page -> faults back in (decompressed) */
+                    int ok = 1;
                     for (unsigned long i = 0; i < len; i++) if (m[i] != (unsigned char)((i / 64) & 0x0F)) { ok = 0; break; }
                     print(ok ? "every page survived the zram round-trip OK\n"
                              : "VERIFY FAILED: data corrupted across swap\n");
@@ -6048,36 +5607,30 @@ static int run_command(char *line, char *cwd) {
                 }
                 sys_munmap(m, len);
             }
-        } else if (streq(line, "shmtest")) {  /* demonstrate named shared memory: two mappings, one backing */
+        } else if (streq(line, "shmtest")) {
             char *a = (char *)sys_shm_open("demo", 4096);
-            char *b = (char *)sys_shm_open("demo", 4096);   /* second mapping of the same named object */
+            char *b = (char *)sys_shm_open("demo", 4096);
             if (!a || !b) { perr("shmtest: shm_open failed\n"); g_status = 1; }
             else if (a == b) { print("shmtest: expected two distinct mappings\n"); g_status = 1; }
             else {
-                a[0] = 'S'; a[1] = 'H'; a[2] = 'M'; a[3] = '!'; a[4] = 0;   /* write through mapping A */
-                int shared = (b[0] == 'S' && b[1] == 'H' && b[2] == 'M' && b[3] == '!');   /* read through mapping B */
+                a[0] = 'S'; a[1] = 'H'; a[2] = 'M'; a[3] = '!'; a[4] = 0;
+                int shared = (b[0] == 'S' && b[1] == 'H' && b[2] == 'M' && b[3] == '!');
                 print("shm_open(\"demo\") twice -> two VAs ("); printl((long)(a != b)); print(" distinct); ");
                 print(shared ? "wrote 'SHM!' via A, read it via B -> they share one backing\n"
                              : "VERIFY FAILED: mappings are not shared\n");
                 if (!shared) g_status = 1;
-                /* shm_unlink (M1590): frees the name without disturbing a's/b's
-                 * already-open mapping; a fresh open of the SAME name afterward is a
-                 * genuinely new, zeroed object, not the stale 'SHM!' data */
                 int ok2 = (sys_shm_unlink("demo") == 0);
-                if (a[0] != 'S') ok2 = 0;                        /* the already-open mapping is unaffected */
+                if (a[0] != 'S') ok2 = 0;
                 char *fresh = (char *)sys_shm_open("demo", 4096);
-                if (!fresh || fresh[0] != 0) ok2 = 0;             /* new object -> zeroed, not 'SHM!' */
+                if (!fresh || fresh[0] != 0) ok2 = 0;
                 if (sys_shm_unlink("demo") != 0) ok2 = 0;
-                if (sys_shm_unlink("no-such-shm-object") != -1) ok2 = 0;   /* unlinking an absent name -> -1 */
-                /* the real bug this closes (M1576's own documented gap): exhaust all 8
-                 * named-shm slots with distinct names, confirm a 9th genuinely fails,
-                 * unlink all 8, then confirm the table is NOT permanently exhausted */
+                if (sys_shm_unlink("no-such-shm-object") != -1) ok2 = 0;
                 char nm[4] = { 'X', '0', 0, 0 };
                 int exok = 1;
                 for (int i = 0; i < 8; i++) { nm[1] = (char)('0' + i); if (!sys_shm_open(nm, 4096)) { exok = 0; break; } }
-                if (sys_shm_open("X9", 4096) != 0) exok = 0;      /* table genuinely full -> the 9th distinct name fails */
+                if (sys_shm_open("X9", 4096) != 0) exok = 0;
                 for (int i = 0; i < 8; i++) { nm[1] = (char)('0' + i); if (sys_shm_unlink(nm) != 0) exok = 0; }
-                void *reopen9 = sys_shm_open("X9", 4096);         /* slots freed -> a 9th distinct name succeeds now */
+                void *reopen9 = sys_shm_open("X9", 4096);
                 if (!reopen9) exok = 0;
                 if (reopen9) sys_shm_unlink("X9");
                 ok2 = ok2 && exok;
@@ -6086,34 +5639,29 @@ static int run_command(char *line, char *cwd) {
                           : "shmtest: shm_unlink VERIFY FAILED\n");
                 if (!ok2) g_status = 1;
             }
-        } else if (streq(line, "alarmtest")) {  /* demonstrate SIGALRM: a periodic timer signal to a ring-3 handler */
+        } else if (streq(line, "alarmtest")) {
             g_alarm_fires = 0;
-            sys_signal(14 /* SIGALRM */, sh_alarm_handler);
-            sys_alarm(20);                       /* fire every 20 ticks = 200ms at 100Hz */
+            sys_signal(14 , sh_alarm_handler);
+            sys_alarm(20);
             print("armed SIGALRM every 200ms; spinning ~1s...\n");
             long start = sys_uptime_ms();
-            while (sys_uptime_ms() - start < 1000) { }   /* busy ~1s; the alarm fires via the async-signal path */
-            sys_alarm(0);                        /* disarm */
+            while (sys_uptime_ms() - start < 1000) { }
+            sys_alarm(0);
             print("SIGALRM fired "); printl(g_alarm_fires); print(" times in ~1s (expected ~5)\n");
             if (g_alarm_fires < 3 || g_alarm_fires > 7) g_status = 1;
-        } else if (streq(line, "setitimertest")) {   /* setitimer/getitimer(ITIMER_REAL): delay independent of interval, one-shot (M1565) */
+        } else if (streq(line, "setitimertest")) {
             int ok = 1;
-            sys_signal(14 /* SIGALRM */, sh_alarm_handler);
+            sys_signal(14 , sh_alarm_handler);
 
-            /* one-shot (interval=0): fires exactly once, never refires -- the real risk
-             * this milestone fixed in app_alarm_tick (a naive alarm_next+=0 would have
-             * kept re-firing on every subsequent tick forever). */
             g_alarm_fires = 0;
-            sys_setitimer(15, 0);                        /* delay 150ms, one-shot */
+            sys_setitimer(15, 0);
             long start = sys_uptime_ms();
-            while (sys_uptime_ms() - start < 500) { }    /* spin well past the delay */
+            while (sys_uptime_ms() - start < 500) { }
             sys_setitimer(0, 0);
             int oneshot_ok = (g_alarm_fires == 1);
 
-            /* independent delay+interval: alarm()'s own always-equal shape could never
-             * produce this -- first fire ~100ms, second ~400ms (100+300), not ~200ms. */
             g_alarm_fires = 0;
-            sys_setitimer(10, 30);                       /* delay 100ms, then every 300ms */
+            sys_setitimer(10, 30);
             unsigned long remain0 = 0, interval0 = 0;
             sys_getitimer(&remain0, &interval0);
             long t0 = sys_uptime_ms();
@@ -6131,7 +5679,7 @@ static int run_command(char *line, char *cwd) {
             printl((int)fire1_ms); print("ms fire2~"); printl((int)fire2_ms); print("ms, not ~200ms) -- ");
             sys_setcolor(ok ? 10 : 4); print(ok ? "OK\n" : "VERIFY FAILED\n"); sys_setcolor(0);
             if (!ok) g_status = 1;
-        } else if (streq(line, "clockgt")) {  /* read the clock via the vDSO time page — NO syscall (M1111) */
+        } else if (streq(line, "clockgt")) {
             struct timespec a, b, r;
             clock_gettime(CLOCK_MONOTONIC, &a);
             clock_gettime(CLOCK_REALTIME,  &r);
@@ -6142,12 +5690,12 @@ static int run_command(char *line, char *cwd) {
             print(" s since boot\n");
             print("  REALTIME : "); printl(r.tv_sec); print(" Unix s (UTC) -- compare 'date'\n");
             long start = sys_uptime_ms();
-            while (sys_uptime_ms() - start < 300) { }     /* let ~300ms pass (delay only; the clock reads below are syscall-free) */
+            while (sys_uptime_ms() - start < 300) { }
             clock_gettime(CLOCK_MONOTONIC, &b);
             long dms = (b.tv_sec - a.tv_sec) * 1000 + (b.tv_nsec - a.tv_nsec) / 1000000;
             print("  re-read MONOTONIC after ~300ms: advanced "); printl(dms); print(" ms\n");
             if (dms < 150 || dms > 600 || r.tv_sec < 1700000000L) g_status = 1;
-        } else if (streq(line, "wss") || startswith(line, "wss ")) {  /* working-set size from the CPU's Accessed/Dirty PTE bits (/proc/<pid>/wss) */
+        } else if (streq(line, "wss") || startswith(line, "wss ")) {
             const char *who = "self"; int self = 1;
             if (startswith(line, "wss ")) { const char *a = line + 4; while (*a == ' ') a++; if (*a) { who = a; self = 0; } }
             char path[48]; int p = 0;
@@ -6159,22 +5707,21 @@ static int run_command(char *line, char *cwd) {
             if (!buf) { print("wss: no such pid (try 'ps')\n"); g_status = 1; }
             else {
                 print(buf); free(buf);
-                if (self) {   /* prove the window reset: clear the Accessed bits, then re-read — Referenced collapses to the few pages touched since */
+                if (self) {
                     sys_writefile("/proc/self/ctl", "clearref", 8);
                     print("-- clearref: cleared Accessed bits; re-reading after minimal activity --\n");
                     long n2; char *b2 = slurp(path, &n2);
                     if (b2) { print(b2); free(b2); }
                 }
             }
-        } else if (streq(line, "ringtest")) {  /* demonstrate a magic mirrored ring buffer (one frame, two VAs) */
+        } else if (streq(line, "ringtest")) {
             unsigned long n = 4096;
             char *r = (char *)sys_ringbuf(n);
             if (!r) { perr("ringtest: ringbuf failed\n"); g_status = 1; }
             else {
-                /* write "MAGIC" straddling the end: 'MAG' at [n-3,n), 'IC' lands at [n,n+2) -> the mirror of [0,2) */
                 r[n-3]='M'; r[n-2]='A'; r[n-1]='G'; r[n]='I'; r[n+1]='C';
-                char cont[6]; for (int i = 0; i < 5; i++) cont[i] = r[n-3+i]; cont[5] = 0;   /* contiguous read across the wrap */
-                char wrap[3]; wrap[0] = r[0]; wrap[1] = r[1]; wrap[2] = 0;                   /* offset 0 = the mirrored tail */
+                char cont[6]; for (int i = 0; i < 5; i++) cont[i] = r[n-3+i]; cont[5] = 0;
+                char wrap[3]; wrap[0] = r[0]; wrap[1] = r[1]; wrap[2] = 0;
                 print("ring buffer "); printl((long)n); print(" bytes, frame mapped at TWO VAs:\n");
                 print("  wrote 'MAGIC' across the end; contiguous read at the wrap = '"); print(cont); print("'\n");
                 print("  reading offset 0 = '"); print(wrap); print("' (the wrapped tail, via the mirror)\n");
@@ -6182,14 +5729,14 @@ static int run_command(char *line, char *cwd) {
                 if (!(streq(cont, "MAGIC") && streq(wrap, "IC"))) g_status = 1;
                 sys_munmap(r, n);
             }
-        } else if (streq(line, "jittest")) {   /* W^X/JIT: write machine code into a page, mprotect r-x, run it */
+        } else if (streq(line, "jittest")) {
             unsigned char *code = (unsigned char *)sys_mmap(4096);
             if (!code) { perr("jittest: mmap failed\n"); g_status = 1; }
             else {
-                static const unsigned char prog[] = { 0xB8, 0x2A, 0x00, 0x00, 0x00, 0xC3 };  /* mov eax,42 ; ret */
+                static const unsigned char prog[] = { 0xB8, 0x2A, 0x00, 0x00, 0x00, 0xC3 };
                 for (int i = 0; i < (int)sizeof prog; i++) code[i] = prog[i];
-                int pr = sys_mprotect(code, 4096, 1 | 4);     /* PROT_READ|PROT_EXEC: drop write, allow execute */
-                union { unsigned char *p; int (*fn)(void); } u; u.p = code;   /* call the freshly-written code */
+                int pr = sys_mprotect(code, 4096, 1 | 4);
+                union { unsigned char *p; int (*fn)(void); } u; u.p = code;
                 int r = u.fn();
                 print("JIT: wrote 'mov eax,42; ret' to an mmap page, mprotect r-x (rc "); printl(pr);
                 print("), called it -> "); printl(r); print("\n");
@@ -6199,27 +5746,26 @@ static int run_command(char *line, char *cwd) {
                 if (r != 42) g_status = 1;
                 sys_munmap(code, 4096);
             }
-        } else if (streq(line, "sigtest")) {   /* demonstrate real signals: install a handler, raise it, resume */
+        } else if (streq(line, "sigtest")) {
             sys_signal(10, sig_demo_handler);
             print("sigtest: raising signal 10 to self...\n");
             sys_raise(10);
             print("sigtest: main resumed after the handler returned (sigreturn OK)\n");
-        } else if (streq(line, "sigmasktest")) {   /* sigprocmask: a blocked signal stays pending, then delivers on unblock (M1208) */
+        } else if (streq(line, "sigmasktest")) {
             g_sigmask_got = 0;
             sys_signal(10, sigmask_handler);
-            sys_sigprocmask(SIG_BLOCK, 1u << 10);       /* block signal 10 */
-            sys_raise(10);                              /* raise it -> pending, but blocked (handler must NOT run) */
-            sys_sleep(60);                              /* timer ticks fire app_deliver_pending; blocked -> skipped */
+            sys_sigprocmask(SIG_BLOCK, 1u << 10);
+            sys_raise(10);
+            sys_sleep(60);
             int blocked_ok = (g_sigmask_got == 0);
-            int pending_ok = (sys_sigpending() & (1u << 10)) != 0;   /* sigpending sees it queued (M1209) */
-            sys_sigprocmask(SIG_UNBLOCK, 1u << 10);     /* unblock -> the pending signal now delivers */
-            for (int i = 0; i < 20 && !g_sigmask_got; i++) sys_sleep(20);   /* let a tick deliver it */
+            int pending_ok = (sys_sigpending() & (1u << 10)) != 0;
+            sys_sigprocmask(SIG_UNBLOCK, 1u << 10);
+            for (int i = 0; i < 20 && !g_sigmask_got; i++) sys_sleep(20);
             int delivered_ok = (g_sigmask_got == 1);
             if (blocked_ok && pending_ok && delivered_ok)
                 print("sigprocmask: blocked signal stays pending (sigpending sees it, handler NOT run), then delivered on unblock -- OK\n");
             else { print("sigprocmask: FAILED\n"); g_status = 1; }
         } else if (streq(line, "scores")) {
-            /* a personal leaderboard: the best each game saved to its *.HI file */
             static const struct { const char *name, *file; } hs[] = {
                 {"Snake","SNAKE.HI"},{"Tetris","TETRIS.HI"},{"Breakout","BREAKOUT.HI"},
                 {"2048","2048.HI"},{"Minesweeper","MINES.HI"},{"Flappy","FLAPPY.HI"},
@@ -6240,14 +5786,14 @@ static int run_command(char *line, char *cwd) {
             }
             if (!any) print("  (none yet - go set some!)\n");
         } else if (streq(line, "screenshot") || startswith(line, "screenshot ")) {
-            char *fn = line + 10; while (*fn == ' ') fn++;   /* optional filename arg */
-            sh_unprot_buf(fn);                                /* quoted filename (e.g. screenshot "my shot.bmp") */
+            char *fn = line + 10; while (*fn == ' ') fn++;
+            sh_unprot_buf(fn);
             if (!*fn) fn = "SHOT.BMP";
             if (sys_screenshot(fn) < 0) print("screenshot: failed\n");
             else { print("saved screen to "); print(fn); print("\n"); }
         } else if (streq(line, "wallpaper") || startswith(line, "wallpaper ")) {
-            char *fn = line + 9; while (*fn == ' ') fn++;     /* image file to set as the desktop background */
-            sh_unprot_buf(fn);                                /* quoted filename (e.g. wallpaper "my pic.png") */
+            char *fn = line + 9; while (*fn == ' ') fn++;
+            sh_unprot_buf(fn);
             if (!*fn) print("usage: wallpaper <file>\n");
             else if (sys_setwall(fn) < 0) { print("wallpaper: cannot load "); print(fn); print("\n"); }
             else { print("wallpaper set to "); print(fn); print("\n"); }
@@ -6255,18 +5801,18 @@ static int run_command(char *line, char *cwd) {
             char buf[128];
             sys_sysinfo(buf, sizeof(buf));
             print(buf);
-        } else if (streq(line, "uptime")) {     /* up Dd Hh Mm Ss + the 1/5/15-min load average */
+        } else if (streq(line, "uptime")) {
             long n; char *u = slurp("/proc/uptime", &n);
             long secs = 0;
             if (u) { for (int i = 0; u[i] && u[i] != '.' && u[i] != ' '; i++) if (u[i] >= '0' && u[i] <= '9') secs = secs * 10 + (u[i] - '0'); free(u); }
             long d = secs / 86400, h = (secs % 86400) / 3600, m = (secs % 3600) / 60, s = secs % 60;
-            print("up "); sys_setcolor(4);                       /* duration in cyan (M1316) */
+            print("up "); sys_setcolor(4);
             if (d) { printl(d); print("d "); }
             printl(h); print("h "); printl(m); print("m "); printl(s); print("s");
             sys_setcolor(0);
             char *la = slurp("/proc/loadavg", &n);
             if (la) {
-                print(",  load average: "); sys_setcolor(3);     /* load values in yellow */
+                print(",  load average: "); sys_setcolor(3);
                 int fld = 0;
                 for (int i = 0; la[i] && fld < 3; i++) {
                     if (la[i] == ' ') { fld++; if (fld < 3) print(", "); }
@@ -6276,15 +5822,15 @@ static int run_command(char *line, char *cwd) {
                 free(la);
             }
             print("\n");
-        } else if (streq(line, "uname") || startswith(line, "uname ")) {   /* system identity (uname(2)) */
+        } else if (streq(line, "uname") || startswith(line, "uname ")) {
             struct utsname u;
             if (sys_uname(&u) == 0) {
-                if (streq(line, "uname")) { print(u.sysname); print("\n"); }   /* bare: kernel name */
+                if (streq(line, "uname")) { print(u.sysname); print("\n"); }
                 else { print(u.sysname); print(" "); print(u.nodename); print(" "); print(u.release);
-                       print(" "); print(u.version); print(" "); print(u.machine); print("\n"); }   /* -a: all fields */
+                       print(" "); print(u.version); print(" "); print(u.machine); print("\n"); }
             } else { print("uname: failed\n"); g_status = 1; }
         } else if (streq(line, "whoami")) {
-            print("root\n");                                  /* single-user: uid 0 */
+            print("root\n");
         } else if (streq(line, "hostname")) {
             char h[64]; if (sys_gethostname(h, sizeof h) == 0) { print(h); print("\n"); }
         } else if (startswith(line, "hostname ")) {
@@ -6292,9 +5838,9 @@ static int run_command(char *line, char *cwd) {
             char nm[64]; int i = 0; while (*p && *p != ' ' && i < 63) nm[i++] = *p++; nm[i] = 0; sh_unprot_buf(nm);
             if (i > 0 && sys_sethostname(nm, (unsigned long)i) == 0) { print("hostname set to "); print(nm); print("\n"); }
             else { print("usage: hostname [NAME]\n"); g_status = 1; }
-        } else if (streq(line, "free")) {       /* memory summary (kB), parsed from /proc/meminfo */
+        } else if (streq(line, "free")) {
             long n; char *m = slurp("/proc/meminfo", &n);
-            long v[3] = { 0, 0, 0 }; int vi = 0;            /* MemTotal, MemFree, MemUsed (gen_meminfo order) */
+            long v[3] = { 0, 0, 0 }; int vi = 0;
             if (m) {
                 for (int i = 0; m[i] && vi < 3; ) {
                     if (m[i] == ':') { i++; while (m[i] == ' ') i++; long x = 0; while (m[i] >= '0' && m[i] <= '9') x = x * 10 + (m[i++] - '0'); v[vi++] = x; }
@@ -6302,11 +5848,9 @@ static int run_command(char *line, char *cwd) {
                 }
                 free(m);
             }
-            print("Mem:  total "); printl(v[0]); print(" kB,  used "); sys_setcolor(7); printl(v[2]); sys_setcolor(0); print(" kB,  free "); sys_setcolor(9); printl(v[1]); sys_setcolor(0); print(" kB\n");   /* used amber, free lime (M1316) */
-            print_usage_bar(v[2], v[0]);                    /* matching memory-usage bar (M1331) */
+            print("Mem:  total "); printl(v[0]); print(" kB,  used "); sys_setcolor(7); printl(v[2]); sys_setcolor(0); print(" kB,  free "); sys_setcolor(9); printl(v[1]); sys_setcolor(0); print(" kB\n");
+            print_usage_bar(v[2], v[0]);
         } else if (streq(line, "neofetch") || streq(line, "screenfetch")) {
-            /* a colourful system summary: ASCII monitor logo + live stats +
-             * palette swatches -- reuses uname / /proc / hostname (M1329) */
             struct utsname u; int have_u = (sys_uname(&u) == 0);
             char hn[64]; if (sys_gethostname(hn, sizeof hn) != 0 || !hn[0]) scpy(hn, "osdev");
             long n, secs = 0;
@@ -6323,12 +5867,12 @@ static int run_command(char *line, char *cwd) {
                            else i++; }
                        free(m); }
               mt = v[0] / 1024; mu = v[2] / 1024; }
-            int cores = 0;                                   /* core count from /proc/cpuinfo "processors:" (M1340) */
+            int cores = 0;
             { char *ci = slurp("/proc/cpuinfo", &n);
               if (ci) { for (int i = 0; ci[i]; i++) if (ci[i] == ':') { int j = i + 1; while (ci[j] == ' ' || ci[j] == '\t') j++;
                             while (ci[j] >= '0' && ci[j] <= '9') cores = cores * 10 + (ci[j++] - '0'); break; }
                         free(ci); } }
-            long dfree = 0, dtot = 0;                         /* disk free/total (KiB) from sys_df */
+            long dfree = 0, dtot = 0;
             { char db[96]; long dn = sys_df(db, sizeof db);
               if (dn > 0) { db[dn] = 0; int i = 0;
                   while (db[i] && !(db[i] >= '0' && db[i] <= '9')) i++;
@@ -6336,13 +5880,11 @@ static int run_command(char *line, char *cwd) {
                   while (db[i] && !(db[i] >= '0' && db[i] <= '9')) i++;
                   while (db[i] >= '0' && db[i] <= '9') dtot = dtot * 10 + (db[i++] - '0'); } }
             long dused = dtot > dfree ? dtot - dfree : 0;
-            /* monitor logo: blue frame (6), cyan label (4) */
             sys_setcolor(6); print("    .--------------.\n");
             print("    |   "); sys_setcolor(4); print("OS-DEV"); sys_setcolor(6); print("     |\n");
             print("    |   "); sys_setcolor(4); print("x86_64"); sys_setcolor(6); print("     |\n");
             print("    '--------------'\n");
             print("       |______|\n"); sys_setcolor(0); print("\n");
-            /* stats: cyan labels, amber memory, host highlighted */
             print("  "); sys_setcolor(3); print("root"); sys_setcolor(8); print("@");
             sys_setcolor(4); print(hn); sys_setcolor(0); print("\n");
             print("  "); sys_setcolor(4); print("OS:      "); sys_setcolor(0); print("OS-DEV x86_64\n");
@@ -6359,23 +5901,13 @@ static int run_command(char *line, char *cwd) {
             print("  "); sys_setcolor(4); print("Disk:    "); sys_setcolor(0);
             sys_setcolor(7); printl(dused / 1024); sys_setcolor(0); print(" / "); printl(dtot / 1024); print(" MB\n");
             print("  "); sys_setcolor(4); print("Term:    "); sys_setcolor(0); print("44x17\n  ");
-            /* palette swatches (white/red/yellow/cyan/magenta/blue/orange/grey/lime);
-             * the console font is ASCII-only, so use '#' blocks rather than U+2588 */
             for (int c = 1; c <= 9; c++) { sys_setcolor(c); print("###"); }
             sys_setcolor(0); print("\n");
         } else if (streq(line, "id")) {
-            print("uid=0(root) gid=0(root)\n");             /* single-user */
+            print("uid=0(root) gid=0(root)\n");
         } else if (streq(line, "clear")) {
             sys_clear();
         } else if (startswith(line, "linux ")) {
-            /* RUN A LINUX BINARY (M1988). Until this existed, the Linux
-             * compatibility layer could only run what a kernel boot flag told
-             * it to -- which makes it a demo rather than a property of the
-             * system. Now it is something you can type:
-             *     linux /usr/bin/claude --version
-             *     linux /usr/lib64/firefox/firefox --version
-             * Output goes to the serial console and the kernel log, because a
-             * Linux process writes to fd 1 and has no window of its own yet. */
             const char *p = line + 6; while (*p == ' ') p++;
             char path[192]; int k = 0;
             while (*p && *p != ' ' && k < (int)sizeof path - 1) path[k++] = *p++;
@@ -6393,7 +5925,7 @@ static int run_command(char *line, char *cwd) {
         } else if (streq(line, "poweroff") || streq(line, "shutdown") || streq(line, "halt")) {
             print("powering off...\n");
             sys_poweroff();
-        } else if (startswith(line, "kill ")) {            /* kill <pid> : ask that app to close (see ps for pids) */
+        } else if (startswith(line, "kill ")) {
             const char *p = line + 5; while (*p == ' ') p++;
             int pid = 0; while (*p >= '0' && *p <= '9') pid = pid * 10 + (*p++ - '0');
             if (pid <= 0) { print("usage: kill <pid>   (run 'ps' for pids)\n"); g_status = 2; }
@@ -6401,14 +5933,14 @@ static int run_command(char *line, char *cwd) {
             else { print("kill: no such process: "); printl(pid); print("\n"); g_status = 1; }
         } else if (streq(line, "cal")) {
             cmd_cal();
-        } else if (startswith(line, "cal ")) {         /* cal <month> <year>, or cal -y <year> for the whole year */
+        } else if (startswith(line, "cal ")) {
             const char *p = line + 4; while (*p == ' ') p++;
             if (p[0] == '-' && p[1] == 'y') {
                 p += 2; while (*p == ' ') p++;
                 int y = 0; while (*p >= '0' && *p <= '9') { if (y < 1000000) y = y*10 + (*p - '0'); p++; }
                 if (y < 1 || y > 9999) print("usage: cal -y <year>\n");
-                else for (int mm = 1; mm <= 12; mm++) cmd_cal_ym(y, mm, 0);    /* the full year, month by month */
-            } else if (p[0] == '-' && p[1] == '3') {      /* cal -3 : previous, current, next month */
+                else for (int mm = 1; mm <= 12; mm++) cmd_cal_ym(y, mm, 0);
+            } else if (p[0] == '-' && p[1] == '3') {
                 char t[24]; sys_time(t, sizeof(t));
                 int y = (t[0]-'0')*1000 + (t[1]-'0')*100 + (t[2]-'0')*10 + (t[3]-'0');
                 int m = (t[5]-'0')*10 + (t[6]-'0'), today = (t[8]-'0')*10 + (t[9]-'0');
@@ -6423,7 +5955,7 @@ static int run_command(char *line, char *cwd) {
                 if (m < 1 || m > 12 || y < 1 || y > 9999) print("usage: cal <month 1-12> <year>  |  cal -y <year>  |  cal -3\n");
                 else cmd_cal_ym(y, m, 0);
             }
-        } else if (startswith(line, "weekday ")) {        /* weekday YYYYMMDD -> the day name (Sakamoto) */
+        } else if (startswith(line, "weekday ")) {
             const char *p = line + 8; while (*p == ' ') p++;
             int dig[8], k = 0;
             while (*p >= '0' && *p <= '9' && k < 8) dig[k++] = *p++ - '0';
@@ -6440,7 +5972,7 @@ static int run_command(char *line, char *cwd) {
                     print("  "); print(names[w]); print("\n");
                 }
             }
-        } else if (startswith(line, "dur ")) {            /* dur SECONDS -> Dd Hh Mm Ss */
+        } else if (startswith(line, "dur ")) {
             const char *p = line + 4; while (*p == ' ') p++;
             long s = 0; int any = 0;
             while (*p >= '0' && *p <= '9') { if (s < 100000000000L) s = s * 10 + (*p - '0'); p++; any = 1; }
@@ -6455,13 +5987,13 @@ static int run_command(char *line, char *cwd) {
             }
         } else if (streq(line, "date")) {
             char buf[24];
-            sys_time(buf, sizeof(buf));                          /* "YYYY-MM-DD HH:MM:SS" */
-            int dl = 0; while (buf[dl] && buf[dl] != ' ') dl++;  /* date cyan, time yellow (M1320) */
+            sys_time(buf, sizeof(buf));
+            int dl = 0; while (buf[dl] && buf[dl] != ' ') dl++;
             char dpart[16]; int i = 0; for (; i < dl && i < 15; i++) dpart[i] = buf[i]; dpart[i] = 0;
             sys_setcolor(4); print(dpart); sys_setcolor(3); print(buf + dl); sys_setcolor(0);
-        } else if (startswith(line, "date +")) {            /* date +FORMAT: strftime-style output (M1832) */
+        } else if (startswith(line, "date +")) {
             const char *fmt = line + 6;
-            char buf[24]; sys_time(buf, sizeof buf);         /* "YYYY-MM-DD HH:MM:SS" at fixed offsets */
+            char buf[24]; sys_time(buf, sizeof buf);
             char out[128]; int o = 0;
             for (const char *f = fmt; *f && o < 110; f++) {
                 if (*f == '%' && f[1]) {
@@ -6474,15 +6006,15 @@ static int run_command(char *line, char *cwd) {
                         case 'H': out[o++]=buf[11]; out[o++]=buf[12]; break;
                         case 'M': out[o++]=buf[14]; out[o++]=buf[15]; break;
                         case 'S': out[o++]=buf[17]; out[o++]=buf[18]; break;
-                        case 'F': for (int k = 0; k < 10; k++) out[o++]=buf[k]; break;   /* %F = %Y-%m-%d */
-                        case 'T': for (int k = 11; k < 19; k++) out[o++]=buf[k]; break;  /* %T = %H:%M:%S */
+                        case 'F': for (int k = 0; k < 10; k++) out[o++]=buf[k]; break;
+                        case 'T': for (int k = 11; k < 19; k++) out[o++]=buf[k]; break;
                         case '%': out[o++]='%'; break;
-                        default: out[o++]='%'; out[o++]=*f; break;                       /* unknown -> literal */
+                        default: out[o++]='%'; out[o++]=*f; break;
                     }
                 } else out[o++]=*f;
             }
             out[o]=0; print(out); print("\n");
-        } else if (streq(line, "sntp") || streq(line, "ntpdate")) {   /* set the wall clock from a network time server */
+        } else if (streq(line, "sntp") || streq(line, "ntpdate")) {
             char before[24]; sys_time(before, sizeof before);
             print("sntp: querying pool.ntp.org (UDP 123)...\n");
             if (sys_sntp() < 0) { print("sntp: no reply (UDP 123 may be blocked)\n"); g_status = 1; }
@@ -6501,26 +6033,26 @@ static int run_command(char *line, char *cwd) {
             print(num);
             print("\n");
         } else if (streq(line, "echo")) {
-            print("\n");                                  /* bare echo: a blank line */
+            print("\n");
         } else if (startswith(line, "echo ")) {
             char *a = line + 5;
-            sh_unprot_buf(a);                             /* reveal quoted spaces/metachars for output */
-            if (streq(a, "-n")) { }                       /* echo -n: print nothing, no newline */
-            else if (startswith(a, "-n ")) print(a + 3);  /* echo -n TEXT: no trailing newline (good for prompts before `read`) */
+            sh_unprot_buf(a);
+            if (streq(a, "-n")) { }
+            else if (startswith(a, "-n ")) print(a + 3);
             else { print(a); print("\n"); }
-        } else if (startswith(line, "printf ")) {         /* printf FMT [args]: \n \t \r \\ escapes + %s %d/%i %x/%X %o %u %c %% (FMT cycles over the args) */
+        } else if (startswith(line, "printf ")) {
             const char *p = line + 7; while (*p == ' ') p++;
             char fmt[256]; int fi = 0; while (*p && *p != ' ' && fi < 255) fmt[fi++] = *p++; fmt[fi] = 0; sh_unprot_buf(fmt);
             while (*p == ' ') p++;
-            static char abuf[512]; char *av[32]; int ac = 0, bi = 0;   /* split the trailing words into args */
+            static char abuf[512]; char *av[32]; int ac = 0, bi = 0;
             while (*p && ac < 32) {
-                if (bi >= 511) break;        /* no room for another arg + its NUL: stop (else av[] gets a dangling abuf+512 fed to sh_unprot_buf) */
+                if (bi >= 511) break;
                 av[ac++] = abuf + bi;
                 while (*p && *p != ' ' && bi < 511) abuf[bi++] = *p++;
                 if (bi < 512) abuf[bi++] = 0;
                 while (*p == ' ') p++;
             }
-            for (int i = 0; i < ac; i++) sh_unprot_buf(av[i]);   /* restore quoted bytes in each arg */
+            for (int i = 0; i < ac; i++) sh_unprot_buf(av[i]);
             int has_spec = 0;
             for (const char *f = fmt; *f; f++) if (*f == '%' && f[1] && f[1] != '%') has_spec = 1;
             int ai = 0;
@@ -6530,17 +6062,17 @@ static int run_command(char *line, char *cwd) {
                     if (*f == '\\' && f[1]) {
                         f++;
                         char c;
-                        if (*f == 'x' && f[1]) {                       /* \xHH : hex byte */
+                        if (*f == 'x' && f[1]) {
                             int v = 0, k = 0; f++;
                             while (k < 2 && ((*f>='0'&&*f<='9')||((*f|32)>='a'&&(*f|32)<='f'))) {
                                 v = v*16 + ((*f<='9') ? *f-'0' : (*f|32)-'a'+10); f++; k++;
                             }
                             f--; c = (char)v;
-                        } else if (*f >= '0' && *f <= '7') {           /* \NNN : octal byte (so \033 = ESC) */
+                        } else if (*f >= '0' && *f <= '7') {
                             int v = 0, k = 0;
                             while (k < 3 && *f >= '0' && *f <= '7') { v = v*8 + (*f-'0'); f++; k++; }
                             f--; c = (char)v;
-                        } else {                                       /* named escapes; \e/\E = ESC; others -> the char */
+                        } else {
                             c = (*f=='n')?'\n':(*f=='t')?'\t':(*f=='r')?'\r':(*f=='e'||*f=='E')?27:
                                 (*f=='a')?7:(*f=='b')?8:(*f=='f')?12:(*f=='v')?11:*f;
                         }
@@ -6548,7 +6080,7 @@ static int run_command(char *line, char *cwd) {
                     } else if (*f == '%' && f[1]) {
                         f++;
                         if (*f == '%') { print("%"); }
-                        else {                                       /* %[-][0][width](s|d|i|c|x|X|o|u) */
+                        else {
                             int left = 0, zero = 0, width = 0;
                             while (*f == '-' || *f == '0') { if (*f == '-') left = 1; else zero = 1; f++; }
                             while (*f >= '0' && *f <= '9' && width < 256) { width = width*10 + (*f - '0'); f++; }
@@ -6556,15 +6088,15 @@ static int run_command(char *line, char *cwd) {
                             if (*f == 's') { const char *a = ai < ac ? av[ai] : ""; while (a[vl] && vl < 79) { vs[vl] = a[vl]; vl++; } vs[vl] = 0; consumed = 1; }
                             else if (*f == 'c') { vs[0] = (char)(ai < ac ? av[ai][0] : 0); vs[1] = 0; vl = (vs[0] != 0); consumed = 1; }
                             else if (*f == 'd' || *f == 'i') { itoa_simple(ai < ac ? (int)sh_str2long(av[ai]) : 0, vs); while (vs[vl]) vl++; consumed = 1; numeric = 1; }
-                            else if (*f == 'x' || *f == 'X' || *f == 'o' || *f == 'u') {   /* hex / octal / unsigned (32-bit, like %d) */
+                            else if (*f == 'x' || *f == 'X' || *f == 'o' || *f == 'u') {
                                 unsigned long uv = ai < ac ? (unsigned long)(unsigned)(int)sh_str2long(av[ai]) : 0;
                                 int base = (*f == 'o') ? 8 : (*f == 'u') ? 10 : 16;
                                 utoa_base(uv, base, *f == 'X', vs); while (vs[vl]) vl++; consumed = 1; numeric = 1;
                             }
-                            else { vs[0] = '%'; vs[1] = *f; vs[2] = 0; vl = 2; }   /* unknown spec: literal */
+                            else { vs[0] = '%'; vs[1] = *f; vs[2] = 0; vl = 2; }
                             int pad = width > vl ? width - vl : 0;
                             if (left) { print(vs); for (int k = 0; k < pad; k++) print(" "); }
-                            else if (zero && numeric) {              /* keep the sign ahead of the zero padding */
+                            else if (zero && numeric) {
                                 if (vs[0] == '-') { print("-"); for (int k = 0; k < pad; k++) print("0"); print(vs + 1); }
                                 else { for (int k = 0; k < pad; k++) print("0"); print(vs); }
                             } else { for (int k = 0; k < pad; k++) print(" "); print(vs); }
@@ -6572,50 +6104,50 @@ static int run_command(char *line, char *cwd) {
                         }
                     } else { char s[2] = { *f, 0 }; print(s); }
                 }
-                if (!(has_spec && ai < ac && ai > start_ai)) break;   /* cycle the format while args remain and a pass consumed one */
+                if (!(has_spec && ai < ac && ai > start_ai)) break;
             }
-        } else if (startswith(line, "sleep ")) {          /* sleep N[.M] : pause N seconds (capped at 300s so a typo can't hang forever) */
+        } else if (startswith(line, "sleep ")) {
             const char *p = line + 6; while (*p == ' ') p++;
             long ms = 0; while (*p >= '0' && *p <= '9') { ms = ms * 10 + (*p++ - '0'); if (ms > 300) ms = 300; }
             ms *= 1000;
-            if (*p == '.' && p[1] >= '0' && p[1] <= '9') ms += (p[1] - '0') * 100;   /* .N tenths of a second */
-            for (long slept = 0; slept < ms; ) {        /* chunked so Ctrl-C / Esc can interrupt, like the for/while loops */
+            if (*p == '.' && p[1] >= '0' && p[1] <= '9') ms += (p[1] - '0') * 100;
+            for (long slept = 0; slept < ms; ) {
                 int chunk = (ms - slept) > 50 ? 50 : (int)(ms - slept);
                 sys_sleep(chunk); slept += chunk;
                 int k = sys_pollkey();
                 if (k == 0x83 || k == 27) { print("^C\n"); g_status = 130; break; }
             }
-        } else if (startswith(line, "tee ")) {            /* cmd | tee FILE... : write the piped input to each FILE and pass it through */
+        } else if (startswith(line, "tee ")) {
             const char *p = line + 4; while (*p == ' ') p++;
-            char tav[8][64]; int tac = 0;                 /* targets + (last, appended by the pipe) the input file */
+            char tav[8][64]; int tac = 0;
             while (*p && tac < 8) {
                 int q = 0; while (*p && *p != ' ' && q < 63) tav[tac][q++] = *p++;
                 tav[tac][q] = 0; sh_unprot_buf(tav[tac]); tac++;
                 while (*p == ' ') p++;
             }
-            if (tac < 2) print("usage: cmd | tee <file>...\n");   /* the piped input is the appended last arg */
+            if (tac < 2) print("usage: cmd | tee <file>...\n");
             else {
-                long n; char *buf = slurp(tav[tac - 1], &n);      /* last arg = the piped input */
+                long n; char *buf = slurp(tav[tac - 1], &n);
                 if (buf) {
-                    for (int i = 0; i < tac - 1; i++) sys_writefile(tav[i], buf, (unsigned long)n);   /* fan out to each file */
-                    buf[n] = 0; print(buf);                       /* and pass it on down the pipe */
+                    for (int i = 0; i < tac - 1; i++) sys_writefile(tav[i], buf, (unsigned long)n);
+                    buf[n] = 0; print(buf);
                     free(buf);
                 }
             }
-        } else if (startswith(line, "xargs ")) {          /* cmd | xargs CMD : append the piped tokens to CMD and run it (e.g. find pat | xargs rm) */
+        } else if (startswith(line, "xargs ")) {
             const char *p = line + 6; while (*p == ' ') p++;
-            const char *lastw = 0, *scan = p;             /* the last word is the piped input file (appended by the pipe) */
+            const char *lastw = 0, *scan = p;
             while (*scan) { while (*scan == ' ') scan++; if (!*scan) break; lastw = scan; while (*scan && *scan != ' ') scan++; }
-            if (!lastw || lastw == p) { print("usage: cmd | xargs <command>...\n"); }   /* need a command before the appended input */
+            if (!lastw || lastw == p) { print("usage: cmd | xargs <command>...\n"); }
             else {
                 char infile[64]; int q = 0; while (lastw[q] && lastw[q] != ' ' && q < 63) { infile[q] = lastw[q]; q++; } infile[q] = 0; sh_unprot_buf(infile);
                 long n; char *buf = slurp(infile, &n);
                 if (buf) {
                     buf[n] = 0;
                     char built[1024]; int bo = 0;
-                    for (const char *c = p; c < lastw && bo < 1000; c++) built[bo++] = *c;   /* the command (everything before the input) */
+                    for (const char *c = p; c < lastw && bo < 1000; c++) built[bo++] = *c;
                     while (bo > 0 && built[bo-1] == ' ') bo--;
-                    const char *w = buf;                  /* append each whitespace-separated input token */
+                    const char *w = buf;
                     while (*w && bo < 1000) {
                         while (*w == ' ' || *w == '\n' || *w == '\t' || *w == '\r') w++;
                         if (!*w) break;
@@ -6623,10 +6155,10 @@ static int run_command(char *line, char *cwd) {
                         while (*w && *w != ' ' && *w != '\n' && *w != '\t' && *w != '\r' && bo < 1000) built[bo++] = *w++;
                     }
                     built[bo] = 0; free(buf);
-                    run_input_line(built, cwd);           /* run the assembled command line */
+                    run_input_line(built, cwd);
                 }
             }
-        } else if (startswith(line, "cowsay ")) {         /* the classic: a cow speaks your message */
+        } else if (startswith(line, "cowsay ")) {
             char *msg = line + 7; sh_unprot_buf(msg); int len = 0; while (msg[len]) len++;
             print(" "); for (int i = 0; i < len + 2; i++) print("_"); print("\n");
             print("< "); print(msg); print(" >\n");
@@ -6636,7 +6168,7 @@ static int run_command(char *line, char *cwd) {
             print("            (__)\\       )\\/\\\n");
             print("                ||----w |\n");
             print("                ||     ||\n");
-        } else if (streq(line, "fortune")) {              /* a random programming aphorism (pairs with cowsay) */
+        } else if (streq(line, "fortune")) {
             static const char *fortunes[] = {
                 "The best way to predict the future is to invent it.  -Alan Kay",
                 "Premature optimization is the root of all evil.  -Knuth",
@@ -6651,37 +6183,37 @@ static int run_command(char *line, char *cwd) {
             };
             int fn = (int)(sizeof(fortunes) / sizeof(fortunes[0]));
             print(fortunes[shroll() % (unsigned)fn]); print("\n");
-        } else if (streq(line, "genpass") || startswith(line, "genpass ")) {   /* random password (CLI companion to passgen.htm) */
+        } else if (streq(line, "genpass") || startswith(line, "genpass ")) {
             int n = 16;
             if (line[7] == ' ') { const char *p = line + 8; while (*p == ' ') p++; if (*p >= '0' && *p <= '9') { n = 0; while (*p >= '0' && *p <= '9' && n < 1000) n = n * 10 + (*p++ - '0'); } }
             if (n < 1) n = 16;
             if (n > 64) n = 64;
-            static const char gcs[] = "abcdefghijkmnpqrstuvwxyzABCDEFGHJKLMNPQRSTUVWXYZ23456789!@#$%&*";   /* no ambiguous l/I/O/0/1 */
+            static const char gcs[] = "abcdefghijkmnpqrstuvwxyzABCDEFGHJKLMNPQRSTUVWXYZ23456789!@#$%&*";
             int gl = (int)sizeof(gcs) - 1;
             char gp[66]; for (int i = 0; i < n; i++) gp[i] = gcs[shroll() % (unsigned)gl]; gp[n] = 0;
             print("  "); print(gp); print("\n");
-        } else if (streq(line, "uuidgen")) {              /* random RFC-4122 v4 UUID (CLI companion to uuid.htm) */
+        } else if (streq(line, "uuidgen")) {
             static const char uhx[] = "0123456789abcdef";
             char u[37]; int j = 0;
             for (int i = 0; i < 36; i++) {
                 if (i==8 || i==13 || i==18 || i==23) u[j++] = '-';
-                else if (i==14) u[j++] = '4';                       /* version 4 */
-                else if (i==19) u[j++] = uhx[8 + (shroll() % 4)];   /* variant 8/9/a/b */
+                else if (i==14) u[j++] = '4';
+                else if (i==19) u[j++] = uhx[8 + (shroll() % 4)];
                 else u[j++] = uhx[shroll() % 16];
             }
             u[j] = 0;
             print("  "); print(u); print("\n");
-        } else if (streq(line, "ascii")) {                /* the printable ASCII table (CLI companion to ascii.htm) */
+        } else if (streq(line, "ascii")) {
             for (int c = 32; c <= 126; c++) {
                 char nb[8]; itoa_simple(c, nb);
                 if (c < 100) print(" ");
                 print(nb); print(" ");
                 char cb[2] = { (char)c, 0 }; print(cb);
                 print("  ");
-                if ((c - 31) % 6 == 0) print("\n");      /* 6/row fits the 44-col shell grid */
+                if ((c - 31) % 6 == 0) print("\n");
             }
             print("\n");
-        } else if (startswith(line, "roman ")) {          /* roman N -> Roman numerals (1-3999) */
+        } else if (startswith(line, "roman ")) {
             const char *p = line + 6; while (*p == ' ') p++;
             int n = 0; while (*p >= '0' && *p <= '9' && n < 100000) n = n * 10 + (*p++ - '0');
             if (n < 1 || n > 3999) print("usage: roman <1-3999>\n");
@@ -6692,7 +6224,7 @@ static int run_command(char *line, char *cwd) {
                 for (int i = 0; i < 13; i++) while (n >= vals[i]) { print(syms[i]); n -= vals[i]; }
                 print("\n");
             }
-        } else if (startswith(line, "base ")) {           /* base N -> binary / octal / hex (CLI companion to base.htm) */
+        } else if (startswith(line, "base ")) {
             const char *p = line + 5; while (*p == ' ') p++;
             unsigned long n = 0; int any = 0;
             while (*p >= '0' && *p <= '9') { if (n < 100000000000000000UL) n = n * 10 + (unsigned)(*p - '0'); p++; any = 1; }
@@ -6703,19 +6235,19 @@ static int run_command(char *line, char *cwd) {
                 print("  hex "); print_base(n, 16);
                 print("\n");
             }
-        } else if (startswith(line, "gcd ")) {            /* gcd A B -> gcd + lcm (Euclid) */
+        } else if (startswith(line, "gcd ")) {
             const char *p = line + 4; while (*p == ' ') p++;
-            long a = 0; while (*p >= '0' && *p <= '9' && a < 100000000L) a = a * 10 + (*p++ - '0');   /* cap ~1e9 so a*b can't overflow long */
+            long a = 0; while (*p >= '0' && *p <= '9' && a < 100000000L) a = a * 10 + (*p++ - '0');
             while (*p == ' ') p++;
             long b = 0; while (*p >= '0' && *p <= '9' && b < 100000000L) b = b * 10 + (*p++ - '0');
             if (a < 1 || b < 1) print("usage: gcd <a> <b>   (e.g. gcd 12 18)\n");
             else {
-                long x = a, y = b; while (y) { long t = x % y; x = y; y = t; }   /* Euclid's algorithm */
+                long x = a, y = b; while (y) { long t = x % y; x = y; y = t; }
                 print("  gcd="); printl(x);
-                print("  lcm="); printl(a / x * b);                              /* a/g*b avoids a*b overflow */
+                print("  lcm="); printl(a / x * b);
                 print("\n");
             }
-        } else if (startswith(line, "primes ")) {         /* primes N -> all primes up to N */
+        } else if (startswith(line, "primes ")) {
             const char *p = line + 7; while (*p == ' ') p++;
             int n = 0; while (*p >= '0' && *p <= '9' && n < 100000) n = n * 10 + (*p++ - '0');
             if (n < 2 || n > 10000) print("usage: primes <2-10000>\n");
@@ -6728,7 +6260,7 @@ static int run_command(char *line, char *cwd) {
                 }
                 print("\n");
             }
-        } else if (startswith(line, "rot13 ")) {          /* rot13 TEXT -> ROT13 (CLI companion to rot13.htm) */
+        } else if (startswith(line, "rot13 ")) {
             char *p = line + 6; sh_unprot_buf(p);
             char out[256]; int i = 0;
             while (*p && i < 255) {
@@ -6739,7 +6271,7 @@ static int run_command(char *line, char *cwd) {
             }
             out[i] = 0;
             print("  "); print(out); print("\n");
-        } else if (startswith(line, "fizzbuzz ")) {       /* the classic FizzBuzz up to N */
+        } else if (startswith(line, "fizzbuzz ")) {
             const char *p = line + 9; while (*p == ' ') p++;
             int n = 0; while (*p >= '0' && *p <= '9' && n < 10000) n = n * 10 + (*p++ - '0');
             if (n < 1 || n > 1000) print("usage: fizzbuzz <1-1000>\n");
@@ -6754,7 +6286,7 @@ static int run_command(char *line, char *cwd) {
                 }
                 print("\n");
             }
-        } else if (startswith(line, "dec ")) {            /* dec 0x.. / 0b.. / 0o.. / decimal -> decimal value */
+        } else if (startswith(line, "dec ")) {
             const char *p = line + 4; while (*p == ' ') p++;
             int base = 10;
             if (p[0] == '0' && (p[1] == 'x' || p[1] == 'X')) { base = 16; p += 2; }
@@ -6772,8 +6304,8 @@ static int run_command(char *line, char *cwd) {
                 v = v * (unsigned)base + (unsigned)d; any = 1; p++;
             }
             if (!any) print("usage: dec <0x.. | 0b.. | 0o.. | decimal>\n");
-            else { print("  "); print_base(v, 10); print("\n"); }   /* unsigned: correct even when v > LONG_MAX */
-        } else if (startswith(line, "fib ")) {            /* fib N -> the Nth Fibonacci number */
+            else { print("  "); print_base(v, 10); print("\n"); }
+        } else if (startswith(line, "fib ")) {
             const char *p = line + 4; while (*p == ' ') p++;
             int n = 0; while (*p >= '0' && *p <= '9' && n < 1000) n = n * 10 + (*p++ - '0');
             if (n > 90) print("fib: max 90 (fib(91)+ overflows 64-bit)\n");
@@ -6782,7 +6314,7 @@ static int run_command(char *line, char *cwd) {
                 for (int i = 0; i < n; i++) { long t = a + b; a = b; b = t; }
                 print("  "); printl(a); print("\n");
             }
-        } else if (startswith(line, "stats ")) {          /* stats N1 N2 ... -> count/min/max/sum */
+        } else if (startswith(line, "stats ")) {
             const char *p = line + 6;
             long mn = 0, mx = 0, sum = 0; int cnt = 0;
             while (*p) {
@@ -6800,7 +6332,7 @@ static int run_command(char *line, char *cwd) {
                 print("  sum="); printl(sum);
                 print("\n");
             }
-        } else if (startswith(line, "size ")) {           /* size BYTES -> GB/MB/KB/B (1024-based) */
+        } else if (startswith(line, "size ")) {
             const char *p = line + 5; while (*p == ' ') p++;
             long b = 0; int any = 0;
             while (*p >= '0' && *p <= '9') { if (b < 100000000000000L) b = b * 10 + (*p - '0'); p++; any = 1; }
@@ -6813,7 +6345,7 @@ static int run_command(char *line, char *cwd) {
                 if (gb || mb || kb) { printl(kb); print(" KB "); }
                 printl(by); print(" B\n");
             }
-        } else if (startswith(line, "unmorse ")) {        /* unmorse CODE -> text (reverse of morse; / = word space) */
+        } else if (startswith(line, "unmorse ")) {
             char *p = line + 8; sh_unprot_buf(p);
             static const char *codes[] = { ".-","-...","-.-.","-..",".","..-.","--.","....","..",".---","-.-",".-..","--","-.","---",".--.","--.-",".-.","...","-","..-","...-",".--","-..-","-.--","--..","-----",".----","..---","...--","....-",".....","-....","--...","---..","----." };
             static const char *letters = "abcdefghijklmnopqrstuvwxyz0123456789";
@@ -6824,7 +6356,7 @@ static int run_command(char *line, char *cwd) {
                 char tok[12]; int ti = 0;
                 while ((*p == '.' || *p == '-') && ti < 11) tok[ti++] = *p++;
                 tok[ti] = 0;
-                if (ti == 0) { p++; continue; }                       /* skip any other char */
+                if (ti == 0) { p++; continue; }
                 for (int i = 0; i < 36; i++) {
                     const char *c = codes[i], *t = tok;
                     while (*c && *t && *c == *t) { c++; t++; }
@@ -6833,21 +6365,21 @@ static int run_command(char *line, char *cwd) {
             }
             out[oi] = 0;
             print("  "); print(out); print("\n");
-        } else if (startswith(line, "unhex ")) {          /* unhex HEXSTRING -> ASCII text */
+        } else if (startswith(line, "unhex ")) {
             const char *p = line + 6; while (*p == ' ') p++;
             char out[256]; int oi = 0;
             while (*p && oi < 255) {
                 int hi = (*p>='0'&&*p<='9') ? *p-'0' : (*p>='a'&&*p<='f') ? *p-'a'+10 : (*p>='A'&&*p<='F') ? *p-'A'+10 : -1;
-                if (hi < 0) { p++; continue; }                /* skip spaces / non-hex */
+                if (hi < 0) { p++; continue; }
                 p++;
                 int lo = (*p>='0'&&*p<='9') ? *p-'0' : (*p>='a'&&*p<='f') ? *p-'a'+10 : (*p>='A'&&*p<='F') ? *p-'A'+10 : -1;
-                if (lo < 0) break;                            /* odd trailing nibble: stop */
+                if (lo < 0) break;
                 p++;
                 out[oi++] = (char)(hi * 16 + lo);
             }
             out[oi] = 0;
             print("  "); print(out); print("\n");
-        } else if (startswith(line, "unbase64 ")) {       /* unbase64 B64 -> decoded text */
+        } else if (startswith(line, "unbase64 ")) {
             const char *p = line + 9; while (*p == ' ') p++;
             char out[256]; int oi = 0, acc = 0, bits = 0;
             while (*p && oi < 255) {
@@ -6857,14 +6389,14 @@ static int run_command(char *line, char *cwd) {
                 else if (c >= '0' && c <= '9') v = c - '0' + 52;
                 else if (c == '+') v = 62;
                 else if (c == '/') v = 63;
-                else if (c == '=') break;                 /* padding: done */
-                else continue;                            /* skip whitespace/other */
+                else if (c == '=') break;
+                else continue;
                 acc = (acc << 6) | v; bits += 6;
                 if (bits >= 8) { bits -= 8; out[oi++] = (char)((acc >> bits) & 0xFF); }
             }
             out[oi] = 0;
             print("  "); print(out); print("\n");
-        } else if (startswith(line, "cmp ")) {            /* cmp F1 F2 -> identical, or the first differing line */
+        } else if (startswith(line, "cmp ")) {
             const char *p = line + 4; while (*p == ' ') p++;
             char f1[64]; int j = 0; while (*p && *p != ' ' && j < 63) f1[j++] = *p++; f1[j] = 0; sh_unprot_buf(f1);
             while (*p == ' ') p++;
@@ -6892,11 +6424,11 @@ static int run_command(char *line, char *cwd) {
                         lineno++;
                     }
                     if (!differ) print("  files are identical\n");
-                    g_status = differ ? 1 : 0;          /* exit status like real cmp: 0 same, 1 differ */
+                    g_status = differ ? 1 : 0;
                 }
                 free(b1); free(b2);
             }
-        } else if (startswith(line, "strings ")) {        /* strings FILE... -> runs of >=4 printable chars */
+        } else if (startswith(line, "strings ")) {
             const char *p = line + 8; int any = 0, fc = 0;
             { const char *cq = p; while (*cq) { while (*cq==' ') cq++; if (!*cq) break; fc++; while (*cq && *cq!=' ') cq++; } }
             while (*p) {
@@ -6906,35 +6438,35 @@ static int run_command(char *line, char *cwd) {
                 any = 1;
                 long n; char *buf = slurp(name, &n);
                 if (!buf) { perr("strings: no such file: "); print(name); print("\n"); continue; }
-                if (fc > 1) { print("==> "); print(name); print(" <==\n"); }   /* header when listing several */
+                if (fc > 1) { print("==> "); print(name); print(" <==\n"); }
                 char run[80]; int rl = 0;
                 for (long i = 0; i < n; i++) {
                     char c = buf[i];
-                    if (c >= 32 && c < 127) { if (rl < 79) run[rl++] = c; }   /* printable ASCII */
+                    if (c >= 32 && c < 127) { if (rl < 79) run[rl++] = c; }
                     else { if (rl >= 4) { run[rl] = 0; print("  "); print(run); print("\n"); } rl = 0; }
                 }
-                if (rl >= 4) { run[rl] = 0; print("  "); print(run); print("\n"); }   /* trailing run */
+                if (rl >= 4) { run[rl] = 0; print("  "); print(run); print("\n"); }
                 free(buf);
             }
             if (!any) print("usage: strings <file>...\n");
-        } else if (startswith(line, "basename ")) {       /* basename PATH [SUFFIX] -> last component, minus a trailing SUFFIX */
+        } else if (startswith(line, "basename ")) {
             const char *p = line + 9; while (*p == ' ') p++;
             char path[160]; int pl = 0; while (p[pl] && p[pl] != ' ' && pl < 159) { path[pl] = p[pl]; pl++; } path[pl] = 0; sh_unprot_buf(path);
-            const char *sp = p + pl; while (*sp == ' ') sp++;         /* optional SUFFIX to strip (basename foo.txt .txt -> foo) */
+            const char *sp = p + pl; while (*sp == ' ') sp++;
             char suf[64]; int sl = 0; while (*sp && *sp != ' ' && sl < 63) suf[sl++] = *sp++; suf[sl] = 0; sh_unprot_buf(suf);
-            while (pl > 1 && path[pl-1] == '/') path[--pl] = 0;        /* strip trailing slashes (keep a lone "/") */
+            while (pl > 1 && path[pl-1] == '/') path[--pl] = 0;
             int last = -1; for (int i = 0; i < pl; i++) if (path[i] == '/') last = i;
             char *base = last >= 0 ? path + last + 1 : path;
-            if (sl > 0) { int bl = 0; while (base[bl]) bl++; if (bl > sl && streq(base + bl - sl, suf)) base[bl - sl] = 0; }   /* trim SUFFIX, but never the whole name (POSIX) */
+            if (sl > 0) { int bl = 0; while (base[bl]) bl++; if (bl > sl && streq(base + bl - sl, suf)) base[bl - sl] = 0; }
             print("  "); print(base); print("\n");
-        } else if (startswith(line, "dirname ")) {        /* dirname PATH -> the directory part */
+        } else if (startswith(line, "dirname ")) {
             const char *p = line + 8; while (*p == ' ') p++;
             char path[160]; int pl = 0; while (p[pl] && p[pl] != ' ' && pl < 159) { path[pl] = p[pl]; pl++; } path[pl] = 0; sh_unprot_buf(path);
             int last = -1; for (int i = 0; i < pl; i++) if (path[i] == '/') last = i;
-            if (last < 0) print("  .\n");                              /* no slash -> current dir */
-            else if (last == 0) print("  /\n");                        /* "/file" -> "/" */
+            if (last < 0) print("  .\n");
+            else if (last == 0) print("  /\n");
             else { path[last] = 0; print("  "); print(path); print("\n"); }
-        } else if (startswith(line, "paste ")) {          /* paste F1 F2 -> each file's line i, side by side (default tab; -dX picks the joiner) */
+        } else if (startswith(line, "paste ")) {
             const char *p = line + 6; while (*p == ' ') p++;
             char delim = '\t';
             if (p[0] == '-' && p[1] == 'd') { p += 2; while (*p == ' ') p++; if (*p) delim = *p++; while (*p == ' ') p++; }
@@ -6952,15 +6484,15 @@ static int run_command(char *line, char *cwd) {
                         long s1 = i1; while (i1 < n1 && c1[i1] != '\n') i1++; long e1 = i1; if (i1 < n1) i1++;
                         long s2 = i2; while (i2 < n2 && c2[i2] != '\n') i2++; long e2 = i2; if (i2 < n2) i2++;
                         char t[160]; long k, q = 0;
-                        for (k = s1; k < e1 && q < 78; k++) t[q++] = c1[k];   /* file1's line */
+                        for (k = s1; k < e1 && q < 78; k++) t[q++] = c1[k];
                         t[q++] = delim;
-                        for (k = s2; k < e2 && q < 158; k++) t[q++] = c2[k];  /* file2's line */
+                        for (k = s2; k < e2 && q < 158; k++) t[q++] = c2[k];
                         t[q] = 0; print("  "); print(t); print("\n");
                     }
                 }
                 free(c1); free(c2);
             }
-        } else if (startswith(line, "comm ")) {           /* comm F1 F2 (sorted) -> < only-in-1, > only-in-2, = in-both */
+        } else if (startswith(line, "comm ")) {
             const char *p = line + 5; while (*p == ' ') p++;
             char f1[64]; int j = 0; while (*p && *p != ' ' && j < 63) f1[j++] = *p++; f1[j] = 0; sh_unprot_buf(f1);
             while (*p == ' ') p++;
@@ -6973,11 +6505,11 @@ static int run_command(char *line, char *cwd) {
                 else {
                     long i1 = 0, i2 = 0;
                     while (i1 < n1 || i2 < n2) {
-                        int haveA = i1 < n1, haveB = i2 < n2;     /* peek each line WITHOUT advancing the cursor */
+                        int haveA = i1 < n1, haveB = i2 < n2;
                         long a_s = i1, a_e = i1; if (haveA) { while (a_e < n1 && c1[a_e] != '\n') a_e++; }
                         long b_s = i2, b_e = i2; if (haveB) { while (b_e < n2 && c2[b_e] != '\n') b_e++; }
                         long a_next = a_e < n1 ? a_e + 1 : a_e, b_next = b_e < n2 ? b_e + 1 : b_e;
-                        int rel;                                  /* <0: only-A, >0: only-B, 0: both */
+                        int rel;
                         if (haveA && !haveB) rel = -1;
                         else if (!haveA && haveB) rel = 1;
                         else { long la = a_e - a_s, lb = b_e - b_s, m = la < lb ? la : lb; rel = 0;
@@ -6986,25 +6518,25 @@ static int run_command(char *line, char *cwd) {
                         char t[160]; long k, q = 0; long s = rel > 0 ? b_s : a_s, e = rel > 0 ? b_e : a_e; char *src = rel > 0 ? c2 : c1;
                         for (k = s; k < e && q < 157; k++) t[q++] = src[k]; t[q] = 0;
                         print(rel < 0 ? "  < " : rel > 0 ? "  > " : "  = "); print(t); print("\n");
-                        if (rel <= 0) i1 = a_next;                /* advance the file(s) whose line was emitted */
+                        if (rel <= 0) i1 = a_next;
                         if (rel >= 0) i2 = b_next;
                     }
                 }
                 free(c1); free(c2);
             }
-        } else if (startswith(line, "diff ")) {           /* diff F1 F2 -> LCS line edit script: '- ' removed from F1, '+ ' added in F2, '  ' unchanged */
+        } else if (startswith(line, "diff ")) {
             const char *p = line + 5; while (*p == ' ') p++;
             char f1[64]; int j = 0; while (*p && *p != ' ' && j < 63) f1[j++] = *p++; f1[j] = 0; sh_unprot_buf(f1);
             while (*p == ' ') p++;
             char f2[64]; j = 0; while (*p && *p != ' ' && j < 63) f2[j++] = *p++; f2[j] = 0; sh_unprot_buf(f2);
             if (!f1[0] || !f2[0]) { print("usage: diff <file1> <file2>  (line edit: - removed, + added)\n"); g_status = 2; }
             else {
-                long n1, n2; char *d1 = slurp(f1, &n1); char *d2 = slurp(f2, &n2);   /* whole files; the LCS still caps lines (warned below) */
+                long n1, n2; char *d1 = slurp(f1, &n1); char *d2 = slurp(f2, &n2);
                 if (!d1) { print("diff: "); print(f1); print(": no such file\n"); g_status = 2; }
                 else if (!d2) { print("diff: "); print(f2); print(": no such file\n"); g_status = 2; }
                 else {
                     static int as[129], ae[129], bs[129], be[129];
-                    static short L[129][129];                       /* LCS lengths; capped at 128 lines/file */
+                    static short L[129][129];
                     int na = 0, nb = 0, i;
                     for (i = 0; i < n1 && na < 128; na++) { as[na] = i; while (i < n1 && d1[i] != '\n') i++; ae[na] = i; if (i < n1) i++; }
                     for (i = 0; i < n2 && nb < 128; nb++) { bs[nb] = i; while (i < n2 && d2[i] != '\n') i++; be[nb] = i; if (i < n2) i++; }
@@ -7022,32 +6554,32 @@ static int run_command(char *line, char *cwd) {
                             int la = ae[a]-as[a], lb = be[b]-bs[b]; eq = (la == lb);
                             for (k = 0; eq && k < la; k++) if (d1[as[a]+k] != d2[bs[b]+k]) eq = 0;
                         }
-                        if (a < na && b < nb && eq) {                              /* unchanged: context */
+                        if (a < na && b < nb && eq) {
                             for (k = as[a]; k < ae[a] && q < 157; k++) t[q++] = d1[k]; t[q] = 0;
-                            sys_setcolor(8); print("  "); print(t); sys_setcolor(0); print("\n"); a++; b++;   /* context: grey (M1335) */
-                        } else if (b >= nb || (a < na && L[a+1][b] >= L[a][b+1])) { /* removed from F1 */
+                            sys_setcolor(8); print("  "); print(t); sys_setcolor(0); print("\n"); a++; b++;
+                        } else if (b >= nb || (a < na && L[a+1][b] >= L[a][b+1])) {
                             for (k = as[a]; k < ae[a] && q < 157; k++) t[q++] = d1[k]; t[q] = 0;
-                            sys_setcolor(2); print("- "); print(t); sys_setcolor(0); print("\n"); a++; diffs++;   /* removed: red */
-                        } else {                                                   /* added in F2 */
+                            sys_setcolor(2); print("- "); print(t); sys_setcolor(0); print("\n"); a++; diffs++;
+                        } else {
                             for (k = bs[b]; k < be[b] && q < 157; k++) t[q++] = d2[k]; t[q] = 0;
-                            sys_setcolor(9); print("+ "); print(t); sys_setcolor(0); print("\n"); b++; diffs++;   /* added: lime */
+                            sys_setcolor(9); print("+ "); print(t); sys_setcolor(0); print("\n"); b++; diffs++;
                         }
                     }
                     if (!diffs) print("(files are identical)\n");
                     if (na >= 128 || nb >= 128) print("(diff truncated at 128 lines/file)\n");
-                    g_status = diffs ? 1 : 0;           /* exit status like real diff: 0 same, 1 differ */
+                    g_status = diffs ? 1 : 0;
                 }
                 free(d1); free(d2);
             }
         } else if (startswith(line, "get ")) {
             char host[64], path[160]; int i = 0; char *p = line + 4;
             while (*p == ' ') p++;
-            int secure = 0;                            /* https:// -> fetch over TLS */
+            int secure = 0;
             if (startswith(p, "https://")) { secure = 1; p += 8; }
             else if (startswith(p, "http://")) { p += 7; }
             while (*p && *p != ' ' && *p != '/' && i < 63) host[i++] = *p++;
             host[i] = 0; sh_unprot_buf(host);
-            if (*p == '/' || *p == ' ') {              /* optional path */
+            if (*p == '/' || *p == ' ') {
                 if (*p == ' ') p++;
                 int j = 0; while (*p && j < 159) path[j++] = *p++; path[j] = 0;
             } else { path[0] = '/'; path[1] = 0; }
@@ -7067,11 +6599,6 @@ static int run_command(char *line, char *cwd) {
                 }
             }
         } else if (startswith(line, "wsget ")) {
-            /* wsget ws://host[:port][/path] [message] — open a WebSocket, send
-             * `message` (default "hi"), print each reply frame. A diagnostic for
-             * the from-scratch WebSocket client (M1846), like `get` is for HTTP.
-             * A `0x`-prefixed message is sent as a BINARY frame of those hex bytes
-             * (e.g. `0x01ff80`); binary replies are hex-dumped (M1859). */
             char url[256]; int i = 0; char *p = line + 6;
             while (*p == ' ') p++;
             while (*p && *p != ' ' && i < 255) url[i++] = *p++;
@@ -7086,10 +6613,10 @@ static int run_command(char *line, char *cwd) {
                 if (id < 0) {
                     print("wsget: connect/handshake failed (status "); itoa_simple(status, num); print(num); print(")\n");
                 } else {
-                    char sbuf[300]; int sl = 0;                 /* one record: [op:1][len:4 LE][payload] */
-                    unsigned char pay[256]; int pl2 = 0, op = 1;   /* op 1=WSREC_TEXT, 2=WSREC_BIN */
+                    char sbuf[300]; int sl = 0;
+                    unsigned char pay[256]; int pl2 = 0, op = 1;
                     if ((msg[0]=='0') && (msg[1]=='x' || msg[1]=='X')) {
-                        op = 2;                                 /* 0x-prefixed -> BINARY frame of hex bytes */
+                        op = 2;
                         for (const char *h = msg + 2; h[0] && h[1] && pl2 < 256; h += 2) {
                             int hi = (h[0]<='9')?h[0]-'0':(h[0]|32)-'a'+10, lo = (h[1]<='9')?h[1]-'0':(h[1]|32)-'a'+10;
                             pay[pl2++] = (unsigned char)((hi << 4) | lo);
@@ -7108,19 +6635,19 @@ static int run_command(char *line, char *cwd) {
                         print("wsget: connected (status "); itoa_simple(status, num); print(num);
                         print("), replies="); itoa_simple(nrecv, num); print(num); print(":\n");
                         const unsigned char *q = (const unsigned char *)out; int off = 0;
-                        for (int k = 0; k < nrecv && off + 5 <= rb; k++) {   /* parse reply records */
+                        for (int k = 0; k < nrecv && off + 5 <= rb; k++) {
                             int op = q[off];
                             int L = (int)((unsigned)q[off+1] | ((unsigned)q[off+2] << 8) |
                                           ((unsigned)q[off+3] << 16) | ((unsigned)q[off+4] << 24));
                             off += 5; if (L < 0 || off + L > rb) break;
-                            if (op == 2) {                      /* WSREC_BIN: hex-dump the payload */
+                            if (op == 2) {
                                 print("  <- (binary "); itoa_simple(L, num); print(num); print(" bytes) ");
                                 for (int b = 0; b < L; b++) {
                                     const char *H = "0123456789abcdef"; char hx[3];
                                     hx[0] = H[(q[off+b] >> 4) & 0xf]; hx[1] = H[q[off+b] & 0xf]; hx[2] = 0; print(hx);
                                 }
                                 print("\n");
-                            } else {                            /* WSREC_TEXT */
+                            } else {
                                 char t[512]; int tl = L < 511 ? L : 511;
                                 for (int b = 0; b < tl; b++) t[b] = (char)q[off+b]; t[tl] = 0;
                                 print("  <- "); print(t); print("\n");
@@ -7131,9 +6658,6 @@ static int run_command(char *line, char *cwd) {
                 }
             }
         } else if (streq(line, "wsserve") || startswith(line, "wsserve ")) {
-            /* wsserve [port] — accept ONE WebSocket client on `port` (default 8080)
-             * and echo its frames back, then report. The server side of the M1849
-             * from-scratch WebSocket (RFC 6455 handshake w/ SHA-1 accept key). */
             const char *p = streq(line, "wsserve") ? "" : line + 7;
             while (*p == ' ') p++;
             int port = 0; while (*p >= '0' && *p <= '9') port = port * 10 + (*p++ - '0');
@@ -7150,9 +6674,6 @@ static int run_command(char *line, char *cwd) {
                 print("\n");
             }
         } else if (startswith(line, "headers ")) {
-            /* curl -I style: show just the HTTP response headers — status line,
-             * Content-Type, redirects (Location:) — that 'browse' hides. Reuses
-             * the same fetch; a 2 KB buffer suffices since headers lead the body. */
             char host[64], path[160]; int i = 0; char *p = line + 8;
             while (*p == ' ') p++;
             int secure = 0;
@@ -7170,7 +6691,7 @@ static int run_command(char *line, char *cwd) {
                                 : sys_http(host, path, resp, sizeof(resp) - 1);
                 if (n < 0) print("headers: failed (no net/DNS/connect)\n");
                 else {
-                    int end = (int)n;                        /* print up to the blank line */
+                    int end = (int)n;
                     for (int t = 0; t + 3 < (int)n; t++)
                         if (resp[t]=='\r'&&resp[t+1]=='\n'&&resp[t+2]=='\r'&&resp[t+3]=='\n') { end = t + 2; break; }
                     resp[end] = 0;
@@ -7178,10 +6699,9 @@ static int run_command(char *line, char *cwd) {
                 }
             }
         } else if (startswith(line, "wget ")) {
-            /* download a URL's body to a file: wget <host>[/path] <outfile> */
             char host[64], path[160], out[32];
             char *p = line + 5; while (*p == ' ') p++;
-            int secure = 0;                            /* https:// -> download over TLS */
+            int secure = 0;
             if (startswith(p, "https://")) { secure = 1; p += 8; }
             else if (startswith(p, "http://")) { p += 7; }
             int i = 0; while (*p && *p != ' ' && *p != '/' && i < 63) host[i++] = *p++; host[i] = 0; sh_unprot_buf(host);
@@ -7192,13 +6712,13 @@ static int run_command(char *line, char *cwd) {
             int k = 0; while (*p && *p != ' ' && k < 31) out[k++] = *p++; out[k] = 0; sh_unprot_buf(out);
             if (host[0] == 0 || out[0] == 0) { print("usage: wget [http(s)://]<host>[/path] <outfile>\n"); }
             else {
-                char *wbuf = malloc(1u << 20);           /* 1MB download buffer (was a fixed 16KB) */
+                char *wbuf = malloc(1u << 20);
                 print(secure ? "downloading https://" : "downloading http://"); print(host); print(path); print(" ...\n");
                 long n = !wbuf ? -1 : (secure ? sys_https(host, path, wbuf, (1u << 20) - 1)
                                               : sys_http(host, path, wbuf, (1u << 20) - 1));
                 if (n < 0) { print("wget: failed (no net/DNS/connect, or out of memory)\n"); }
                 else {
-                    int bo = 0;                              /* skip HTTP headers -> body */
+                    int bo = 0;
                     for (int t = 0; t + 3 < (int)n; t++)
                         if (wbuf[t]=='\r'&&wbuf[t+1]=='\n'&&wbuf[t+2]=='\r'&&wbuf[t+3]=='\n') { bo = t + 4; break; }
                     long bl = n - bo;
@@ -7212,24 +6732,29 @@ static int run_command(char *line, char *cwd) {
             }
         } else if (startswith(line, "browse ")) {
             sh_unprot_buf(line + 7);
-            sys_browse(line + 7);
-            print("opening browser: "); print(line + 7); print("\n");
+            if (ustrlen(line + 7) > 127) {
+                perr("browse: the address is longer than 127 bytes\n");
+                g_status = 1;
+            } else {
+                sys_browse(line + 7);
+                print("opening browser: "); print(line + 7); print("\n");
+            }
         } else if (streq(line, "apps")) {
             char b[256];
             if (sys_apps(b, sizeof(b)) > 0) {
                 print("apps: "); print(b); print("\n");
                 print("(launch: run <name>, or the F9 Apps menu)\n");
             } else print("apps: (none)\n");
-        } else if (startswith(line, "play ")) {            /* play a .wav in the background (non-blocking) */
+        } else if (startswith(line, "play ")) {
             char *f = line + 5; while (*f == ' ') f++;
             char fn[64]; int fi = 0; while (*f && *f != ' ' && fi < 63) fn[fi++] = *f++; fn[fi] = 0; sh_unprot_buf(fn);
             if (!fn[0]) print("usage: play <file.wav>\n");
             else print(sys_playbg(fn) == 0 ? "play: started in the background ('stop' to halt)\n"
                                            : "play: not a 16-bit PCM WAV (or no file)\n");
-        } else if (streq(line, "stop")) {                  /* stop background audio */
+        } else if (streq(line, "stop")) {
             sys_audiostop();
             print("stopped\n");
-        } else if (startswith(line, "tone")) {             /* play a tone via AC'97: tone [hz] [ms] */
+        } else if (startswith(line, "tone")) {
             const char *p = line + 4; while (*p == ' ') p++;
             int hz = 0; while (*p >= '0' && *p <= '9') hz = hz * 10 + (*p++ - '0');
             while (*p == ' ') p++;
@@ -7237,12 +6762,12 @@ static int run_command(char *line, char *cwd) {
             if (hz <= 0) hz = 440;
             if (ms <= 0) ms = 400;
             if (ms > 5000) ms = 5000;
-            int nframes = 48 * ms;                          /* 48000 Hz */
+            int nframes = 48 * ms;
             short *buf = malloc((unsigned long)nframes * 4);
             if (!buf) print("tone: out of memory\n");
             else {
                 int period = 48000 / hz; if (period < 2) period = 2;
-                for (int i = 0; i < nframes; i++) {         /* a square wave (fundamental = hz) */
+                for (int i = 0; i < nframes; i++) {
                     short s = ((i % period) < period / 2) ? 8000 : -8000;
                     buf[i * 2] = s; buf[i * 2 + 1] = s;
                 }
@@ -7250,7 +6775,7 @@ static int run_command(char *line, char *cwd) {
                 free(buf);
                 print("tone: played\n");
             }
-        } else if (startswith(line, "run ")) {           /* run <prog> [arg] — e.g. `run editor README.TXT` */
+        } else if (startswith(line, "run ")) {
             const char *p = line + 4; while (*p == ' ') p++;
             char prog[64]; int pi = 0; while (*p && *p != ' ' && pi < 63) prog[pi++] = *p++; prog[pi] = 0; sh_unprot_buf(prog);
             while (*p == ' ') p++;
@@ -7258,9 +6783,9 @@ static int run_command(char *line, char *cwd) {
             long rc = arg[0] ? sys_spawn_arg(prog, arg) : sys_spawn(prog);
             if (rc < 0) print("run: no such program. type 'apps' for the list (or run a disk .elf)\n");
             else { print("launched "); print(prog); print("\n"); }
-        } else if (startswith(line, "file ")) {            /* identify a file's type by its magic bytes */
+        } else if (startswith(line, "file ")) {
             char *f = line + 5; int any = 0;
-            while (*f) {                                 /* identify each space-separated file */
+            while (*f) {
                 while (*f == ' ') f++;
                 if (!*f) break;
                 char fn[64]; int fi = 0; while (*f && *f != ' ' && fi < 63) fn[fi++] = *f++; fn[fi] = 0; sh_unprot_buf(fn);
@@ -7278,9 +6803,9 @@ static int run_command(char *line, char *cwd) {
                     else if (n>=2 && b[0]==0x1F&&b[1]==0x8B) t = "gzip compressed data";
                     else if (n>=4 && b[0]=='P'&&b[1]=='K'&&b[2]==3&&b[3]==4) t = "Zip archive";
                     else if (n>262 && b[257]=='u'&&b[258]=='s'&&b[259]=='t'&&b[260]=='a'&&b[261]=='r') t = "tar archive";
-                    else if (n>=18 && b[0]==0x7F&&b[1]=='E'&&b[2]=='L'&&b[3]=='F') t = (b[16]==4) ? "ELF core dump" : "ELF executable";  /* e_type at off 16: 4=ET_CORE */
+                    else if (n>=18 && b[0]==0x7F&&b[1]=='E'&&b[2]=='L'&&b[3]=='F') t = (b[16]==4) ? "ELF core dump" : "ELF executable";
                     else {
-                        int txt = 1;             /* printable -> text, else binary data */
+                        int txt = 1;
                         for (long i = 0; i < n; i++) { unsigned char c = b[i];
                             if (!(c=='\n'||c=='\r'||c=='\t'||(c>=32&&c<127))) { txt = 0; break; } }
                         t = txt ? "ASCII text" : "data";
@@ -7289,7 +6814,7 @@ static int run_command(char *line, char *cwd) {
                 }
             }
             if (!any) print("usage: file <name>...\n");
-        } else if (startswith(line, "tar ")) {             /* extract a .tar / .tar.gz archive */
+        } else if (startswith(line, "tar ")) {
             char *t = line + 4; while (*t == ' ') t++;
             char tn[64]; int ti = 0; while (*t && *t != ' ' && ti < 63) tn[ti++] = *t++; tn[ti] = 0; sh_unprot_buf(tn);
             if (tn[0] == 0) print("usage: tar <file.tar|file.tgz>\n");
@@ -7298,7 +6823,7 @@ static int run_command(char *line, char *cwd) {
                 if (n < 0) print("tar: failed (not a tar, too big, or missing)\n");
                 else { char nb[12]; itoa_simple((int)n, nb); print("tar: extracted "); print(nb); print(" file(s)\n"); }
             }
-        } else if (startswith(line, "unzip ")) {           /* extract a .zip archive (reuses the DEFLATE decoder) */
+        } else if (startswith(line, "unzip ")) {
             char *z = line + 6; while (*z == ' ') z++;
             char zn[64]; int zi = 0; while (*z && *z != ' ' && zi < 63) zn[zi++] = *z++; zn[zi] = 0; sh_unprot_buf(zn);
             if (zn[0] == 0) print("usage: unzip <file.zip>\n");
@@ -7307,7 +6832,7 @@ static int run_command(char *line, char *cwd) {
                 if (n < 0) print("unzip: failed (not a .zip, too big, or missing)\n");
                 else { char nb[12]; itoa_simple((int)n, nb); print("unzip: extracted "); print(nb); print(" file(s)\n"); }
             }
-        } else if (startswith(line, "gzip ")) {            /* compress a file with the from-scratch DEFLATE encoder */
+        } else if (startswith(line, "gzip ")) {
             char src[64]; int i = 0; char *p = line + 5;
             while (*p == ' ') p++;
             while (*p && *p != ' ' && i < 63) src[i++] = *p++;
@@ -7315,7 +6840,7 @@ static int run_command(char *line, char *cwd) {
             while (*p == ' ') p++;
             char dst[64]; int j = 0;
             if (*p) { while (*p && *p != ' ' && j < 63) dst[j++] = *p++; dst[j] = 0; sh_unprot_buf(dst); }
-            else {                                          /* no DST: basename (drop ext) + ".GZ" */
+            else {
                 int L = 0; while (src[L]) L++;
                 int dot = -1; for (int k = 0; k < L; k++) if (src[k] == '.') dot = k;
                 int b = dot >= 0 ? dot : L;
@@ -7328,7 +6853,7 @@ static int run_command(char *line, char *cwd) {
                 if (n < 0) print("gzip: failed (missing or too big)\n");
                 else { char nb[12]; itoa_simple((int)n, nb); print("gzip: wrote "); print(dst); print(" ("); print(nb); print(" bytes)\n"); }
             }
-        } else if (startswith(line, "gunzip ")) {          /* decompress a .gz file (reuses the DEFLATE decoder) */
+        } else if (startswith(line, "gunzip ")) {
             char src[64]; int i = 0; char *p = line + 7;
             while (*p == ' ') p++;
             while (*p && *p != ' ' && i < 63) src[i++] = *p++;
@@ -7336,7 +6861,7 @@ static int run_command(char *line, char *cwd) {
             while (*p == ' ') p++;
             char dst[64]; int j = 0;
             if (*p) { while (*p && *p != ' ' && j < 63) dst[j++] = *p++; dst[j] = 0; sh_unprot_buf(dst); }
-            else {                                          /* no DST given: strip a trailing .gz, else "OUT" */
+            else {
                 int L = 0; while (src[L]) L++;
                 if (L > 3 && src[L-3]=='.' && (src[L-2]=='g'||src[L-2]=='G') && (src[L-1]=='z'||src[L-1]=='Z')) {
                     for (int k = 0; k < L-3; k++) dst[k] = src[k]; dst[L-3] = 0;
@@ -7349,22 +6874,18 @@ static int run_command(char *line, char *cwd) {
                 else { char nb[12]; itoa_simple((int)n, nb); print("gunzip: wrote "); print(dst); print(" ("); print(nb); print(" bytes)\n"); }
             }
         } else if ((startswith(line, "cp ") || startswith(line, "mv ")) && nargs(line + 3) > 2) {
-            /* multi-file: cp/mv SRC... DESTDIR  (e.g. `cp *.txt backup`). The 2-arg
-             * form is handled by the next branch, untouched. The last token is the
-             * destination, which must be an existing directory; mv deletes each
-             * source only after its copy succeeds. */
             int move = (line[0] == 'm');
             char tbuf[256]; int tn = 0; char *av[16]; int ac = 0;
             const char *q = line + 3;
             while (*q && ac < 16) {
                 while (*q == ' ') q++;
                 if (!*q) break;
-                if (tn >= 255) break;        /* no room for another token + its NUL: stop (else tbuf[tn++]=0 writes past tbuf[256] + stores a dangling av[]) */
+                if (tn >= 255) break;
                 av[ac++] = tbuf + tn;
                 while (*q && *q != ' ' && tn < 255) tbuf[tn++] = *q++;
                 tbuf[tn++] = 0;
             }
-            for (int i = 0; i < ac; i++) sh_unprot_buf(av[i]);   /* restore quoted bytes in each path */
+            for (int i = 0; i < ac; i++) sh_unprot_buf(av[i]);
             const char *dest = av[ac - 1];
             int destdir = 0;
             if (sys_chdir(dest) >= 0) { destdir = 1; sys_chdir(cwd); }
@@ -7389,24 +6910,20 @@ static int run_command(char *line, char *cwd) {
             while (*p && *p != ' ' && i < 63) src[i++] = *p++;
             src[i] = 0; sh_unprot_buf(src);
             while (*p == ' ') p++;
-            sh_unprot_buf(p);                         /* destination may be quoted */
+            sh_unprot_buf(p);
             if (src[0] == 0 || *p == 0) { print("usage: "); print(move?"mv":"cp"); print(" <src> <dst>\n"); }
-            else if (sys_chdir(src) >= 0) {        /* src is a directory */
+            else if (sys_chdir(src) >= 0) {
                 sys_chdir(cwd);
                 char dst[128]; { int d = 0; for (const char *s = p; *s && d < 127; s++) dst[d++] = *s; dst[d] = 0; }
-                if (move && !streq(src, dst) && sys_rename(src, dst) >= 0)   /* a real rename can move a directory (ext2; M1213) */
+                if (move && !streq(src, dst) && sys_rename(src, dst) >= 0)
                     { print("moved "); print(src); print(" -> "); print(dst); print("\n"); }
                 else { print(move ? "mv" : "cp"); print(": "); print(src); print(" is a directory (cp/mv -r unsupported; rename only within an ext2 mount)\n"); g_status = 1; }
             }
             else {
-                /* file size is unknown (no stat syscall): read into a heap buffer,
-                 * doubling it until the read no longer fills it. Fixes the old
-                 * fixed 4KB buffer that silently truncated files >4KB (and, for
-                 * mv, deleted the source after a short copy — data loss). */
                 unsigned long cap = 65536;
                 char *buf = malloc(cap);
                 long n = buf ? sys_readfile(src, buf, cap) : -1;
-                while (buf && n == (long)cap && cap < (32UL << 20)) {  /* read filled the buffer: file may be larger */
+                while (buf && n == (long)cap && cap < (32UL << 20)) {
                     cap <<= 1; free(buf); buf = malloc(cap);
                     if (buf) n = sys_readfile(src, buf, cap);
                 }
@@ -7414,7 +6931,6 @@ static int run_command(char *line, char *cwd) {
                 else if (n < 0)          print("no such file\n");
                 else if (n == (long)cap) print("cp/mv: file too large to copy\n");
                 else {
-                    /* If the destination is a directory, copy into it as dir/basename(src). */
                     char dst[128]; int isdir = 0;
                     if (sys_chdir(p) >= 0) { isdir = 1; sys_chdir(cwd); }
                     if (isdir) {
@@ -7424,11 +6940,11 @@ static int run_command(char *line, char *cwd) {
                         for (const char *s = base; *s && d < 127; s++) dst[d++] = *s;
                         dst[d] = 0;
                     } else { int d = 0; for (const char *s = p; *s && d < 127; s++) dst[d++] = *s; dst[d] = 0; }
-                    if (move && !streq(src, dst) && sys_rename(src, dst) >= 0) {   /* atomic rename fast path (M1213; ext2 same-mount, else falls through to copy+delete) */
+                    if (move && !streq(src, dst) && sys_rename(src, dst) >= 0) {
                         print("moved "); print(src); print(" -> "); print(dst); print("\n");
                     } else if (sys_writefile(dst, buf, (unsigned long)n) < 0) print("write failed\n");
                     else {
-                        if (move && !streq(src, dst)) sys_delete(src);   /* never delete when src==dst */
+                        if (move && !streq(src, dst)) sys_delete(src);
                         print(move ? "moved " : "copied "); print(src);
                         print(" -> "); print(dst); print("\n");
                     }
@@ -7436,21 +6952,21 @@ static int run_command(char *line, char *cwd) {
                 free(buf);
             }
         } else if (startswith(line, "rm ")) {
-            const char *p = line + 3; int any = 0, force = 0;   /* remove each space-separated file (so `rm *.tmp` / `rm a b` work); -f ignores missing */
+            const char *p = line + 3; int any = 0, force = 0;
             while (*p) {
                 while (*p == ' ') p++;
                 if (!*p) break;
                 char name[64]; int j = 0;
                 while (*p && *p != ' ' && j < 63) name[j++] = *p++;
                 name[j] = 0; sh_unprot_buf(name);
-                if (streq(name, "-f")) { force = 1; continue; }   /* -f: force (no error / no $?=1 when a file is missing) */
+                if (streq(name, "-f")) { force = 1; continue; }
                 any = 1;
                 if (sys_delete(name) < 0) { if (!force) { perr("rm: no such file, or dir not empty: "); print(name); print("\n"); g_status = 1; } }
                 else { print("removed "); print(name); print("\n"); }
             }
             if (!any && !force) print("usage: rm <file>...\n");
         } else if (startswith(line, "touch ")) {
-            const char *p = line + 6; int any = 0;       /* touch each space-separated file */
+            const char *p = line + 6; int any = 0;
             while (*p) {
                 while (*p == ' ') p++;
                 if (!*p) break;
@@ -7458,7 +6974,7 @@ static int run_command(char *line, char *cwd) {
                 while (*p && *p != ' ' && j < 63) name[j++] = *p++;
                 name[j] = 0; sh_unprot_buf(name); any = 1;
                 char probe[1];
-                if (sys_readfile(name, probe, 1) >= 0) { }      /* exists: leave content (no mtime API) */
+                if (sys_readfile(name, probe, 1) >= 0) { }
                 else if (sys_writefile(name, "", 0) < 0) { print("touch: failed: "); print(name); print("\n"); g_status = 1; }
                 else { print("created "); print(name); print("\n"); }
             }
@@ -7466,8 +6982,8 @@ static int run_command(char *line, char *cwd) {
         } else if (startswith(line, "edit ")) {
             char fname[32]; int i = 0;
             for (char *q = line + 5; *q && i < 31; q++) fname[i++] = *q;
-            fname[i] = 0; sh_unprot_buf(fname);               /* quoted filename (e.g. edit "my file") */
-            sys_setcolor(8); print("-- editor: type lines, '.' on its own line to save --\n"); sys_setcolor(0);   /* hint grey (M1341) */
+            fname[i] = 0; sh_unprot_buf(fname);
+            sys_setcolor(8); print("-- editor: type lines, '.' on its own line to save --\n"); sys_setcolor(0);
             char doc[1024], l[128]; int dl = 0;
             for (;;) {
                 sys_setcolor(4); print("> "); sys_setcolor(0);
@@ -7478,7 +6994,7 @@ static int run_command(char *line, char *cwd) {
             }
             if (sys_writefile(fname, doc, dl) < 0) { sys_setcolor(2); print("edit: write failed\n"); sys_setcolor(0); }
             else { sys_setcolor(9); print("saved "); print(fname); sys_setcolor(0); print("\n"); }
-        } else if (startswith(line, "hexedit ")) {   /* launch the GUI hex editor on a file (M1344) */
+        } else if (startswith(line, "hexedit ")) {
             const char *p = line + 8; while (*p == ' ') p++;
             char fn[64]; int i = 0; while (*p && *p != ' ' && i < 63) fn[i++] = *p++; fn[i] = 0; sh_unprot_buf(fn);
             if (!fn[0]) { print("usage: hexedit <file>\n"); g_status = 2; }
@@ -7489,40 +7005,37 @@ static int run_command(char *line, char *cwd) {
             while (*p && *p != ' ' && i < 31) fname[i++] = *p++;
             fname[i] = 0; sh_unprot_buf(fname);
             if (*p == ' ') p++;
-            sh_unprot_buf(p);                            /* reveal quoted spaces/metachars in the content */
+            sh_unprot_buf(p);
             long n = sys_writefile(fname, p, ustrlen(p));
             if (n < 0) print("write: failed\n");
             else { print("wrote "); print(fname); print("\n"); }
         } else if (streq(line, "return") || startswith(line, "return ")) {
-            const char *a = line + 6; while (*a == ' ') a++;   /* `return [N]`: set $? to N (bare return keeps the last status) */
+            const char *a = line + 6; while (*a == ' ') a++;
             if (*a) g_status = (int)sh_str2long(a);
-            g_returning = 1;           /* stop the enclosing function body / sourced script */
+            g_returning = 1;
         } else if (streq(line, "break") || streq(line, "continue")) {
-            if (g_loopdepth > 0) g_loopbrk = (line[0] == 'b') ? 1 : 2;   /* consumed by the innermost loop; no-op outside one */
+            if (g_loopdepth > 0) g_loopbrk = (line[0] == 'b') ? 1 : 2;
             g_status = 0;
-        } else if (line[0] == '(' && line[1] == '(') {     /* (( expr )) arithmetic command: do assignment / eval; $? = (value != 0) ? 0 : 1 */
+        } else if (line[0] == '(' && line[1] == '(') {
             char ex[256]; int el = 0; const char *q = line + 2;
             while (*q && el < 255) ex[el++] = *q++;
             while (el > 0 && ex[el-1] == ' ') el--;
-            if (el >= 2 && ex[el-1] == ')' && ex[el-2] == ')') el -= 2;   /* drop the closing )) */
+            if (el >= 2 && ex[el-1] == ')' && ex[el-2] == ')') el -= 2;
             ex[el] = 0;
             long v = sh_do_assign(ex);
             g_status = v ? 0 : 1;
         } else if (streq(line, "exit")) {
             print("bye!\n");
-            return 1;                  /* signal main()'s loop to stop */
+            return 1;
         } else {
-            /* Not a builtin: fall back to launching a program of that name (so
-             * `cc DEMO.C`, `editor X.TXT`, `forth` etc. work without `run `).
-             * First token = program; optional second token = its launch arg. */
             const char *p = line;
             char prog[64]; int pi = 0; while (*p && *p != ' ' && pi < 63) prog[pi++] = *p++; prog[pi] = 0; sh_unprot_buf(prog);
             while (*p == ' ') p++;
             char arg[64]; int ai = 0; while (*p && *p != ' ' && ai < 63) arg[ai++] = *p++; arg[ai] = 0; sh_unprot_buf(arg);
             long rc = arg[0] ? sys_spawn_arg(prog, arg) : sys_spawn(prog);
-            if (rc < 0) rc = sh_run_linux_fg(line, prog);        /* a Linux binary on PATH? (M2004) */
+            if (rc < 0) rc = sh_run_linux_fg(line, prog);
             if (rc < 0) {
-                sys_setcolor(2); print("unknown command: ");      /* errors in red so they stand out (M1378) */
+                sys_setcolor(2); print("unknown command: ");
                 print(line);
                 print("  (try 'help')\n"); sys_setcolor(0);
                 g_status = 1;
@@ -7532,39 +7045,20 @@ static int run_command(char *line, char *cwd) {
     return 0;
 }
 
-/* A COMMAND THAT IS NOT OURS MIGHT STILL BE A PROGRAM (M2004).
- *
- * Typing `claude` should run Claude Code. Making a person type
- * `linux /usr/bin/claude` instead is not a compatibility layer, it is a
- * confession -- the whole point of the Linux ABI is that those binaries are
- * just programs on this system. So: if no builtin and no native app matches,
- * look the name up the way a shell does, on a PATH.
- *
- * And run it in the FOREGROUND. The old `linux` command spawned and returned
- * immediately, so the prompt came back while the program was still starting;
- * its output arrived over whatever you typed next, and an interactive program
- * had a shell competing with it for the keyboard. A command you typed should
- * own the terminal until it is done.
- *
- * Returns the exit status, or -1 if there is no such program (so the caller can
- * print "unknown command" exactly as before). */
 static long sh_run_linux_fg(const char *line, const char *prog)
 {
     if (!prog[0]) return -1;
-    /* "" means "prog is already a path"; the rest are the PATH directories. */
     static const char *dirs[] = { "", "/usr/bin/", "/bin/", "/usr/local/bin/", 0 };
     char path[192], probe[208];
     struct statx meta;
     int found = 0;
 
     for (int d = 0; dirs[d] && !found; d++) {
-        if (d == 0 && prog[0] != '/') continue;     /* a bare name is not a path */
+        if (d == 0 && prog[0] != '/') continue;
         int i = 0;
         for (const char *q = dirs[d]; *q && i < 190; q++) path[i++] = *q;
         for (const char *q = prog;    *q && i < 190; q++) path[i++] = *q;
         path[i] = 0;
-        /* The name is in the LINUX process's world (/usr/bin/claude); on this
-         * system that volume is mounted at /disk2, so that is where we look. */
         int k = 0;
         for (const char *q = "/disk2"; *q; q++) probe[k++] = *q;
         for (int j = 0; path[j] && k < 206; j++) probe[k++] = path[j];
@@ -7573,8 +7067,6 @@ static long sh_run_linux_fg(const char *line, const char *prog)
     }
     if (!found) return -1;
 
-    /* Everything after the program name is its argv, verbatim -- quoting was
-     * already handled by the shell's own pass. */
     const char *rest = line;
     while (*rest && *rest != ' ') rest++;
     while (*rest == ' ') rest++;
@@ -7582,84 +7074,64 @@ static long sh_run_linux_fg(const char *line, const char *prog)
     long pid = sys_linux_run(path, rest);
     if (pid < 0) { print("could not start "); print(path); print("\n"); return 1; }
     int status = 0;
-    sys_waitpid((int)pid, &status);              /* the foreground part: wait for it */
+    sys_waitpid((int)pid, &status);
     return status;
 }
 
-/*
- * Run a pipeline: split `line` on the first '|' into two commands and feed the
- * first command's captured output to the second as a trailing file argument.
- *
- * Model: capture cmd1's output into a buffer (cap_begin/cap_end), write it to
- * a temp file, then run `cmd2 PIPE.TMP`. This needs no per-command stdin
- * support — the file-reading commands (grep/wc/sort/head/tail/cat/nl/...) read
- * their last argument via sys_readfile, which now reads the piped data.
- *
- * Supports N stages by looping: each stage after the first reads PIPE.TMP and
- * its output replaces it for the next '|'. The capture buffer grows on demand
- * (cap_begin/cap_end over a heap buffer, up to 32MB), so a stage's output is no
- * longer truncated at a fixed size.
- */
-/* Write a command's captured output to a file: overwrite for ">", append for
- * ">>" (append reads the existing contents first, capped to the buffer). */
 static void write_redirect(const char *file, const char *buf, unsigned long len, int append) {
     if (append) {
-        long oldlen; char *old = slurp(file, &oldlen);     /* read the WHOLE existing file (was capped at 8KB) */
+        long oldlen; char *old = slurp(file, &oldlen);
         unsigned long ol = (old && oldlen > 0) ? (unsigned long)oldlen : 0;
         char *combined = malloc(ol + len + 1);
         if (combined) {
             for (unsigned long i = 0; i < ol;  i++) combined[i]      = old[i];
             for (unsigned long i = 0; i < len; i++) combined[ol + i] = buf[i];
-            sys_writefile(file, combined, ol + len);       /* existing + appended */
+            sys_writefile(file, combined, ol + len);
             free(combined);
         }
-        free(old);                                         /* free(NULL) is safe */
+        free(old);
     } else {
         sys_writefile(file, buf, len);
     }
 }
 
 static void run_pipe(char *line, char *cwd, const char *rfile, int append) {
-    char cmd[160];                     /* the current stage's command line (cmd2 + " PIPE.TMP") */
-    const char *seg = line;            /* start of the current segment */
+    char cmd[160];
+    const char *seg = line;
     int first = 1;
 
     for (;;) {
-        /* find the end of this segment: next unescaped '|' or end of string */
         const char *bar = seg;
         while (*bar && *bar != '|') bar++;
 
-        /* copy the segment into cmd[], trimming leading/trailing spaces */
         const char *s = seg;
-        while (*s == ' ') s++;                 /* skip leading spaces */
+        while (*s == ' ') s++;
         const char *e = bar;
-        while (e > s && (e[-1] == ' ')) e--;    /* trim trailing spaces */
+        while (e > s && (e[-1] == ' ')) e--;
         int ci = 0;
         while (s < e && ci < 158) cmd[ci++] = *s++;
         cmd[ci] = 0;
 
-        if (!first && ci > 0) {                /* append the piped-in temp file as the last argument */
+        if (!first && ci > 0) {
             const char *suf = " PIPE.TMP";
             for (int i = 0; suf[i] && ci < 159; i++) cmd[ci++] = suf[i];
             cmd[ci] = 0;
         }
 
-        int last = (*bar != '|');              /* this is the final stage */
+        int last = (*bar != '|');
 
         if (ci == 0) {
-            /* empty stage (e.g. "ls |" or "| grep"): nothing to run.
-             * For the last stage, fall through so PIPE.TMP gets cleaned up. */
         } else if (last) {
-            if (rfile) {                       /* final stage redirected to a file */
+            if (rfile) {
                 cap_begin();
                 run_command(cmd, cwd);
                 unsigned long rlen; char *cb = cap_end(&rlen);
                 if (cb) { write_redirect(rfile, cb, rlen, append); free(cb); }
             } else {
-                run_command(cmd, cwd);         /* final stage: print to the screen */
+                run_command(cmd, cwd);
             }
         } else {
-            cap_begin();                       /* intermediate stage: capture its output */
+            cap_begin();
             run_command(cmd, cwd);
             unsigned long len; char *cb = cap_end(&len);
             if (cb) { sys_writefile("PIPE.TMP", cb, len); free(cb); }
@@ -7670,19 +7142,11 @@ static void run_pipe(char *line, char *cwd, const char *rfile, int append) {
         first = 0;
     }
 
-    sys_delete("PIPE.TMP");                     /* best-effort cleanup of the scratch file */
+    sys_delete("PIPE.TMP");
 }
 
-/* glob_match() (filename '*'/'?' globbing, iterative star/backtrack — no
- * catastrophic recursion) now lives in shgrep.h alongside gr_match, host-tested
- * by tests/shgrep.
- * Expand any '*'/'?' token in `src` against the current directory into `dst`
- * (other tokens pass through verbatim); a pattern with no match is left literal,
- * as a shell does. Output is length-bounded by dstsz (a huge match set truncates
- * rather than overflowing). Reuses sys_list — the same listing `ls` prints, one
- * "NAME size" per line — so the first whitespace-delimited field is the name. */
 static void glob_expand(const char *src, char *dst, int dstsz){
-    static char listing[8192];   /* hold a full directory so globs match every file */
+    static char listing[8192];
     long ln = sys_list(listing, sizeof listing - 1); if (ln < 0) ln = 0; listing[ln] = 0;
     int dp = 0;
     const char *p = src;
@@ -7699,32 +7163,26 @@ static void glob_expand(const char *src, char *dst, int dstsz){
                 char name[64]; int ni = 0;
                 while (*q && *q != ' ' && *q != '\n' && *q != '\r' && ni < 63) name[ni++] = *q++;
                 name[ni] = 0;
-                while (*q && *q != '\n') q++; if (*q) q++;          /* advance to the next line */
-                if (ni && name[ni-1] != '/' && glob_match(pat, name)) {   /* skip dir entries (shown as NAME/) */
+                while (*q && *q != '\n') q++; if (*q) q++;
+                if (ni && name[ni-1] != '/' && glob_match(pat, name)) {
                     for (int i = 0; i < ni && dp < dstsz - 1; i++) dst[dp++] = name[i];
                     if (dp < dstsz - 1) dst[dp++] = ' ';
                     appended = 1;
                 }
             }
         }
-        if (!appended) {                                   /* non-glob token, or a glob with no match: keep literal */
+        if (!appended) {
             for (int i = 0; i < tl && dp < dstsz - 1; i++) dst[dp++] = ts[i];
             if (dp < dstsz - 1) dst[dp++] = ' ';
         }
     }
-    if (dp > 0 && dst[dp-1] == ' ') dp--;                  /* trim the trailing separator */
+    if (dp > 0 && dst[dp-1] == ' ') dp--;
     dst[dp] = 0;
 }
 
-/* Command substitution: replace each $(cmd) in `src` with the command's output
- * (trailing newlines stripped, internal newlines -> spaces for word splitting),
- * writing to `dst`. $((..)) arithmetic is left alone. Substitutions nest — e.g.
- * `$(echo $(echo x))` — up to a recursion cap; cap_begin/cap_end stack the output
- * buffers. Returns 1 if any substitution happened.
- * Shared by run_line (whole command) and run_for (the word list). */
 static int in_cmdsub;
 static int cmdsub_expand(const char *src, char *dst, int dstsz, char *cwd) {
-    if (in_cmdsub >= 8) return 0;          /* runaway-recursion guard (CAP_STACK has the headroom) */
+    if (in_cmdsub >= 8) return 0;
     int has = 0;
     for (int i = 0; src[i]; i++) if (src[i]=='$' && src[i+1]=='(' && src[i+2]!='(') { has = 1; break; }
     if (!has) return 0;
@@ -7734,7 +7192,7 @@ static int cmdsub_expand(const char *src, char *dst, int dstsz, char *cwd) {
             int depth = 1, j = i + 2, s = j;
             while (src[j] && depth) { if (src[j]=='(') depth++; else if (src[j]==')') { depth--; if (!depth) break; } j++; }
             char inner[1024]; int ii = 0; for (int k = s; k < j && ii < 1023; k++) inner[ii++] = src[k]; inner[ii] = 0;
-            in_cmdsub++; cap_begin(); run_input_line(inner, cwd);   /* run_input_line (not run_andor) so a `;` list and for/while/if work inside $() */
+            in_cmdsub++; cap_begin(); run_input_line(inner, cwd);
             unsigned long clen; char *cb = cap_end(&clen); in_cmdsub--;
             if (cb) {
                 while (clen > 0 && cb[clen-1] == '\n') clen--;
@@ -7748,33 +7206,24 @@ static int cmdsub_expand(const char *src, char *dst, int dstsz, char *cwd) {
     return 1;
 }
 
-/* Run one command line (a single ';'-separated segment): expand filename globs,
- * then peel off output redirection and pipelines, then dispatch. Returns 1 only
- * when the shell should exit (the "exit" command). */
 static int run_line(char *line, char *cwd) {
     static char gline[1024], vline[1024], aline[1024], bline[1024], tline[1024];
-    /* cmdsub_expand recurses back through run_line (a nested $(...)), so its dst
-     * can't be one shared static buffer — the inner call would clobber the outer
-     * one mid-build. Index by the cmdsub depth (in_cmdsub) instead. gline/vline/
-     * aline stay shared: run_line touches them only after cmdsub_expand returns. */
     static char subline[9][1024];
     int sbi = in_cmdsub < 9 ? in_cmdsub : 8;
-    sh_quote_pass(line);                          /* strip "..."/'...' + protect their specials, before any expansion/splitting */
+    sh_quote_pass(line);
     char *cmd = line;
-    if (cmdsub_expand(cmd, subline[sbi], sizeof subline[0], cwd)) cmd = subline[sbi];   /* $(...) command substitution */
-    if (expand_vars(cmd, vline, sizeof vline)) cmd = vline;   /* $NAME / ${NAME} variable expansion (before glob/pipe/redirect) */
-    /* alias expansion: if the first word is an alias, substitute its value
-     * (one level only, so a -> b -> a can't loop). */
+    if (cmdsub_expand(cmd, subline[sbi], sizeof subline[0], cwd)) cmd = subline[sbi];
+    if (expand_vars(cmd, vline, sizeof vline)) cmd = vline;
     { int wl = 0; while (cmd[wl] && cmd[wl] != ' ') wl++;
       const char *av = wl ? alias_get(cmd, wl) : 0;
       if (av) { int o = 0;
           for (int i = 0; av[i] && o < 1023; i++) aline[o++] = av[i];
           for (int i = wl; cmd[i] && o < 1023; i++) aline[o++] = cmd[i];
           aline[o] = 0; cmd = aline; } }
-    if (expand_tilde(cmd, tline, sizeof tline)) cmd = tline;    /* ~ / ~/x -> HOME (after vars/alias, before glob) */
-    if (expand_braces(cmd, bline, sizeof bline)) cmd = bline;   /* {a,b} / {1..N} brace expansion (after vars, before glob) */
-    if (cmd[0] == '(' && cmd[1] == '(')        /* (( expr )) arithmetic command: bypass glob/redirect/pipe — its */
-        return run_command(cmd, cwd);          /* < > | * << >> are operators, not shell metacharacters */
+    if (expand_tilde(cmd, tline, sizeof tline)) cmd = tline;
+    if (expand_braces(cmd, bline, sizeof bline)) cmd = bline;
+    if (cmd[0] == '(' && cmd[1] == '(')
+        return run_command(cmd, cwd);
     for (int i = 0; cmd[i]; i++) if (cmd[i] == '*' || cmd[i] == '?') {
         glob_expand(cmd, gline, sizeof gline); cmd = gline; break;
     }
@@ -7783,48 +7232,40 @@ static int run_line(char *line, char *cwd) {
     for (int i = 0; cmd[i]; i++) if (cmd[i] == '>') {
         if (cmd[i+1] == '>') { append = 1; rfile = &cmd[i+2]; } else { rfile = &cmd[i+1]; }
         cmd[i] = 0;
-        while (i > 0 && cmd[i-1] == ' ') cmd[--i] = 0;   /* trim spaces before '>' so "cmd arg > f" doesn't pass "arg " (trailing space) on */
+        while (i > 0 && cmd[i-1] == ' ') cmd[--i] = 0;
         while (*rfile == ' ') rfile++;
         char *fe = (char *)rfile; while (*fe) fe++; while (fe > rfile && fe[-1] == ' ') *--fe = 0;
-        sh_unprot_buf((char *)rfile);                    /* quoted redirect target: cmd > "my file" */
+        sh_unprot_buf((char *)rfile);
         if (!*rfile) rfile = 0;
         break;
     }
 
-    /* Here-string `cmd <<< STRING` (M1820): write STRING (+ a trailing newline) to
-     * a temp file and rewrite to `cmd /tmp/HERESTR`, i.e. append it as the input
-     * arg — the same file-arg convention the `<` redirect below uses. $VARs in
-     * STRING are already expanded (expand_vars ran above). Handled before the
-     * single-`<` scan so the `<<<` isn't mis-read as a plain input redirect. */
     for (int i = 0; cmd[i]; i++) if (cmd[i] == '<' && cmd[i+1] == '<' && cmd[i+2] == '<') {
         char *str = &cmd[i+3]; while (*str == ' ') str++;
         char sb[1024]; int sl = 0; while (str[sl] && sl < 1022) { sb[sl] = str[sl]; sl++; } sb[sl] = 0;
-        sh_unprot_buf(sb);                                                   /* reveal quoted "..."/'...' bytes */
-        int e2 = 0; while (sb[e2]) e2++; while (e2 > 0 && sb[e2-1] == ' ') sb[--e2] = 0;   /* trim trailing spaces */
-        sb[e2++] = '\n';                                                     /* here-strings add one trailing newline */
+        sh_unprot_buf(sb);
+        int e2 = 0; while (sb[e2]) e2++; while (e2 > 0 && sb[e2-1] == ' ') sb[--e2] = 0;
+        sb[e2++] = '\n';
         sys_writefile("/tmp/HERESTR", sb, (unsigned long)e2);
         cmd[i] = 0;
-        while (i > 0 && cmd[i-1] == ' ') cmd[--i] = 0;                       /* trim spaces before <<< */
+        while (i > 0 && cmd[i-1] == ' ') cmd[--i] = 0;
         int e = i; if (e < 1008) cmd[e++] = ' ';
         const char *tf = "/tmp/HERESTR"; for (int k = 0; tf[k] && e < 1022; k++) cmd[e++] = tf[k]; cmd[e] = 0;
         break;
     }
 
-    /* Input redirect `cmd < file`: our commands read a file argument, so rewrite
-     * it to `cmd file` (append the input file as a trailing arg). The result is
-     * never longer than the original, so it rewrites cmd[] in place safely. */
     for (int i = 0; cmd[i]; i++) if (cmd[i] == '<') {
         char *infile = &cmd[i+1]; while (*infile == ' ') infile++;
         char fcopy[160]; int fc = 0; while (infile[fc] && infile[fc] != ' ' && fc < 159) { fcopy[fc] = infile[fc]; fc++; } fcopy[fc] = 0;
         cmd[i] = 0;
-        while (i > 0 && cmd[i-1] == ' ') cmd[--i] = 0;   /* trim spaces before '<' */
+        while (i > 0 && cmd[i-1] == ' ') cmd[--i] = 0;
         if (fcopy[0]) { int e = i; if (e < 1022) cmd[e++] = ' '; for (int k = 0; fcopy[k] && e < 1022; k++) cmd[e++] = fcopy[k]; cmd[e] = 0; }
         break;
     }
 
-    if (g_xtrace && *cmd) {                          /* `set -x` trace: show the fully-expanded command */
+    if (g_xtrace && *cmd) {
         char tr[256]; int ti = 0; for (int k = 0; cmd[k] && ti < 255; k++) tr[ti++] = cmd[k]; tr[ti] = 0;
-        sh_unprot_buf(tr);                           /* reveal any quoted (high-bit) bytes so the trace is readable */
+        sh_unprot_buf(tr);
         print("+ "); print(tr); print("\n");
     }
     int piped = 0;
@@ -7838,72 +7279,54 @@ static int run_line(char *line, char *cwd) {
         if (cb) { write_redirect(rfile, cb, rlen, append); free(cb); }
         return 0;
     }
-    return run_command(cmd, cwd);                /* 1 only for "exit" */
+    return run_command(cmd, cwd);
 }
 
-/* Run a ';'-separated segment that may contain && / || operators, left to
- * right, honouring each command's exit status ($?: 0 = success). A single |
- * (pipe) or & is left intact for run_line — only the doubled forms are operators
- * here, and they're matched on the raw text so arithmetic like $((a & b)) is
- * untouched. Returns 1 if a command was the "exit" builtin. */
 static int run_andor(char *seg, char *cwd) {
     char *p = seg;
-    int run_this = 1, exitflag = 0, skipped = 0;   /* skipped: a segment was short-circuited past (its failure was "used" by &&/||) */
+    int run_this = 1, exitflag = 0, skipped = 0;
     while (p) {
         char *op = p; int oplen = 0, pd = 0, q = 0;
         while (*op) {
-            if (q) { if (*op == q) q = 0; op++; continue; }                   /* inside "..."/'...': &&/|| are literal */
+            if (q) { if (*op == q) q = 0; op++; continue; }
             if (*op == '"' || *op == '\'') { q = *op; op++; continue; }
-            if (op[0] == '$' && op[1] == '(') { pd++; op += 2; continue; }   /* enter $( or $(( : its &&/|| are arithmetic/command-sub, not ours */
+            if (op[0] == '$' && op[1] == '(') { pd++; op += 2; continue; }
             if (pd > 0) { if (*op == '(') pd++; else if (*op == ')') pd--; op++; continue; }
             if ((op[0] == '&' && op[1] == '&') || (op[0] == '|' && op[1] == '|')) { oplen = 2; break; }
             op++;
         }
         char opc = oplen ? op[0] : 0;
-        if (oplen) *op = 0;                            /* terminate this command */
-        while (*p == ' ') p++;                         /* trim leading spaces */
-        char *e = p; while (*e) e++;                   /* ...and trailing ones, so */
-        while (e > p && e[-1] == ' ') *--e = 0;        /* "true && .." matches streq("true") */
+        if (oplen) *op = 0;
+        while (*p == ' ') p++;
+        char *e = p; while (*e) e++;
+        while (e > p && e[-1] == ' ') *--e = 0;
         if (run_this && *p) { if (run_line(p, cwd)) exitflag = 1; }
-        else if (*p) skipped = 1;                          /* short-circuited: this segment didn't run */
-        if      (opc == '&') run_this = (g_status == 0);   /* &&: next runs only on success */
-        else if (opc == '|') run_this = (g_status != 0);   /* ||: next runs only on failure */
+        else if (*p) skipped = 1;
+        if      (opc == '&') run_this = (g_status == 0);
+        else if (opc == '|') run_this = (g_status != 0);
         p = oplen ? op + oplen : 0;
     }
-    /* `set -e`: abort the script if this complete list failed AND its failure was
-     * not "used" by a &&/|| short-circuit (`false && x` doesn't fire; `x; false`
-     * and `true && false` do) and we're not inside an if/while/until condition. */
     if (g_errexit && !g_cond_depth && !in_cmdsub && !skipped && g_status != 0) g_errexit_tripped = 1;
     return exitflag;
 }
 
-/* for VAR in WORDS; do BODY; done  (one line). WORDS get $var + glob expansion,
- * then BODY runs once per word with VAR bound to it. Buffers are on the stack so
- * nested loops don't clobber each other. */
-/* Evaluate one C-style-for assignment piece: VAR=expr / VAR++ / VAR-- / VAR+=expr (and -=,*=,/=,%=).
- * Read parts use sh_eval (which resolves bare names); the assignment itself goes through vset. */
 static long sh_do_assign(const char *e) {
     while (*e == ' ') e++;
     const char *vs = e; int vl = 0; while (sh_vchar(e[vl])) vl++;
-    if (vl == 0) { const char *q = e; return *q ? sh_eval(&q) : 0; }   /* no lvalue -> just evaluate */
+    if (vl == 0) { const char *q = e; return *q ? sh_eval(&q) : 0; }
     const char *op = e + vl; while (*op == ' ') op++;
     char num[24];
-    if (op[0]=='+' && op[1]=='+') { long o=sh_var(vs,vl); ltoa_simple(o+1, num); vset(vs,vl,num); return o; }   /* i++ (post: old value) */
-    if (op[0]=='-' && op[1]=='-') { long o=sh_var(vs,vl); ltoa_simple(o-1, num); vset(vs,vl,num); return o; }   /* i-- */
-    if (op[0]=='=' && op[1]!='=') { const char *q=op+1; long r=sh_eval(&q); ltoa_simple(r,num); vset(vs,vl,num); return r; }   /* i=expr */
-    if (op[1]=='=' && (op[0]=='+'||op[0]=='-'||op[0]=='*'||op[0]=='/'||op[0]=='%')) {                       /* i+=expr etc. */
+    if (op[0]=='+' && op[1]=='+') { long o=sh_var(vs,vl); ltoa_simple(o+1, num); vset(vs,vl,num); return o; }
+    if (op[0]=='-' && op[1]=='-') { long o=sh_var(vs,vl); ltoa_simple(o-1, num); vset(vs,vl,num); return o; }
+    if (op[0]=='=' && op[1]!='=') { const char *q=op+1; long r=sh_eval(&q); ltoa_simple(r,num); vset(vs,vl,num); return r; }
+    if (op[1]=='=' && (op[0]=='+'||op[0]=='-'||op[0]=='*'||op[0]=='/'||op[0]=='%')) {
         const char *q=op+2; long r=sh_eval(&q), cur=sh_var(vs,vl), nv;
         switch(op[0]){ case '+':nv=cur+r;break; case '-':nv=cur-r;break; case '*':nv=cur*r;break; case '/':nv=r?cur/r:0;break; default:nv=r?cur%r:0; }
         ltoa_simple(nv,num); vset(vs,vl,num); return nv;
     }
-    { const char *q=e; return sh_eval(&q); }                           /* bare expression (e.g. a comparison i<5) */
+    { const char *q=e; return sh_eval(&q); }
 }
-/* C-style loop: for ((init; cond; incr)); do CMDS; done. `p` points at the "((".
- * cond is a read-only sh_eval (empty == true); init/incr are assignments. */
 static int run_for_carith(char *p, char *cwd) {
-    /* Depth-tracked, like cmdsub_expand's $(...) scan: the first "))" at depth 0
-     * (i.e. not the close of some inner nested "(...)" in cond/incr, e.g.
-     * i<((n))) is the one that ends this construct. */
     char *close = 0; int depth = 0;
     for (char *q = p + 2; *q; q++) {
         if (*q == '(') depth++;
@@ -7925,13 +7348,13 @@ static int run_for_carith(char *p, char *cwd) {
     if (!(blen >= 4 && streq(body+blen-4, "done"))) { print("for: missing 'done'\n"); g_status=1; return 0; }
     blen -= 4; while (blen>0 && body[blen-1]==' ') blen--; if (blen>0 && body[blen-1]==';') blen--; while (blen>0 && body[blen-1]==' ') blen--;
     body[blen] = 0;
-    sh_do_assign(init);                                                /* run init once */
+    sh_do_assign(init);
     int doexit = 0, iters = 0; char bodybuf[1024];
     g_loopdepth++;
     while (!doexit) {
         if (iters++ >= 100000) { print("\nfor: stopped at 100000 iterations\n"); break; }
-        int k = sys_pollkey(); if (k == 0x83 || k == 27) { print("\n^C\n"); break; }   /* Ctrl-C / Esc */
-        { const char *q = cond; while (*q == ' ') q++; long cv = *q ? sh_eval(&q) : 1; if (!cv) break; }   /* empty cond = forever */
+        int k = sys_pollkey(); if (k == 0x83 || k == 27) { print("\n^C\n"); break; }
+        { const char *q = cond; while (*q == ' ') q++; long cv = *q ? sh_eval(&q) : 1; if (!cv) break; }
         int bi = 0; for (const char *c = body; *c && bi < 1023; c++) bodybuf[bi++] = *c; bodybuf[bi] = 0;
         if (run_input_line(bodybuf, cwd)) doexit = 1;
         if (g_returning || g_errexit_tripped) break;
@@ -7942,8 +7365,8 @@ static int run_for_carith(char *p, char *cwd) {
     return doexit;
 }
 static int run_for(char *line, char *cwd) {
-    char *p = line + 3; while (*p == ' ') p++;             /* skip "for" */
-    if (p[0] == '(' && p[1] == '(') return run_for_carith(p, cwd);   /* C-style for ((init; cond; incr)) */
+    char *p = line + 3; while (*p == ' ') p++;
+    if (p[0] == '(' && p[1] == '(') return run_for_carith(p, cwd);
     char var[32]; int vi = 0;
     while (*p && *p != ' ' && vi < 31) var[vi++] = *p++;
     var[vi] = 0;
@@ -7960,15 +7383,15 @@ static int run_for(char *line, char *cwd) {
     int blen = (int)ustrlen(body);
     while (blen > 0 && body[blen-1]==' ') body[--blen]=0;
     if (!(blen >= 4 && streq(body+blen-4, "done"))) { print("for: missing 'done'\n"); g_status=1; return 0; }
-    blen -= 4; while (blen>0 && body[blen-1]==' ') blen--;   /* drop "done" + a trailing "; " */
+    blen -= 4; while (blen>0 && body[blen-1]==' ') blen--;
     if (blen>0 && body[blen-1]==';') blen--;
     while (blen>0 && body[blen-1]==' ') blen--;
     body[blen] = 0;
     char elist[1024], glist[1024], bodybuf[1024], sublist[1024], blist[1024];
     char *lst = list;
-    if (cmdsub_expand(lst, sublist, sizeof sublist, cwd)) lst = sublist;   /* for f in $(cmd) */
+    if (cmdsub_expand(lst, sublist, sizeof sublist, cwd)) lst = sublist;
     if (expand_vars(lst, elist, sizeof elist)) lst = elist;
-    if (expand_braces(lst, blist, sizeof blist)) lst = blist;   /* {a,b} / {1..N}: run_for is dispatched from run_input_line, bypassing run_line's brace pass (M1748) */
+    if (expand_braces(lst, blist, sizeof blist)) lst = blist;
     for (int i=0; lst[i]; i++) if (lst[i]=='*' || lst[i]=='?') { glob_expand(lst, glist, sizeof glist); lst = glist; break; }
     int doexit = 0;
     char *w = lst;
@@ -7978,48 +7401,43 @@ static int run_for(char *line, char *cwd) {
         if (!*w) break;
         char *we = w; while (*we && *we != ' ') we++;
         char wsave = *we; *we = 0;
-        sh_unprot_buf(w);                                   /* a quoted word: restore its protected bytes before binding */
-        vset(var, vi, w);                                   /* bind the loop variable */
+        sh_unprot_buf(w);
+        vset(var, vi, w);
         *we = wsave;
         int bi = 0; for (const char *b = body; *b && bi < 1023; b++) bodybuf[bi++] = *b; bodybuf[bi] = 0;
-        if (run_input_line(bodybuf, cwd)) doexit = 1;       /* fresh copy: run_input_line edits it in place */
-        if (g_returning || g_errexit_tripped) break;        /* `return`, or a `set -e` trip, inside the loop body */
-        if (g_loopbrk) { int brk = (g_loopbrk == 1); g_loopbrk = 0; if (brk) break; }   /* break stops; continue advances */
+        if (run_input_line(bodybuf, cwd)) doexit = 1;
+        if (g_returning || g_errexit_tripped) break;
+        if (g_loopbrk) { int brk = (g_loopbrk == 1); g_loopbrk = 0; if (brk) break; }
         w = we;
     }
     g_loopdepth--;
     return doexit;
 }
 
-/* First occurrence of needle in haystack (for the if/then/else markers). */
 static char *sh_substr(char *h, const char *n) {
     for (; *h; h++) { int i = 0; while (n[i] && h[i] == n[i]) i++; if (!n[i]) return h; }
     return 0;
 }
 
-/* if COND; then THEN; [else ELSE;] fi  (one line). COND's exit status ($?)
- * picks the branch. THEN/ELSE may be ';'-separated lists (and nest), but a
- * nested if/else *inside* THEN on the same line can mis-bind its else — keep
- * deep nesting on separate lines (via source) or use && / ||. */
 static int run_if(char *line, char *cwd) {
-    char *p = line + 2; while (*p == ' ') p++;             /* skip "if" */
+    char *p = line + 2; while (*p == ' ') p++;
     char *thn = sh_substr(p, "; then");
     if (!thn) { print("if: missing '; then'\n"); g_status = 1; return 0; }
-    *thn = 0;                                              /* COND = p */
+    *thn = 0;
     char *body = thn + 6; while (*body == ' ') body++;
     int blen = (int)ustrlen(body);
     while (blen > 0 && body[blen-1] == ' ') body[--blen] = 0;
     if (!(blen >= 2 && streq(body+blen-2, "fi"))) { print("if: missing 'fi'\n"); g_status = 1; return 0; }
-    blen -= 2; while (blen>0 && body[blen-1]==' ') blen--;   /* drop "fi" + a trailing "; " */
+    blen -= 2; while (blen>0 && body[blen-1]==' ') blen--;
     if (blen>0 && body[blen-1]==';') blen--;
     while (blen>0 && body[blen-1]==' ') blen--;
     body[blen] = 0;
     char *thenb = body, *elseb = 0;
     char elsebuf[1024];
-    char *eif = sh_substr(body, "; elif ");                /* elif: the else-branch becomes a nested `if`, recursed via run_input_line */
+    char *eif = sh_substr(body, "; elif ");
     if (eif) {
-        *eif = 0;                                          /* thenb = body up to "; elif" */
-        const char *rest = eif + 7;                        /* "COND2; then BODY2 [; elif …] [; else …]" */
+        *eif = 0;
+        const char *rest = eif + 7;
         int bi = 0; const char *pre = "if ";
         while (*pre) elsebuf[bi++] = *pre++;
         while (*rest && bi < 1019) elsebuf[bi++] = *rest++;
@@ -8029,40 +7447,37 @@ static int run_if(char *line, char *cwd) {
         char *els = sh_substr(body, "; else");
         if (els) { *els = 0; elseb = els + 6; while (*elseb == ' ') elseb++; }
     }
-    g_cond_depth++; run_input_line(p, cwd); g_cond_depth--; /* run COND -> sets g_status (COND is exempt from set -e) */
+    g_cond_depth++; run_input_line(p, cwd); g_cond_depth--;
     if (g_status == 0) return run_input_line(thenb, cwd);
     if (elseb)         return run_input_line(elseb, cwd);
     return 0;
 }
 
-/* case WORD in PAT) CMDS;; PAT2|PAT3) CMDS;; *) CMDS;; esac
- * Expands $vars in WORD, then runs the FIRST arm whose '|'-separated glob pattern
- * (* ? literals, via glob_match) matches WORD. No fall-through; no match -> $? = 0. */
 static int run_case(char *line, char *cwd) {
-    char *p = line + 4; while (*p == ' ') p++;             /* skip "case" */
+    char *p = line + 4; while (*p == ' ') p++;
     char *inkw = sh_substr(p, " in ");
     if (!inkw) { print("case: missing 'in'\n"); g_status = 1; return 0; }
-    *inkw = 0;                                             /* WORD = p */
+    *inkw = 0;
     char wordbuf[256]; char *word = p;
-    if (expand_vars(p, wordbuf, sizeof wordbuf)) word = wordbuf;   /* $x -> its value */
+    if (expand_vars(p, wordbuf, sizeof wordbuf)) word = wordbuf;
     while (*word == ' ') word++;
     { int wl = (int)ustrlen(word); while (wl > 0 && word[wl-1] == ' ') word[--wl] = 0; }
-    char *body = inkw + 4; while (*body == ' ') body++;    /* arms, up to a trailing "esac" */
+    char *body = inkw + 4; while (*body == ' ') body++;
     int blen = (int)ustrlen(body);
     while (blen > 0 && body[blen-1] == ' ') body[--blen] = 0;
     if (!(blen >= 4 && streq(body + blen - 4, "esac"))) { print("case: missing 'esac'\n"); g_status = 1; return 0; }
     blen -= 4; while (blen > 0 && body[blen-1] == ' ') blen--;
     body[blen] = 0;
-    g_status = 0;                                          /* no match -> success, like sh */
+    g_status = 0;
     char *arm = body;
     while (arm && *arm) {
-        char *sep = sh_substr(arm, ";;"); char *next = 0;  /* this arm ends at the next ";;" */
+        char *sep = sh_substr(arm, ";;"); char *next = 0;
         if (sep) { *sep = 0; next = sep + 2; }
-        while (*arm == ' ' || *arm == ';') arm++;          /* trim leading sep/space */
-        char *rp = arm; while (*rp && *rp != ')') rp++;    /* ')' splits patterns from commands */
+        while (*arm == ' ' || *arm == ';') arm++;
+        char *rp = arm; while (*rp && *rp != ')') rp++;
         if (*rp == ')') {
             *rp = 0; char *cmds = rp + 1;
-            int hit = 0; char *pat = arm;                  /* patterns are '|'-separated globs */
+            int hit = 0; char *pat = arm;
             while (pat && !hit) {
                 char *bar = pat; while (*bar && *bar != '|') bar++;
                 char psave = *bar; if (*bar) *bar = 0;
@@ -8072,20 +7487,16 @@ static int run_case(char *line, char *cwd) {
                 if (psave) *bar = psave;
                 pat = psave ? bar + 1 : 0;
             }
-            if (hit) { run_input_line(cmds, cwd); return 0; }   /* first match wins; stop */
+            if (hit) { run_input_line(cmds, cwd); return 0; }
         }
         arm = next;
     }
     return 0;
 }
 
-/* while/until COND; do BODY; done  (one line). Re-runs COND each pass; `while`
- * loops while it succeeds ($? == 0), `until` loops while it fails (invert=1, M1807).
- * Bounded at 100000 iterations and interruptible with Ctrl-C / Esc so a runaway
- * loop can't hang the shell. "while" and "until" are both 5 chars. */
 static int run_while_until(char *line, char *cwd, int invert) {
     const char *kw = invert ? "until" : "while";
-    char *p = line + 5; while (*p == ' ') p++;             /* skip "while"/"until" */
+    char *p = line + 5; while (*p == ' ') p++;
     char *cond = p, *semi = p; while (*semi && *semi != ';') semi++;
     if (*semi != ';') { print(kw); print(": missing ';' before do\n"); g_status = 1; return 0; }
     *semi = 0;
@@ -8095,16 +7506,14 @@ static int run_while_until(char *line, char *cwd, int invert) {
     char *body = q;
     int blen = (int)ustrlen(body);
     while (blen > 0 && body[blen-1]==' ') body[--blen]=0;
-    /* M1811: optional `done < FILE` — feeds the `read` builtin inside the loop (while read line; do …; done < f).
-     * Only probed when the body doesn't already end in "done", so an inner `cmd < f` in the body is untouched. */
     char readfile[160]; int has_readfile = 0; readfile[0] = 0;
     if (!(blen >= 4 && streq(body+blen-4, "done"))) {
-        char *lt = 0; for (int k = 0; k < blen; k++) if (body[k] == '<') lt = body + k;   /* the last '<' */
+        char *lt = 0; for (int k = 0; k < blen; k++) if (body[k] == '<') lt = body + k;
         if (lt) {
             const char *fp = lt + 1; while (*fp == ' ') fp++;
             int fi = 0; while (*fp && fi < 159) readfile[fi++] = SH_UNPROT(*fp++);
             while (fi > 0 && readfile[fi-1] == ' ') fi--; readfile[fi] = 0;
-            char *be = lt; while (be > body && be[-1] == ' ') be--; *be = 0; blen = (int)(be - body);   /* body := up to '<' */
+            char *be = lt; while (be > body && be[-1] == ' ') be--; *be = 0; blen = (int)(be - body);
             if (blen >= 4 && streq(body+blen-4, "done") && readfile[0]) has_readfile = 1;
         }
     }
@@ -8115,25 +7524,24 @@ static int run_while_until(char *line, char *cwd, int invert) {
     body[blen] = 0;
     int doexit = 0, iters = 0;
     char condbuf[1024], bodybuf[1024];
-    /* M1811: install the `read` source from `done < FILE`, saving any enclosing loop's source (nesting-safe) */
     char *rd_save_src = g_read_src; long rd_save_pos = g_read_pos, rd_save_len = g_read_len; int rd_save_reading = g_reading;
     char *rdbuf = 0;
     if (has_readfile) {
         long rn; rdbuf = slurp(readfile, &rn);
         if (rdbuf) { g_read_src = rdbuf; g_read_pos = 0; g_read_len = rn; g_reading = 1; }
-        else { print(kw); print(": no such file: "); print(readfile); print("\n"); g_read_src = 0; g_read_pos = 0; g_read_len = 0; g_reading = 1; }  /* empty -> 0 iterations */
+        else { print(kw); print(": no such file: "); print(readfile); print("\n"); g_read_src = 0; g_read_pos = 0; g_read_len = 0; g_reading = 1; }
     }
     g_loopdepth++;
     while (!doexit) {
         if (iters >= 100000) { print("\n"); print(kw); print(": stopped at 100000 iterations\n"); break; }
-        int k = sys_pollkey(); if (k == 0x83 || k == 27) { print("\n^C\n"); break; }   /* Ctrl-C / Esc */
+        int k = sys_pollkey(); if (k == 0x83 || k == 27) { print("\n^C\n"); break; }
         int ci = 0; for (const char *c = cond; *c && ci < 1023; c++) condbuf[ci++] = *c; condbuf[ci] = 0;
-        g_cond_depth++; run_input_line(condbuf, cwd); g_cond_depth--;   /* COND is exempt from set -e */
-        if (invert ? (g_status == 0) : (g_status != 0)) break;   /* while: stop when COND false; until: stop when COND true */
+        g_cond_depth++; run_input_line(condbuf, cwd); g_cond_depth--;
+        if (invert ? (g_status == 0) : (g_status != 0)) break;
         int bi = 0; for (const char *c = body; *c && bi < 1023; c++) bodybuf[bi++] = *c; bodybuf[bi] = 0;
         if (run_input_line(bodybuf, cwd)) doexit = 1;
-        if (g_returning || g_errexit_tripped) break;       /* `return`, or a `set -e` trip, inside the loop body */
-        if (g_loopbrk) { int brk = (g_loopbrk == 1); g_loopbrk = 0; if (brk) break; }   /* break stops; continue re-tests COND */
+        if (g_returning || g_errexit_tripped) break;
+        if (g_loopbrk) { int brk = (g_loopbrk == 1); g_loopbrk = 0; if (brk) break; }
         iters++;
     }
     g_loopdepth--;
@@ -8143,22 +7551,14 @@ static int run_while_until(char *line, char *cwd, int invert) {
 static int run_while(char *line, char *cwd) { return run_while_until(line, cwd, 0); }
 static int run_until(char *line, char *cwd) { return run_while_until(line, cwd, 1); }
 
-/* Run one logical input line: a ';'-separated list, where each item may be a
- * `for`/`while`/`if` construct or a && / || pipeline. The splitter tracks
- * control-construct nesting so a construct's internal ';'s aren't break points.
- * Returns 1 if it ran the `exit` builtin. */
 static int run_input_line(char *line, char *cwd) {
     char *t = line; while (*t == ' ') t++;
-    if (startswith(t, "js -e ")) { run_js_inline(t + 6); g_status = 0; return 0; }   /* literal code (its >|&; are JS, not shell) */
-    { const char *q = t; while (*q && *q != ' ' && *q != '(') q++;   /* function definition: NAME() { body } */
+    if (startswith(t, "js -e ")) { run_js(t + 6); g_status = 0; return 0; }
+    { const char *q = t; while (*q && *q != ' ' && *q != '(') q++;
       if (q > t && *q == '(' && q[1] == ')') {
           const char *b = q + 2; while (*b == ' ') b++;
           if (*b == '{') {
               const char *body = b + 1; while (*body == ' ') body++;
-              /* Find the '}' that MATCHES this '{' by brace depth -- NOT the last
-               * '}' in the line. The old last-'}' scan mis-captured a second def
-               * ("a(){..}; b(){..}" swallowed b into a's body) and dropped any
-               * command after a def ("greet(){..}; greet" never ran greet). M1749. */
               int depth = 1; const char *close = 0;
               for (const char *e = body; *e; e++) {
                   if (*e == '{') depth++;
@@ -8166,23 +7566,20 @@ static int run_input_line(char *line, char *cwd) {
               }
               if (close) {
                   char bb[256]; int bi = 0; for (const char *c = body; c < close && bi < 255; c++) bb[bi++] = *c;
-                  while (bi > 0 && (bb[bi-1] == ' ' || bb[bi-1] == ';')) bi--;   /* trim trailing ; / space */
+                  while (bi > 0 && (bb[bi-1] == ' ' || bb[bi-1] == ';')) bi--;
                   bb[bi] = 0;
                   func_set(t, (int)(q - t), bb); g_status = 0;
-                  const char *rest = close + 1;                  /* run whatever follows the '}' (another def, or a call) */
+                  const char *rest = close + 1;
                   while (*rest == ' ' || *rest == ';') rest++;
                   if (*rest) return run_input_line((char *)rest, cwd);
                   return 0;
               }
           }
       } }
-    sh_quote_pass(line);                       /* strip "..."/'...' + protect their specials BEFORE the ;-split and
-                                                * for/while/if/case dispatch, so quoting works in their word lists too
-                                                * (func defs above stored their body raw -> processed at call time;
-                                                * $(...) content is copied verbatim and quote-processed by its run_line) */
+    sh_quote_pass(line);
     char *seg = line; int doexit = 0;
     while (seg && !doexit) {
-        char *semi = seg + sh_next_sep(seg);   /* next top-level ';' (skips $() and stays inside if…fi/while…done/for…done) */
+        char *semi = seg + sh_next_sep(seg);
         int more = (*semi == ';'); if (more) *semi = 0;
         while (*seg == ' ') seg++;
         if (*seg) {
@@ -8195,18 +7592,12 @@ static int run_input_line(char *line, char *cwd) {
             else                                rc = run_andor(seg, cwd);
             if (rc) doexit = 1;
         }
-        if (g_returning || g_loopbrk || g_errexit_tripped) break;   /* `return`, `break`/`continue`, or a `set -e` trip stops the rest of this line */
+        if (g_returning || g_loopbrk || g_errexit_tripped) break;
         seg = more ? semi + 1 : 0;
     }
     return doexit;
 }
 
-/* Run shell commands from a file: each non-blank, non-'#' line goes through the
- * same executor as interactive input. `silent` suppresses the not-found message
- * (used for the optional startup .shrc). */
-/* Index of a here-doc `<<` operator in a script line, or -1. Skips a `<<` that is
- * quoted, inside `((`/`$((` arithmetic, or actually `<<<` (a here-string, which
- * run_line handles on its own). (M1820) */
 static int sh_heredoc_op(const char *s) {
     char q = 0; int paren = 0;
     for (int i = 0; s[i]; i++) {
@@ -8215,39 +7606,34 @@ static int sh_heredoc_op(const char *s) {
         if (c == '"' || c == '\'') { q = c; continue; }
         if (c == '(') { paren++; continue; }
         if (c == ')') { if (paren > 0) paren--; continue; }
-        if (paren > 0) continue;                       /* inside (...) / $((...)): << is arithmetic */
+        if (paren > 0) continue;
         if (c == '<' && s[i+1] == '<') {
-            if (s[i+2] == '<') { i += 2; continue; }    /* <<< here-string (handled in run_line) */
+            if (s[i+2] == '<') { i += 2; continue; }
             return i;
         }
     }
     return -1;
 }
-/* Run a here-doc `cmd << [-]DELIM` whose `<<` is at t[hd]. Collects body lines from
- * `body` (the buffer just after this command line) up to a line == DELIM, writes them
- * to /tmp/HEREDOC, rewrites the command to read that file (reusing the file-arg
- * convention), runs it, and returns the buffer position just past the DELIM line (0 at
- * EOF). $VARs in the body expand unless DELIM was quoted; `<<-` strips leading tabs. */
 static char *sh_run_heredoc(char *t, int hd, char *body, char *cwd) {
     int dash = (t[hd + 2] == '-');
     const char *d = t + hd + 2 + dash; while (*d == ' ' || *d == '\t') d++;
     int expand = 1; char q = 0;
-    if (*d == '"' || *d == '\'') { q = *d; expand = 0; d++; }        /* quoted delimiter -> literal body */
+    if (*d == '"' || *d == '\'') { q = *d; expand = 0; d++; }
     char delim[64]; int dl = 0;
     while (*d && dl < 63 && (q ? *d != q : (*d != ' ' && *d != '\t'))) delim[dl++] = *d++;
     delim[dl] = 0;
     if (q && *d == q) d++;
     while (*d == ' ' || *d == '\t') d++;
-    const char *suffix = d;                                         /* e.g. "> out" after the delimiter */
+    const char *suffix = d;
     unsigned long cap = 1024, blen = 0; char *bbuf = malloc(cap);
     if (!bbuf) return body;
     char *ln = body;
     while (ln && *ln) {
         char *nl = ln; while (*nl && *nl != '\n') nl++;
         int more = (*nl == '\n'); if (more) *nl = 0;
-        char *cmp = ln; if (dash) while (*cmp == '\t') cmp++;       /* <<- : the terminator may be tab-indented */
-        if (streq(cmp, delim)) { ln = more ? nl + 1 : 0; break; }   /* delimiter line ends the body */
-        char *bl = ln; if (dash) while (*bl == '\t') bl++;          /* <<- : strip leading tabs from body too */
+        char *cmp = ln; if (dash) while (*cmp == '\t') cmp++;
+        if (streq(cmp, delim)) { ln = more ? nl + 1 : 0; break; }
+        char *bl = ln; if (dash) while (*bl == '\t') bl++;
         char exp[1024]; const char *out = bl;
         if (expand && expand_vars(bl, exp, sizeof exp)) out = exp;
         unsigned long olen = 0; while (out[olen]) olen++;
@@ -8261,7 +7647,7 @@ static char *sh_run_heredoc(char *t, int hd, char *body, char *cwd) {
     free(bbuf);
     char rw[1024]; int p = 0;
     for (int k = 0; k < hd && p < 1000; k++) rw[p++] = t[k];
-    while (p > 0 && rw[p - 1] == ' ') p--;                          /* trim spaces before << */
+    while (p > 0 && rw[p - 1] == ' ') p--;
     const char *ins = " /tmp/HEREDOC "; for (int k = 0; ins[k] && p < 1010; k++) rw[p++] = ins[k];
     for (int k = 0; suffix[k] && p < 1022; k++) rw[p++] = suffix[k];
     rw[p] = 0;
@@ -8278,37 +7664,35 @@ static void source_file(const char *fn, char *cwd, int silent) {
         char *nl = ln; while (*nl && *nl != '\n') nl++;
         int more = (*nl == '\n'); if (more) *nl = 0;
         char *t = ln; while (*t == ' ' || *t == '\t') t++;
-        int hd = (*t && *t != '#') ? sh_heredoc_op(t) : -1;   /* `cmd << DELIM` here-doc? (M1820) */
+        int hd = (*t && *t != '#') ? sh_heredoc_op(t) : -1;
         if (hd >= 0) {
-            ln = sh_run_heredoc(t, hd, more ? nl + 1 : 0, cwd);   /* collects the body, runs, jumps past the delimiter */
+            ln = sh_run_heredoc(t, hd, more ? nl + 1 : 0, cwd);
         } else {
-            if (*t && *t != '#') run_input_line(t, cwd);   /* skip blanks + # comments */
+            if (*t && *t != '#') run_input_line(t, cwd);
             ln = more ? nl + 1 : 0;
         }
-        if (g_returning || g_errexit_tripped) break;   /* `return`, or a `set -e` failure, ends the sourced script */
+        if (g_returning || g_errexit_tripped) break;
     }
-    g_returning = 0; g_loopbrk = 0; g_errexit_tripped = 0;   /* consume: return/break/errexit unwind only to the end of this source */
+    g_returning = 0; g_loopbrk = 0; g_errexit_tripped = 0;
     source_depth--;
     free(txt);
 }
 
 int main(void) {
     print("\n");
-    sys_setcolor(4); print("  OS-DEV shell v0.1"); sys_setcolor(8); print(" - running in userspace (ring 3)\n");   /* coloured banner (M1339) */
+    sys_setcolor(4); print("  OS-DEV shell v0.1"); sys_setcolor(8); print(" - running in userspace (ring 3)\n");
     sys_setcolor(8); print("  type "); sys_setcolor(3); print("'help'"); sys_setcolor(8); print(" for commands\n\n"); sys_setcolor(0);
 
-    char line[1024];                               /* command line: roomy enough for long URLs + pastes */
-    char cwd[128]; cwd[0] = '/'; cwd[1] = 0;       /* display path (kernel tracks the real cwd) */
-    char lastcmd[1024]; lastcmd[0] = 0;            /* previous command, for `!!` */
-    source_file(".SHRC", cwd, 1); g_status = 0;    /* run the startup rc file if it exists (aliases, set, banner) */
+    char line[1024];
+    char cwd[128]; cwd[0] = '/'; cwd[1] = 0;
+    char lastcmd[1024]; lastcmd[0] = 0;
+    source_file(".SHRC", cwd, 1); g_status = 0;
     for (;;) {
-        char hn[64]; if (sys_gethostname(hn, sizeof hn) != 0 || !hn[0]) scpy(hn, "osdev");   /* prompt reflects the real hostname (M1311) */
-        sys_setcolor(4); print(hn); sys_setcolor(8); print(":");                             /* coloured prompt (M1312): */
-        sys_setcolor(6); print(cwd); sys_setcolor(0); print("$ ");                           /* cyan host, grey :, blue cwd, green $ */
+        char hn[64]; if (sys_gethostname(hn, sizeof hn) != 0 || !hn[0]) scpy(hn, "osdev");
+        sys_setcolor(4); print(hn); sys_setcolor(8); print(":");
+        sys_setcolor(6); print(cwd); sys_setcolor(0); print("$ ");
         readline(line, sizeof(line));
 
-        /* `!!` (optionally followed by more, e.g. `!! | grep x`) re-runs the
-         * previous command with the trailing text appended; echo the expansion. */
         if (line[0] == '!' && line[1] == '!') {
             if (!lastcmd[0]) { print("!!: no previous command\n"); continue; }
             char exp[1024]; int p = 0;
@@ -8318,13 +7702,11 @@ int main(void) {
             int i = 0; for (; exp[i] && i < 1023; i++) line[i] = exp[i]; line[i] = 0;
             print(line); print("\n");
         }
-        /* remember this command (non-blank) so the next `!!` can repeat it */
         { int ne = 0; for (int i = 0; line[i]; i++) if (line[i] != ' ') { ne = 1; break; }
           if (ne) { int i = 0; for (; line[i] && i < 1023; i++) lastcmd[i] = line[i]; lastcmd[i] = 0; } }
 
-        /* run the line: a `for` loop, or a ';'-separated list of && / || pipelines */
         if (run_input_line(line, cwd)) break;
-        g_returning = 0; g_loopbrk = 0; g_errexit_tripped = 0;   /* a stray `return`/`break`, or a `set -e` trip, must not wedge the next prompt line (the interactive shell survives) */
+        g_returning = 0; g_loopbrk = 0; g_errexit_tripped = 0;
     }
     return 0;
 }

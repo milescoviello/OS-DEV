@@ -1,0 +1,14 @@
+<svg width="96" height="72" viewBox="0 0 48 36" fill="navy" stroke-width="2">
+<!-- a comment > with a mark -->
+<rect x="1" y="1" width="12" height="9" rx="3" fill="#f80" stroke="#123456"/>
+<rect x="15" y="1.5" width="10.25" height="8" fill="rgb(10, 200, 90)" opacity=".5"/>
+<circle cx="32" cy="6" r="5" stroke="red" fill-opacity="40%"/>
+<ellipse cx="42" cy='6' rx="5" ry="3" fill="teal" transform="rotate(30 42 6)"/>
+<line x1="1" y1="14" x2="20" y2="20"/>
+<line x1="1" y1="20" x2="20" y2="14" stroke="lime" stroke-opacity="0.6"/>
+<polyline points="22,14 26,20 30,14 34,20" fill="none" stroke="purple"/>
+<polygon points="36 13 46 13 41 22" style="fill: gold; stroke: brown; stroke-width: 1"/>
+<rect x="2" y="24" width="8" height="8" transform="translate(4,2) scale(.8) skewX(20)" fill="currentColor"/>
+<rect x="14" y="24" width="8" height="8" transform="matrix(.7 .3 -.3 .7 6 2)" fill="transparent" stroke="#0af"/>
+<rect x="26" y="25" width="14" height="6" ry="2" fill="inherit" stroke="inherit"/>
+</svg>
