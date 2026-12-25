@@ -1,5 +1,5 @@
 pub mod account;
-mod float_state;
+pub mod float_state;
 #[cfg(not(test))]
 mod lock_test;
 pub mod new;
@@ -24,7 +24,7 @@ pub use new::adopt_this_cpu;
 #[cfg(test)]
 pub use sleep::WouldWait;
 pub use sleep::{do_not_wait, forget_wake, sleep_ms, sleep_until_woken, wait as block, wake, wake_sleepers};
-pub use stop::{enter_kernel, leave_kernel};
+pub use stop::{enter_kernel, leave_kernel, resume, stop};
 pub use switch::{give_way, give_way_to_all, tick};
 
 use crate::bindings::{
