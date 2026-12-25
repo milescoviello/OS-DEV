@@ -2551,10 +2551,6 @@ static void lx_dispatch_body(struct registers *r) {
                 r->rax = (uint64_t)-(long)LX_ENOMEM; break;
             }
             app_mprotect(fbase, (uint64_t)len, (int)prot);
-            { extern void app_protnote_mmap(uint64_t start, uint64_t len, int prot);
-              app_protnote_mmap(fbase, (uint64_t)len, (int)prot); }
-        { extern void app_mmap_postcheck(uint64_t b, uint64_t l, int p, const char *how);
-          app_mmap_postcheck(fbase, (uint64_t)len, (int)prot, "file"); }
             r->rax = fbase;
             break;
         }
@@ -2582,10 +2578,6 @@ static void lx_dispatch_body(struct registers *r) {
             r->rax = (uint64_t)-(long)LX_ENOMEM; break;
         }
         app_mprotect(base, (uint64_t)len, (int)prot);
-        { extern void app_protnote_mmap(uint64_t start, uint64_t len, int prot);
-          app_protnote_mmap(base, (uint64_t)len, (int)prot); }
-        { extern void app_mmap_postcheck(uint64_t b, uint64_t l, int p, const char *how);
-          app_mmap_postcheck(base, (uint64_t)len, (int)prot, "anon"); }
         r->rax = base;
         break;
     }

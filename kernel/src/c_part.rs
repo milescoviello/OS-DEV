@@ -55,7 +55,7 @@ extern "C" fn drm_is_node_path(_: *const c_char) -> c_int {
 not_here! {
     app_out_to_of app_current drm_open_node drm_close_node
     app_arg app_cr3 app_cwd_load app_cwd_str app_exe_str app_faults app_format_auxv app_format_fds
-    app_format_limits app_format_maps app_format_pagemap app_format_smaps app_heap_bytes app_io_counts
+    app_format_limits app_heap_bytes app_io_counts
     app_is_pledged app_ns_id app_oom_adj_get app_oom_adj_set app_oom_kill app_oom_score_of app_pgid_of
     app_pid_of app_pledge_format app_ppid app_promises app_request_kill app_set_traced app_sid_of
     app_sigfd_read app_sigfd_ready app_sstep_get app_task app_title app_vma_count console_write_n

@@ -25,46 +25,21 @@ struct app {
     char        exe_path[VFS_PATH_MAX];
     uint64_t cr3, entry, ustack;
     uint64_t heap_end;
-#define APP_MAXVMA 4096
 #define HUGE_SIZE  0x200000ull
-#define vma_full(a) (vma_pick_slot(a) < 0)
-#define vma_has_offset(v) ((v).file_backed || (v).mfd >= 0)
-#define VMA_NEW(a, slot) do { uint64_t _vf = vma_alloc_lock(a);                                          \
-                        (slot) = vma_pick_slot(a);                                                 \
-                        if ((slot) < 0) (slot) = 0; \
-                        for (unsigned _b = 0; _b < sizeof (a)->vma[0]; _b++) ((char *)&(a)->vma[(slot)])[_b] = 0; \
-                        (a)->vma[(slot)].oline = (unsigned short)__LINE__; \
-                        (a)->vma[(slot)].fidx = -1; (a)->vma[(slot)].mfd = -1;                     \
-                        (a)->vma[(slot)].prot = VMA_PROT_READ | VMA_PROT_WRITE;                    \
-                        (a)->vma[(slot)].len = 1; \
-                        if ((slot) >= (a)->nvma) (a)->nvma = (slot) + 1;                           \
-                        vma_alloc_unlock(a, _vf); } while (0)
-
 #define VMA_PROT_READ  0x1
 #define VMA_PROT_WRITE 0x2
 #define VMA_PROT_EXEC  0x4
-    struct { uint64_t start, len; int sealed, uffd, file_backed, locked, huge, shared; uint64_t foff; short fidx; short mfd; uint8_t prot; uint64_t fvalid; unsigned short oline; } vma[APP_MAXVMA];
-    int      nvma;
-    volatile int vma_lk;
     struct app *out_to;
     int      cr3_borrowed;
     int      vfork_parent;
     volatile int vfork_waiting;
     unsigned long lxcalls;
     unsigned long lxcalls_seen; int stall_ticks, stall_told;
-    void    *vma_owner;
-    int      vma_depth;
-    uint64_t mmap_next;
-    int      mlock_future;
-    uint64_t aslr_mmap_base;
     uint64_t minflt, majflt;
     int      cwd_synth; char cwd_sub[128]; uint32_t cwd_fat;
-    uint64_t last_fault_page, last_fault_err;
-    int      fault_repeat;
     char     cwd_path[160];
     uint64_t fork_sig_blocked;
     int      lxabi;
-    int      unmapped_told;
     int      traced;
     uint32_t *gfx;
     int       gfx_w, gfx_h;
@@ -127,8 +102,6 @@ struct app {
     volatile int trace_sig;
     void    *trace_sup;
     int      trace_stepping;
-    uint64_t cowq[64];
-    int      ncowq;
     struct bpf_insn seccomp_prog[BPF_MAXINSN];
     int      seccomp_n;
 };
@@ -140,3 +113,15 @@ int  descriptors_fork(struct app *child, struct app *parent);
 void descriptors_exec(struct app *a);
 void descriptors_end(struct app *a);
 int  descriptors_streams(struct app *a);
+
+void mappings_start(struct app *a);
+void mappings_choose_address(struct app *a);
+int  mappings_add(struct app *a, uint64_t start, uint64_t len, int prot);
+int  mappings_add_file(struct app *a, const char *path, uint64_t start, uint64_t len, uint64_t offset, uint64_t filled,
+                       int prot);
+int  mappings_fork(struct app *child, struct app *parent);
+void mappings_begin_exec(struct app *a);
+void mappings_finish_exec(struct app *a, int is_started);
+void mappings_end(struct app *a);
+int  mappings_is_shared(uint64_t at);
+int  mappings_place(struct app *a, uint64_t at, char *path, uint64_t *offset);

@@ -496,8 +496,8 @@ void kmain_budget(const char *when) {
                       "multi-sector request is being shredded\n", sect / cmds);
     kprintf("[budget]   faults   %7lu Mcycles elapsed   %lu ring-3 faults, %lu repaired by demand paging\n",
             pf / 1000000, g_pf_count, g_pf_repaired);
-    {   uint64_t maj = 0, min = 0, cow = 0, spur = 0, oth = 0;
-        app_fault_kinds(&maj, &min, &cow, &spur, &oth);
+    {   uint64_t maj = 0, min = 0, cow = 0, spur = 0, repairs = 0;
+        app_fault_kinds(&maj, &min, &cow, &spur, &repairs);
         kprintf("[budget]     %8lu MAJOR   filled from a file (16-page readahead in front of them)\n", maj);
         kprintf("[budget]     %8lu MINOR   demand-zero anonymous: no readahead, no disk\n", min);
         kprintf("[budget]     %8lu COW     a write to a page inherited from a fork\n", cow);
@@ -506,13 +506,8 @@ void kmain_budget(const char *when) {
         if (g_pf_count > named)
             kprintf("[budget]     %8lu UNCLASSIFIED -- faults the handler took that none of the above explains\n",
                     g_pf_count - named);
-        {   extern uint64_t g_fsbase_repairs;
-            if (g_fsbase_repairs)
-                kprintf("[budget]     %8lu FS_BASE REPAIRS -- a thread found running with a ZERO TLS base\n"
-                        "[budget]              against a good saved one, reloaded and retried. Each one is a\n"
-                        "[budget]              crash that did not happen and a bug that is still unfound.\n",
-                        g_fsbase_repairs);
-        }
+        if (repairs)
+            kprintf("[budget]     %8lu threads ran with a wrong thread pointer, which was loaded again\n", repairs);
         if (cow > maj + min)
             kprintf("[budget]     COPY-ON-WRITE DOMINATES: the cost is fork, not the disk and not demand-zero\n");
     }
@@ -577,6 +572,8 @@ void kmain_budget(const char *when) {
     }
 }
 
+static int g_fault_vaddr_test;
+
 void kmain(uint64_t mb_info, uint64_t magic) {
     g_boot_tsc0 = km_tsc();
     console_init();
@@ -602,16 +599,10 @@ void kmain(uint64_t mb_info, uint64_t magic) {
         if (cmdline_has(cl, "nodmawrite")) { extern int g_ata_dma_writes; g_ata_dma_writes = 0; }
         if (cmdline_has(cl, "ffshot")) { g_lxabi_test = 1; g_ffshot = 1; }
         if (cmdline_has(cl, "ffdata")) g_ffdata = 1;
-        if (cmdline_has(cl, "freepoison")) { extern int g_freepoison; g_freepoison = 1;
-            kprintf("[boot] freepoison: every guest frame that becomes free is filled with "
-                    "0xDEADF00DDEADF00D -- if the guest faults on that, we freed a page it still maps\n"); }
-        if (cmdline_has(cl, "cowbatch")) { extern int g_cow_batch; g_cow_batch = 1;
-            kprintf("[boot] cowbatch: M2102's batched COW free re-enabled -- this CORRUPTS the "
-                    "guest on more than one core (M2106), for bisection only\n"); }
         if (cmdline_has(cl, "lxmapcmp")) { g_lxabi_test = 1; g_lxmapcmp = 1; }
         if (cmdline_has(cl, "readers")) g_readers = 1;
         if (cmdline_has(cl, "bcachesmall")) { extern int g_bcache_small; g_bcache_small = 1; }
-        if (cmdline_has(cl, "faultvaddr")) { extern int g_fault_vaddr_test; g_fault_vaddr_test = 1; }
+        if (cmdline_has(cl, "faultvaddr")) g_fault_vaddr_test = 1;
         if (cmdline_has(cl, "diskbench")) g_diskbench = 1;
         if (cmdline_has(cl, "noflush")) { extern int g_ata_write_flush; g_ata_write_flush = 0; }
         if (cmdline_has(cl, "lxabitest"))  g_lxabi_test = 1;
@@ -624,7 +615,6 @@ void kmain(uint64_t mb_info, uint64_t magic) {
         if (cmdline_has(cl, "lxout")) { g_lx_out_log = 1; }
         if (cmdline_has(cl, "lxnettrace")) g_net_trace = 1;
         if (cmdline_has(cl, "polltrace")) { extern int g_poll_trace; g_poll_trace = 1; }
-        if (cmdline_has(cl, "vmaaudit"))   { extern int g_vma_audit; g_vma_audit = 1; }
         if (cmdline_has(cl, "lxstress"))   { g_lxabi_test = 1; g_lxstress = 1; }
         if (cmdline_has(cl, "lxcagetest")) { g_lxabi_test = 1; g_lxcage = 1; }
         if (cmdline_has(cl, "lxnodetest"))  { g_lxabi_test = 1; g_lxnode_test = 1; }
@@ -1181,8 +1171,6 @@ void kmain(uint64_t mb_info, uint64_t magic) {
                         app_set_next_env("MOZ_ACCELERATED=0");
                     }
                     app_set_next_env("MOZ_DISABLE_CONTENT_SANDBOX=1");
-                    unsigned long madv0  = app_madv_unaligned();
-                    unsigned long mprot0 = app_mprot_unaligned();
                     unsigned long trunc0 = lx_path_truncations();
                     kprintf("[ff] spawning FIREFOX against our compositor "
                             "(content in the PARENT process: MOZ_FORCE_DISABLE_E10S)...\n");
@@ -1339,10 +1327,8 @@ void kmain(uint64_t mb_info, uint64_t magic) {
                             int st = app_state_of(fpid);
                             int bp2 = app_biggest_pid();
                             kprintf("[ff] t=%ds launcher pid %d state=%d, browser pid %d, "
-                                    "%u Wayland client(s), syscalls +%lu, %lu unaligned madvise, "
-                                    "%lu unaligned mprotect, %lu truncated path(s)\n",
+                                    "%u Wayland client(s), syscalls +%lu, %lu truncated path(s)\n",
                                     (t + 1) * 15, fpid, st, bp2, wl_clients_connected(), now - prev,
-                                    app_madv_unaligned() - madv0, app_mprot_unaligned() - mprot0,
                                     lx_path_truncations() - trunc0);
                             prev = now;
                             {   int cpid = 0, csig = lx_fatal_signal(&cpid);
@@ -1805,7 +1791,7 @@ void kmain(uint64_t mb_info, uint64_t magic) {
     }
     memory_files_selftest();
     { extern void vmm_hhdm_selftest(void); vmm_hhdm_selftest(); }
-    { extern void app_fault_vaddr_selftest(void); app_fault_vaddr_selftest(); }
+    if (g_fault_vaddr_test) mappings_test_library_address();
     if (g_readers) blockdev_readers_check();
     files_selftest();
     shm_selftest();

@@ -41,6 +41,24 @@ fn live() -> u64 {
     unsafe { read_register(FS_BASE) }
 }
 
+pub static REPAIRS: AtomicU64 = AtomicU64::new(0);
+
+/// A thread that runs with a wrong thread pointer reads the variables of another one. Where the register is lost is
+/// not known, so every page fault looks for it.
+pub fn repair() -> bool {
+    const MOST_REPORTS: u64 = 8;
+    let saved = with_current(0, |task| task.fs_base);
+    let found = live();
+    if saved == 0 || found == saved {
+        return false;
+    }
+    load(saved);
+    if REPAIRS.fetch_add(1, Relaxed) < MOST_REPORTS {
+        log!("[fault] tid {} ran with the thread pointer {found:#x} instead of {saved:#x}", id());
+    }
+    true
+}
+
 /// Loading a selector clears the register behind the back of the kernel. A copy of what was loaded last would not notice.
 fn test() {
     const ADDRESS: u64 = 0x7000_1122_3000;

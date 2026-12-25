@@ -15,6 +15,10 @@ const KEEPS_TARGET: c_int = 1;
 const EXCHANGES: c_int = 2;
 
 static DISK_ERRORS: AtomicU64 = AtomicU64::new(0);
+
+pub fn errors() -> u64 {
+    DISK_ERRORS.load(Relaxed)
+}
 static LAST_ERROR: AtomicPtr<c_char> = AtomicPtr::new(null_mut());
 
 impl From<ext2::Error> for files::Error {

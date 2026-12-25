@@ -86,6 +86,11 @@ impl Process {
             .filter(|task| !task.is_null())
     }
 
+    pub fn has_more_threads(self) -> bool {
+        // SAFETY: a process keeps a thread in its list until the thread is freed.
+        self.threads().any(|task| unsafe { task::is_alive(task) })
+    }
+
     /// C changes the table too, so a field is read or written by itself and no reference to it stays.
     pub fn get<T>(self, read: impl FnOnce(&app) -> T) -> T {
         // SAFETY: the table is static, and its fields are plain numbers and pointers.

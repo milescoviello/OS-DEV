@@ -4,7 +4,9 @@ use core::fmt::{self, Write};
 use super::kernel::{Text, WaitsIn};
 use super::window::Window;
 use crate::bindings::*;
+use crate::mappings;
 use crate::memory::space;
+use crate::processes;
 use crate::task::{self, account};
 use crate::trace;
 
@@ -283,6 +285,10 @@ impl Process {
         out.add_from_c(|room, size| unsafe { format(self.program, room, size) })
     }
 
+    fn print_own(&self, out: &mut Window, print: fn(processes::Process, &mut Window) -> fmt::Result) -> fmt::Result {
+        processes::Process::of(self.program.cast()).map_or(Ok(()), |process| print(process, out))
+    }
+
     pub fn print(&self, file: &[u8], out: &mut Window) -> fmt::Result {
         let program = self.program;
         match file {
@@ -307,13 +313,13 @@ impl Process {
             b"strace" => trace::print_calls(self.id, out),
             b"regs" => self.registers(out),
             b"sstrace" => self.steps(out),
-            b"maps" => self.print_with(out, app_format_maps),
+            b"maps" => self.print_own(out, mappings::print_maps),
             // SAFETY: as in `pages`.
             b"comm" => writeln!(out, "{}", unsafe { shown(app_title(program)) }),
             b"limits" => self.print_with(out, app_format_limits),
             b"auxv" => self.print_with(out, app_format_auxv),
-            b"smaps" => self.print_with(out, app_format_smaps),
-            b"pagemap" => self.print_with(out, app_format_pagemap),
+            b"smaps" => self.print_own(out, mappings::print_usage),
+            b"pagemap" => self.print_own(out, mappings::print_pages),
             b"fd" => self.print_with(out, app_format_fds),
             b"cmdline" => self.command(out),
             _ => {

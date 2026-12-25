@@ -63,6 +63,7 @@ unsafe fn bytes<'a>(text: *const c_char) -> &'a [u8] {
 pub fn forget(task: *mut Task) {
     board::forget(task);
     crate::descriptors::forget(task);
+    crate::mappings::forget(task);
     file_lock::forget(task);
     pipe::forget(task);
     queue::forget(task);

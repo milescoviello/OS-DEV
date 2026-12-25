@@ -1,0 +1,146 @@
+mod change;
+mod fault;
+mod fill;
+mod heap;
+mod image;
+mod listing;
+mod map;
+mod programs;
+mod ranges;
+mod report;
+mod supply;
+#[cfg(test)]
+mod tests;
+mod unmap;
+mod write_back;
+
+use core::ops::Range;
+
+use crate::lock::{TaskGuard, TaskLock};
+use crate::log;
+use crate::memory::tables::{ADDRESS, HUGE_PAGE, NO_EXECUTE, USER, WRITABLE};
+use crate::memory::{PAGE, flush, frames};
+use crate::processes::{MOST as MOST_PROCESSES, Process};
+use ranges::{Content, EXECUTE, Mapping, READ, Ranges, Refused, WRITE};
+
+pub use fault::handle as handle_fault;
+pub use listing::{print_maps, print_pages, print_usage};
+pub use map::map_named;
+pub use report::describe;
+pub use supply::forget;
+
+const AREA: Range<u64> = 0x1_0000_0000..0x2000_0000_0000;
+
+/// The program's memory may not be touched while this is locked: the page fault that brings a page in locks it too.
+struct Space {
+    ranges: Ranges,
+    before_exec: Option<Ranges>,
+    first_choice: u64,
+    locks_new: bool,
+}
+
+static SPACES: [TaskLock<Space>; MOST_PROCESSES] = [const { TaskLock::new(Space::EMPTY) }; MOST_PROCESSES];
+
+impl Space {
+    const EMPTY: Self = Self { ranges: Ranges::new(), before_exec: None, first_choice: AREA.start, locks_new: false };
+}
+
+pub fn has_mapping(process: Process, address: u64) -> bool {
+    space(process).ranges.find(address).is_some()
+}
+
+pub fn count(process: Process) -> usize {
+    space(process).ranges.all().len()
+}
+
+fn space(process: Process) -> TaskGuard<'static, Space> {
+    SPACES[process.slot()].lock()
+}
+
+/// One lock per step, because whoever goes through the mappings may write to the program's memory in between.
+fn each(process: Process) -> impl Iterator<Item = Mapping> {
+    let mut at = 0;
+    core::iter::from_fn(move || {
+        let next = space(process).ranges.within(&(at..u64::MAX)).first()?.clone();
+        at = next.end;
+        Some(next)
+    })
+}
+
+fn root_of(process: Process) -> u64 {
+    process.get(|program| program.cr3) & ADDRESS
+}
+
+fn page_of(address: u64) -> u64 {
+    address & !(PAGE - 1)
+}
+
+fn whole_pages(len: u64) -> Option<u64> {
+    len.checked_next_multiple_of(PAGE).filter(|&len| len > 0)
+}
+
+fn pages_around(start: u64, len: u64) -> Option<Range<u64>> {
+    let end = start.checked_add(len)?.checked_next_multiple_of(PAGE)?;
+    (len > 0).then(|| page_of(start)..end)
+}
+
+fn page_flags(access: u8) -> u64 {
+    let flag = |is_set, flag| if is_set { flag } else { 0 };
+    flag(access != 0, USER) | flag(access & WRITE != 0, WRITABLE) | flag(access & EXECUTE == 0, NO_EXECUTE)
+}
+
+/// With one thread nobody else uses these pages. Otherwise a frame may only be given to someone else once no CPU
+/// remembers it.
+fn others_forget(process: Process) -> bool {
+    !process.has_more_threads() || flush::others_forget()
+}
+
+/// Frames that are no longer mapped, but that other CPUs may still remember.
+struct Leaving {
+    process: Process,
+    pages: [u64; Self::ROOM],
+    len: usize,
+    huge: Option<u64>,
+}
+
+impl Leaving {
+    const ROOM: usize = 128;
+
+    fn new(process: Process) -> Self {
+        Self { process, pages: [0; Self::ROOM], len: 0, huge: None }
+    }
+
+    fn add(&mut self, frame: u64) {
+        self.pages[self.len] = frame;
+        self.len += 1;
+        if self.len == Self::ROOM {
+            self.release();
+        }
+    }
+
+    fn add_huge(&mut self, frame: u64) {
+        self.huge = Some(frame);
+        self.release();
+    }
+
+    fn release(&mut self) {
+        let (count, huge) = (core::mem::take(&mut self.len), self.huge.take());
+        if count == 0 && huge.is_none() {
+            return;
+        }
+        if !others_forget(self.process) {
+            log!("[vmm] {count} pages of a program are kept: another CPU may still use them");
+            return;
+        }
+        self.pages[..count].iter().for_each(|&frame| frames::release(frame));
+        if let Some(frame) = huge {
+            frames::release_run(frame, HUGE_PAGE / PAGE);
+        }
+    }
+}
+
+impl Drop for Leaving {
+    fn drop(&mut self) {
+        self.release();
+    }
+}

@@ -9,7 +9,7 @@ use super::interrupt::{self, is_from_ring_3};
 use super::{faulting_address, gdb, gfni, halt, local_apic, time_stamp};
 use crate::bindings::{self, registers};
 use crate::memory::{stacks, tables};
-use crate::{acpi, console, log, symbols, task, user};
+use crate::{acpi, console, log, mappings, symbols, task, user};
 
 const DEBUG: usize = 1;
 const BREAKPOINT: usize = 3;
@@ -29,11 +29,12 @@ static REPORTS: AtomicU32 = AtomicU32::new(0);
 static PANICKING_CPU: AtomicI32 = AtomicI32::new(NO_CPU);
 static RESTARTS_AFTER_PANIC: AtomicBool = AtomicBool::new(false);
 
-unsafe extern "C" {
-    static g_pf_count: AtomicU64;
-    static g_pf_cycles: AtomicU64;
-    static g_pf_repaired: AtomicU64;
-}
+#[unsafe(no_mangle)]
+static g_pf_count: AtomicU64 = AtomicU64::new(0);
+#[unsafe(no_mangle)]
+static g_pf_cycles: AtomicU64 = AtomicU64::new(0);
+#[unsafe(no_mangle)]
+static g_pf_repaired: AtomicU64 = AtomicU64::new(0);
 
 const NAMES: [&str; 32] = [
     "Divide Error",
@@ -141,24 +142,17 @@ fn print_system_calls(page_fault: Option<u64>, why: &CStr) {
 
 fn repair_page(registers: &registers, address: u64) -> bool {
     let start = time_stamp();
-    // SAFETY: the address and error code are from the running program's page fault.
-    let is_repaired = unsafe { bindings::app_fault_handle(address, registers.err_code) } != 0;
-    // SAFETY: C defines these counters, and `AtomicU64` has the layout of the `uint64_t` they are.
-    unsafe {
-        g_pf_cycles.fetch_add(time_stamp() - start, Relaxed);
-        g_pf_count.fetch_add(1, Relaxed);
-        g_pf_repaired.fetch_add(is_repaired.into(), Relaxed);
-    }
+    let is_repaired = mappings::handle_fault(address, registers.err_code);
+    g_pf_cycles.fetch_add(time_stamp() - start, Relaxed);
+    g_pf_count.fetch_add(1, Relaxed);
+    g_pf_repaired.fetch_add(is_repaired.into(), Relaxed);
     is_repaired
 }
 
 fn describe(address: u64, page_fault: Option<u64>) {
-    // SAFETY: only looks at the running program's memory map.
-    unsafe {
-        bindings::app_describe_addr(address);
-        if let Some(address) = page_fault {
-            bindings::app_describe_fault_addr(address);
-        }
+    mappings::describe(address);
+    if let Some(address) = page_fault {
+        mappings::describe(address);
     }
 }
 

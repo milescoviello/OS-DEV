@@ -17,44 +17,43 @@ pub const MOST_BYTES: u64 = MOST_PAGES * PAGE;
 struct Block {
     name: Name<NAME>,
     frames: Vec<Frame>,
-    /// C callers read this list after the lock is free, so it is never moved.
-    addresses: Vec<u64>,
 }
 
 static ALL: Lock<[Option<Block>; BLOCKS]> = Lock::new([const { None }; BLOCKS]);
 
 impl Block {
     fn new(name: Name<NAME>, pages: usize) -> Option<Self> {
-        let (mut frames, mut addresses) = (Vec::new(), Vec::new());
+        let mut frames = Vec::new();
         frames.try_reserve_exact(pages).ok()?;
-        addresses.try_reserve_exact(pages).ok()?;
         for _ in 0..pages {
-            let frame = Frame::zeroed()?;
-            addresses.push(frame.address());
-            frames.push(frame);
+            frames.push(Frame::zeroed()?);
         }
-        Some(Self { name, frames, addresses })
+        Some(Self { name, frames })
+    }
+
+    fn share(&self) -> Option<Vec<Frame>> {
+        let mut shared = Vec::new();
+        shared.try_reserve_exact(self.frames.len()).ok()?;
+        for frame in &self.frames {
+            shared.push(Frame::shared(frame.address())?);
+        }
+        Some(shared)
     }
 }
 
-fn open(name: &[u8], size: u64) -> Option<(*mut u64, usize)> {
+pub fn open(name: &[u8], size: u64) -> Option<Vec<Frame>> {
     let name = Name::cut(name)?;
     let pages = size.div_ceil(PAGE).max(1);
     if pages > MOST_PAGES {
         return None;
     }
     let mut all = ALL.lock();
-    let known = all.iter().position(|slot| slot.as_ref().is_some_and(|slot| slot.name == name));
-    let slot = match known {
-        Some(slot) => slot,
-        None => {
-            let slot = all.iter().position(Option::is_none)?;
-            all[slot] = Some(Block::new(name, pages as usize)?);
-            slot
-        }
-    };
-    let block = all[slot].as_mut()?;
-    Some((block.addresses.as_mut_ptr(), block.frames.len()))
+    let known = all.iter().flatten().find(|block| block.name == name);
+    if let Some(known) = known {
+        return known.share();
+    }
+    let slot = all.iter_mut().find(|slot| slot.is_none())?;
+    slot.insert(Block::new(name, pages as usize)?).share()
 }
 
 pub fn unlink(name: &[u8]) -> Option<()> {
@@ -66,7 +65,9 @@ pub fn unlink(name: &[u8]) -> Option<()> {
 fn test() {
     const NAME: &[u8] = b"/check";
     let (first, second) = (open(NAME, 2 * PAGE), open(NAME, 2 * PAGE));
-    let is_shared = first.is_some_and(|(_, pages)| pages == 2) && first == second;
+    let is_shared = first.zip(second).is_some_and(|(first, second)| {
+        first.len() == 2 && first.iter().map(Frame::address).eq(second.iter().map(Frame::address))
+    });
     let has_limit = open(b"/too-large", MOST_BYTES + 1).is_none();
     let result = if is_shared && has_limit && unlink(NAME).is_some() { "ok" } else { "FAIL" };
     log!("[ {result} ] shared memory: a name leads to the same frames, up to the largest size");
@@ -91,11 +92,5 @@ pub fn print(out: &mut impl Write) -> fmt::Result {
 }
 
 export! {
-    unsafe fn shm_get(name: *const c_char, size: u64, frames: *mut *mut u64, pages: *mut c_int) -> c_int {
-        let Some((addresses, count)) = open(bytes(name), size) else { return -1 };
-        frames.write(addresses);
-        pages.write(count as c_int);
-        0
-    }
     unsafe fn shm_unlink(name: *const c_char) -> c_int { if unlink(bytes(name)).is_some() { 0 } else { -1 } }
 }

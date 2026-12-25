@@ -4,6 +4,7 @@ use core::hint::spin_loop;
 use core::ops::{Deref, DerefMut};
 use core::sync::atomic::{AtomicBool, Ordering::*};
 
+use crate::memory::flush;
 use crate::{cpu, task};
 
 const SPINS_PER_TURN: u32 = 1000;
@@ -134,6 +135,8 @@ impl<T> TaskLock<T> {
         let mut turns = 0;
         while (0..SPINS_PER_TURN).all(|_| self.is_held_by_another()) {
             turns += 1;
+            // The holder may be asking every CPU to forget a page, and system calls have interrupts off.
+            flush::pay();
             // System calls run with interrupts off, so nothing else would let a holder run that needs this CPU.
             if are_interrupts_on() || turns % TURNS_WITHOUT_INTERRUPTS == 0 {
                 task::give_way();

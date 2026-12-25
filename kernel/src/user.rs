@@ -2,7 +2,7 @@ use core::ffi::c_int;
 
 use capi::export;
 
-use crate::bindings::app_fault_handle;
+use crate::mappings::handle_fault;
 use crate::memory::PAGE;
 use crate::memory::tables::{COPY_ON_WRITE, UserPage, WRITABLE, user_page};
 
@@ -10,8 +10,7 @@ const WRITE_TO_PRESENT_PAGE: u64 = 0x7;
 
 /// Pages appear when a program first touches them, and a shared page is copied before anything is written to it.
 fn is_ready(page: u64) -> bool {
-    // SAFETY: does what the running program's own access to the page would do.
-    let fault = |error| unsafe { app_fault_handle(page, error) } != 0;
+    let fault = |error| handle_fault(page, error);
     match user_page(page) {
         UserPage::Missing => fault(0) && matches!(user_page(page), UserPage::Mapped(_)),
         UserPage::Forbidden => false,
@@ -75,10 +74,9 @@ pub fn prepare_write(start: u64, len: u64) -> bool {
     let is_own =
         |page| matches!(user_page(page), UserPage::Mapped(entry) if entry & (COPY_ON_WRITE | WRITABLE) == WRITABLE);
     is_range_ready(start, len)
-        && (start & !(PAGE - 1)..end).step_by(PAGE as usize).all(|page| {
-            // SAFETY: does what the running program's own write to the page would do.
-            is_own(page) || unsafe { app_fault_handle(page, WRITE_TO_PRESENT_PAGE) } != 0 && is_own(page)
-        })
+        && (start & !(PAGE - 1)..end)
+            .step_by(PAGE as usize)
+            .all(|page| is_own(page) || handle_fault(page, WRITE_TO_PRESENT_PAGE) && is_own(page))
 }
 
 pub fn has_end(start: u64, most: u64) -> bool {

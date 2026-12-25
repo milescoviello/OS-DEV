@@ -1,4 +1,3 @@
-use core::ffi::c_int;
 use core::sync::atomic::{AtomicU64, Ordering::*};
 
 use capi::export;
@@ -128,7 +127,8 @@ fn share_page(child: u64, address: u64, entry: &AtomicU64) -> Option<()> {
     }
 }
 
-fn fork(child: u64) -> Option<()> {
+/// The running program's pages become its child's too.
+pub fn fork(child: u64) -> Option<()> {
     let is_shared = user_pages(root()).try_for_each(|(address, entry)| share_page(child, address, entry));
     forget_all();
     is_shared
@@ -170,7 +170,6 @@ export! {
     }
     fn vmm_create_address_space() -> u64 { create().unwrap_or(0) }
     fn vmm_destroy_address_space(space: u64) { destroy(space & ADDRESS) }
-    fn vmm_fork_cow(child: u64) -> c_int { if fork(child & ADDRESS).is_some() { 0 } else { -1 } }
 }
 
 export! {

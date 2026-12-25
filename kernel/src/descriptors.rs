@@ -19,9 +19,9 @@ use core::ffi::c_int;
 use core::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, Ordering::Relaxed};
 
 use crate::lock::Lock;
-use crate::log;
 use crate::processes::{MOST as MOST_PROCESSES, Process};
 use crate::wait::Wait;
+use crate::{log, memory_files};
 pub use event::forget;
 use kinds::Kind;
 pub use kinds::{FAILED, Outcome, Refusal, Step};
@@ -169,6 +169,20 @@ fn add_pair(process: Process, kinds: [Kind; 2], waits: bool, ends_at_exec: bool)
 
 fn get(process: Process, number: c_int) -> Option<Arc<Open>> {
     Some(table(process).lock().get(index(number)?)?.open.clone())
+}
+
+pub fn memory_file_of(process: Process, number: c_int) -> Option<memory_files::Shared> {
+    match &get(process, number)?.kind {
+        Kind::Memory(file) => Some(memory_files::Shared::new(file.file())),
+        _ => None,
+    }
+}
+
+pub fn node_of(process: Process, number: c_int) -> Option<c_int> {
+    match &get(process, number)?.kind {
+        Kind::Node(node) => Some(node.number()),
+        _ => None,
+    }
 }
 
 fn own(number: c_int) -> Option<Arc<Open>> {
