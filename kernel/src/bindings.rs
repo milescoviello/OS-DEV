@@ -596,6 +596,7 @@ unsafe extern "C" {
     pub fn task_sched_rr_get_interval(sec: *mut core::ffi::c_long, nsec: *mut core::ffi::c_long);
     pub fn task_set_affinity(mask: u32) -> core::ffi::c_int;
     pub fn task_get_affinity() -> u32;
+    pub fn lock_selftest();
     pub fn timer_init();
     pub fn timer_calibrate_tsc();
     pub fn timer_ticks() -> u64;

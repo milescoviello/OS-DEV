@@ -101,6 +101,7 @@ if grep -aq "^\[tlbtest\] FAIL" "$LOG"; then
     grep -a "^\[tlbtest\] FAIL" "$LOG" | head -3 | sed 's/^/           /'
     fail=1
 fi
+require "a holder that can run only here goes on"  "a task that waits for a lock with interrupts off lets the holder run"
 require "concurrent config reads of 2 devices"  "PCI 0xCF8/0xCFC address/data pair is indivisible under concurrent readers (M1914)"
 cs_n=$(grep -c '^\[cs\]' "$LOG" 2>/dev/null || true)
 cs_bad=$(grep '^\[cs\]' "$LOG" 2>/dev/null | grep -c 'A.*B\|B.*A' || true)

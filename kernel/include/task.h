@@ -20,6 +20,7 @@ typedef struct task {
     uint64_t      last_in;
     uint64_t      nswitch;
     volatile int  in_kernel;
+    int           locks;
     volatile int  stop_pending;
     uint64_t      utime_ms;
     uint64_t      stime_ms;
@@ -124,4 +125,4 @@ int     task_get_sched_priority(void);
 void    task_sched_rr_get_interval(long *sec, long *nsec);
 int      task_set_affinity(uint32_t mask);
 uint32_t task_get_affinity(void);
-
+void lock_selftest(void);

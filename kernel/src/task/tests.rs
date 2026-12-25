@@ -172,3 +172,27 @@ fn every_ready_task_runs_soon_after_one_gave_way_often() {
     assert!([holder, never_waits, spinner, only_there].into_iter().all(|turns| turns > 100), "{turns:?}");
     assert!(own_loop < 10, "{turns:?}");
 }
+
+#[test]
+fn a_task_that_holds_a_lock_goes_on_until_it_let_go() {
+    let _turn = crate::cpu::TEST_TURN.lock();
+    // SAFETY: a task of zeros is valid.
+    let [mut running, mut other]: [Task; 2] = [const { unsafe { core::mem::zeroed() } }; 2];
+    use_cpu(0);
+    let before = this_cpu().current.swap(&raw mut running, Relaxed);
+    (running.next, other.next) = (&raw mut other, &raw mut running);
+    for (locks, state, wanted) in
+        [(1, READY, (READY, 1)), (1, BLOCKED, (READY, 1)), (0, READY, (STOPPED, 0)), (0, BLOCKED, (STOPPED, 0))]
+    {
+        (other.locks, other.state, other.stop_pending) = (locks, state, 0);
+        // SAFETY: both tasks live as long as the test, and only this thread uses them.
+        unsafe { stop::stop(&raw mut other) };
+        assert_eq!((other.state, other.stop_pending), wanted, "{locks} locks in state {state}");
+    }
+    let lock = crate::lock::TaskLock::new(());
+    let guard = lock.lock();
+    assert_eq!(running.locks, 1);
+    drop(guard);
+    assert_eq!(running.locks, 0);
+    this_cpu().current.store(before, Relaxed);
+}
