@@ -118,7 +118,7 @@ fn open(found: &Found) -> Option<Keyboard> {
     Some(Keyboard { reports: host.reports(found.target, endpoint)?, keys: Keys::default() })
 }
 
-fn poll(mut typed: impl FnMut(u8, u8)) {
+pub fn poll(mut typed: impl FnMut(u8, u8)) {
     let mut keyboard = KEYBOARD.lock();
     let Some(Keyboard { reports, keys }) = keyboard.as_mut() else { return };
     if let Some((report, _)) = reports.next().filter(|&(_, len)| len >= SHORTEST) {
@@ -152,7 +152,6 @@ export! {
         *KEYBOARD.lock() = keyboard;
         result
     }
-    fn usb_kbd_poll() { poll(|_, _| {}) }
     fn usb_kbd_selftest() { self_test() }
 }
 

@@ -1,24 +1,14 @@
 #pragma once
 #include <stdint.h>
 
+void desktop_run(void);
+
 int  display_console_start(int wanted_width, int wanted_height);
 void fbcon_stats(uint64_t *chars, uint64_t *lines, uint64_t *scrolls, uint64_t *cyc_glyph, uint64_t *cyc_scroll);
 
 int      fb_init_mb(uint64_t base, int w, int h, int pitch, int bpp);
 int      fb_width(void);
 int      fb_height(void);
-int      fb_save_png(const char *name);
-void     fb_pixel(int x, int y, uint32_t color);
-uint32_t fb_get_pixel(int x, int y);
-void     fb_fill_rect(int x, int y, int w, int h, uint32_t color);
-void     fb_blit_scaled(int x, int y, const uint32_t *src, int sw, int sh, int scale);
-void     fb_set_clip(int x0, int y0, int x1, int y1);
-void     fb_reset_clip(void);
-void     fb_glyph_fg(int x, int y, char c, uint32_t fg);
-void     fb_text(int x, int y, const char *s, uint32_t color, int scale);
-void     fb_set_target(uint32_t *backbuffer);
-void     fb_present(void);
-void     fb_present_rect(int x, int y, int w, int h);
 
 void svga_init(void);
 void svga_selftest(void);

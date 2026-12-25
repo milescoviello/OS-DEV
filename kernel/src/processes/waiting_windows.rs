@@ -1,11 +1,8 @@
 use alloc::collections::VecDeque;
 use alloc::vec::Vec;
-use core::ffi::{c_char, c_int};
+use core::ffi::c_int;
 
-use capi::export;
-
-use super::{Process, pointer};
-use crate::bindings::app;
+use super::Process;
 use crate::lock::Lock;
 
 const MOST_PAGES: usize = 3;
@@ -53,16 +50,12 @@ pub fn open_page(address: &[u8]) {
     }
 }
 
-export! {
-    fn app_take_pending() -> *mut app { pointer(WAITING.lock().take()) }
+pub fn next() -> Option<Process> {
+    WAITING.lock().take()
 }
 
-export! {
-    unsafe fn app_take_browse(out: *mut c_char, room: c_int) -> c_int {
-        let Some(address) = WAITING.lock().pages.pop_front() else { return 0 };
-        super::names::copy_out(&address, out, usize::try_from(room).unwrap_or(0));
-        1
-    }
+pub fn next_page() -> Option<Vec<u8>> {
+    WAITING.lock().pages.pop_front()
 }
 
 #[cfg(test)]

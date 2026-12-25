@@ -73,16 +73,9 @@ void    task_block(void);
 void    task_block_timeout(uint64_t deadline_ms);
 void    task_sleep_ms(uint64_t ms);
 uint64_t task_stack_low_water(const char **who, uint64_t *total);
-void    task_set_name(const char *n);
-const char *task_name_of(task_t *t);
 void task_fs_base_selftest(void);
-void    task_fs_base_live(uint64_t *live, uint64_t *cached, int *core);
-void    task_fs_base_last(int *tid, uint64_t *seq, uint64_t *now);
-int     task_count(void);
 void     sched_selftest(void);
 void     fpu_xsave_arm(void);
 
 typedef struct { int id; int state; void *proc; uint64_t run_ms; uint64_t nswitch; uint64_t rq_wait_ms; uint64_t wchan; int nice; int policy; int rt_priority; } task_info_t;
-void     idle_hlt(void);
-int     task_set_nice(int nice);
 void lock_selftest(void);

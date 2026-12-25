@@ -199,3 +199,7 @@ impl<H: Host> disk::Disk for Bus<H> {
         Bus::write(self, first, data)
     }
 }
+pub fn poll_input() {
+    tablet::poll();
+    keyboard::poll(|_, _| {});
+}

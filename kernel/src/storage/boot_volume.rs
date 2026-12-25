@@ -1,8 +1,7 @@
-use core::ffi::{CStr, c_char, c_int, c_long};
+use core::ffi::c_int;
 use core::fmt::{self, Write};
 
 use capi::export;
-use capi::memory::text;
 use disk::fat::{Found, Stamp, Volume, Writer};
 use disk::journal::{self, Journal};
 use disk::{Disk, SECTOR};
@@ -251,18 +250,8 @@ pub fn free_and_total_bytes() -> (u64, u64) {
     WRITER.lock().as_ref().map_or((0, 0), Writer::free_and_total_bytes)
 }
 
-export! {
-    unsafe fn vfs_df(free: *mut u64, total: *mut u64) {
-        let bytes = WRITER.lock().as_ref().map_or((0, 0), Writer::free_and_total_bytes);
-        free.write(bytes.0);
-        total.write(bytes.1);
-    }
-    unsafe fn vfs_rename(path: *const c_char, name: *const c_char) -> c_long {
-        let renamed = change(|writer, current| writer.rename(current, text(path), text(name)));
-        if renamed.is_none() {
-            return -1;
-        }
-        trace::file_changed(b'r', CStr::from_ptr(path));
-        0
-    }
+pub fn rename(path: &[u8], name: &[u8]) -> Option<()> {
+    change(|writer, current| writer.rename(current, path, name))?;
+    trace::file_changed(b'r', Path::new(&[path]).ok()?.as_c());
+    Some(())
 }

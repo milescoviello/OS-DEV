@@ -1,3 +1,4 @@
+pub const WL_MAXCLIENT: u32 = 8;
 pub const USER_CS: u32 = 27;
 pub const USER_DS: u32 = 35;
 pub const SYS_write: u32 = 1;
@@ -392,7 +393,6 @@ pub const RLIMIT_AS: u32 = 9;
 pub struct app {
     _unused: [u8; 0],
 }
-pub type app_t = app;
 #[repr(C)]
 #[derive(Debug, Copy, Clone)]
 pub struct ext2_extent_t {
@@ -417,6 +417,17 @@ pub struct bpf_ctx {
     pub sport: u32,
     pub dport: u32,
     pub len: u32,
+}
+#[repr(C)]
+#[derive(Debug, Copy, Clone)]
+pub struct wl_layer {
+    pub x: core::ffi::c_int,
+    pub y: core::ffi::c_int,
+    pub w: u32,
+    pub h: u32,
+    pub stride: u32,
+    pub format: u32,
+    pub px: *const u32,
 }
 #[repr(C)]
 #[derive(Debug)]

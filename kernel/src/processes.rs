@@ -1,14 +1,14 @@
 mod activity;
 mod core_dump;
 pub mod embedded;
-mod end;
+pub mod end;
 pub mod exec;
 pub mod fork;
 pub mod limits;
 mod load;
 pub mod memory_use;
 pub mod names;
-mod report;
+pub mod report;
 pub mod rights;
 mod run;
 pub mod screen;
@@ -24,8 +24,6 @@ pub mod waiting_windows;
 use core::ffi::c_int;
 use core::ptr::null_mut;
 use core::sync::atomic::{AtomicBool, AtomicI32, AtomicPtr, AtomicU8, AtomicU64, Ordering::*};
-
-use capi::export;
 
 use crate::bindings::app;
 use crate::files::directory;
@@ -344,6 +342,10 @@ impl Process {
         self.kill();
     }
 
+    pub fn is_alive(self) -> bool {
+        self.is_at(Stage::Alive)
+    }
+
     pub fn kill(self) {
         if self.is_at(Stage::Alive) {
             self.0.is_killed.store(true, Release);
@@ -352,24 +354,10 @@ impl Process {
     }
 }
 
-fn of(program: *mut app, get: impl FnOnce(Process) -> c_int) -> c_int {
-    Process::of(program).map_or(0, get)
-}
-
 fn pointer(process: Option<Process>) -> *mut app {
     process.map_or(null_mut(), Process::as_ptr)
 }
 
-export! {
-    fn app_pid_of(program: *mut app) -> c_int { of(program, Process::id) }
-    fn app_slot_max() -> c_int { MOST as c_int }
-    fn app_alive(program: *mut app) -> c_int { of(program, |process| process.is_at(Stage::Alive).into()) }
-    fn app_exited_slot(slot: c_int) -> *mut app {
-        let place = usize::try_from(slot).ok().and_then(|slot| PLACES.get(slot));
-        pointer(place.map(Process).filter(|process| process.is_at(Stage::Ended)))
-    }
-    fn app_out_to_of(program: *mut app) -> *mut app { pointer(Process::of(program).and_then(Process::shown_in)) }
-    fn app_request_kill(program: *mut app) {
-        if let Some(process) = Process::of(program) { process.kill(); }
-    }
+pub fn ended_at(place: usize) -> Option<Process> {
+    PLACES.get(place).map(Process).filter(|process| process.is_at(Stage::Ended))
 }

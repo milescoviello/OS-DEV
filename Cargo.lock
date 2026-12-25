@@ -49,6 +49,15 @@ dependencies = [
 ]
 
 [[package]]
+name = "desktop"
+version = "0.0.0"
+dependencies = [
+ "draw",
+ "font",
+ "testkit",
+]
+
+[[package]]
 name = "disk"
 version = "0.0.0"
 dependencies = [
@@ -109,6 +118,7 @@ dependencies = [
  "capi",
  "codec",
  "crypto",
+ "desktop",
  "disk",
  "draw",
  "elf",

@@ -14,5 +14,4 @@ void     interrupts_init(void);
 void     interrupts_enable(void);
 
 void     irq_route_ioapic(uint8_t line);
-uint64_t msi_irq_count(uint8_t vector);
 void     watchdog_enable(unsigned seconds);

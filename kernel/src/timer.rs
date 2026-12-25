@@ -154,7 +154,6 @@ export! {
     fn timer_init() { start() }
     fn timer_calibrate_tsc() { calibrate() }
     fn timer_ticks() -> u64 { ticks() }
-    fn timer_hz() -> u32 { HZ as u32 }
     fn timer_ms() -> u64 { ms() }
     fn timer_cycles_per_ms() -> u64 { cycles_per_ms() }
     fn timer_wait(ticks: u64) { task::sleep_ms(ticks * TICK_MS) }

@@ -20,6 +20,7 @@ mod console;
 mod cookies;
 mod cpu;
 mod descriptors;
+mod desktop;
 mod disk_cipher;
 mod display;
 mod executable;

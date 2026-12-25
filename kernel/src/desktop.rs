@@ -1,0 +1,145 @@
+mod clients;
+mod files;
+mod programs;
+pub mod wallpaper;
+
+use core::fmt;
+
+use capi::export;
+use desktop::Desktop;
+use desktop::system::{Date, Disk, Machine, Pointer, System};
+use draw::{Rect, Surface};
+
+use crate::input::{self, mouse};
+use crate::memory::frames;
+use crate::processes::report;
+use crate::storage::boot_volume;
+use crate::timer::clock_chip;
+use crate::{acpi, console, cpu, display, log, net, speaker, task, timer, usb};
+
+const NICEST: i32 = -20;
+
+struct Kernel;
+
+impl System for Kernel {
+    const CURSOR_SIZE: [i32; 2] = mouse::CURSOR_SIZE;
+
+    fn ms(&self) -> u64 {
+        timer::ms()
+    }
+
+    fn cycles(&self) -> u64 {
+        cpu::time_stamp()
+    }
+
+    fn date(&self) -> Date {
+        let [year, month, day, hour, minute, second] = clock_chip::date_and_time();
+        Date { year, month, day, hour, minute, second }
+    }
+
+    fn machine(&self) -> Machine {
+        let (address, gateway, _) = net::addresses();
+        Machine {
+            memory_bytes: frames::bytes_of_ram(),
+            free_memory_bytes: frames::bytes_free(),
+            tasks: task::account::alive(),
+            address: address.0,
+            gateway: gateway.0,
+        }
+    }
+
+    fn disk(&self) -> Disk {
+        let (free_bytes, bytes) = boot_volume::free_and_total_bytes();
+        Disk { bytes, free_bytes }
+    }
+
+    fn log(&self, line: fmt::Arguments) {
+        log!("{line}");
+    }
+
+    fn beep(&mut self) {
+        speaker::play(1800, 30);
+    }
+
+    fn power_off(&mut self) {
+        acpi::power_off();
+    }
+
+    fn restart(&mut self) {
+        acpi::restart();
+    }
+
+    fn next_key(&mut self) -> Option<u8> {
+        input::next_character()
+    }
+
+    fn next_key_event(&mut self) -> Option<u16> {
+        input::next_event()
+    }
+
+    fn pointer(&self) -> Pointer {
+        let (x, y, buttons) = mouse::place_and_buttons();
+        Pointer { x, y, buttons: buttons.cast_unsigned() }
+    }
+
+    fn take_pointer_movement(&mut self) -> [i32; 2] {
+        mouse::take_movement().into()
+    }
+
+    fn take_wheel_turns(&mut self) -> i32 {
+        mouse::take_wheel_turns()
+    }
+
+    fn show(&mut self, picture: &[u32]) {
+        display::show(picture);
+    }
+
+    fn show_part(&mut self, picture: &[u32], part: Rect) {
+        display::show_part(picture, part);
+    }
+
+    fn save_screen(&mut self, name: &[u8]) -> bool {
+        display::save_screen(name, true).is_some()
+    }
+
+    fn draw_cursor(&self, surface: &mut Surface, x: i32, y: i32) {
+        mouse::draw(surface, x, y);
+    }
+
+    fn copy_wallpaper(&self, scene: &mut [u32]) {
+        wallpaper::copy_to(scene);
+    }
+
+    fn set_wallpaper(&mut self, path: &[u8]) -> bool {
+        wallpaper::set(path).is_some()
+    }
+
+    fn take_wallpaper_change(&mut self) -> bool {
+        wallpaper::take_change()
+    }
+}
+
+fn run() -> ! {
+    task::set_nice(NICEST);
+    console::leave_screen();
+    if wallpaper::start().is_none() {
+        log!("[desktop] no memory for the wallpaper");
+    }
+    let mut desktop = Desktop::new(display::size(), Kernel);
+    if desktop.is_none() {
+        log!("[desktop] no memory for a picture of the screen, so there is no desktop");
+    }
+    loop {
+        report::watch_for_silence_everywhere();
+        report::watch_network();
+        usb::poll_input();
+        if let Some(desktop) = &mut desktop {
+            desktop.step();
+        }
+        task::account::halt_until_interrupt();
+    }
+}
+
+export! {
+    fn desktop_run() { run() }
+}

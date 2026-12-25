@@ -14,8 +14,9 @@
 
 The browser program is `user/webview.c`; the page renderer is `crates/browser` and scripts run in `crates/js`.
 
-Rust code that the kernel and programs share is in `crates/`: `acpi`, `browser`, `codec`, `crypto`, `font`, `image`,
-`js`, `tls` and `web`. `capi` gives the remaining C the same functions as before, and `testkit` replays what the C did.
+Rust code that does not depend on the kernel is in `crates/`: `acpi`, `browser`, `codec`, `crypto`, `desktop`, `disk`,
+`draw`, `elf`, `font`, `image`, `js`, `net`, `terminal`, `tls`, `usb` and `web`. `capi` gives the remaining C the same
+functions as before, and `testkit` replays what the C did.
 
 ## Boot
 
@@ -57,8 +58,9 @@ memory code.
 
 ## Desktop
 
-The window manager owns the screen. A native program draws into a pixel buffer that the window manager copies. A
-Linux program connects to the built-in Wayland compositor over a Unix socket and shares its buffers.
+The window manager (`crates/desktop`, run by `kernel/src/desktop.rs`) owns the screen. A native program draws into a
+pixel buffer that the window manager copies. A Linux program connects to the built-in Wayland compositor over a Unix
+socket and shares its buffers.
 
 ## What is trusted
 

@@ -6,7 +6,7 @@ mod ipc;
 mod machine;
 mod memory;
 mod network;
-mod packed_files;
+pub mod packed_files;
 mod processes;
 mod signals;
 #[cfg(test)]

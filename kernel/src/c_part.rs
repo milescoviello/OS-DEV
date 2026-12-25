@@ -25,7 +25,11 @@ extern "C" fn drm_is_node_path(_: *const c_char) -> c_int {
 }
 
 not_here! {
-    desktop_load_image desktop_set_wallpaper drm_open_node drm_close_node drm_ioctl drm_map_frame_ref drm_map_size
+    drm_open_node drm_close_node drm_ioctl drm_map_frame_ref drm_map_size
 
     nvgpu_drm_ok nvgpu_pci_bdf nvgpu_pci_cfg
+
+    wl_client_extent wl_client_layers wl_client_pid wl_client_title_of wl_client_used wl_client_window_ready
+    wl_content_dirty wl_post_axis wl_post_button wl_post_key wl_post_motion wl_post_pointer_leave wl_set_focus_client
+    wl_set_pointer_client
 }

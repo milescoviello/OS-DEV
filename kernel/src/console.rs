@@ -144,13 +144,16 @@ pub unsafe extern "C" fn kprintf(format: *const c_char, mut arguments: ...) {
 
 const _: [unsafe extern "C" fn(*const c_char, ...); 2] = [kprintf, crate::bindings::kprintf];
 
+pub fn leave_screen() {
+    DESKTOP_OWNS_SCREEN.store(true, Relaxed);
+}
+
 export! {
     fn console_init() {
         serial::start();
         text_screen::start();
     }
     fn console_enable_gfx() { USES_FRAMEBUFFER.store(true, Relaxed) }
-    fn console_gfx_release() { DESKTOP_OWNS_SCREEN.store(true, Relaxed) }
 }
 
 pub fn write(text: &[u8]) {

@@ -7,12 +7,10 @@ mod show;
 use core::ffi::c_int;
 use core::sync::atomic::{AtomicBool, Ordering::Relaxed};
 
-use capi::export;
+use terminal::Terminal;
 use terminal::editor::{Editor, History};
 use terminal::keys::{self, Keys, PAGE_DOWN, PAGE_UP};
-use terminal::{Terminal, USUAL_SIZE};
 
-use crate::bindings::app;
 use crate::lock::{Lock, TaskLock, with_interrupts};
 use crate::log;
 use crate::processes::{MOST, Process};
@@ -23,7 +21,7 @@ const LINES_PER_PAGE_KEY: usize = 4;
 pub use clipboard::{MOST as MOST_IN_CLIPBOARD, read as read_clipboard, write as write_clipboard};
 pub use reading::read;
 pub use settings::wants_signals;
-pub use show::watch_for_full_screen;
+pub use show::{draw, has_caret, watch_for_full_screen};
 
 struct Line {
     history: History,
@@ -51,10 +49,6 @@ static WINDOWS: [Window; MOST] = [const { Window::new() }; MOST];
 
 fn window_of(process: Process) -> &'static Window {
     &WINDOWS[process.slot()]
-}
-
-fn window(program: *mut app) -> Option<&'static Window> {
-    Process::of(program).map(window_of)
 }
 
 fn own_window() -> Option<&'static Window> {
@@ -193,47 +187,49 @@ pub fn set_caret(is_shown: c_int) {
     }
 }
 
-export! {
-    fn app_cols() -> c_int { USUAL_SIZE.0 as c_int }
-    fn app_rows() -> c_int { USUAL_SIZE.1 as c_int }
-    fn app_grid_cols(program: *mut app) -> c_int {
-        window(program).map_or(USUAL_SIZE.0, |window| window.look(|terminal| terminal.size().0)) as c_int
+pub fn text_size(process: Process) -> [i32; 2] {
+    let (columns, lines) = window_of(process).look(|terminal| terminal.size());
+    [columns as i32, lines as i32]
+}
+
+pub fn set_text_size(process: Process, [columns, lines]: [i32; 2]) {
+    window_of(process).change_if(|terminal| terminal.resize(columns, lines));
+}
+
+pub fn hides_caret(process: Process) -> bool {
+    window_of(process).look(Terminal::hides_caret)
+}
+
+pub fn paste(process: Process) {
+    window_of(process).paste();
+    process.wake();
+}
+
+pub fn start_selection(process: Process, row: i32, column: i32) {
+    window_of(process).change(|terminal| terminal.start_selection(row, column));
+}
+
+pub fn extend_selection(process: Process, row: i32, column: i32) {
+    window_of(process).change_if(|terminal| terminal.extend_selection(row, column));
+}
+
+pub fn select_word(process: Process, row: i32, column: i32) {
+    let window = window_of(process);
+    if window.change(|terminal| terminal.select_word(row, column)) {
+        window.copy_selection();
     }
-    fn app_grid_rows(program: *mut app) -> c_int {
-        window(program).map_or(USUAL_SIZE.1, |window| window.look(|terminal| terminal.size().1)) as c_int
-    }
-    fn app_set_grid(program: *mut app, columns: c_int, lines: c_int) {
-        if let Some(window) = window(program) { window.change_if(|terminal| terminal.resize(columns, lines)); }
-    }
-    fn app_caret_hidden(program: *mut app) -> c_int {
-        window(program).is_some_and(|window| window.look(Terminal::hides_caret)).into()
-    }
-    fn app_paste(program: *mut app) {
-        if let Some(process) = Process::of(program) {
-            window_of(process).paste();
-            process.wake();
-        }
-    }
-    fn app_sel_begin(program: *mut app, row: c_int, column: c_int) {
-        if let Some(window) = window(program) { window.change(|terminal| terminal.start_selection(row, column)); }
-    }
-    fn app_sel_extend(program: *mut app, row: c_int, column: c_int) {
-        if let Some(window) = window(program) { window.change_if(|terminal| terminal.extend_selection(row, column)); }
-    }
-    fn app_sel_clear(program: *mut app) {
-        if let Some(window) = window(program) { window.change_if(Terminal::end_selection); }
-    }
-    fn app_sel_commit(program: *mut app) {
-        if let Some(window) = window(program) { window.copy_selection(); }
-    }
-    fn app_sel_word(program: *mut app, row: c_int, column: c_int) {
-        if let Some(window) = window(program) && window.change(|terminal| terminal.select_word(row, column)) {
-            window.copy_selection();
-        }
-    }
-    fn app_scroll_frac(program: *mut app, part: c_int, of: c_int) {
-        if let Some(window) = window(program) { window.change_if(|terminal| terminal.look_at_part(part, of)); }
-    }
+}
+
+pub fn copy_selection(process: Process) {
+    window_of(process).copy_selection();
+}
+
+pub fn end_selection(process: Process) {
+    window_of(process).change_if(Terminal::end_selection);
+}
+
+pub fn scroll_to(process: Process, part: i32, of: i32) {
+    window_of(process).change_if(|terminal| terminal.look_at_part(part, of));
 }
 
 pub fn write(process: Process, text: &[u8]) {

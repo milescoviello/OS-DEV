@@ -3,7 +3,8 @@ use core::ffi::c_int;
 
 use super::{Arguments, calls};
 use crate::audio::{self, Frame};
-use crate::bindings::{desktop_load_image, desktop_set_wallpaper, termios};
+use crate::bindings::termios;
+use crate::desktop::wallpaper;
 use crate::processes::{screen, waiting_windows};
 use crate::window::{self, reading, settings};
 use crate::{display, speaker, user};
@@ -46,14 +47,12 @@ fn save_picture(a: &Arguments) -> Option<()> {
 fn load_picture(a: &Arguments) -> Option<c_int> {
     let (columns, rows) = (a.len(2) >> 16 & 0xFFFF, a.len(2) & 0xFFFF);
     let path = a.path(0).filter(|_| columns > 0 && rows > 0)?;
-    let out = a.output(1, columns * rows * PIXEL)?.as_mut_ptr().cast();
+    // SAFETY: every byte of a pixel is a plain number.
+    let (_, out, _) = unsafe { a.output(1, columns * rows * PIXEL)?.align_to_mut::<u32>() };
     a.can_write::<[c_int; 2]>(3)?;
-    let mut size = [0; 2];
-    // SAFETY: the name is a C string, and both pictures have the room that these sizes say.
-    let result =
-        unsafe { desktop_load_image(path.as_c().as_ptr(), out, columns as c_int, rows as c_int, size.as_mut_ptr()) };
-    a.write(3, size)?;
-    Some(result)
+    let size = wallpaper::load_picture(path.bytes(), out, [columns, rows]);
+    a.write(3, size.unwrap_or_default().map(|size| size as c_int))?;
+    size.map(|_| 0)
 }
 
 fn copy_from_clipboard(a: &Arguments) -> Option<usize> {
@@ -78,9 +77,8 @@ fn glyphs(a: &Arguments) -> Option<usize> {
     (a.small_len(2)? >= glyphs.len() && user::write(a.word(1), glyphs)).then_some(glyphs.len())
 }
 
-fn set_wallpaper(a: &Arguments) -> Option<c_int> {
-    // SAFETY: the name is a C string.
-    Some(unsafe { desktop_set_wallpaper(a.path(0)?.as_c().as_ptr()) })
+fn set_wallpaper(a: &Arguments) -> Option<()> {
+    wallpaper::set(a.path(0)?.bytes())
 }
 
 calls! {
