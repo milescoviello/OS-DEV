@@ -1,20 +1,3 @@
-/*
- * nvgpu.c — NVIDIA GPU bring-up, from scratch.
- *
- * Phase 1 of the GT 1030 campaign: find the card, describe its BARs, map the
- * register aperture, and read a value out of it that only real silicon can
- * produce. Everything after this (devinit, instmem, MMU, FIFO, ACR/secboot,
- * GR) stands on that, and none of it is worth writing until the register
- * window is known good.
- *
- * WHY PMC_BOOT_0 IS THE RIGHT FIRST READ. It is at offset 0 of BAR0, it is
- * readable with no initialisation whatsoever, and it encodes the chip id --
- * so a correct value cannot be produced by a stub, by a mis-mapped window
- * (which reads 0xFFFFFFFF or 0), or by reading the wrong device. This project
- * has shipped a hardcoded "UNDER TCG" string, a DRM version invented for
- * verisimilitude, and a DRM_CAP_PRIME that answered 0: an unfalsifiable probe
- * is worse than none.
- */
 #include "nvgpu.h"
 #include "pci.h"
 #include "vmm.h"
@@ -22,16 +5,13 @@
 #include "kheap.h"
 #include "task.h"
 #include "vfs.h"
-#include "syscall.h"         /* struct statx */
+#include "syscall.h"
 #include <stdint.h>
 #include <stddef.h>
 
 #define NV_VENDOR       0x10DE
-#define NV_PMC_BOOT_0   0x000000      /* chip id; readable before any init */
+#define NV_PMC_BOOT_0   0x000000
 
-/* Forward declarations, kept together. Adding a function that uses a helper
- * defined further down has now broken this build three times; one block at
- * the top is cheaper than rediscovering the order each time. */
 static uint32_t nv_reg_rd(uint32_t reg);
 static void     nv_reg_wr(uint32_t reg, uint32_t val);
 static unsigned nv_rd16(unsigned off);
@@ -46,32 +26,24 @@ static pci_device_t  nv;
 static volatile uint8_t *nv_bar0;
 static uint32_t      nv_boot0;
 static unsigned      g_nv_bitM_off, g_nv_bitM_len, g_nv_bitM_ver;
-static unsigned      g_nv_bit_i;     /* BIT 'I' offset, for the PMU args */
-/* nouveau's nvbios_addr remap (M2380): see nv_A(). */
+static unsigned      g_nv_bit_i;
 static unsigned      g_nv_img0, g_nv_imgd;
 static uint8_t      *nv_rom;
 static unsigned      nv_romlen;
 
-/* A BAR pair, 64-bit aware. Returns the base; *size gets the region length and
- * *is64 whether this BAR consumed the next slot too.
- *
- * Sizing writes all-ones and reads back the mask, so the memory decode bit is
- * cleared first: while a BAR holds 0xFFFFFFFF the device claims a colossal
- * window, and anything else probing the bus in that instant sees an address
- * space that does not exist. Restore both, always. */
 static uint64_t bar_probe(const pci_device_t *d, int i, uint64_t *size, int *is64) {
     uint8_t off = (uint8_t)(0x10 + i * 4);
     uint32_t lo = pci_read32(d->bus, d->slot, d->func, off);
     *is64 = 0; *size = 0;
     if (lo == 0) return 0;
-    if (lo & 1) return 0;                       /* I/O BAR: not interesting here */
+    if (lo & 1) return 0;
 
     int mem64 = ((lo >> 1) & 3) == 2;
     uint32_t hi = mem64 ? pci_read32(d->bus, d->slot, d->func, (uint8_t)(off + 4)) : 0;
     uint64_t base = ((uint64_t)hi << 32) | (lo & ~0xFu);
 
     uint32_t cmd = pci_read32(d->bus, d->slot, d->func, 0x04);
-    pci_write32(d->bus, d->slot, d->func, 0x04, cmd & ~0x2u);   /* memory decode off */
+    pci_write32(d->bus, d->slot, d->func, 0x04, cmd & ~0x2u);
 
     pci_write32(d->bus, d->slot, d->func, off, 0xFFFFFFFFu);
     uint32_t mlo = pci_read32(d->bus, d->slot, d->func, off);
@@ -80,9 +52,9 @@ static uint64_t bar_probe(const pci_device_t *d, int i, uint64_t *size, int *is6
         pci_write32(d->bus, d->slot, d->func, (uint8_t)(off + 4), 0xFFFFFFFFu);
         mhi = pci_read32(d->bus, d->slot, d->func, (uint8_t)(off + 4));
     }
-    pci_write32(d->bus, d->slot, d->func, off, lo);             /* restore */
+    pci_write32(d->bus, d->slot, d->func, off, lo);
     if (mem64) pci_write32(d->bus, d->slot, d->func, (uint8_t)(off + 4), hi);
-    pci_write32(d->bus, d->slot, d->func, 0x04, cmd);           /* decode back on */
+    pci_write32(d->bus, d->slot, d->func, 0x04, cmd);
 
     uint64_t mask = ((uint64_t)mhi << 32) | (mlo & ~0xFu);
     if (mask) *size = (~mask) + 1;
@@ -91,11 +63,6 @@ static uint64_t bar_probe(const pci_device_t *d, int i, uint64_t *size, int *is6
 }
 
 static volatile uint8_t *map_mmio(uint64_t phys, uint64_t len) {
-    /* HIGHER-HALF, NOT IDENTITY. An identity-mapped BAR above 512 GiB lands in
-     * a PML4 slot that vmm_create_address_space never copies, so it exists
-     * only in the kernel address space and faults the instant a syscall path
-     * touches it -- two boots of register-guessing were spent on exactly that
-     * with virtio-gpu's doorbell. */
     if (!phys || !len) return NULL;
     uint64_t start = phys & ~(uint64_t)(PAGE_SIZE - 1);
     uint64_t end   = phys + len;
@@ -108,33 +75,12 @@ static uint32_t nv_rd32(uint32_t reg) {
     return *(volatile uint32_t *)(nv_bar0 + reg);
 }
 
-/* ---------------------------------------------------------------- VBIOS --
- *
- * devinit (step 4) executes scripts that live in the card's own VBIOS, so
- * before any of that can be written the ROM has to be readable and provably
- * the right ROM. This is also the second falsifiable check on the register
- * window: PMC_BOOT_0 proves offset 0 works, the ROM proves a mapping 3 MiB
- * deep into the aperture works AND that the bytes coming back are structured
- * data rather than a pattern.
- *
- * The PROM aperture is at BAR0+0x300000. ROM shadowing has to be turned off
- * first or the read returns the shadow copy in system memory rather than the
- * card: PCI config 0x50 bit 0 is NV_PBUS_PCI_NV_20_ROM_SHADOW. Restore it
- * afterwards, unconditionally -- leaving shadowing off changes how every
- * later ROM access behaves, which is the kind of state change that shows up
- * three milestones later as something unrelated.
- */
 #define NV_PROM_OFFSET  0x300000
-/* 128 KiB -> 256 KiB (M2380). The 128 KiB figure was my own arbitrary cap;
- * nouveau's PROM reader goes to 1 MiB. On this card the ROM is 235008 bytes
- * in FIVE images, and the DEVINIT ucode lives in image 2 (0x1f400-0x2d000),
- * mostly past the old limit -- so the application could never have been
- * uploaded from what this driver copied, whatever the pointers said. */
 #define NV_PROM_SIZE    0x40000
 
 static int nvgpu_vbios(void) {
     uint32_t cfg50 = pci_read32(nv.bus, nv.slot, nv.func, 0x50);
-    pci_write32(nv.bus, nv.slot, nv.func, 0x50, cfg50 & ~1u);   /* shadow OFF */
+    pci_write32(nv.bus, nv.slot, nv.func, 0x50, cfg50 & ~1u);
 
     const volatile uint8_t *rom = nv_bar0 + NV_PROM_OFFSET;
     uint8_t b0 = rom[0], b1 = rom[1];
@@ -148,9 +94,6 @@ static int nvgpu_vbios(void) {
     }
     unsigned romlen = (unsigned)rom[2] * 512;
 
-    /* PCIR: the PCI Data Structure the ROM header points at. Its vendor and
-     * DEVICE id must match the card we are talking to -- that is what makes
-     * this a check rather than a hex dump. */
     unsigned pcir = (unsigned)rom[0x18] | ((unsigned)rom[0x19] << 8);
     unsigned vend = 0, devid = 0; int pcir_ok = 0;
     if (pcir && pcir + 8 < NV_PROM_SIZE &&
@@ -159,7 +102,7 @@ static int nvgpu_vbios(void) {
         devid = (unsigned)rom[pcir+6] | ((unsigned)rom[pcir+7] << 8);
         pcir_ok = 1;
     }
-    pci_write32(nv.bus, nv.slot, nv.func, 0x50, cfg50);         /* shadow restored */
+    pci_write32(nv.bus, nv.slot, nv.func, 0x50, cfg50);
 
     kprintf("[nv] VBIOS: signature 55 AA, %u bytes, PCIR at %x\n", romlen, pcir);
     if (!pcir_ok) {
@@ -177,28 +120,11 @@ static int nvgpu_vbios(void) {
     kprintf("[nv] VBIOS: matches the card -- the ROM is ours, and BAR0 is coherent "
             "3 MiB deep, not just at offset 0.\n");
 
-    /* COPY THE WHOLE APERTURE, NOT THE FIRST IMAGE (M2371).
-     *
-     * rom[2]*512 is the length of the FIRST PCIR image only, and an NVIDIA
-     * ROM is a chain of them -- image 0 here reports `last=false`. Sizing the
-     * copy that way gave 60416 bytes, and the PMU table pointer is 0xece4,
-     * 228 bytes past the end: "table pointer ece4 is outside the 60416-byte
-     * ROM". The bounds check caught it, which is the only reason this was a
-     * one-line diagnosis instead of a parser walking uninitialised heap.
-     *
-     * So take the whole 128 KiB PROM window. Reads past the real ROM return
-     * 0xff or 0, and every parser here bounds-checks against nv_romlen, so a
-     * larger window costs a bigger buffer and nothing else. */
     romlen = NV_PROM_SIZE;
     nv_rom = (uint8_t *)kmalloc(romlen);
     if (!nv_rom) { kprintf("[nv] VBIOS: no memory for a %u-byte copy\n", romlen); return -1; }
     cfg50 = pci_read32(nv.bus, nv.slot, nv.func, 0x50);
     pci_write32(nv.bus, nv.slot, nv.func, 0x50, cfg50 & ~1u);
-    /* 32-BIT READS, NOT BYTE READS (M2371). nouveau's nvbios_prom copies the
-     * PROM aperture with nvkm_rd32; a byte-wise copy of an MMIO window is not
-     * guaranteed to return the same data, and this one already disagreed with
-     * an independent copy about byte 2 of the ROM header. Read dwords and
-     * split them, which is what every other consumer of this aperture does. */
     {   volatile const uint32_t *r32 = (volatile const uint32_t *)rom;
         for (unsigned k = 0; k + 3 < romlen; k += 4) {
             uint32_t w = r32[k >> 2];
@@ -209,10 +135,6 @@ static int nvgpu_vbios(void) {
     pci_write32(nv.bus, nv.slot, nv.func, 0x50, cfg50);
     nv_romlen = romlen;
 
-    /* PREFER PRAMIN, AS NOUVEAU DOES. The PROM copy's BIT 'p' pointer lands
-     * in the EFI image on this card; the VRAM image is the self-consistent
-     * one. Only replace the PROM copy if PRAMIN actually returns a signed
-     * image -- a half-read window would be worse than the PROM copy. */
     {   uint8_t *alt = (uint8_t *)kmalloc(NV_PROM_SIZE);
         if (alt) {
             if (nvgpu_vbios_pramin(alt, NV_PROM_SIZE) == 0) {
@@ -225,15 +147,6 @@ static int nvgpu_vbios(void) {
         }
     }
 
-    /* IS THE REGION ABOVE IMAGE 0 EVEN BACKED? (M2372)
-     *
-     * The bytes at 0xece4 are high-entropy, which reads as "encrypted
-     * firmware" but reads equally well as "an unbacked MMIO window returning
-     * bus noise". Those are opposite conclusions and the difference is one
-     * experiment: read the same address twice. Real ROM is stable; a
-     * floating bus is not. Do it at an offset inside image 0 as the control,
-     * so a stable result above the image cannot be explained by the test
-     * itself being broken. */
     {   volatile const uint32_t *r32 = (volatile const uint32_t *)rom;
         unsigned ctl = 0x100 >> 2, hi = 0xece4 >> 2;
         uint32_t c1 = r32[ctl], h1 = r32[hi];
@@ -245,13 +158,6 @@ static int nvgpu_vbios(void) {
                 h1, h2, h1 == h2 ? "stable" : "UNSTABLE -- unbacked window, not data");
     }
 
-    /* DOES THE APERTURE MIRROR? (M2371) image 0 is 60416 bytes and a second
-     * "image" appears at exactly 0xec00 = 60416. That is suspicious: a PROM
-     * window that wraps at the ROM size would manufacture a fake image there,
-     * and would explain a BIT pointer of 0xece4 that lands on rubbish --
-     * 0xece4 would really be offset 0xe4. Compare the two regions instead of
-     * theorising: if they are byte-identical, the ROM is 60416 bytes and
-     * everything above it is an illusion. */
     {   unsigned rl = (unsigned)nv_rom[2] * 512, same = 0, n = 0;
         if (rl && rl + 256 <= nv_romlen) {
             for (unsigned k = 0; k < 256; k++, n++) if (nv_rom[k] == nv_rom[rl + k]) same++;
@@ -262,14 +168,8 @@ static int nvgpu_vbios(void) {
         }
     }
 
-    /* Report the real extent by walking the PCIR image chain, so "the ROM is
-     * bigger than its first image" is visible rather than inferred. */
     {   unsigned img = 0, total = 0;
         for (int n = 0; n < 8 && img + 0x1a < nv_romlen; n++) {
-            /* nouveau's nvbios_imagen accepts three ROM signatures and
-             * nvbios_pcirTe three data-structure signatures. Accepting only
-             * 55AA/PCIR hid images 2-4 -- including the one that holds the
-             * DEVINIT ucode -- because they are "NV"/NPDS (M2380). */
             unsigned sig = (unsigned)nv_rom[img] | ((unsigned)nv_rom[img+1] << 8);
             if (sig != 0xAA55 && sig != 0xBB77 && sig != 0x4E56) break;
             unsigned pc = img + ((unsigned)nv_rom[img+0x18] | ((unsigned)nv_rom[img+0x19] << 8));
@@ -280,12 +180,6 @@ static int nvgpu_vbios(void) {
             if (!ok_pcir) break;
             unsigned ilen = ((unsigned)nv_rom[pc+0x10] | ((unsigned)nv_rom[pc+0x11] << 8)) * 512;
             unsigned ctype = nv_rom[pc+0x14], last = nv_rom[pc+0x15] & 0x80;
-            /* NPDE OVERRIDES PCIR (nouveau's nvbios_imagen). For any image
-             * that is not code type 0x70, NVIDIA puts the authoritative size
-             * and last-image flag in an NPDE structure sitting just past the
-             * PCIR header, 16-byte aligned. Trusting PCIR alone gets image
-             * boundaries wrong, and image boundaries are how a pointer that
-             * lands "past the end" is judged. */
             if (ctype != 0x70) {
                 unsigned phdr = (unsigned)nv_rom[pc+0x0a] | ((unsigned)nv_rom[pc+0x0b] << 8);
                 unsigned np = (pc + phdr + 0x0f) & ~0x0fu;
@@ -299,7 +193,7 @@ static int nvgpu_vbios(void) {
                     n, img, ilen, ctype, last ? " (last)" : "");
             if (n == 0) g_nv_img0 = ilen;
             else if (ctype == 0xe0 && !g_nv_imgd) g_nv_imgd = img;
-            if (ctype == 0x70) last = 0x80;                  /* nouveau: type 0x70 is last */
+            if (ctype == 0x70) last = 0x80;
             total = img + ilen;
             if (last || !ilen) break;
             img += ilen;
@@ -313,29 +207,6 @@ static int nvgpu_vbios(void) {
     return 0;
 }
 
-
-/* ------------------------------------------------------ VBIOS: PRAMIN ---
- *
- * nouveau tries VBIOS sources in order and PRAMIN comes BEFORE PROM:
- *   { nvbios_of }, { nvbios_ramin }, { nvbios_prom }, { acpi }, ...
- * PRAMIN is the image the card itself placed in VRAM when it POSTed, and its
- * internal pointers are the self-consistent ones. The PROM copy on this card
- * is NOT: its BIT 'p' entry points at 0xece4, which is 228 bytes inside the
- * ROM's second (EFI) image, and the bytes there are high-entropy rubbish
- * rather than a PMU table. The pointer read is right -- proved by dumping
- * the bytes it came from, e4 ec 00 00 -- so the image is the thing that is
- * wrong, and reading the source nouveau actually prefers is the fix.
- *
- * Sequence, from shadowramin.c, for GM100+ (Pascal is GM100+):
- *   addr = rd32(0x021c04);            bit 0 set  -> display disabled, no PRAMIN
- *   addr = rd32(0x619f04);            !(bit 3)   -> window not enabled
- *                                     (addr & 3) != 1 -> not in VRAM
- *   addr = (addr & 0xffffff00) << 8;  if 0: addr = (rd32(0x001700) << 16) + 0xf0000
- *   save 0x001700, set it to addr >> 16, read dwords from 0x700000 + i, restore.
- *
- * It writes one register (the PRAMIN window) and puts it back unconditionally,
- * including on every early return -- leaving that window moved would silently
- * change what every later PRAMIN access sees. */
 static int nvgpu_vbios_pramin(uint8_t *dst, unsigned len) {
     if (!nv_bar0) return -1;
     uint32_t a = nv_reg_rd(0x021c04);
@@ -346,12 +217,6 @@ static int nvgpu_vbios_pramin(uint8_t *dst, unsigned len) {
     uint64_t addr = (uint64_t)(a & 0xffffff00u) << 8;
     if (!addr) addr = ((uint64_t)nv_reg_rd(0x001700) << 16) + 0xf0000;
 
-    /* NOT GATED BEHIND nvexec, deliberately. This moves the PRAMIN window and
-     * puts it straight back; nouveau does exactly this on every boot. The
-     * nvexec gate exists to stop UPLOADING AND EXECUTING MICROCODE on a
-     * misunderstanding -- applying it to a restored read window would leave
-     * the driver unable to read the only self-consistent VBIOS it has, which
-     * blocks every later step for no safety gained. */
     uint32_t saved = nv_reg_rd(0x001700);
     *(volatile uint32_t *)(nv_bar0 + 0x001700) = (uint32_t)(addr >> 16);
     for (unsigned i = 0; i + 3 < len && i < 0x100000; i += 4) {
@@ -359,24 +224,12 @@ static int nvgpu_vbios_pramin(uint8_t *dst, unsigned len) {
         dst[i+0] = (uint8_t)w;       dst[i+1] = (uint8_t)(w >> 8);
         dst[i+2] = (uint8_t)(w >> 16); dst[i+3] = (uint8_t)(w >> 24);
     }
-    *(volatile uint32_t *)(nv_bar0 + 0x001700) = saved;   /* always restored */
+    *(volatile uint32_t *)(nv_bar0 + 0x001700) = saved;
     kprintf("[nv] PRAMIN: read %u bytes from VRAM image at %lx (window restored)\n",
             len, (unsigned long)addr);
     return (dst[0] == 0x55 && dst[1] == 0xAA) ? 0 : -1;
 }
 
-/* ------------------------------------------------------------------ BIT --
- *
- * The VBIOS's table of tables. devinit's scripts hang off the 'I' entry, so
- * this is the last hop before there is something to execute.
- *
- * The header layout was determined by PARSING THE REAL ROM, not from memory:
- * a first attempt using a half-remembered field order produced 70 entries of
- * 50 bytes with random ids, which is exactly what a wrong offset looks like.
- * Ground truth for this card, checked on the host before this code was
- * written: token at 0x1e0, header_len 12, entry_size 6, 17 entries, and the
- * 'I' entry at off 0x02b3 len 34. 16 of 17 ids are ASCII letters -- that
- * ratio is the check, because a misparse destroys it immediately. */
 static int nvgpu_devinit_tables(unsigned bit_i_off, unsigned bit_i_len);
 static int nvgpu_pmu_find(unsigned bit_p_off, unsigned bit_p_len, unsigned bit_p_ver);
 
@@ -426,37 +279,6 @@ static int nvgpu_bit(void) {
     return 0;
 }
 
-/* --------------------------------------------------------- devinit ------
- *
- * The 'I' entry is a block of u16 sub-table pointers, at offsets fixed by
- * nouveau's init_table_(): +0x00 script table, +0x02 macro index, +0x04
- * macro, +0x06 condition, +0x08 io condition, +0x0a io flag condition,
- * +0x0c function, +0x10 xlat. init_script(i) is u16(script_table + i*2), and
- * the list ends at the first zero.
- *
- * These offsets are from the nouveau source on this machine, not memory --
- * the BIT header layout was already guessed wrong once today and produced
- * "70 entries of 50 bytes" of pure garbage. */
-/* THE IMAGE REMAP, WITHOUT WHICH EVERY POINTER PAST IMAGE 0 IS WRONG (M2380).
- *
- * nouveau, in nvkm_bios_new, with the comment "Some tables have weird
- * pointers that need adjustment before they're dereferenced. I'm not
- * entirely sure why...":
- *
- *     image0_size = size of image 0;
- *     imaged_addr = base of the first image of type 0xe0;
- *     nvbios_addr: if (addr >= image0_size) addr = addr - image0_size + imaged_addr;
- *
- * Pointers inside the VBIOS are written for a layout in which NVIDIA's own
- * images follow image 0 directly. An EFI image (67584 bytes here) was
- * inserted between them afterwards, and nothing re-based the pointers.
- *
- * Not applying this is the entire reason M2373 and M2374 declared the GT 1030
- * unPOSTable. BIT 'p' says the PMU table is at 0xece4; read raw, that is 228
- * bytes into the EFI image and parses as "ver 7f hdr 41 len 175 count 219",
- * and the "DEVINIT descriptor 0x300b0ecc outside every image" came out of
- * that garbage. Remapped, 0xece4 -> 0x1f4e4 is "ver 01 hdr 6 len 6 count 5"
- * with a DEVINIT entry whose boot/code/data are 256/15120/1248 bytes. */
 static unsigned nv_A(unsigned a) {
     if (g_nv_img0 && g_nv_imgd && a >= g_nv_img0) return a - g_nv_img0 + g_nv_imgd;
     return a;
@@ -471,20 +293,6 @@ static unsigned nv_rd16(unsigned off) {
     return (unsigned)nv_rom[off] | ((unsigned)nv_rom[off + 1] << 8);
 }
 
-
-/* --------------------------------------------------- devinit opcodes ----
- *
- * Lengths EXTRACTED MECHANICALLY from nouveau's init.c, not transcribed:
- * each handler advances init->offset by a constant, so a script scraped
- * those constants out of the 69-entry dispatch table. 47 are a fixed size;
- * the other 22 compute their length from their own operands and need real
- * interpretation. 0 here means "not fixed-length" -- and the walker STOPS
- * and names it rather than guessing a stride, because a wrong stride
- * desynchronises the stream and every opcode after it is fiction.
- *
- * kprintf has no '-' flag. This file already shipped a "%-18s" that printed
- * literally and shifted every argument after it, which is the second time
- * today -- the first was a "%-4s" in the SYN-ACK tracer. Plain %s only. */
 static const uint8_t nv_oplen[256] = {
     [0x36]=1,[0x37]=11,[0x38]=1,[0x39]=2,[0x3a]=3,[0x3b]=2,[0x3c]=2,
     [0x47]=9,[0x48]=9,[0x4b]=9,[0x4f]=5,[0x52]=4,[0x53]=3,[0x57]=3,
@@ -495,33 +303,13 @@ static const uint8_t nv_oplen[256] = {
     [0x8e]=1,[0x90]=9,[0x96]=17,[0x97]=13,[0x9a]=7,
 };
 
-/* Walk a script without executing it: how long is it, which opcodes does it
- * actually use, and does it terminate? That is the scope of the interpreter
- * measured instead of guessed. Returns the number of opcodes walked. */
 static int nv_walk(unsigned at, int depth, uint8_t *seen, unsigned *subs, int *nsub) {
     int n = 0;
     while (at && at < nv_romlen && n < 4096) {
         uint8_t op = nv_rom[at];
         seen[op] = 1;
-        if (op == 0x71) { n++; return n; }            /* INIT_DONE */
+        if (op == 0x71) { n++; return n; }
         unsigned len = nv_oplen[op];
-        /* Opcodes whose length is computable from their own operands. These
-         * are not hard, they just are not constants, and leaving them out of
-         * the walk stops it dead on a script that is otherwise fine.
-         *   0x58 ZM_REG_SEQUENCE: 6 header bytes then count u32s. */
-        /* The variable-length opcodes this ROM actually uses, each computed
-         * the way nouveau's handler advances its offset:
-         *   0x58 ZM_REG_SEQUENCE            6 + count*4        count = rd08(+5)
-         *   0x91 ZM_REG_GROUP               6 + count*4        count = rd08(+5)
-         *   0x8f RAM_RESTRICT_ZM_REG_GROUP  7 + num*gcount*4   num = rd08(+6),
-         *        gcount = nvbios_ramcfg_count() out of BIT 'M'
-         *   0xac is in NO nouveau version (their table stops at 0xaa), but the
-         *        bytes say what it is: `ac f4 13 02 00 | 01 00 00 00 |
-         *        01 00 00 00 | 5b ...` is opcode + three u32s = 13 bytes, and
-         *        13 lands exactly on a 0x5b SUB_DIRECT. Same shape as
-         *        INIT_RESET. Treated as 13 and the walk is the test: if every
-         *        script now reaches DONE, the stride was right; if it derails,
-         *        it was not. */
         if (op == 0x58 || op == 0x91) len = 6 + (unsigned)nv_rom[at + 5] * 4;
         if (op == 0x8f) {
             unsigned gcount = 0;
@@ -530,41 +318,15 @@ static int nv_walk(unsigned at, int depth, uint8_t *seen, unsigned *subs, int *n
             len = gcount ? 7 + (unsigned)nv_rom[at + 6] * gcount * 4 : 0;
         }
         if (op == 0xac) len = 13;
-        /* Round two, after 0xac=13 let the walk reach 60+ more instructions
-         * and surface these. All four are in nouveau's table; all four just
-         * compute their own length:
-         *   0x4d ZM_I2C_BYTE    4 + count*2      count = rd08(+3)
-         *   0x56 CONDITION_TIME 3
-         *   0xa9 GPIO_NE        2 + count        count = rd08(+1)
-         * 0x9e, like 0xac, is in NO nouveau version -- left unknown so the
-         * walk stops on it and prints its bytes rather than inventing a
-         * second stride on the strength of the first one working. */
         if (op == 0x4d) len = 4 + (unsigned)nv_rom[at + 3] * 2;
         if (op == 0x56) len = 3;
-        /* 0x33 REPEAT is a loop header: 2 bytes, then the following opcodes
-         * run count times. For a LINEAR walk the stride is just the header --
-         * the body is walked once, which is what we want when the question is
-         * "which opcodes does this script contain". */
         if (op == 0x33) len = 2;
-        /* GT 710 (Kepler) set. Its scripts contain NO 0xac and NO 0xaf --
-         * every opcode is one nouveau implements, which is what "these are
-         * meant to be host-executed" looks like in the data.
-         *   0x4c I2C_BYTE  4 + count*3   count = rd08(+3) */
         if (op == 0x4c) len = 4 + (unsigned)nv_rom[at + 3] * 3;
         if (op == 0xa9) len = 2 + (unsigned)nv_rom[at + 1];
         if (!len) {
-            /* Be precise about WHICH kind of unknown this is: 0x8f and 0x91
-             * ARE in nouveau's table and merely compute their own length,
-             * whereas 0xac is in no nouveau version on this machine (6.14,
-             * 7.1, 7.1-gentoo all stop at 0xaa). Conflating those two was a
-             * misleading message in the first version of this walker. */
             kprintf("[nv] devinit:   stopped at %x: opcode %02x has no fixed stride "
                     "(either variable-length in nouveau, or unknown to it). "
                     "Bytes around it:\n", at, op);
-            /* SIX LINES, NOT THREE. Inferring a stride needs to see where
-             * the NEXT plausible opcode begins: 0xac was only inferable
-             * because 13 bytes landed exactly on a 0x5b SUB_DIRECT. Three
-             * lines was not enough context for 0xaf. */
             unsigned from = at > 16 ? at - 16 : 0;
             for (int r = 0; r < 6; r++) {
                 unsigned b = from + r * 16;
@@ -579,7 +341,7 @@ static int nv_walk(unsigned at, int depth, uint8_t *seen, unsigned *subs, int *n
             }
             return -n;
         }
-        if (op == 0x5b && depth == 0 && *nsub < 32) {  /* SUB_DIRECT: record the target */
+        if (op == 0x5b && depth == 0 && *nsub < 32) {
             unsigned t = nv_rd16(at + 1);
             int dup = 0;
             for (int k = 0; k < *nsub; k++) if (subs[k] == t) dup = 1;
@@ -590,55 +352,18 @@ static int nv_walk(unsigned at, int depth, uint8_t *seen, unsigned *subs, int *n
     return n;
 }
 
-
-/* ------------------------------------------------- devinit interpreter --
- *
- * This ROM's scripts use NINE opcodes, not nouveau's sixty-nine -- measured
- * by walking the real scripts rather than assumed. Eight are register
- * read/modify/write plus flow control, and they are implemented here exactly
- * as nouveau's handlers do it (semantics read from the source on this
- * machine, not from memory -- the BIT layout and two kprintf format strings
- * were already got wrong from memory today):
- *
- *   0x7a ZM_REG           R[reg] = data        (+ the addr==0x200 |= 1 quirk)
- *   0x6e NV_REG           R[reg] = (R[reg] & mask) | data
- *   0x5f COPY_NV_REG      R[d] = (R[d] & dmask) | ((shift(R[s]) & smask) ^ sxor)
- *   0x58 ZM_REG_SEQUENCE  count u32s into consecutive registers
- *   0x5b SUB_DIRECT       call a sub-script
- *   0x75 CONDITION        suspend unless (R[reg] & msk) == val
- *   0x72 RESUME           resume
- *   0x71 DONE             stop
- *
- * DRY RUN BY DEFAULT. Executing devinit means writing to a real GPU's
- * registers from a from-scratch driver, and getting it wrong can wedge the
- * card or the host. So the interpreter computes every read, write and branch
- * and PRINTS them without touching the hardware unless -append nvexec says
- * otherwise. A trace that looks right is the prerequisite for letting it
- * write, not a substitute for it. */
-
 static uint32_t nv_rom32(unsigned o) {
     o = nv_A(o);
     if (!nv_rom || o + 3 >= nv_romlen) return 0;
     return (uint32_t)nv_rom[o] | ((uint32_t)nv_rom[o+1] << 8) |
            ((uint32_t)nv_rom[o+2] << 16) | ((uint32_t)nv_rom[o+3] << 24);
 }
-/* init_nvreg, WHICH EVERY nouveau SCRIPT REGISTER ACCESS GOES THROUGH (M2379).
- *
- * Script register addresses are not raw offsets. nouveau clears the low two
- * bits, and on NV_50+ treats bits 31/30/29 as FLAGS -- +head*0x800,
- * +or*0x800, +link*0x80 -- rather than address bits. During a POST head, OR
- * and link are unset and resolve to 0, and gf100 has no .mmio hook, so for
- * this card it reduces to clearing those five bits.
- *
- * This driver did none of it, so a flagged address like 0x80xxxxxx failed
- * the 16 MiB bound below and the write was SILENTLY DROPPED. Counted, so it
- * is visible whether this ROM actually uses such addresses. */
 static unsigned g_nv_reg_lowbits, g_nv_reg_flagged, g_nv_reg_oob;
 static uint32_t nv_xlate(uint32_t reg) {
     if (reg & 0x3u) g_nv_reg_lowbits++;
     if (reg & 0xE0000000u) g_nv_reg_flagged++;
     reg &= ~0x00000003u;
-    reg &= ~0xE0000000u;                          /* head/OR/link = 0 during POST */
+    reg &= ~0xE0000000u;
     if (reg + 3 >= (16u << 20)) { g_nv_reg_oob++; return ~0u; }
     return reg;
 }
@@ -648,12 +373,11 @@ static uint32_t nv_reg_rd(uint32_t reg) {
     return *(volatile uint32_t *)(nv_bar0 + reg);
 }
 static void nv_reg_wr(uint32_t reg, uint32_t val) {
-    if (!g_nv_exec) return;                      /* dry run */
+    if (!g_nv_exec) return;
     reg = nv_xlate(reg);
     if (!nv_bar0 || reg == ~0u) return;
     *(volatile uint32_t *)(nv_bar0 + reg) = val;
 }
-/* VGA registers on NV_50+ live in MMIO at BAR0+0x601000 (nvkm_wrport). */
 static void nv_vga_wr(unsigned port, uint8_t v) {
     if (!nv_bar0 || !g_nv_exec) return;
     *(volatile uint8_t *)(nv_bar0 + 0x601000 + port) = v;
@@ -663,8 +387,6 @@ static uint8_t nv_vga_rd(unsigned port) {
     return *(volatile uint8_t *)(nv_bar0 + 0x601000 + port);
 }
 
-/* A real delay, from the calibrated TSC (timer_cycles_per_ms, M2139), not a
- * guessed busy loop. Falls back to a conservative spin if uncalibrated. */
 static unsigned g_nv_ctime_calls, g_nv_ctime_waited, g_nv_ctime_timeouts;
 static void nv_mdelay(unsigned ms) {
     extern uint64_t timer_cycles_per_ms(void);
@@ -680,7 +402,7 @@ static uint32_t nv_shift(uint32_t d, uint8_t sh) {
     return sh < 0x80 ? (d >> sh) : (d << (0x100 - sh));
 }
 
-static unsigned nv_cond_table;       /* set from the 'I' entry */
+static unsigned nv_cond_table;
 static int nv_cond_met(uint8_t cond) {
     if (!nv_cond_table) return 0;
     unsigned e = nv_cond_table + cond * 12;
@@ -688,8 +410,6 @@ static int nv_cond_met(uint8_t cond) {
     return (nv_reg_rd(reg) & msk) == val;
 }
 
-/* Run a repeat body once; returns the offset just past its END_REPEAT, or 0
- * if it ran off the end. Separate from nv_run so a loop can re-enter it. */
 static unsigned nv_run_body(unsigned at, int depth, int *exec, int *ops, unsigned *n);
 
 static int nv_run(unsigned at, int depth, int *exec, int *ops) {
@@ -697,29 +417,29 @@ static int nv_run(unsigned at, int depth, int *exec, int *ops) {
         uint8_t op = nv_rom[at];
         (*ops)++;
         switch (op) {
-        case 0x71:                                             /* DONE */
+        case 0x71:
             return 0;
-        case 0x72:                                             /* RESUME */
+        case 0x72:
             *exec = 1; at += 1; break;
-        case 0x75: {                                           /* CONDITION */
+        case 0x75: {
             uint8_t c = nv_rom[at + 1];
             int met = nv_cond_met(c);
             if (!met) *exec = 0;
             at += 2; break; }
-        case 0x5b: {                                           /* SUB_DIRECT */
+        case 0x5b: {
             unsigned t = nv_rd16(at + 1);
             if (depth < 4) nv_run(t, depth + 1, exec, ops);
             at += 3; break; }
-        case 0x7a: {                                           /* ZM_REG */
+        case 0x7a: {
             uint32_t reg = nv_rom32(at + 1), data = nv_rom32(at + 5);
-            if (reg == 0x000200) data |= 1;                    /* nouveau's quirk */
+            if (reg == 0x000200) data |= 1;
             if (*exec) nv_reg_wr(reg, data);
             at += 9; break; }
-        case 0x6e: {                                           /* NV_REG */
+        case 0x6e: {
             uint32_t reg = nv_rom32(at + 1), mask = nv_rom32(at + 5), data = nv_rom32(at + 9);
             if (*exec) nv_reg_wr(reg, (nv_reg_rd(reg) & mask) | data);
             at += 13; break; }
-        case 0x5f: {                                           /* COPY_NV_REG */
+        case 0x5f: {
             uint32_t sreg = nv_rom32(at + 1); uint8_t sh = nv_rom[at + 5];
             uint32_t smask = nv_rom32(at + 6), sxor = nv_rom32(at + 10);
             uint32_t dreg = nv_rom32(at + 14), dmask = nv_rom32(at + 18);
@@ -728,18 +448,9 @@ static int nv_run(unsigned at, int depth, int *exec, int *ops) {
                 nv_reg_wr(dreg, (nv_reg_rd(dreg) & dmask) | d);
             }
             at += 22; break; }
-        case 0x38:                                             /* NOT: invert exec */
+        case 0x38:
             *exec = !*exec; at += 1; break;
-        case 0x56: {                                           /* CONDITION_TIME */
-            /* A POLLING WAIT, NOT A SINGLE CHECK (M2379). nouveau:
-             *     wait = min(retry * 50, 100);
-             *     while (wait--) { if (met) return; mdelay(20); }
-             *     init_exec_set(init, false);
-             * i.e. it waits up to 2 s for a condition -- a PLL locking, memory
-             * training settling -- and only suspends execution if it NEVER
-             * becomes true. This checked ONCE and, if the PLL had not locked
-             * at that exact instant, skipped the whole block that follows.
-             * Memory stopping at 512 of 2048 MiB is what that looks like. */
+        case 0x56: {
             uint8_t c = nv_rom[at + 1], retry = nv_rom[at + 2];
             if (*exec) {
                 unsigned wait = (unsigned)retry * 50u;
@@ -755,34 +466,20 @@ static int nv_run(unsigned at, int depth, int *exec, int *ops) {
                 if (!met) g_nv_ctime_timeouts++;
             }
             at += 3; break; }
-        case 0x90: {                                           /* COPY_ZM_REG */
+        case 0x90: {
             uint32_t sreg = nv_rom32(at + 1), dreg = nv_rom32(at + 5);
             if (*exec) nv_reg_wr(dreg, nv_reg_rd(sreg));
             at += 9; break; }
-        case 0x8e:                                             /* GPIO: reset all */
+        case 0x8e:
             if (*exec) { if (nv_gpio_reset(0xff) < 0) g_nv_skipped_gpio++; }
             at += 1; break;
-        case 0xa9:                                             /* GPIO_NE */
-            /* nouveau resets every GPIO whose func is NOT in the list that
-             * follows; resetting all is a superset and the list is short.
-             * Recorded as a known deviation rather than hidden. */
+        case 0xa9:
             if (*exec) { if (nv_gpio_reset(0xff) < 0) g_nv_skipped_gpio++; }
             at += 2 + (unsigned)nv_rom[at + 1]; break;
-        case 0x8c:                                             /* RESET_BEGUN */
-        case 0x8d:                                             /* RESET_END   */
-            at += 1; break;                                    /* no register effect */
+        case 0x8c:
+        case 0x8d:
+            at += 1; break;
         case 0x33: {
-            /* REPEAT IS A LOOP, AND TREATING IT AS A 2-BYTE SKIP WAS A REAL
-             * BUG (M2378). nouveau runs the body `count` times: it records
-             * the position after the header, re-executes from there, and
-             * END_REPEAT (0x36) terminates each pass. Skipping it executed
-             * every repeated block exactly ONCE.
-             *
-             * That matters because nouveau POSTs this very card from cold
-             * using these same scripts -- so a devinit that runs them and
-             * does not POST it is running them WRONG, not running the wrong
-             * thing. Loops are the obvious candidate: memory training and
-             * PLL settling are exactly the work a VBIOS repeats. */
             unsigned cnt = nv_rom[at + 1];
             unsigned body = at + 2, endp = body;
             for (unsigned k = 0; k < cnt && k < 256; k++) {
@@ -791,53 +488,42 @@ static int nv_run(unsigned at, int depth, int *exec, int *ops) {
                 if (!endp) return -1;
             }
             at = endp; break; }
-        case 0x36:                                             /* END_REPEAT */
-            return (int)at + 1;                                /* ends one pass */
-        case 0x74: {                                           /* TIME: delay usec */
+        case 0x36:
+            return (int)at + 1;
+        case 0x74: {
             unsigned us = nv_rd16(at + 1);
             if (*exec) for (volatile unsigned d = 0; d < us * 40u; d++) { }
             at += 3; break; }
-        case 0x97: {                                           /* ZM_MASK_ADD */
+        case 0x97: {
             uint32_t reg = nv_rom32(at + 1), mask = nv_rom32(at + 5), add = nv_rom32(at + 9);
             if (*exec) {
                 uint32_t v = nv_reg_rd(reg);
                 nv_reg_wr(reg, (v & mask) | ((v + add) & ~mask));
             }
             at += 13; break; }
-        case 0x53: {                                           /* ZM_CR */
-            /* NOT LEGACY PORT I/O AFTER ALL (M2378). I skipped 0x53 and 0x69
-             * believing they needed VGA ports the guest cannot reach with
-             * vfio's disable_vga=1. nouveau's nvkm_wrport shows otherwise:
-             * on NV_50 and later, VGA registers are MMIO-mapped --
-             *     nvkm_wr08(device, 0x601000 + port, data)
-             * -- so they go through BAR0 like everything else, and the two
-             * most likely load-bearing skips become implementable.
-             * ZM_CR is CRTC index/data at 0x3d4/0x3d5. */
+        case 0x53: {
             uint8_t idx = nv_rom[at + 1], val = nv_rom[at + 2];
             if (*exec) { nv_vga_wr(0x03d4, idx); nv_vga_wr(0x03d5, val); }
             at += 3; break; }
-        case 0x69: {                                           /* IO */
+        case 0x69: {
             unsigned port = nv_rd16(at + 1);
             uint8_t mask = nv_rom[at + 3], data = nv_rom[at + 4];
             if (*exec) {
-                /* nouveau special-cases exactly this on NV_50+: port 0x03c3
-                 * with data 1 is not a port write at all, it is four MMIO
-                 * masks and a delay. Reproduced rather than approximated. */
                 if (port == 0x03c3 && data == 0x01) {
                     nv_reg_wr(0x614100, (nv_reg_rd(0x614100) & ~0xf0800000u) | 0x00800000u);
                     nv_reg_wr(0x00e18c, (nv_reg_rd(0x00e18c) & ~0x00020000u) | 0x00020000u);
                     nv_reg_wr(0x614900, (nv_reg_rd(0x614900) & ~0xf0800000u) | 0x00800000u);
                     nv_reg_wr(0x000200, (nv_reg_rd(0x000200) & ~0x40000000u));
-                    for (volatile unsigned d = 0; d < 400000u; d++) { }   /* ~10 ms */
+                    for (volatile unsigned d = 0; d < 400000u; d++) { }
                 } else {
                     nv_vga_wr(port, (uint8_t)((nv_vga_rd(port) & mask) | data));
                 }
             }
             at += 5; break; }
-        case 0x4c: {                                           /* I2C_BYTE */
-            g_nv_skipped_i2c++;                                /* needs an I2C engine */
+        case 0x4c: {
+            g_nv_skipped_i2c++;
             at += 4 + (unsigned)nv_rom[at + 3] * 3; break; }
-        case 0x58: {                                           /* ZM_REG_SEQUENCE */
+        case 0x58: {
             uint32_t base = nv_rom32(at + 1); unsigned cnt = nv_rom[at + 5];
             unsigned o = at + 6;
             for (unsigned k = 0; k < cnt; k++, o += 4, base += 4)
@@ -853,58 +539,11 @@ static int nv_run(unsigned at, int depth, int *exec, int *ops) {
 }
 
 static unsigned nv_run_body(unsigned at, int depth, int *exec, int *ops, unsigned *n) {
-    /* One pass of a REPEAT body: reuse nv_run, which returns the offset after
-     * END_REPEAT as a positive value. */
     int r = nv_run(at, depth, exec, ops);
     (void)n;
     return r > 0 ? (unsigned)r : 0;
 }
 
-
-/* VRAM SIZE, THE WAY NOUVEAU ACTUALLY GETS IT (M2378).
- *
- * The previous check read 0x022548 as an "FBPA count" -- a register I made up.
- * It is not how nouveau sizes memory, so "the FB is not answering" was partly
- * a finding about my own invention. gf100_ram_ctor + gf100_ram_probe_fbp:
- *
- *   fbps  = rd32(0x022438)                  number of FBPs
- *   fbpao = rd32(0x022554)                  bit n set = FBP n disabled
- *   size  = rd32(0x11020c + fbp * 0x1000)   MiB behind FBP n
- *
- * The GT 710 has a known answer: nouveau printed "fb: 2048 MiB GDDR5" for this
- * exact card. So this probe can be WRONG in a way that shows, which is the
- * only kind worth having. Read before and after devinit for a real pair. */
-/* PASCAL SIZES VRAM FROM ONE REGISTER (M2382).
- *
- * The probe below ports gf100_ram_ctor + gf108_ram_probe_fbp_amount, which is
- * right for Kepler (gk104_ram) and WRONG for GP108: its fb is gp102_fb, whose
- * ram is gp102_ram_new, which never probes FBPAs at all -- it asks
- * fb->func->vidmem.size, i.e. gp102_fb_vidmem_size:
- *
- *     data = rd32(0x100ce0);
- *     size = (u64)((data >> 4) & 0x3f) << ((data & 0xf) + 20);
- *     if (data & 0x40000000) size = size / 16 * 15;
- *
- * The "PRI error, FB not up" after the GT 1030 POSTed (M2381) was this
- * driver reading 0x022554 and 0x11020c -- Fermi/Kepler registers that do not
- * exist on Pascal. Checked which variant GP108 lands on before porting it;
- * the two before it had both been the wrong one. */
-/* THE CLOCK CEILING, MEASURED EARLY (M2383).
- *
- * The goal's own risk clause: nouveau cannot reclock Pascal -- nv138_chipset
- * has NO .clk entry, while GP10B right below it does -- so the card runs at
- * whatever the VBIOS devinit left it at, and 30 fps depends on that number.
- *
- * The VBIOS does not answer it: this ROM's perf table is version 0x50 and its
- * vpstate 0x20, and nouveau parses neither (0x40 and 0x10 only). I decoded
- * them with the older layouts once and got "5700 MHz" -- discarded.
- *
- * So read the hardware. This is gk104_clk's read path, which nouveau also
- * uses for Maxwell1 (GM107): the same PLL block at 0x137000 on every part it
- * drives. It is READ-ONLY. It is also UNVERIFIED on Pascal -- the raw
- * registers are printed beside every decoded value, so a wrong layout shows
- * up as an impossible number rather than as a plausible lie. The definitive
- * figure is a timed shader, once GR runs. */
 static uint64_t g_nv_bar1_phys, g_nv_bar1_size;
 static unsigned g_nv_vram_mib;
 static uint32_t g_nv_crystal;
@@ -985,34 +624,7 @@ static void nv_clk_report(const char *when) {
         kprintf("[nv] clk %s: gpc %u MHz  rop %u MHz\n", when, nv_clk_read(0) / 1000, nv_clk_read(1) / 1000);
 }
 
-/* THE GPU MMU, PROVEN BY A ROUND TRIP (M2384).
- *
- * Goal step 4. Everything after this -- channels, pushbuffers, GR, Mesa's
- * buffer objects -- lives behind the card's own page tables, so the first
- * thing to establish is that we can build them and that the card walks them.
- *
- * Pascal's MMU is "version 2": five levels for 4 KiB pages, per nouveau's
- * gp100_vmm_desc_12 and NVIDIA's published dev_mmu.h --
- *     PD3 2 bits | PD2 9 | PD1 9 | PD0 8 (16-byte DUAL entries) | PT 9 | 12
- *     PDE        = aperture << 1 | addr >> 4        (VRAM aperture = 1)
- *     dual PDE   = { big-page PDE, SMALL-page PDE } (small in the high qword)
- *     PTE        = valid | aperture << 1 | addr >> 4 | kind << 56  (VRAM = 0)
- * and an instance block holding the PD3 address at 0x200 (bit 10 = ver2
- * format, bit 11 = 64 KiB big pages, as gp100_vmm_join) and the limit at
- * 0x208. BAR1 -- PCI BAR1, the CPU's window onto VRAM -- is bound to that
- * block through 0x1704, exactly as gf100_bar_bar1_init.
- *
- * Everything is built in VRAM through the PRAMIN window (0x1700), which is
- * how this driver already reads the VBIOS shadow, so no step depends on a
- * mapping this test is trying to create.
- *
- * THE ORACLE IS TRANSLATION, NOT ACCESS. BAR1 page N is mapped to VRAM page
- * (3 - N): a reversed mapping. An identity window, a BAR that ignores the
- * page tables, or a PRAMIN alias would all return page N's own tag; only a
- * card walking OUR tables returns page (3 - N)'s. Then the write direction:
- * a word stored through BAR1 must appear at the translated address when read
- * back through PRAMIN. */
-#define NV_MMU_BASE   0x10000000u          /* 256 MiB into VRAM: clear of the VGA/VBIOS areas */
+#define NV_MMU_BASE   0x10000000u
 #define NV_MMU_INST   (NV_MMU_BASE + 0x0000)
 #define NV_MMU_PD3    (NV_MMU_BASE + 0x1000)
 #define NV_MMU_PD2    (NV_MMU_BASE + 0x2000)
@@ -1045,9 +657,7 @@ static int nv_mmu_bar1_test(void) {
     uint32_t saved1700 = nv_reg_rd(0x1700);
     g_nv_pramin_win = 0xffffffffu;
 
-    /* zero every table page: a zero entry is an invalid one */
     for (uint32_t a = NV_MMU_INST; a < NV_MMU_PT + 0x1000; a += 4) nv_vram_wr32(a, 0);
-    /* tag four data pages and scribble a sentinel over their write slot */
     for (int n = 0; n < 4; n++) {
         nv_vram_wr32(NV_MMU_DATA + n * 0x1000,       0xC0DE0000u | n);
         nv_vram_wr32(NV_MMU_DATA + n * 0x1000 + 0x40, 0x5EED0000u | n);
@@ -1055,13 +665,12 @@ static int nv_mmu_bar1_test(void) {
     nv_vram_wr64(NV_MMU_PD3, (1ull << 1) | (NV_MMU_PD2 >> 4));
     nv_vram_wr64(NV_MMU_PD2, (1ull << 1) | (NV_MMU_PD1 >> 4));
     nv_vram_wr64(NV_MMU_PD1, (1ull << 1) | (NV_MMU_PD0 >> 4));
-    nv_vram_wr64(NV_MMU_PD0 + 0, 0);                                   /* no big-page table */
-    nv_vram_wr64(NV_MMU_PD0 + 8, (1ull << 1) | (NV_MMU_PT >> 4));      /* small-page table   */
-    for (int n = 0; n < 4; n++)                                        /* REVERSED mapping   */
+    nv_vram_wr64(NV_MMU_PD0 + 0, 0);
+    nv_vram_wr64(NV_MMU_PD0 + 8, (1ull << 1) | (NV_MMU_PT >> 4));
+    for (int n = 0; n < 4; n++)
         nv_vram_wr64(NV_MMU_PT + n * 8, 1ull | ((uint64_t)(NV_MMU_DATA + (3 - n) * 0x1000) >> 4));
     nv_vram_wr64(NV_MMU_INST + 0x200, (1ull << 10) | (1ull << 11) | NV_MMU_PD3);
     nv_vram_wr64(NV_MMU_INST + 0x208, g_nv_bar1_size - 1);
-    /* read one table entry back: if PRAMIN writes do not land, say so here */
     uint32_t pt0 = nv_vram_rd32(NV_MMU_PT), inst200 = nv_vram_rd32(NV_MMU_INST + 0x200);
     kprintf("[nv] mmu: tables built in VRAM @%x (PT[0] reads back %08x, inst+0x200 %08x)\n",
             NV_MMU_BASE, pt0, inst200);
@@ -1070,10 +679,9 @@ static int nv_mmu_bar1_test(void) {
     uint32_t old1704 = nv_reg_rd(0x1704);
     nv_reg_wr(0x1704, 0x80000000u | (NV_MMU_INST >> 12));
     int bound = nv_wait(0x1710, 0x3, 0, 2000);
-    /* invalidate: gf100_vmm_invalidate with gp100's 64-bit PDB, PAGE_ALL|HUB_ONLY */
-    int slot = 0;                                    /* ANY free slot, not all of them */
+    int slot = 0;
     for (unsigned t = 0; t <= 2000 && !(slot = !!(nv_reg_rd(0x100c80) & 0x00ff0000u)); t++) nv_mdelay(1);
-    uint64_t pdb = (uint64_t)(NV_MMU_PD3 >> 12) << 4;                  /* aperture 0 = VRAM */
+    uint64_t pdb = (uint64_t)(NV_MMU_PD3 >> 12) << 4;
     nv_reg_wr(0x100cb8, (uint32_t)pdb);
     nv_reg_wr(0x100cec, (uint32_t)(pdb >> 32));
     nv_reg_wr(0x100cbc, 0x80000000u | 0x1 | 0x4);
@@ -1092,11 +700,11 @@ static int nv_mmu_bar1_test(void) {
                 n, v, 3 - n, want, v == want ? "TRANSLATED" : v == (0xC0DE0000u | n) ? "IDENTITY -- tables ignored" : "WRONG");
         ok_rd += v == want;
     }
-    b1[0x10] = 0xB1A5B1A5u;                                            /* BAR1 page 0, +0x40 */
+    b1[0x10] = 0xB1A5B1A5u;
     nv_reg_wr(0x070000, 1);
     int fl = nv_wait(0x070000, 0x2, 0, 2000);
     g_nv_pramin_win = 0xffffffffu;
-    uint32_t landed = nv_vram_rd32(NV_MMU_DATA + 3 * 0x1000 + 0x40);   /* page 0 -> VRAM page 3 */
+    uint32_t landed = nv_vram_rd32(NV_MMU_DATA + 3 * 0x1000 + 0x40);
     uint32_t other  = nv_vram_rd32(NV_MMU_DATA + 0 * 0x1000 + 0x40);
     nv_reg_wr(0x1700, saved1700); g_nv_pramin_win = 0xffffffffu;
     kprintf("[nv] mmu: write via BAR1 page 0 -> VRAM page 3 reads %08x (want b1a5b1a5), page 0 still %08x (want 5eed0000), flush %s\n",
@@ -1108,15 +716,6 @@ static int nv_mmu_bar1_test(void) {
     return pass;
 }
 
-/* WHICH ENGINE IS ON WHICH RUNLIST (M2384) -- read-only, gk104_top_parse.
- *
- * The first channel must NOT go on the GR runlist: switching GR's context is
- * FECS's job, and FECS is signed firmware that is not loaded yet, so a GR
- * channel would hang at its first context load. A copy engine's context is
- * switched by the host itself. The device-info table at 0x22700 names every
- * engine with its runlist, and 0x2390+i*4 says which runlists each PBDMA
- * serves (gk104_fifo_oneinit), so this is where the first channel's home is
- * read, not assumed. */
 static int g_nv_ce_runl = -1, g_nv_ce_reset = -1, g_nv_gr_runl = -1, g_nv_ce_pbdma = -1;
 static uint32_t g_nv_npbdma;
 static struct { uint32_t type; int runl, reset; } g_nv_eng[16];
@@ -1155,10 +754,6 @@ static void nv_top_report(void) {
     g_nv_npbdma = npb;
     kprintf("[nv] top: %d engine(s); %u PBDMA(s):", n, npb);
     for (uint32_t i = 0; i < npb && i < 16; i++) kprintf(" pbdma%u->runlists %03x", i, nv_reg_rd(0x002390 + i * 4));
-    /* A COPY ENGINE THAT DOES NOT SHARE GR'S RUNLIST (M2385). The first
-     * version took the first CE it saw -- LCE0, which on GP108 sits on
-     * runlist 0 WITH GR, so the channel landed on the one runlist this
-     * comment says to avoid, and never ran. */
     for (int e = 0; e < g_nv_neng && g_nv_ce_runl < 0; e++) {
         uint32_t t = g_nv_eng[e].type;
         if ((t == 1 || t == 2 || t == 3 || t == 0x13) && g_nv_eng[e].runl >= 0 && g_nv_eng[e].runl != g_nv_gr_runl) {
@@ -1171,35 +766,6 @@ static void nv_top_report(void) {
             "host-switched, no firmware), served by PBDMA %d\n", g_nv_gr_runl, g_nv_ce_runl, g_nv_ce_pbdma);
 }
 
-
-/* THE FIRST CHANNEL: THE CARD EXECUTES A COMMAND STREAM OF OURS (M2385).
- *
- * The smallest proof that the command processor runs our work, with no
- * firmware anywhere in the path: one channel, one GPFIFO entry, one five-word
- * pushbuffer whose only job is a host SEMAPHORE RELEASE -- a PBDMA method
- * (0x10-0x1c, class-independent), so neither GR nor FECS is involved. If the
- * payload appears at the semaphore's address and USERD's GP_GET advances to
- * GP_PUT, the host fetched our GPFIFO through our page tables, parsed our
- * method header, and wrote memory on our behalf.
- *
- * Every step is nouveau's, for the chip it actually uses:
- *   gm107_chan    bind = 0x800000 <- 0x80000000 | inst>>12, start = 0x800004 |= 0x400
- *   gk104 ramfc   the RAMFC words at 0x08..0xfc (USERD, GP_BASE, limit2, devm = BIT(0))
- *   gp100 runl    a TSG header (gk110_runl_insert_cgrp, .force on gp100) then the
- *                 channel: chid | runq<<14, inst>>12; commit 0x2270/0x2274,
- *                 wait for 0x2284 pending to clear
- *   gk104 fifo    0x2254 = 0x10000000 | USERD's BAR1 address >> 12; PBDMAs on via
- *                 0x204; gk208 runq init
- * and the channel lives on a COPY ENGINE's runlist, read from the TOP table,
- * because a GR channel's first context load needs FECS.
- *
- * FIFO and PBDMA interrupts stay MASKED: OS-DEV has no NVIDIA interrupt
- * handler yet, and an unmasked line would storm. Their status registers
- * latch regardless and are read back below.
- *
- * GPU VA 0x10000-0x1ffff maps 1:1 onto VRAM NV_MMU_BASE + VA, in the same
- * page tables the BAR1 test proved, so the CPU reaches every structure
- * through BAR1 at the same offset the GPU uses. */
 #define NV_CH_INST    0x10000u
 #define NV_CH_USERD   0x11000u
 #define NV_CH_RUNL    0x12000u
@@ -1207,20 +773,10 @@ static void nv_top_report(void) {
 #define NV_CH_PUSH    0x14000u
 #define NV_CH_SEM     0x15000u
 #define NV_CH_PAYLOAD 0xFACE1030u
-/* MEMORY BANDWIDTH, MEASURED ON THE CARD (M2389) -- the goal's clock-risk
- * clause wants numbers early, and the memory clock reads 405 MHz against a
- * rated 1502. A copy engine turns that into a measured rate: PASCAL_DMA_COPY_A
- * (0xc0b5) on the channel M2385 proved, nouveau's own Kepler+ BO move
- * (nve0_bo_move_copy: OFFSET_IN/OUT, PITCH, LINE_LENGTH, LINE_COUNT, then
- * LAUNCH_DMA 0x386 = non-pipelined | flush | pitch->pitch | multi-line),
- * 128 x 512 KiB VRAM->VRAM, then a host semaphore release with wait-for-idle.
- * Timed on the CPU from GP_PUT to the semaphore; the destination is then
- * checked against the source pattern, so a copy that did not happen cannot
- * report a rate. */
 static void nv_mmu_invalidate(void);
-#define NV_CE_SRC   0x100000u      /* VA == offset from NV_MMU_BASE, 512 KiB each */
+#define NV_CE_SRC   0x100000u
 #define NV_CE_DST   0x180000u
-#define NV_CE_PUSH  0x60000u       /* 8 KiB pushbuffer */
+#define NV_CE_PUSH  0x60000u
 #define NV_CE_N     128
 static void nv_ce_bandwidth(void) {
     uint32_t saved1700 = nv_reg_rd(0x1700); g_nv_pramin_win = 0xffffffffu;
@@ -1228,22 +784,22 @@ static void nv_ce_bandwidth(void) {
         nv_vram_wr64(NV_MMU_PT + (va >> 12) * 8, 1ull | ((uint64_t)(NV_MMU_BASE + va) >> 4));
     for (uint32_t va = NV_CE_PUSH; va < NV_CE_PUSH + 0x2000; va += 0x1000)
         nv_vram_wr64(NV_MMU_PT + (va >> 12) * 8, 1ull | ((uint64_t)(NV_MMU_BASE + va) >> 4));
-    for (uint32_t i = 0; i < 0x80000; i += 4) {                         /* pattern in, sentinel out */
+    for (uint32_t i = 0; i < 0x80000; i += 4) {
         nv_vram_wr32(NV_MMU_BASE + NV_CE_SRC + i, 0xA5000000u ^ i);
         nv_vram_wr32(NV_MMU_BASE + NV_CE_DST + i, 0x11111111u);
     }
     nv_vram_wr32(NV_MMU_BASE + NV_CH_SEM, 0xDEADDEADu);
     uint32_t w = 0, pb = NV_MMU_BASE + NV_CE_PUSH;
     #define PD(v) nv_vram_wr32(pb + 4 * w++, (v))
-    PD(0x20000000u | (1u << 16) | (4u << 13) | (0x0000u >> 2)); PD(0xc0b5u);        /* SET_OBJECT */
+    PD(0x20000000u | (1u << 16) | (4u << 13) | (0x0000u >> 2)); PD(0xc0b5u);
     for (int n = 0; n < NV_CE_N; n++) {
         PD(0x20000000u | (8u << 16) | (4u << 13) | (0x0400u >> 2));
         PD(0); PD(NV_CE_SRC); PD(0); PD(NV_CE_DST);
         PD(4096); PD(4096); PD(4096); PD(0x80000u / 4096);
-        PD(0x80000000u | (0x386u << 16) | (4u << 13) | (0x0300u >> 2));             /* LAUNCH_DMA, immediate */
+        PD(0x80000000u | (0x386u << 16) | (4u << 13) | (0x0300u >> 2));
     }
     PD(0x20000000u | (4u << 16) | (0u << 13) | (0x0010u >> 2));
-    PD(0); PD(NV_CH_SEM); PD(0xCE0DA7A0u); PD(0x01000002u);                        /* release after WFI */
+    PD(0); PD(NV_CH_SEM); PD(0xCE0DA7A0u); PD(0x01000002u);
     #undef PD
     nv_vram_wr32(NV_MMU_BASE + NV_CH_GPFIFO + 8, NV_CE_PUSH);
     nv_vram_wr32(NV_MMU_BASE + NV_CH_GPFIFO + 12, w << 10);
@@ -1253,18 +809,18 @@ static void nv_ce_bandwidth(void) {
     extern uint64_t timer_cycles_per_ms(void);
     uint64_t cpm = timer_cycles_per_ms(), t0, t1;
     __asm__ volatile("rdtsc; shl $32, %%rdx; or %%rdx, %%rax" : "=a"(t0) :: "rdx");
-    g_nv_b1[(NV_CH_USERD + 0x8c) / 4] = 2;                                          /* GP_PUT = 2 */
+    g_nv_b1[(NV_CH_USERD + 0x8c) / 4] = 2;
     nv_reg_wr(0x070000, 1);
     uint32_t sem = 0;
     for (unsigned ms = 0; ms <= 5000; ms++) {
         if ((sem = g_nv_b1[NV_CH_SEM / 4]) == 0xCE0DA7A0u) break;
-        for (int k = 0; k < 20; k++) (void)nv_reg_rd(0x000000);                   /* ~tens of us, no ms quantum */
+        for (int k = 0; k < 20; k++) (void)nv_reg_rd(0x000000);
     }
     __asm__ volatile("rdtsc; shl $32, %%rdx; or %%rdx, %%rax" : "=a"(t1) :: "rdx");
     uint64_t us = cpm ? (t1 - t0) * 1000 / cpm : 0;
     g_nv_pramin_win = 0xffffffffu;
     unsigned bad = 0;
-    for (uint32_t i = 0; i < 0x80000; i += 0x4000 - 4)                            /* spot-check 2 words per 16 KiB */
+    for (uint32_t i = 0; i < 0x80000; i += 0x4000 - 4)
         if (nv_vram_rd32(NV_MMU_BASE + NV_CE_DST + i) != (0xA5000000u ^ i)) bad++;
     nv_reg_wr(0x1700, saved1700); g_nv_pramin_win = 0xffffffffu;
     uint64_t bytes = (uint64_t)NV_CE_N * 0x80000u;
@@ -1287,12 +843,11 @@ static void nv_channel_test(void) {
     uint32_t saved1700 = nv_reg_rd(0x1700);
     g_nv_pramin_win = 0xffffffffu;
 
-    /* engines on: PFIFO (bit 8) and the copy engine's own reset bit; PBDMAs via 0x204 */
     uint32_t pmc0 = nv_reg_rd(0x000200), want = pmc0 | 0x100u | (g_nv_ce_reset >= 0 ? 1u << g_nv_ce_reset : 0);
     nv_reg_wr(0x000200, want);
     uint32_t pbmask = g_nv_npbdma >= 32 ? 0xffffffffu : (1u << g_nv_npbdma) - 1;
     nv_reg_wr(0x000204, pbmask);
-    for (uint32_t i = 0; i < g_nv_npbdma && i < 16; i++) {                /* gk208_runq_init */
+    for (uint32_t i = 0; i < g_nv_npbdma && i < 16; i++) {
         uint32_t o = i * 0x2000;
         nv_reg_wr(0x04013c + o, nv_reg_rd(0x04013c + o) & ~0x10000100u);
         nv_reg_wr(0x040108 + o, 0xffffffffu);
@@ -1304,31 +859,30 @@ static void nv_channel_test(void) {
     kprintf("[nv] chan: PMC 0x200 %08x -> %08x, 0x204 = %08x (%u PBDMAs), CE reset bit %d, runlist %d\n",
             pmc0, nv_reg_rd(0x000200), nv_reg_rd(0x000204), g_nv_npbdma, g_nv_ce_reset, runl);
 
-    /* the structures, zeroed, then filled -- all in VRAM through PRAMIN */
     for (uint32_t a = NV_CH_INST; a < NV_CH_SEM + 0x1000; a += 4) nv_vram_wr32(NV_MMU_BASE + a, 0);
-    nv_vram_wr32(NV_MMU_BASE + NV_CH_SEM, 0xDEADDEADu);                   /* sentinel */
+    nv_vram_wr32(NV_MMU_BASE + NV_CH_SEM, 0xDEADDEADu);
     const uint32_t hdr = 0x20000000u | (4u << 16) | (0u << 13) | (0x0010u >> 2);
-    const uint32_t push[5] = { hdr, 0, NV_CH_SEM, NV_CH_PAYLOAD, 0x01000002u }; /* SEM A,B,C,D = RELEASE, 4 bytes */
+    const uint32_t push[5] = { hdr, 0, NV_CH_SEM, NV_CH_PAYLOAD, 0x01000002u };
     for (int i = 0; i < 5; i++) nv_vram_wr32(NV_MMU_BASE + NV_CH_PUSH + i * 4, push[i]);
     nv_vram_wr32(NV_MMU_BASE + NV_CH_GPFIFO + 0, NV_CH_PUSH);
-    nv_vram_wr32(NV_MMU_BASE + NV_CH_GPFIFO + 4, 5u << 10);              /* length in dwords */
+    nv_vram_wr32(NV_MMU_BASE + NV_CH_GPFIFO + 4, 5u << 10);
     const uint32_t ci = NV_MMU_BASE + NV_CH_INST, userd = NV_MMU_BASE + NV_CH_USERD;
     nv_vram_wr32(ci + 0x08, userd);            nv_vram_wr32(ci + 0x0c, 0);
     nv_vram_wr32(ci + 0x10, 0x0000face);       nv_vram_wr32(ci + 0x30, 0xfffff902);
-    nv_vram_wr32(ci + 0x48, NV_CH_GPFIFO);     nv_vram_wr32(ci + 0x4c, 9u << 16);   /* 512 entries */
+    nv_vram_wr32(ci + 0x48, NV_CH_GPFIFO);     nv_vram_wr32(ci + 0x4c, 9u << 16);
     nv_vram_wr32(ci + 0x84, 0x20400000);       nv_vram_wr32(ci + 0x94, 0x30000000 | 1u);
     nv_vram_wr32(ci + 0x9c, 0x00000100);       nv_vram_wr32(ci + 0xac, 0x0000001f);
-    nv_vram_wr32(ci + 0xe4, 0);                nv_vram_wr32(ci + 0xe8, 0);          /* not priv; chid 0 */
+    nv_vram_wr32(ci + 0xe4, 0);                nv_vram_wr32(ci + 0xe8, 0);
     nv_vram_wr32(ci + 0xb8, 0xf8000000);       nv_vram_wr32(ci + 0xf8, 0x10003080);
     nv_vram_wr32(ci + 0xfc, 0x10000010);
-    nv_vram_wr64(ci + 0x200, (1ull << 10) | (1ull << 11) | NV_MMU_PD3);  /* same VMM as BAR1 */
+    nv_vram_wr64(ci + 0x200, (1ull << 10) | (1ull << 11) | NV_MMU_PD3);
     nv_vram_wr64(ci + 0x208, g_nv_bar1_size - 1);
     const uint32_t rl = NV_MMU_BASE + NV_CH_RUNL;
-    nv_vram_wr32(rl + 0, (1u << 26) | (128u << 18) | (3u << 14) | 0x2000u | 0);  /* TSG 0, 1 channel */
+    nv_vram_wr32(rl + 0, (1u << 26) | (128u << 18) | (3u << 14) | 0x2000u | 0);
     nv_vram_wr32(rl + 4, 0);
-    nv_vram_wr32(rl + 8, 0 | (0u << 14));                                /* chid 0, runq 0 */
+    nv_vram_wr32(rl + 8, 0 | (0u << 14));
     nv_vram_wr32(rl + 12, ci >> 12);
-    for (uint32_t va = 0x10000; va < 0x20000; va += 0x1000)               /* VA -> NV_MMU_BASE + VA */
+    for (uint32_t va = 0x10000; va < 0x20000; va += 0x1000)
         nv_vram_wr64(NV_MMU_PT + (va >> 12) * 8, 1ull | ((uint64_t)(NV_MMU_BASE + va) >> 4));
     uint32_t chk = nv_vram_rd32(NV_MMU_BASE + NV_CH_PUSH);
     nv_reg_wr(0x1700, saved1700); g_nv_pramin_win = 0xffffffffu;
@@ -1336,16 +890,16 @@ static void nv_channel_test(void) {
     for (unsigned t = 0; t <= 2000 && !(nv_reg_rd(0x100c80) & 0x00ff0000u); t++) nv_mdelay(1);
     uint64_t pdb = (uint64_t)(NV_MMU_PD3 >> 12) << 4;
     nv_reg_wr(0x100cb8, (uint32_t)pdb); nv_reg_wr(0x100cec, (uint32_t)(pdb >> 32));
-    nv_reg_wr(0x100cbc, 0x80000000u | 0x1);                               /* PAGE_ALL, every TLB */
+    nv_reg_wr(0x100cbc, 0x80000000u | 0x1);
     int inval = nv_wait(0x100c80, 0x00008000u, 0x00008000u, 2000);
     uint32_t viab1 = g_nv_b1[NV_CH_PUSH / 4];
     kprintf("[nv] chan: structures built (push[0] %08x via PRAMIN, %08x via BAR1), TLB invalidate %s\n",
             chk, viab1, inval ? "queued" : "NOT ACKED");
 
     nv_reg_wr(0x002254, 0x10000000u | (NV_CH_USERD >> 12));
-    nv_reg_wr(0x800000, 0x80000000u | (ci >> 12));                        /* bind chid 0 */
-    nv_reg_wr(0x800004, nv_reg_rd(0x800004) | 0x400u);                    /* enable */
-    uint32_t blk = nv_reg_rd(0x002630);                                   /* gk104_runl_allow */
+    nv_reg_wr(0x800000, 0x80000000u | (ci >> 12));
+    nv_reg_wr(0x800004, nv_reg_rd(0x800004) | 0x400u);
+    uint32_t blk = nv_reg_rd(0x002630);
     nv_reg_wr(0x002630, blk & ~(1u << runl));
     nv_reg_wr(0x002270, (0u << 28) | (rl >> 12));
     nv_reg_wr(0x002274, ((uint32_t)runl << 20) | 2);
@@ -1354,7 +908,7 @@ static void nv_channel_test(void) {
             nv_reg_rd(0x800000), nv_reg_rd(0x800004), runl, rlok ? "not pending" : "STILL PENDING",
             blk, nv_reg_rd(0x002630));
 
-    g_nv_b1[(NV_CH_USERD + 0x8c) / 4] = 1;                                 /* GP_PUT = 1: go */
+    g_nv_b1[(NV_CH_USERD + 0x8c) / 4] = 1;
     nv_reg_wr(0x070000, 1); nv_wait(0x070000, 0x2, 0, 2000);
     uint32_t sem = 0, gpget = 0; unsigned ms = 0;
     for (; ms <= 2000; ms++) {
@@ -1376,19 +930,9 @@ static void nv_channel_test(void) {
                  : sem == 0xDEADDEADu ? "the semaphore was never written; see the channel/intr state above"
                                       : "the semaphore holds something unexpected");
     if (pass) nv_ce_bandwidth();
-    nv_reg_wr(0x800004, nv_reg_rd(0x800004) | 0x800u);                    /* stop: gk104_chan_stop */
+    nv_reg_wr(0x800004, nv_reg_rd(0x800004) | 0x800u);
 }
 
-/* NVIDIA'S SIGNED FIRMWARE, FROM OUR ROOT FILESYSTEM (M2386).
- *
- * Goal step 5 (ACR/secure boot, then FECS/GPCCS for GR) consumes the gp108
- * blobs the Makefile stages into the ext2 root -- 20 files, counted there.
- * They are read from the VFS, which does not exist yet when nvgpu_init runs
- * (PCI enumeration is long before the disks mount), and where the disks
- * mount depends on which controller they sit behind. So the late half of
- * the driver is a kernel thread that waits until the firmware is actually
- * readable, instead of a call placed at a line of kmain that is right for
- * one VM's disk layout. */
 #define NV_FW_ROOT "/disk2/lib/firmware/nvidia/gp108/"
 static const char *const nv_fw_files[] = {
     "acr/bl.bin", "acr/ucode_load.bin", "acr/unload_bl.bin", "acr/ucode_unload.bin",
@@ -1408,41 +952,18 @@ static uint8_t *nv_fw_load(const char *rel, unsigned *len) {
     uint8_t *b = kmalloc(sz ? sz : 1);
     if (!b) { kprintf("[nv] fw: %s: no memory for %lu bytes\n", path, sz); return NULL; }
     long got = vfs_read(path, b, sz);
-    if (got < 0 || (unsigned long)got != sz) {         /* a short read is not a firmware image */
+    if (got < 0 || (unsigned long)got != sz) {
         kprintf("[nv] fw: %s: read %ld of %lu bytes -- refused\n", path, got, sz);
         kfree(b); return NULL;
     }
     *len = (unsigned)sz;
     return b;
 }
-/* ============================================================================
- * GOAL STEP 5: ACR ON SEC2 (M2387).
- *
- * On Pascal, GR's two falcons (FECS, GPCCS) will only run NVIDIA-signed code,
- * and only after the ACR -- an NVIDIA-signed "heavy secure" program -- has
- * verified them into a write-protected region (WPR) of VRAM. On GP108 the ACR
- * runs on SEC2 (gp108_acr_load_fwif: NVKM_ACR_HSF_SEC2), and SEC2's own
- * signed RTOS is then what starts FECS and GPCCS on request.
- *
- * This is nouveau's sequence, followed step by step for the chip it uses:
- *   lsfw.c        FECS/GPCCS from bl+inst+data+sig; SEC2 from sig+image+desc
- *   gp102.c       wpr_layout, wpr_build(_lsb), wpr_alloc (shadow | wpr halves),
- *                 wpr_patch (+wpr_start), load_setup (two regions, >>8)
- *   gp108.c       the ACR's own bootloader descriptor (flcn_bl_dmem_desc_v2,
- *                 ctx_dma VIRT), GR's LS descriptors (ctx_dma UCODE)
- *   falcon/fw.c   ctor_hs (0x10de indirection for patch_loc/patch_sig),
- *                 boot: patch sig -> reset -> setup -> load -> boot
- *   falcon/gm200  signature (debug fuse at +0x408), enable/disable, bind_inst,
- *                 PIO (IMEM 256-byte tagged blocks), boot + halt + mbox0
- * The oracle is 0x100cd4: the WPR bounds the memory controller enforces. Only
- * the signed ACR can program them, so reading OUR region back from there
- * means NVIDIA's firmware ran on this card, under this driver.
- * ========================================================================== */
 #define SEC2_BASE       0x087000u
-#define SEC2_PMC_BIT    14                     /* TOP: SEC2 reset 14 */
-#define NV_ACR_INST     0x20000u               /* VRAM NV_MMU_BASE + this */
-#define NV_ACR_HS_VA    0x40000u               /* HS image: VA == offset from NV_MMU_BASE */
-#define NV_WPR_BASE     0x20000000u            /* 512 MiB into VRAM, 256 KiB aligned */
+#define SEC2_PMC_BIT    14
+#define NV_ACR_INST     0x20000u
+#define NV_ACR_HS_VA    0x40000u
+#define NV_WPR_BASE     0x20000000u
 enum { LSF_FECS = 2, LSF_GPCCS = 3, LSF_SEC2 = 7 };
 struct nv_lsfw {
     int id; uint32_t flags; int sec2;
@@ -1472,7 +993,6 @@ static void nv_mmu_invalidate(void) {
     nv_reg_wr(0x100cbc, 0x80000000u | 0x1);
     nv_wait(0x100c80, 0x00008000u, 0x00008000u, 2000);
 }
-/* gm200_flcn_reset_wait_mem_scrubbing / gp102_flcn_reset_eng / enable / disable */
 static int fl_scrub(void) {
     for (unsigned t = 0; t <= 10; t++) { if (!(fl_rd(0x10c) & 6)) return 1; nv_mdelay(1); }
     return 0;
@@ -1513,7 +1033,6 @@ static const char *nv_cat(char *n, const char *a, const char *b) {
     n[i] = 0;
     return n;
 }
-/* nvkm_acr_lsfw_load_bl_inst_data_sig */
 static int nv_lsfw_gr(struct nv_lsfw *l, int id, const char *pfx) {
     char n[48]; unsigned bl_len, in_len, da_len, sg_len;
     uint8_t *bl = nv_fw_load(nv_cat(n, pfx, "bl.bin"), &bl_len);
@@ -1524,7 +1043,7 @@ static int nv_lsfw_gr(struct nv_lsfw *l, int id, const char *pfx) {
     uint32_t hoff = le32(bl + 12), doff = le32(bl + 16);
     if (hoff + 24 > bl_len || doff > bl_len) return 0;
     uint32_t start_tag = le32(bl + hoff + 0), code_size = le32(bl + hoff + 12);
-    l->id = id; l->sec2 = 0; l->flags = id == LSF_GPCCS ? 0x8 : 0;  /* FORCE_PRIV_LOAD for GPCCS */
+    l->id = id; l->sec2 = 0; l->flags = id == LSF_GPCCS ? 0x8 : 0;
     l->sig = sg; l->sig_size = sg_len;
     l->bl_size = ALN(code_size, 256); l->bl_imem_off = start_tag << 8;
     l->app_start = l->bl_size; l->app_entry = 0;
@@ -1543,7 +1062,6 @@ static int nv_lsfw_gr(struct nv_lsfw *l, int id, const char *pfx) {
     kfree(bl); kfree(in); kfree(da);
     return 1;
 }
-/* nvkm_acr_lsfw_load_sig_image_desc_v1 + nvkm_acr_lsfw_from_desc */
 static int nv_lsfw_sec2(struct nv_lsfw *l) {
     unsigned sg_len, im_len, de_len;
     uint8_t *sg = nv_fw_load("sec2/sig.bin", &sg_len), *im = nv_fw_load("sec2/image.bin", &im_len);
@@ -1570,12 +1088,11 @@ static int nv_acr_run(void) {
     for (int i = 0; i < 3; i++)
         if (ls[i].sig_size != 192) { kprintf("[nv] acr: falcon %d signature is %u bytes, not lsf_signature_v1's 192 -- stopped\n", ls[i].id, ls[i].sig_size); return 0; }
 
-    /* gp102_acr_wpr_layout */
     uint32_t w = ALN(11 * 24, 256) + 0x100;
     for (int i = 0; i < 3; i++) {
         w = ALN(w, 256);  ls[i].off_lsb = w; w += 240;
         w = ALN(w, 4096); ls[i].off_img = w; w += ls[i].img_size;
-        w = ALN(w, 256);  ls[i].off_bld = w; w += 256;               /* ALIGN(sizeof bl_dmem_desc_v2, 256) */
+        w = ALN(w, 256);  ls[i].off_bld = w; w += 256;
         kprintf("[nv] acr: LSF %d: lsb %05x img %05x (%u B: bl %u app %u ucode %u data %u) bld %05x\n",
                 ls[i].id, ls[i].off_lsb, ls[i].off_img, ls[i].img_size, ls[i].bl_size, ls[i].app_size,
                 ls[i].ucode_size, ls[i].data_size, ls[i].off_bld);
@@ -1584,7 +1101,6 @@ static int nv_acr_run(void) {
     uint32_t shadow = NV_WPR_BASE, wpr_start = shadow + half, wpr_end = wpr_start + half;
     kprintf("[nv] acr: WPR image %u bytes; shadow %08x, WPR %08x-%08x\n", w, shadow, wpr_start, wpr_end);
 
-    /* gp102_acr_wpr_build (+ wpr_patch folded in: every DMA base gets +wpr_start) */
     uint32_t saved1700 = nv_reg_rd(0x1700); g_nv_pramin_win = 0xffffffffu;
     for (uint32_t a = 0; a < w; a += 4) nv_vram_wr32(shadow + a, 0);
     for (int i = 0; i < 3; i++) {
@@ -1604,17 +1120,16 @@ static int nv_acr_run(void) {
         for (int k = 0; k < 84; k++) bd[k] = 0;
         uint64_t code = (uint64_t)wpr_start + l->off_img + l->app_start + (l->sec2 ? 0 : l->rc_off);
         uint64_t data = (uint64_t)wpr_start + l->off_img + l->app_start + l->rd_off;
-        put32(bd + 32, l->sec2 ? 6 : 0);                                /* FALCON_SEC2_DMAIDX_UCODE / DMAIDX_UCODE */
+        put32(bd + 32, l->sec2 ? 6 : 0);
         put32(bd + 36, (uint32_t)code); put32(bd + 40, (uint32_t)(code >> 32));
         put32(bd + 44, l->rc_off); put32(bd + 48, l->rc_size); put32(bd + 60, l->app_entry);
         put32(bd + 64, (uint32_t)data); put32(bd + 68, (uint32_t)(data >> 32)); put32(bd + 72, l->rd_size);
-        if (l->sec2) { put32(bd + 76, 1); put32(bd + 80, 0x01000000u); } /* argc 1, argv = emem_addr */
+        if (l->sec2) { put32(bd + 76, 1); put32(bd + 80, 0x01000000u); }
         nv_vram_write(shadow + l->off_bld, bd, 84);
     }
-    nv_vram_wr32(shadow + 3 * 24, 0xffffffffu);                         /* WPR_HEADER_V1_FALCON_ID_INVALID */
+    nv_vram_wr32(shadow + 3 * 24, 0xffffffffu);
     uint32_t chk = nv_vram_rd32(shadow + 0), chk2 = nv_vram_rd32(shadow + ls[2].off_img);
 
-    /* the HS ACR: falcon/fw.c nvkm_falcon_fw_ctor_hs on acr/ucode_load.bin + acr/bl.bin */
     unsigned hl, bll; uint8_t *hs = nv_fw_load("acr/ucode_load.bin", &hl), *blb = nv_fw_load("acr/bl.bin", &bll);
     if (!hs || !blb || le32(hs) != 0x10de || le32(blb) != 0x10de) { kprintf("[nv] acr: HS images missing or not 0x10de -- stopped\n"); goto out; }
     uint32_t hh = le32(hs + 12), hdoff = le32(hs + 16), hdsz = le32(hs + 20);
@@ -1628,19 +1143,16 @@ static int nv_acr_run(void) {
     uint32_t bhoff = le32(blb + 12), bdoff = le32(blb + 16);
     uint32_t b_tag = le32(blb + bhoff + 0), b_code_off = le32(blb + bhoff + 8), b_code_sz = le32(blb + bhoff + 12);
 
-    /* signature: gm200_flcn_fw_signature enables the falcon, reads the debug fuse */
     fl_enable();
     int dbg = !!(fl_rd(0x408) & 0x00100000u);
     const uint8_t *sgsrc = hs + (dbg ? sig_dbg_off : sig_prod_off) + sgo;
     for (uint32_t k = 0; k < sig_prod_sz; k++) img[loc + k] = sgsrc[k];
-    /* reset (disable + enable), then gp102_acr_load_setup on the descriptor at dmem_base_img */
     fl_disable(); int en = fl_enable();
     uint8_t *d = img + dbase;
     int pass = 0;
     put32(d + 0x210, 1); put32(d + 0x21c, 2);
     put32(d + 0x220, wpr_start >> 8); put32(d + 0x224, wpr_end >> 8); put32(d + 0x228, 1);
     put32(d + 0x22c, 0xf); put32(d + 0x230, 0xc); put32(d + 0x234, 0x2); put32(d + 0x238, shadow >> 8);
-    /* the image into VRAM, mapped at NV_ACR_HS_VA, and an instance block for SEC2's virtual DMA */
     nv_vram_write(NV_MMU_BASE + NV_ACR_HS_VA, img, hdsz);
     for (uint32_t va = NV_ACR_HS_VA; va < NV_ACR_HS_VA + ALN(hdsz, 4096); va += 0x1000)
         nv_vram_wr64(NV_MMU_PT + (va >> 12) * 8, 1ull | ((uint64_t)(NV_MMU_BASE + va) >> 4));
@@ -1652,7 +1164,6 @@ static int nv_acr_run(void) {
     kprintf("[nv] acr: debug fuse %s -> %s signature; falcon %s; WPR shadow reads back %08x / SEC2 img %08x\n",
             dbg ? "SET" : "clear", dbg ? "DEBUG" : "PRODUCTION", en ? "enabled" : "ENABLE TIMED OUT", chk, chk2);
 
-    /* gm200_flcn_fw_load: bind the instance block */
     fl_mask(0x048, 1, 1);
     fl_mask(0x604, 7, 0);
     fl_wr(0x054, (1u << 30) | (0u << 28) | ((NV_MMU_BASE + NV_ACR_INST) >> 12));
@@ -1662,13 +1173,12 @@ static int nv_acr_run(void) {
     for (unsigned t = 0; t <= 10 && !b5; t++) { b5 = (fl_rd(0x008) & 8) && ((fl_rd(0x0dc) >> 12) & 7) == 5; if (!b5) nv_mdelay(1); }
     fl_mask(0x004, 8, 8); fl_mask(0x058, 2, 2);
     for (unsigned t = 0; t <= 10 && !b0; t++) { b0 = ((fl_rd(0x0dc) >> 12) & 7) == 0; if (!b0) nv_mdelay(1); }
-    /* the bootloader at the top of IMEM, then its descriptor into DMEM 0 */
     uint32_t imem = (fl_rd(0x108) & 0x1ff) << 8, boot_addr = b_tag << 8;
     fl_imem_wr(imem - b_code_sz, blb + bdoff + b_code_off, b_code_sz, b_tag, 0);
     uint8_t bd[84];
     for (int k = 0; k < 84; k++) bd[k] = 0;
     uint64_t cb = NV_ACR_HS_VA, db = (uint64_t)NV_ACR_HS_VA + dbase;
-    put32(bd + 32, 1);                                                  /* FALCON_DMAIDX_VIRT */
+    put32(bd + 32, 1);
     put32(bd + 36, (uint32_t)cb); put32(bd + 40, (uint32_t)(cb >> 32));
     put32(bd + 44, nsc_off); put32(bd + 48, nsc_sz);
     put32(bd + 52, ALN(app0, 0x100)); put32(bd + 56, app0sz);
@@ -1677,7 +1187,6 @@ static int nv_acr_run(void) {
     kprintf("[nv] acr: SEC2 bound to our VMM (%s, %s), IMEM %u B, bootloader %u B at %x tag %x\n",
             b5 ? "bind 5" : "BIND NOT 5", b0 ? "idle" : "BIND NOT IDLE", imem, b_code_sz, imem - b_code_sz, b_tag);
 
-    /* gm200_flcn_fw_boot */
     fl_wr(0x040, 0xcafebeefu);
     fl_wr(0x104, boot_addr);
     fl_wr(0x100, 2);
@@ -1701,28 +1210,6 @@ out:
     return 0;
 }
 
-/* ============================================================================
- * SEC2'S RTOS STARTS FECS AND GPCCS (M2388).
- *
- * After the ACR halts, SEC2 holds its own signed LS firmware -- an RTOS --
- * and is started with a plain falcon start (nvkm_sec2_init). It announces
- * itself with an init message in its message queue, naming where in EMEM its
- * command and message queues live (gp102_sec2_initmsg). Commands are 4-byte
- * headers (unit, size, flags, seq) + payload, pushed at the command queue's
- * head; replies come back in the message queue carrying the same seq
- * (falcon/cmdq.c, msgq.c). ACR_CMD_BOOTSTRAP_FALCON (unit 0x08) is what makes
- * SEC2 reset FECS/GPCCS and load their verified images out of the WPR.
- *
- * No interrupt handler exists, so everything nouveau does from SEC2's IRQ is
- * done here by polling the queue registers themselves.
- *
- * GR must be ENABLED in PMC first: after devinit 0x200 reads 40002121, and
- * GR's bit (12, from TOP) is clear -- a falcon cannot be reset or loaded
- * inside an engine that is switched off.
- * ========================================================================== */
-/* A QUEUE ADDRESS IS DMEM OR EMEM BY VALUE (nvkm_falcon_pio): at or above
- * emem_addr (0x01000000) it is EMEM, below it the same number is DMEM. The
- * first version assumed EMEM and read the init message back as zeros. */
 static void sec2_emem_rd(uint32_t a, uint8_t *dst, uint32_t len) {
     int em = a >= 0x01000000u;
     fl_wr(em ? 0xac0 : 0x1c0, (1u << 25) | (em ? a - 0x01000000u : a));
@@ -1734,12 +1221,11 @@ static void sec2_emem_wr(uint32_t a, const uint8_t *src, uint32_t len) {
     for (uint32_t i = 0; i < len; i += 4) fl_wr(em ? 0xac4 : 0x1c4, le32(src + i));
 }
 static uint32_t g_cq_head, g_cq_tail, g_cq_off, g_cq_size, g_mq_head, g_mq_tail, g_mq_off;
-/* one message from SEC2's msgq into m (<=128 bytes); returns its size or 0 */
 static uint32_t sec2_msg(uint8_t *m, unsigned ms) {
     uint32_t pos = fl_rd(g_mq_tail), head;
     for (unsigned t = 0; t <= ms; t++) { head = fl_rd(g_mq_head); if (head != pos) break; nv_mdelay(1); }
     if (head == pos) return 0;
-    if (head < pos) pos = g_mq_off;                                    /* the ring looped */
+    if (head < pos) pos = g_mq_off;
     sec2_emem_rd(pos, m, 4);
     uint32_t sz = m[1];
     if (sz < 4 || sz > 128) { kprintf("[nv] sec2: message of %u bytes -- refused\n", sz); return 0; }
@@ -1748,8 +1234,8 @@ static uint32_t sec2_msg(uint8_t *m, unsigned ms) {
     return sz;
 }
 static int sec2_bootstrap(int id, uint8_t seq) {
-    uint8_t c[16] = { 0x08, 16, 0x3, seq, 0 /* BOOTSTRAP_FALCON */ };
-    put32(c + 8, 0);                                                   /* FLAGS_RESET_YES */
+    uint8_t c[16] = { 0x08, 16, 0x3, seq, 0 };
+    put32(c + 8, 0);
     put32(c + 12, (uint32_t)id);
     uint32_t pos = fl_rd(g_cq_head);
     if (pos + 16 + 4 > g_cq_off + g_cq_size) { kprintf("[nv] sec2: cmdq would need a rewind -- not implemented\n"); return 0; }
@@ -1763,19 +1249,14 @@ static int sec2_bootstrap(int id, uint8_t seq) {
             id == LSF_FECS ? "FECS" : "GPCCS", m[0], m[3], seq, err, fid);
     return m[0] == 0x08 && m[3] == seq && err == 0 && fid == (uint32_t)id;
 }
-static void fl_start(uint32_t base) {                                  /* nvkm_falcon_v1_start */
+static void fl_start(uint32_t base) {
     if (nv_reg_rd(base + 0x100) & (1u << 6)) nv_reg_wr(base + 0x130, 2);
     else nv_reg_wr(base + 0x100, 2);
 }
 static void nv_rtos_and_gr_falcons(void) {
-    /* nvkm_sec2_init */
     fl_wr(0x014, 0xffffffffu);
     fl_start(SEC2_BASE);
     g_mq_head = 0xa30; g_mq_tail = 0xa34;
-    /* THE RTOS SETS BOTH QUEUE POINTERS ITSELF, then raises SWGEN0 (0x40 in
-     * 0x008) -- which is when nouveau reads the tail (recv_initmsg). The
-     * first version captured the tail BEFORE the start, got 0, and read
-     * locked DMEM at address 0 while the message sat in EMEM. */
     unsigned ms = 0;
     for (; ms <= 2000 && !(fl_rd(0x008) & 0x40); ms++) nv_mdelay(1);
     uint32_t pos = fl_rd(0xa34), head = fl_rd(0xa30);
@@ -1801,13 +1282,11 @@ static void nv_rtos_and_gr_falcons(void) {
         if (qid == 0) { g_cq_head = 0xa00 + idx * 8; g_cq_tail = 0xa04 + idx * 8; g_cq_off = off; g_cq_size = sz; }
         else          { g_mq_head = 0xa30 + idx * 8; g_mq_tail = 0xa34 + idx * 8; g_mq_off = off; }
     }
-    /* GR on, then have SEC2 bootstrap FECS and GPCCS out of the WPR */
     uint32_t pmc = nv_reg_rd(0x000200);
     nv_reg_wr(0x000200, pmc | (1u << 12)); (void)nv_reg_rd(0x000200);
     kprintf("[nv] gr: PMC 0x200 %08x -> %08x (GR enabled)\n", pmc, nv_reg_rd(0x000200));
     int f = sec2_bootstrap(LSF_FECS, 1), g = sec2_bootstrap(LSF_GPCCS, 2);
     if (!f || !g) { kprintf("[nv] gr: SEC2 did not bootstrap both falcons -- stopped\n"); return; }
-    /* gf100_gr_init_ctxctl_ext: start both, wait for FECS to say ready */
     nv_reg_wr(0x409800, 0); nv_reg_wr(0x41a10c, 0); nv_reg_wr(0x40910c, 0);
     fl_start(0x41a000);
     fl_start(0x409000);
@@ -1816,7 +1295,6 @@ static void nv_rtos_and_gr_falcons(void) {
     kprintf("[nv] gr: FECS 0x409800 = %08x after %u ms (FECS cpuctl %08x, GPCCS cpuctl %08x)\n",
             r, ms, nv_reg_rd(0x409100), nv_reg_rd(0x41a100));
     if (!(r & 1)) { kprintf("[nv] gr: FAIL -- FECS never signalled ready\n"); return; }
-    /* gf100_gr_fecs_set_watchdog_timeout + discover_image_size (method 0x10) */
     nv_reg_wr(0x409800, 0); nv_reg_wr(0x409500, 0x7fffffff); nv_reg_wr(0x409504, 0x21);
     nv_mdelay(1);
     nv_reg_wr(0x409800, 0); nv_reg_wr(0x409500, 0); nv_reg_wr(0x409504, 0x10);
@@ -1865,13 +1343,7 @@ static void nv_vram_probe_gp102(const char *when) {
 
 static void nv_vram_probe(const char *when) {
     unsigned chip = (nv_boot0 >> 20) & 0x1ff;
-    if (chip >= 0x132 && chip <= 0x13f) { nv_vram_probe_gp102(when); return; }   /* GP102..GP108 */
-    /* gf108_ram_probe_fbp_amount, WHICH IS WHAT KEPLER USES (M2379). The
-     * first version copied gf100_ram_probe_fbp_amount -- one FBPA per FBP --
-     * and read 512 MiB. gk104_ram points at the gf108 variant instead, which
-     * takes the FBPA count from 0x02243c and SUMS every FBPA behind each FBP.
-     * 512 x 4 = 2048, which is exactly nouveau's number for this card, so the
-     * "partial POST" may have been nothing but this probe under-counting. */
+    if (chip >= 0x132 && chip <= 0x13f) { nv_vram_probe_gp102(when); return; }
     uint32_t fbps = nv_reg_rd(0x022438), fbpat = nv_reg_rd(0x02243c);
     uint32_t fbpao = nv_reg_rd(0x022554);
     unsigned per = (fbps && fbpat >= fbps && fbpat < 64) ? fbpat / fbps : 1;
@@ -1883,9 +1355,6 @@ static void nv_vram_probe(const char *when) {
         unsigned f = fbp * per + k;
         if (fbpao & (1u << f)) continue;
         uint32_t mib = nv_reg_rd(0x11020c + f * 0x1000);
-        /* 0xBAD0____ AND 0xBADF____ are both NVIDIA PRI errors. Matching only
-         * the first let 0xBADF3000 through as "3135188992 MiB" before
-         * devinit (M2378) -- the mask has to be 0xFFF00000. */
         if ((mib & 0xFFF00000u) == 0xBAD00000u) {
             kprintf("[nv] %s: FBP %u size register reads %08x -- PRI error, FB not up\n",
                     when, f, mib);
@@ -1900,23 +1369,6 @@ static void nv_vram_probe(const char *when) {
                           : "does NOT match nouveau's 2048 MiB");
 }
 
-
-/* ------------------------------------------------------------- GPIO ------
- *
- * 0x8e GPIO and 0xa9 GPIO_NE both call nvkm_gpio_reset(), which drives every
- * GPIO the VBIOS lists to its default state. GPIOs switch power rails, fans
- * and panel enables, so these are plausible POST blockers and were skipped
- * only because this driver had no GPIO engine. This is gf119_gpio_reset (used
- * by gk104, hence by GK208B), following nouveau exactly:
- *
- *   DCB    = rd16(0x36); ver >= 0x30 requires signature 0x4edcbdcb at +6
- *   GPIO   = rd16(DCB + 0x0a), header per version
- *   entry  = decoded per DCB GPIO version (<0x40 u16, 0x40 u32, >=0x41 u32+u8)
- *   drive  = mask(0xd610 + line*4, 0x3000, ((dir^1)<<13) | (out<<12))
- *            then mask(0xd604, 1, 1) -- the update strobe
- *
- * The DCB signature is a free falsifiability check: a wrong DCB pointer
- * fails it instead of driving arbitrary pins from garbage. */
 static void nv_mask(uint32_t reg, uint32_t m, uint32_t v) {
     nv_reg_wr(reg, (nv_reg_rd(reg) & ~m) | v);
 }
@@ -1977,14 +1429,6 @@ static int nv_gpio_reset(uint8_t match) {
 static void nvgpu_devinit_run(unsigned script0, unsigned cond_table) {
     nv_cond_table = cond_table;
     int exec = 1, ops = 0;
-    /* HOST-SIDE SCRIPTS ARE A FERMI/KEPLER MECHANISM ONLY (M2380).
-     * nouveau: gf100_devinit (post = nv04_devinit_post -> nvbios_post) runs
-     * init scripts on the CPU; gm200_devinit, used by every chip from GM20x
-     * (0x120) on, uploads a PMU application and lets THE PMU run them. On
-     * those parts the scripts contain PMU-only opcodes (0xac, 0xaf) and are
-     * not meant for the host at all. So on 0x120+ this interpreter is
-     * forced to a dry run even under nvexec -- it stays useful as a decoder,
-     * and it cannot issue a write the reference driver would never issue. */
     unsigned chip = (nv_boot0 >> 20) & 0x1ff;
     int saved_exec = g_nv_exec;
     if (chip >= 0x120 && g_nv_exec) {
@@ -2002,15 +1446,6 @@ static void nvgpu_devinit_run(unsigned script0, unsigned cond_table) {
     kprintf("[nv] devinit: %s after %d opcode(s), exec flag %d\n",
             r == 0 ? "COMPLETED" : "ABORTED", ops, exec);
     g_nv_exec = saved_exec;
-    /* RE-READ THE STATE AFTER, NOT BEFORE (M2377).
-     *
-     * Every POST indicator -- 0x2240c, 0x619f04, the FB registers -- was
-     * being read in nvgpu_init(), which runs BEFORE this. So the armed run
-     * reported "the card NEEDS POSTing" and "PRAMIN not enabled" from a
-     * snapshot taken before devinit had executed a single opcode, which
-     * says nothing about whether it worked. Same shape as the two earlier
-     * ordering faults in this project: a capability tested before the
-     * capability was created. The only honest comparison is before/after. */
     {   uint32_t post = nv_reg_rd(0x02240c), pram = nv_reg_rd(0x619f04);
         kprintf("[nv] AFTER devinit: 0x2240c = %08x -> the card %s POSTing\n",
                 post, (post & 2) ? "does NOT need" : "STILL NEEDS");
@@ -2055,45 +1490,6 @@ static void nvgpu_devinit_scope(unsigned script0) {
     kprintf("   (* = variable-length)\n");
 }
 
-
-/* ------------------------------------------------------------- PMU ------
- *
- * GP108's devinit is a PMU application stored in the VBIOS, so finding it is
- * the prerequisite for falcon bring-up. The chain, from nouveau's pmu.c:
- *
- *   BIT 'p' (version 2, length >= 4)  ->  u32 at +0x00 = PMU table
- *   table: +0 ver, +1 header_len, +2 entry_len, +3 entry_count
- *   entry: +0x00 type (u8), +0x02 data (u32)
- *   type 0x04 = DEVINIT, 0x01 = PRE_OS
- *   descriptor at `data`:
- *     +0x08 init_addr_pmu   +0x0c args_addr_pmu
- *     boot: rom data+0x30, pmu u32(+0x10)+u32(+0x18), size u32(+0x1c)-u32(+0x18)
- *     code: follows boot in both spaces, size u32(+0x20)
- *     data: rom data+0x30+u32(+0x24), pmu u32(+0x28), size u32(+0x2c)
- *
- * Every field is bounds-checked against the ROM and the sizes sanity-checked:
- * microcode is kilobytes, so a "size" of 0 or several megabytes means the
- * descriptor was misread, and saying so beats uploading rubbish to a falcon. */
-
-/* ------------------------------------------------- PMU falcon upload ---
- *
- * gm200_devinit_post's sequence, which is what GP108 actually uses. Register
- * offsets are the PMU falcon at 0x10a000 plus nouveau's falcon offsets:
- *
- *   reset:  mask(0x10a048, 3, 0); wr(0x10a014, ~0); <PMC toggle>;
- *           mask(0x10a040, 0, 0); wait !(rd(0x10a10c) & 6); wr(0x10a084, PMC_BOOT_0)
- *   code:   wr(0x10a180, 0x01000000 | (sec ? 0x10000000 : 0) | dst)
- *           per 0x100: wr(0x10a188, (dst + i) >> 8);  each word: wr(0x10a184, w)
- *           pad with zeros to the next 0x100 boundary
- *   data:   wr(0x10a1c0, 0x01000000 | dst);  each word: wr(0x10a1c4, w)
- *   args:   wr(0x10a1c0, argp); wr(0x10a1c0, rd(0x10a1c4) + argi); rd(0x10a1c4)
- *   exec:   wr(0x10a104, init_addr); wr(0x10a10c, 0); wr(0x10a100, 2)
- *           then wait for 0x10a040 & 0x2000, having set 0x10a040 = 0x5000
- *
- * DRY RUN unless -append nvexec. In dry run this counts and describes every
- * transfer without issuing one: uploading microcode to a falcon on a live
- * GPU, from a driver whose first attempt at this file got two format strings
- * and a table layout wrong, is not something to do on a hunch. */
 #define PMU_BASE 0x10a000
 
 static void pmu_wr(uint32_t reg, uint32_t val) { nv_reg_wr(reg, val); }
@@ -2108,7 +1504,7 @@ static unsigned nv_pmu_code(uint32_t dst, unsigned img, unsigned len, int sec) {
         pmu_wr(PMU_BASE + 0x184, nv_rom32(img + i));
         words++;
     }
-    while (i & 0xff) { pmu_wr(PMU_BASE + 0x184, 0); i += 4; words++; }   /* pad */
+    while (i & 0xff) { pmu_wr(PMU_BASE + 0x184, 0); i += 4; words++; }
     return words;
 }
 static unsigned nv_pmu_data(uint32_t dst, unsigned img, unsigned len) {
@@ -2123,7 +1519,6 @@ static uint32_t nv_pmu_args(uint32_t argp, uint32_t argi) {
     return pmu_rd(PMU_BASE + 0x1c4);
 }
 
-/* Upload and (optionally) run the VBIOS DEVINIT application. */
 static int nvgpu_pmu_devinit(unsigned da, unsigned bit_i_off) {
     unsigned boot_rom = da + 0x30;
     uint32_t boot_pmu = nv_rom32(da + 0x10) + nv_rom32(da + 0x18);
@@ -2138,20 +1533,14 @@ static int nvgpu_pmu_devinit(unsigned da, unsigned bit_i_off) {
             ? "** UPLOADING AND EXECUTING **" : "dry run (no register is written)");
 
     if (g_nv_exec) {
-        /* nvkm_falcon_reset for GP102's PMU = gm200_flcn_disable +
-         * gm200_flcn_enable, with gp102_flcn_reset_eng rather than a PMC-bit
-         * toggle (gp102_pmu_flcn sets .reset_eng and NOT .reset_pmc).
-         * The first version of this omitted the 0x3c0 engine-reset pulse
-         * entirely, so it would have uploaded ucode into a falcon that had
-         * never been reset (M2380). */
-        pmu_wr(PMU_BASE + 0x048, pmu_rd(PMU_BASE + 0x048) & ~3u);   /* IRQ enables off */
-        pmu_wr(PMU_BASE + 0x014, 0xFFFFFFFFu);                      /* IRQMCLR */
-        for (int pass = 0; pass < 2; pass++) {                      /* disable, then enable */
+        pmu_wr(PMU_BASE + 0x048, pmu_rd(PMU_BASE + 0x048) & ~3u);
+        pmu_wr(PMU_BASE + 0x014, 0xFFFFFFFFu);
+        for (int pass = 0; pass < 2; pass++) {
             pmu_wr(PMU_BASE + 0x3c0, pmu_rd(PMU_BASE + 0x3c0) | 1u);
-            nv_mdelay(1);                                           /* >= 10 us */
+            nv_mdelay(1);
             pmu_wr(PMU_BASE + 0x3c0, pmu_rd(PMU_BASE + 0x3c0) & ~1u);
             int ok = 0;
-            for (int t = 0; t < 10; t++) {                          /* nouveau: 10 ms */
+            for (int t = 0; t < 10; t++) {
                 if (!(pmu_rd(PMU_BASE + 0x10c) & 6)) { ok = 1; break; }
                 nv_mdelay(1);
             }
@@ -2162,7 +1551,7 @@ static int nvgpu_pmu_devinit(unsigned da, unsigned bit_i_off) {
                 return -1;
             }
         }
-        pmu_wr(PMU_BASE + 0x084, nv_reg_rd(0x000000));              /* PMC_BOOT_0 */
+        pmu_wr(PMU_BASE + 0x084, nv_reg_rd(0x000000));
         kprintf("[nv] pmu: falcon reset complete (engine-reset pulse x2, scrubbing done)\n");
     }
 
@@ -2172,7 +1561,6 @@ static int nvgpu_pmu_devinit(unsigned da, unsigned bit_i_off) {
     kprintf("[nv] pmu:   boot %u word(s) -> %x | code %u -> %x | data %u -> %x\n",
             wb, boot_pmu, wc, boot_pmu + boot_sz, wd, data_pmu);
 
-    /* Tables and boot scripts the DEVINIT app needs, from BIT 'I'. */
     if (g_nv_exec) {
         uint32_t at = nv_pmu_args(args_pmu + 0x08, 0x08);
         nv_pmu_data(at, nv_rd16(bit_i_off + 0x14), nv_rd16(bit_i_off + 0x16));
@@ -2196,7 +1584,7 @@ static int nvgpu_pmu_devinit(unsigned da, unsigned bit_i_off) {
             if (post & 2) {
                 nv_top_report();
                 if (nv_mmu_bar1_test()) nv_channel_test();
-                task_create(nvgpu_late_task, 0, 0);          /* step 5 starts once the root is mounted */
+                task_create_stack(nvgpu_late_task, 0, 0, 64 * 1024);
             }
         }
         return done ? 0 : -1;
@@ -2215,11 +1603,6 @@ static int nvgpu_pmu_find(unsigned bit_p_off, unsigned bit_p_len, unsigned bit_p
         return -1;
     }
     unsigned tbl = nv_rom32(bit_p_off);
-    /* Show the bytes the pointer came from and the bytes it lands on. The
-     * first attempt read 0xece4, which is 228 bytes into the ROM's SECOND
-     * (EFI) image rather than a PMU table, and produced 219 entries of noise
-     * -- with only the decoded values printed there is no way to tell a
-     * misread pointer from a misread table. */
     kprintf("[nv] pmu: BIT 'p' @ %x: %02x %02x %02x %02x %02x %02x -> table %x\n",
             bit_p_off, nv_rom[bit_p_off], nv_rom[bit_p_off+1], nv_rom[bit_p_off+2],
             nv_rom[bit_p_off+3], nv_rom[bit_p_off+4], nv_rom[bit_p_off+5], tbl);
@@ -2242,13 +1625,6 @@ static int nvgpu_pmu_find(unsigned bit_p_off, unsigned bit_p_len, unsigned bit_p
         return -1;
     }
     if (cnt > 32 || hdr > 64 || len > 64) {
-        /* SEARCH INSTEAD OF GUESSING A BASE. The pointer is read correctly
-         * (its source bytes are printed above) and the data it lands on is
-         * not a table. Rather than invent an offset adjustment, scan the ROM
-         * for a structurally valid PMU table -- sane header, at least one
-         * entry, and a type 0x04 (DEVINIT) among them. If exactly one turns
-         * up, the delta from the stated pointer names the correction; if
-         * none does, this ROM does not carry one and that is the answer. */
         unsigned hits = 0, where = 0;
         for (unsigned o = 0x100; o + 0x40 < nv_romlen; o += 4) {
             unsigned h = nv_rom[o+1], l = nv_rom[o+2], c = nv_rom[o+3];
@@ -2258,7 +1634,7 @@ static int nvgpu_pmu_find(unsigned bit_p_off, unsigned bit_p_len, unsigned bit_p
             for (unsigned i = 0; i < c && plausible; i++) {
                 unsigned e = o + h + i * l, ty = nv_rom8(e), dp = nv_rom32(e + 2);
                 if (ty == 0x04) devinit = dp;
-                if (dp && (dp >= nv_romlen)) plausible = 0;      /* entry points off the end */
+                if (dp && (dp >= nv_romlen)) plausible = 0;
             }
             if (plausible && devinit && devinit + 0x30 < nv_romlen) {
                 if (hits < 4) kprintf("[nv] pmu: candidate table @ %x (hdr %u entry %u count %u), "
@@ -2299,7 +1675,6 @@ static int nvgpu_pmu_find(unsigned bit_p_off, unsigned bit_p_len, unsigned bit_p
         kprintf("[nv] pmu:     code: rom %x -> pmu %x, %u bytes\n",
                 boot_rom + boot_sz, boot_pmu + boot_sz, code_sz);
         kprintf("[nv] pmu:     data: rom %x -> pmu %x, %u bytes\n", data_rom, data_pmu, data_sz);
-        /* Microcode is kilobytes. Anything else means a misread descriptor. */
         int sane = boot_sz && boot_sz < 0x10000 && code_sz && code_sz < 0x40000 &&
                    data_sz < 0x40000 && nv_A(boot_rom + boot_sz + code_sz) <= nv_romlen &&
                    nv_A(data_rom + data_sz) <= nv_romlen;
@@ -2332,9 +1707,6 @@ static int nvgpu_devinit_tables(unsigned bit_i_off, unsigned bit_i_len) {
         unsigned p = nv_rd16(st + i * 2);
         if (!p) break;
         n++;
-        /* The first byte must be an opcode. nouveau's dispatch table ends at
-         * 0xaa, so anything above that means this is not a script and the
-         * pointer chain is wrong -- say so instead of "executing" it. */
         unsigned op = (p < nv_romlen) ? nv_rom[p] : 0xFFFF;
         kprintf("[nv] devinit:   script[%d] @ %x, first byte %02x%s\n", i, p, op,
                 op > 0xAA ? "  <-- NOT A VALID OPCODE (max is 0xaa)" : "");
@@ -2353,29 +1725,8 @@ static int nvgpu_devinit_tables(unsigned bit_i_off, unsigned bit_i_len) {
 
 int nvgpu_bit_probe(void) { return nvgpu_bit(); }
 
-
-/* ---------------------------------------------------------------- VRAM --
- *
- * How much memory does the card have, asked of the card rather than assumed?
- * This is the fb subdev's first job and it is all READS, so it works on a
- * card that has not been POSTed -- unlike everything hanging off devinit.
- *
- * The walk is nouveau's gf100_ram_ctor + gm107/gm200/gp100 probes for GP108:
- *   fbps  = rd32(0x022438)   how many FBPs
- *   fbpao = rd32(0x021c14)   per-FBPA disable mask
- *   fbpas = rd32(0x022458)   FBPAs per FBP
- *   an FBP is disabled if rd32(0x021d38) has its bit
- *   each live FBPA contributes rd32(0x90020c + fbpa*0x4000) MiB
- *
- * CHECKABLE: the host's nouveau reports "fb: 2048 MiB GDDR5" for this exact
- * card, so this has a right answer that was known before the code was
- * written. A number that merely looks plausible is not evidence -- four
- * instruments in this campaign produced plausible numbers for things they
- * never measured. */
 static void nvgpu_vram(void) {
     if (!nv_bar0) return;
-    /* Pascal answers through 0x100ce0 (M2383): this FBPA walk read PRI-error
-     * words on the GT 1030 and summed them into "3135188992 MiB". */
     unsigned chip = (nv_boot0 >> 20) & 0x1ff;
     if (chip >= 0x132 && chip <= 0x13f) { nv_vram_probe("at init"); return; }
     uint32_t fbps  = nv_reg_rd(0x022438);
@@ -2420,16 +1771,13 @@ uint32_t nvgpu_pci_cfg(unsigned off) { return nv.valid ? pci_read32(nv.bus, nv.s
 uint64_t nvgpu_vram_bytes(void) { return (uint64_t)g_nv_vram_mib << 20; }
 
 int nvgpu_init(void) {
-    /* Any NVIDIA display device, not just the one id we expect: "no 10de:1d01"
-     * and "an NVIDIA card is here but it is a different one" are different
-     * facts and the log should not conflate them. */
     for (int bus = 0; bus < 256 && !nv.valid; bus++)
         for (int slot = 0; slot < 32 && !nv.valid; slot++)
             for (int func = 0; func < 8; func++) {
                 uint32_t id = pci_read32((uint8_t)bus, (uint8_t)slot, (uint8_t)func, 0x00);
                 if ((id & 0xFFFF) != NV_VENDOR) continue;
                 uint32_t cls = pci_read32((uint8_t)bus, (uint8_t)slot, (uint8_t)func, 0x08);
-                if (((cls >> 24) & 0xFF) != 0x03) continue;      /* display controller */
+                if (((cls >> 24) & 0xFF) != 0x03) continue;
                 nv.bus = (uint8_t)bus; nv.slot = (uint8_t)slot; nv.func = (uint8_t)func;
                 nv.vendor_id = 0x10DE; nv.device_id = (uint16_t)(id >> 16);
                 nv.class_id = 0x03; nv.valid = 1;
@@ -2455,39 +1803,18 @@ int nvgpu_init(void) {
                     sz >= (1u<<20) ? "MiB" : "KiB");
         if (i == 0) { b0 = base; b0sz = sz; }
         if (i == 1) { g_nv_bar1_phys = base; g_nv_bar1_size = sz; }
-        if (is64) i++;                       /* the pair consumed the next slot */
+        if (is64) i++;
     }
 
     if (!b0 || !b0sz) {
         kprintf("[nv] BAR0 is not assigned -- no register window, cannot continue.\n");
         return -1;
     }
-    /* Only the first 16 MiB is the register aperture; map that much. */
     uint64_t maplen = b0sz > (16u << 20) ? (16u << 20) : b0sz;
     nv_bar0 = map_mmio(b0, maplen);
     if (!nv_bar0) { kprintf("[nv] could not map BAR0\n"); return -1; }
 
-    /* DO OUR WRITES EVEN LAND? (M2377)
-     *
-     * 231 register writes from devinit changed nothing observable, and there
-     * are two completely different explanations: devinit is incomplete, or
-     * this driver cannot write to the card at all. Reads demonstrably work
-     * (PMC_BOOT_0), but a read-only BAR mapping, a missing PCI memory-space
-     * enable, or a stray const would all look exactly like "devinit did not
-     * help". Test it on a scratch register before blaming the interpreter.
-     *
-     * NV_PBUS_SCRATCH at 0x1400 is a plain scratch register: it exists to be
-     * written and read back, and nothing depends on its value. Restore it
-     * anyway. */
-    {   /* PICK A REGISTER THAT IS ACTUALLY THERE. The first attempt used
-         * 0x1400 and read back 0xbad0011f -- NVIDIA's PRI-error magic, not
-         * data. That proved only that 0x1400 is unreachable on this card,
-         * NOT that writes fail, and reporting it as "writes do not reach the
-         * card" would have been a false finding about the whole driver.
-         *
-         * 0x1700 is the PRAMIN window register: this driver already reads it
-         * successfully, nouveau writes it on every VBIOS shadow, and a
-         * 0xbad0 pattern there would be unambiguous. Values are restored. */
+    {
         static const uint32_t probe[] = { 0x001700, 0x000200, 0x022400 };
         for (unsigned i = 0; i < sizeof probe / sizeof probe[0]; i++) {
             volatile uint32_t *r = (volatile uint32_t *)(nv_bar0 + probe[i]);
@@ -2497,9 +1824,9 @@ int nvgpu_init(void) {
                         "reachable (not a write-path failure)\n", probe[i], save);
                 continue;
             }
-            *r = save ^ 0x00000001u;              /* flip one harmless bit */
+            *r = save ^ 0x00000001u;
             uint32_t rb = *r;
-            *r = save;                            /* restore immediately */
+            *r = save;
             kprintf("[nv] MMIO probe %06x: was %08x, wrote %08x, read %08x -- writes %s\n",
                     probe[i], save, save ^ 1u, rb,
                     rb == (save ^ 1u) ? "LAND HERE" :
@@ -2513,17 +1840,9 @@ int nvgpu_init(void) {
                 "chip. The BAR is mapped but the device is not responding.\n", nv_boot0);
         return -1;
     }
-    /* PMC_BOOT_0: architecture in bits 24-28, implementation in 20-23, so the
-     * chipset id is (val >> 20) & 0x1ff. GP108 is 0x138. */
     unsigned chipset = (nv_boot0 >> 20) & 0x1FF;
     kprintf("[nv] PMC_BOOT_0 = %08x -> chipset 0x%x, revision %02x\n",
             nv_boot0, chipset, nv_boot0 & 0xFF);
-    /* Name the chip. GK208B (0x106) matters as much as GP108 (0x138) now:
-     * Kepler's devinit is gf100_devinit -> nv04_devinit_post -> nvbios_post,
-     * which interprets init scripts ON THE HOST CPU, and its chipset entry
-     * has no .acr at all. Both blockers that closed the GT 1030 -- a
-     * PMU-only devinit whose descriptor is invalid, and signed firmware --
-     * simply do not exist on this part. */
     kprintf("[nv] %s\n",
             chipset == 0x138 ? "GP108 (GT 1030): devinit is PMU-only and its VBIOS "
                                "descriptor is invalid -- see M2373/M2374."
@@ -2531,12 +1850,11 @@ int nvgpu_init(void) {
                                "the CPU and needs no signed firmware."
                              : "An NVIDIA chip is answering, but not one this campaign "
                                "has a plan for -- check which card got passed.");
-    /* nouveau decides whether a card needs POSTing from this bit. */
     {   uint32_t p = nv_reg_rd(0x02240c);
         kprintf("[nv] 0x2240c = %08x -> the card %s POSTing\n", p,
                 (p & 2) ? "does NOT need" : "NEEDS");
     }
-    nvgpu_vram();                          /* all reads; works on a cold card (M2373) */
-    if (nvgpu_vbios() == 0) nvgpu_bit();   /* devinit's scripts live in there (M2369) */
+    nvgpu_vram();
+    if (nvgpu_vbios() == 0) nvgpu_bit();
     return 0;
 }

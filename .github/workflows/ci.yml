@@ -38,5 +38,5 @@ jobs:
       - run: sudo chmod 666 /dev/kvm
       - run: sudo apt-get update && sudo apt-get install -y --no-install-recommends qemu-system-x86 nasm socat
       - run: make -j"$(nproc)" build/kernel32.elf build/fat.img
-      - run: make -j2 -Otarget boottest wxtest kstacktest smpschedtest virtioblktest
+      - run: make -j2 -Otarget stackusagetest boottest wxtest kstacktest smpschedtest virtioblktest
       - run: make gfxtest

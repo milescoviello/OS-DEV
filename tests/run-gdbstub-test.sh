@@ -36,6 +36,7 @@ timeout 25 gdb -nx -batch "$ELF" \
     -ex 'continue' \
     -ex 'info registers rip' \
     -ex 'stepi' \
+    -ex 'set language c' \
     -ex 'set {unsigned long}($rsp-65536) = 0xcafef00d' \
     -ex 'x/1xg $rsp-65536' \
     -ex 'detach' > "$OUT" 2>&1

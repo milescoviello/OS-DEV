@@ -918,7 +918,7 @@ void kmain(uint64_t mb_info, uint64_t magic) {
     }
 
     if (g_netcon)
-        task_create(netcon_task, 0, 0);
+        task_create_stack(netcon_task, 0, 0, 64 * 1024);
 
     { extern void bcache_init(void); bcache_init(); }
 

@@ -1222,7 +1222,7 @@ check:
 	    echo "BUT $$n suite(s) SKIPPED -- these were NOT tested on this host:"; \
 	    grep '^SKIP' $(BUILD)/check.log | sed 's/^/    /'; fi
 
-stackusagetest:
+stackusagetest: $(KERNEL)
 	@tools/check-stack-usage.py
 
 .PHONY: fkeytest udpporttest firefoxconsistencytest
@@ -1235,14 +1235,14 @@ udpporttest:
 firefoxconsistencytest:
 	@tests/run-firefox-consistency-test.sh
 
-HOST_SUITES := stackusagetest xkbtest x509test tlsfuzztest nettest tcpreliabletest fstest ext2test \
+HOST_SUITES := xkbtest x509test tlsfuzztest nettest tcpreliabletest fstest ext2test \
 	xattrtest iso9660test kattest bignumfuzztest barrettfuzztest deflatetest ziptest \
 	tartest heaptest journaltest elftest \
 	urltest shgreptest shsedtest \
 	shmathtest shsplittest shbracetest shexpandtest shquotetest shtesttest lsfmttest shsorttest shtxttest wsframetest \
 	wsclienttest usbbottest sha1test calctest sheettest plottest jsoncoretest difftest editortest \
 	arctest hashtest normpathtest completetest lxargsplittest bcachetest
-GUEST_SUITES := guestlogintest waylandtest lxinettest boottest kstacktest ustacktest wxtest smeptest smpthreadtest smpschedtest \
+GUEST_SUITES := stackusagetest guestlogintest waylandtest lxinettest boottest kstacktest ustacktest wxtest smeptest smpthreadtest smpschedtest \
 	journalguesttest fatjournaltest netcontest gdbstubtest rtl8139test virtionettest virtioblktest virtiorngtest \
 	virtioconsoletest nvmetest floppytest parttest blockdevtest raidtest ahcitest atapitest atalba48test idedmatest \
 	virtiogputest svgatest usbstoragetest ehcitest xhcitest hdatest ipctest faultvaddrtest ext2racetest linuxabitest
