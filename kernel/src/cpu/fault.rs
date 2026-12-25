@@ -7,7 +7,8 @@ use super::{faulting_address, gdb, gfni, halt, local_apic, time_stamp};
 use crate::cpu::Registers;
 use crate::linux_calls::backtrace;
 use crate::linux_calls::record::{self, Of};
-use crate::memory::{stacks, tables};
+use crate::memory::stacks;
+use crate::memory::tables::{self, COPY_ON_WRITE, UserPage, user_page};
 use crate::processes::{end_by_fault, trace};
 use crate::task::thread_pointer::{self, Facts};
 use crate::{acpi, console, log, mappings, signals, symbols, task, user};
@@ -138,6 +139,13 @@ fn repair_page(registers: &Registers, address: u64) -> bool {
     is_repaired
 }
 
+/// Another thread can fork between the kernel's look at a page and its write to it.
+fn repair_shared_page(registers: &Registers) -> bool {
+    let address = faulting_address();
+    let is_shared = || matches!(user_page(address), UserPage::Mapped(entry) if entry & COPY_ON_WRITE != 0);
+    !stacks::is_in_window(address) && is_shared() && repair_page(registers, address)
+}
+
 fn describe(address: u64, page_fault: Option<u64>) {
     mappings::describe(address);
     if let Some(address) = page_fault {
@@ -247,6 +255,7 @@ pub fn handle(registers: &mut Registers) {
             in_program(registers);
             task::leave_kernel();
         }
+        PAGE_FAULT if repair_shared_page(registers) => {}
         _ => in_kernel(registers),
     }
 }

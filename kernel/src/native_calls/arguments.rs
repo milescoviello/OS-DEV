@@ -201,7 +201,7 @@ impl<'a> Arguments<'a> {
     }
 
     pub fn can_write<T: Plain>(&self, at: usize) -> Option<()> {
-        user::is_range_ready(self.word(at), size_of::<T>() as u64).then_some(())
+        user::prepare_write(self.word(at), size_of::<T>() as u64).then_some(())
     }
 
     /// What prints can hold a lock, and the program's memory may have to be read from a disk first.

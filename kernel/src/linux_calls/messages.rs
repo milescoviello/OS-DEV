@@ -175,7 +175,7 @@ fn receive_files(number: c_int, header: &Header, flags: u64) -> Result<bool, Err
     const NUMBER: u64 = size_of::<c_int>() as u64;
     let has_room = header.control != 0
         && header.control_len >= CONTROL_HEADER + NUMBER
-        && user::is_range_ready(header.control, header.control_len);
+        && user::prepare_write(header.control, header.control_len);
     let most = if has_room { (header.control_len - CONTROL_HEADER) / NUMBER } else { 0 };
     let mut count = 0;
     while count < most
@@ -229,7 +229,7 @@ fn one(a: &Arguments, run: impl FnOnce(c_int, &Header) -> Result<usize, Errno>) 
 fn many(a: &Arguments, mut run: impl FnMut(c_int, &Header) -> Result<usize, Errno>) -> Result<usize, Errno> {
     const MOST: usize = 64;
     let count = a.len(2).min(MOST);
-    if count == 0 || !user::is_range_ready(a.word(1), count as u64 * HEADER_AND_LENGTH) {
+    if count == 0 || !user::prepare_write(a.word(1), count as u64 * HEADER_AND_LENGTH) {
         return Err(EFAULT);
     }
     for index in 0..count {

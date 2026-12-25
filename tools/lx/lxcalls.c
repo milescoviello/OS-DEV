@@ -6,6 +6,7 @@
 #include <stdio.h>
 #include <string.h>
 #include <sys/epoll.h>
+#include <sys/mman.h>
 #include <sys/socket.h>
 #include <sys/stat.h>
 #include <sys/syscall.h>
@@ -147,6 +148,34 @@ static void waits(void)
     sigprocmask(SIG_UNBLOCK, &usual, NULL);
 }
 
+static void protected_pages(void)
+{
+    enum { PAGE = 4096 };
+    int file = open(FILE_NAME, O_RDWR | O_CREAT | O_TRUNC, 0600), ends[2], status = -1;
+    char *page = mmap(NULL, 2 * PAGE, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
+    write(file, "new", 3);
+    strcpy(page, "old");
+    pipe(ends);
+    pid_t child = fork();
+    if (child == 0) {
+        char go;
+        read(ends[0], &go, 1);
+        _exit(strcmp(page, "old") != 0);
+    }
+    check(pread(file, page, 3, 0) == 3 && !strcmp(page, "new"), "a call writes to a page that a child shares");
+    write(ends[1], "g", 1);
+    check(waitpid(child, &status, 0) == child && status == 0, "the child keeps its own copy");
+
+    mprotect(page, PAGE, PROT_READ);
+    check(pread(file, page, 3, 0) == -1 && errno == EFAULT, "a call does not write to a read-only page");
+    check(pread(file, page + PAGE - 1, 3, 0) == -1 && errno == EFAULT, "nor to a range that starts in one");
+    check(!strcmp(page, "new") && page[PAGE] == 0, "both pages are as before");
+    close(ends[0]);
+    close(ends[1]);
+    close(file);
+    munmap(page, 2 * PAGE);
+}
+
 int main(void)
 {
     struct sigaction action = { .sa_handler = handle };
@@ -159,6 +188,7 @@ int main(void)
     socket_flags();
     missing_processes();
     waits();
+    protected_pages();
     unlink(FILE_NAME);
     unlink(DIRECTORY "/link");
     rmdir(DIRECTORY);

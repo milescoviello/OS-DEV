@@ -17,7 +17,7 @@ mod vectors;
 use core::arch::asm;
 use core::sync::atomic::{AtomicI32, Ordering::*};
 
-pub use guards::{Guards, turn_on_guards};
+pub use guards::{Guards, turn_on_guards, write_anywhere};
 pub use interrupt::{
     install_line, is_from_ring_3, is_on_io_apic as is_line_on_io_apic, move_isa_line_to_io_apic,
     move_pci_line_to_io_apic,
