@@ -81,9 +81,11 @@ pub fn read_message(message: &[u8], transaction: u32) -> Option<Lease> {
     if !is_ours {
         return None;
     }
-    let find = |wanted| options(message).filter(|(kind, _)| *kind == wanted).map(|(_, value)| value).last();
-    let address = |wanted| find(wanted).filter(|value| value.len() >= 4).map(|value| address_at(value, 0));
-    let kind = match find(KIND)? {
+    let last = |wanted, is_right: fn(usize) -> bool| {
+        options(message).filter(|(kind, value)| *kind == wanted && is_right(value.len())).last().map(|(_, value)| value)
+    };
+    let address = |wanted| last(wanted, |len| len >= 4).map(|value| address_at(value, 0));
+    let kind = match last(KIND, |len| len == 1)? {
         [2] => Kind::Offer,
         [5] => Kind::Confirmed,
         [6] => Kind::Refused,
@@ -92,7 +94,7 @@ pub fn read_message(message: &[u8], transaction: u32) -> Option<Lease> {
     Some(Lease {
         kind,
         address: address_at(message, 16),
-        server: address(SERVER),
+        server: last(SERVER, |len| len == 4).map(|value| address_at(value, 0)),
         mask: address(MASK),
         router: address(ROUTER).filter(|&router| router != Address::NONE),
         name_server: address(NAME_SERVER).filter(|&server| server != Address::NONE),
