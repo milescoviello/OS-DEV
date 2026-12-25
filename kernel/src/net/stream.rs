@@ -2,7 +2,7 @@ use net::Address;
 use net::tcp::{End, Read};
 
 use super::neighbours::route_to;
-use super::{Entry, Network, Wire, copy, wait, with, zeroed};
+use super::{ABANDONED_MS, Entry, Network, Wire, copy, wait, with, zeroed};
 
 const CONNECT_MS: u64 = 6000;
 const NO_PROGRESS_MS: u64 = 20_000;
@@ -28,6 +28,15 @@ impl Network {
     fn write(&mut self, stream: Stream, data: &[u8], now: u64) -> Option<usize> {
         let (Entry { route, connection, .. }, wire) = self.entry(stream)?;
         connection.is_open().then(|| connection.write(data, now, &mut |segment| wire.send_segment(route, segment)))
+    }
+
+    fn is_readable(&mut self, stream: Stream) -> bool {
+        self.entry(stream).is_none_or(|(entry, _)| entry.connection.is_readable())
+    }
+
+    fn room_to_write(&mut self, stream: Stream) -> Option<usize> {
+        let connection = &self.entry(stream)?.0.connection;
+        connection.is_open().then(|| connection.room_to_write())
     }
 
     fn read(&mut self, stream: Stream, out: &mut [u8]) -> Read {
@@ -58,7 +67,14 @@ impl Stream {
             (!connection.is_asking()).then(|| connection.end())
         });
         let failure = match answer {
-            Some(None) => return Ok(stream),
+            Some(None) => {
+                with(|network, _| {
+                    if let Some((entry, _)) = network.entry(stream) {
+                        entry.ends_at = None
+                    }
+                });
+                return Ok(stream);
+            }
             Some(Some(End::Refused | End::Reset)) => Failure::Refused,
             _ => Failure::TimedOut,
         };
@@ -70,37 +86,38 @@ impl Stream {
         wait(most_ms, |network, now| network.answer_request(port, now)).map(Self)
     }
 
-    /// Through memory of its own: a program that unmaps `out` meanwhile would end here with the network locked.
+    /// The copy is because a program that unmaps `out` meanwhile would end here with the network locked. It is made
+    /// after the wait, because a task that is stopped while it waits never gives back what it holds.
     pub fn read(self, out: &mut [u8], most_ms: u64) -> Read {
-        let Some(mut part) = zeroed(out.len().min(LARGEST_COPY)) else { return Read::Nothing };
-        let read =
-            wait(most_ms, |network, _| Some(network.read(self, &mut part)).filter(|read| *read != Read::Nothing));
-        if let Some(Read::Data(len)) = read {
+        if wait(most_ms, |network, _| network.is_readable(self).then_some(())).is_none() {
+            return Read::Nothing;
+        }
+        let Some(mut part) = zeroed(out.len().min(self.unread()).min(LARGEST_COPY)) else { return Read::Nothing };
+        let read = with(|network, _| network.read(self, &mut part));
+        if let Read::Data(len) = read {
             out[..len].copy_from_slice(&part[..len]);
         }
-        read.unwrap_or(Read::Nothing)
+        read
     }
 
-    pub fn write(self, data: &[u8]) -> Option<()> {
-        for part in data.chunks(LARGEST_COPY) {
-            let part = copy(part)?;
-            let mut rest = &part[..];
-            while !rest.is_empty() {
-                let written = wait(NO_PROGRESS_MS, |network, now| match network.write(self, rest, now) {
-                    Some(0) => None,
-                    written => Some(written),
-                });
-                rest = &rest[written??..];
-            }
+    pub fn write(self, mut data: &[u8]) -> Option<()> {
+        while !data.is_empty() {
+            let room = wait(NO_PROGRESS_MS, |network, _| match network.room_to_write(self) {
+                Some(0) => None,
+                room => Some(room),
+            })??;
+            let part = copy(&data[..data.len().min(room).min(LARGEST_COPY)])?;
+            let written = with(|network, now| network.write(self, &part, now))?;
+            data = &data[written..];
         }
         Some(())
     }
 
     pub fn close(self) {
         with(|network, now| {
-            let Some((Entry { route, connection, abandoned_at, .. }, wire)) = network.entry(self) else { return };
+            let Some((Entry { route, connection, ends_at, is_closed, .. }, wire)) = network.entry(self) else { return };
             connection.close_after_sending(now, &mut |segment| wire.send_segment(route, segment));
-            *abandoned_at = Some(now);
+            (*ends_at, *is_closed) = (Some(now + ABANDONED_MS), true);
         });
     }
 
@@ -116,7 +133,7 @@ impl Stream {
     }
 
     pub fn is_readable(self) -> bool {
-        self.ask(true, |entry| entry.connection.is_readable())
+        with(|network, _| network.is_readable(self))
     }
 
     pub fn is_writable(self) -> bool {

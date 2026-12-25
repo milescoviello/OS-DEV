@@ -11,6 +11,8 @@ mod programs;
 mod server;
 mod sockets;
 mod stream;
+#[cfg(test)]
+mod tests;
 mod transfer;
 mod websocket;
 
@@ -29,6 +31,10 @@ use crate::wait::Waiters;
 use crate::{cards, log, random, task, timer};
 use datagrams::Datagram;
 use neighbours::Neighbours;
+#[cfg(not(test))]
+use task::sleep_until_woken;
+#[cfg(test)]
+use tests::sleep_until_woken;
 
 const LARGEST_RECEIVED: usize = 1600;
 const FRAMES_AT_ONCE: usize = 64;
@@ -61,7 +67,8 @@ struct Entry {
     own_port: u16,
     port: u16,
     connection: Connection,
-    abandoned_at: Option<u64>,
+    ends_at: Option<u64>,
+    is_closed: bool,
 }
 
 struct Request {
@@ -248,8 +255,10 @@ impl Network {
         for Entry { route, connection, .. } in &mut *connections {
             connection.tick(now, &mut |segment| wire.send_segment(route, segment));
         }
-        connections
-            .retain(|entry| entry.abandoned_at.is_none_or(|at| !entry.connection.is_over() && now - at < ABANDONED_MS));
+        connections.retain(|entry| {
+            let is_done = entry.is_closed && entry.connection.is_over();
+            !is_done && entry.ends_at.is_none_or(|at| now < at)
+        });
         has_news
     }
 
@@ -258,6 +267,7 @@ impl Network {
         route: Route,
         own_port: u16,
         port: u16,
+        ends_at: Option<u64>,
         start: impl FnOnce(&mut dyn FnMut(&Segment)) -> Connection,
     ) -> Option<u32> {
         if self.connections.len() >= MOST_CONNECTIONS || self.connections.try_reserve(1).is_err() {
@@ -265,7 +275,7 @@ impl Network {
         }
         let connection = start(&mut |segment| self.wire.send_segment(&route, segment));
         self.last_id = self.last_id.wrapping_add(1).max(1);
-        self.connections.push(Entry { id: self.last_id, route, own_port, port, connection, abandoned_at: None });
+        self.connections.push(Entry { id: self.last_id, route, own_port, port, connection, ends_at, is_closed: false });
         Some(self.last_id)
     }
 
@@ -276,7 +286,10 @@ impl Network {
         let start = random_number() as u16 % PORTS;
         let own_port = (0..PORTS).map(|step| FIRST_PORT + (start + step) % PORTS).find(|port| !is_used(port))?;
         let first = Sequence(random_number());
-        self.add_connection(route, own_port, port, |mut send| Connection::ask(own_port, port, first, now, &mut send))
+        // Its end is taken back once its task sees the answer. A task that is stopped before that never closes it.
+        self.add_connection(route, own_port, port, Some(now + ABANDONED_MS), |mut send| {
+            Connection::ask(own_port, port, first, now, &mut send)
+        })
     }
 
     fn answer_request(&mut self, own_port: u16, now: u64) -> Option<u32> {
@@ -285,7 +298,7 @@ impl Network {
         let (acknowledged, flags) = (Sequence(0), Flags(Flags::SYN));
         let asked = Segment { from_port: port, to_port: own_port, sequence, acknowledged, flags, window, data: &[] };
         let first = Sequence(random_number());
-        self.add_connection(route, own_port, port, |mut send| Connection::answer(&asked, first, now, &mut send))
+        self.add_connection(route, own_port, port, None, |mut send| Connection::answer(&asked, first, now, &mut send))
     }
 }
 
@@ -327,7 +340,7 @@ fn wait<T>(most_ms: u64, mut look: impl FnMut(&mut Network, u64) -> Option<T>) -
             task::forget_wake();
             return found;
         }
-        with_interrupts(|| task::sleep_until_woken(cards::poll_ms().min(end - now)));
+        with_interrupts(|| sleep_until_woken(cards::poll_ms().min(end - now)));
     }
 }
 
@@ -368,7 +381,7 @@ export! {
         loop {
             join_waiting();
             with(|_, _| ());
-            task::sleep_until_woken(SERVICE_MS);
+            sleep_until_woken(SERVICE_MS);
         }
     }
 }
