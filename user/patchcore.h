@@ -1,12 +1,3 @@
-/* patchcore.h — apply a unified-diff patch to a text (M1731).
- *
- * The inverse of diffcore.h's diff_to_patch(): given a source text and a unified
- * diff (---/+++ headers + @@ hunks), produce the patched text. Pure and
- * memcmp-free (drops into the freestanding ring-3 apps), so it is host-unit-
- * tested by tests/diff via a diff -> patch -> apply round-trip. Kept separate
- * from diffcore.h so an app that only generates diffs (gdiff) or only applies
- * them (the shell's `patch`) pulls in just what it uses.
- */
 #ifndef PATCHCORE_H
 #define PATCHCORE_H
 

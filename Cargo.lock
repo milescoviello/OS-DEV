@@ -65,6 +65,13 @@ dependencies = [
 ]
 
 [[package]]
+name = "documents"
+version = "0.0.0"
+dependencies = [
+ "testkit",
+]
+
+[[package]]
 name = "draw"
 version = "0.0.0"
 dependencies = [
@@ -183,9 +190,11 @@ name = "programs"
 version = "0.0.0"
 dependencies = [
  "codec",
+ "documents",
  "draw",
  "formula",
  "image",
+ "js",
  "number",
  "ulib",
 ]

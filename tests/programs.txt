@@ -15,10 +15,10 @@ columns keys=<left><right><up><up><down><space> slowest=200 seconds=120
 crashinfo file=/tmp/core:tests/play/core sessions=1
 demoscene keys=<space><space>1-0 slowest=1500
 dotsbox keys=<up><down><left><right><space><space><space>r slowest=150 seconds=120
-editor keys=<up><down><left><right><back><enter><tab><pageup><pagedown><space>a-zA-Z0-9(){}[]"/#;. arg=words.txt file=words.txt:tests/play/words.txt slowest=120 sessions=6
+editor keys=<up><down><left><right><back><enter><tab><pageup><pagedown><space>a-zA-Z0-9(){}[]"/#;.<home><end><delete><shift-tab><^z><^y><^b><^b><^c><^x><^v><^f><^g><^r><^a><^h><^s> arg=words.txt file=words.txt:tests/play/words.txt slowest=120 sessions=12 typed=<^a><^x>int main(void) {<enter>if (a[1]) {<enter>return 'x' + 0x1F; // done<enter>}<enter>}<enter>/* a comment<enter>over lines */ "text \" more" `q`<enter>#define A 1<enter><^w>new.c<enter><up><up><home><^b><down><down><end><tab><tab><shift-tab><^c><end><^v><^z><^z><^y><^b><^b><^r>a<enter>bc<enter><^z><^f>return<enter><^f><enter><^f>zzz<enter><^g>3<enter><^g>999<enter><up><^x><^v><^v><^h>x<^o>words.txt<enter><pageup><pageup><pagedown><delete><delete><^s><^w>a.md<enter># Title<enter>- item *bold* `code` 1. x<enter>> quote<enter>12. list **two**<^w>a.html<enter><enter><p class="x">text</p><!-- note --><^w>a.sh<enter><enter>if true; then echo "$x" # why<enter>fi<^w>a.css<enter><enter>a { color: #fff; } /* c */<^w>a.js<enter><enter>let f = async () => `a${b}`;<^q>
 fifteen keys=<up><down><left><right><up><down><left><right>n slowest=200
 flappy keys=<space><space><up>r slowest=600
-forth sessions=1 lines=1 2 + . | 3 4 * . cr | : sq dup * ; 5 sq . | 10 0 do i . loop | 1 if 2 . then | : f 0 > if ." yes" else ." no" then ; 3 f -3 f | variable v 7 v ! v @ . | words | .s | 1 2 3 .s drop swap over rot .s | 5 0 / | foo | : bad 1 | ; | bye
+forth sessions=1 lines=1 2 + . | 3 4 * . cr | : sq dup * ; 5 sq . | 10 0 do i . loop | 1 if 2 . then | : f 0 > if ." yes" else ." no" then ; 3 f -3 f | variable v 7 v ! v @ . | words | .s | 1 2 3 .s drop swap over rot .s | 5 0 / | foo | : bad 1 | ; | 3 v +! v ? 0x1F . -0x10 . | 4 constant four four . four 1- four 1+ 2dup .s = . | : count 0 begin 1+ dup . dup 5 = until drop ; count | 3 0 do 2 0 do i . loop i . loop | 1 0 = 0= 1 0< 5 invert .s | ( a remark ) 65 emit space 3 spaces 66 emit cr \\ the rest | : again! again! ; again! | 7 2 mod 7 2 and 7 8 or 7 1 xor nip tuck .s depth . clear .s | 1 if 0 if 1 . else 2 . then else 3 . then | 5 2 < 5 2 > 5 2 <= 5 2 >= 5 2 <> .s negate abs | . . . . . . . | bye
 freecell keys=1-81-81-81-8acefnruw slowest=150 seconds=120
 frogger keys=<up><up><up><down><left><right>r slowest=250
 g2048 keys=<up><down><left><right> slowest=150
@@ -48,7 +48,7 @@ gtimer keys=<up><down><space>rsw0-9 mouse
 gtodo keys=a-e<enter><enter><up><down><space>dvw<back> slowest=250
 halflife keys=<up><up><down><left><right><space><space>r slowest=200
 hangman keys=a-zn slowest=600
-hexedit keys=<up><down><left><right>0-9a-fnpgs/<enter><enter><enter><enter><enter><enter><back> arg=picture.bmp file=picture.bmp:tests/play/picture.bmp slowest=250
+hexedit keys=<up><down><left><right>0-9a-fnpgs/<enter><enter><enter><enter><enter><enter><back> arg=picture.bmp file=picture.bmp:tests/play/picture.bmp slowest=250 typed=g1a<enter>4f<left>a<right><right>nnpg123456789abcdef01<enter>gfffffffffffffff0<enter>g0<enter>/42 4d<enter>/ff<back><back>ffff<enter>N/zz<enter>/zz<esc><up><down>g10<back><back>5<enter>g<esc>s/<enter>7
 imgview keys=<up><down><left><right>+-=npsw<space> mouse arg=picture.png file=picture.png:tests/play/picture.png file=picture.bmp:tests/play/picture.bmp seconds=20
 jukebox keys=s1-9 sessions=2
 lander codes=484b4d1e201148481113 slowest=300

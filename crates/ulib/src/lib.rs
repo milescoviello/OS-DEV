@@ -9,6 +9,8 @@ pub mod clipboard;
 pub mod console;
 pub mod files;
 mod heap;
+#[cfg(not(test))]
+pub mod interrupt;
 pub mod keys;
 pub mod program;
 pub mod random;

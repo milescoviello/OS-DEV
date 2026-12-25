@@ -8,6 +8,13 @@ pub mod tar;
 pub mod wav;
 pub mod zip;
 
+#[derive(Clone, Copy, Debug)]
+pub struct Entry<'a> {
+    pub name: &'a [u8],
+    pub size: usize,
+    pub is_directory: bool,
+}
+
 const LENGTHS: [(u16, u8); 29] = [
     (3, 0),
     (4, 0),

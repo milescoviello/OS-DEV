@@ -1,3 +1,4 @@
+use crate::Entry;
 use crate::inflate::inflate;
 
 const LOCAL_FILE: u32 = 0x0403_4B50;
@@ -32,16 +33,34 @@ fn directory(archive: &[u8]) -> Option<(usize, &[u8])> {
     Some((entries, archive[..at].get(start..start + size)?))
 }
 
-/// Hands every readable file to `file` and returns how many there were. `room` holds one unpacked file at a time.
+struct Record<'a> {
+    header: &'a [u8],
+    name: &'a [u8],
+}
+
+fn next_record<'a>(directory: &mut &'a [u8]) -> Option<Record<'a>> {
+    let header = directory.get(..ENTRY_HEADER).filter(|header| signature(header) == DIRECTORY_ENTRY)?;
+    let name_len = u16_at(header, 28);
+    let name = directory.get(ENTRY_HEADER..ENTRY_HEADER + name_len)?;
+    *directory = directory.get(ENTRY_HEADER + name_len + u16_at(header, 30) + u16_at(header, 32)..)?;
+    Some(Record { header, name })
+}
+
+pub fn list(archive: &[u8]) -> Option<impl Iterator<Item = Entry<'_>>> {
+    let (count, mut directory) = directory(archive)?;
+    let records = core::iter::from_fn(move || next_record(&mut directory)).take(count);
+    Some(records.map(|Record { header, name }| Entry {
+        name,
+        size: u32_at(header, 24),
+        is_directory: name.ends_with(b"/"),
+    }))
+}
+
 pub fn extract(archive: &[u8], room: &mut [u8], mut file: impl FnMut(&[u8], &[u8])) -> Option<usize> {
     let (entries, mut directory) = directory(archive)?;
     let mut count = 0;
     for _ in 0..entries {
-        let entry = directory.get(..ENTRY_HEADER).filter(|entry| signature(entry) == DIRECTORY_ENTRY)?;
-        let name_len = u16_at(entry, 28);
-        let name = directory.get(ENTRY_HEADER..ENTRY_HEADER + name_len)?;
-        directory = directory.get(ENTRY_HEADER + name_len + u16_at(entry, 30) + u16_at(entry, 32)..)?;
-
+        let Record { header: entry, name } = next_record(&mut directory)?;
         let (flags, method) = (u16_at(entry, 8), u16_at(entry, 10));
         if name.ends_with(b"/") || flags & ENCRYPTED != 0 || !matches!(method, STORED | DEFLATED) {
             continue;

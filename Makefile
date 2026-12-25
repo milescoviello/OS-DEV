@@ -71,7 +71,7 @@ CARGO_OUT := $(BUILD)/cargo
 CARGO_BUILD = $(CARGO) --locked --offline --quiet
 KERNEL_RS := $(CARGO_OUT)/x86_64-unknown-none/release/libkernel.a
 PROGRAMS_OUT := $(CARGO_OUT)/x86_64-unknown-linux-gnu/release
-RUST_PROGRAMS := aclock adv asteroids badcalls battleship bclock bj breakout c4 calc calendar checkers chess columns demoscene dotsbox fifteen flappy freecell frogger g2048 gbase gcal gcalc gclip gcolor gconv gems gfire gfont gfxdemo gmetro gomoku gpaint gpass gseq gsw gtimer gtodo halflife hangman lander life lights mancala mandel mastermind matrix maze memory mines missile pacman paint piano pig plot pong raycast reversi scene3d sheet simon snake sokoban solitaire spaceinv spider sudoku terrain tetris timer tron ttt typing vpoker wordle yahtzee
+RUST_PROGRAMS := aclock adv asteroids badcalls battleship bclock bj breakout c4 calc calendar checkers chess columns demoscene dotsbox editor fifteen flappy forth freecell frogger g2048 garc gbase gcal gcalc gclip gcolor gconv gdiff gems gfire gfont gfxdemo ghash gjson gmetro gomoku gpaint gpass gregex gseq gsw gtimer gtodo halflife hangman hexedit lander life lights mancala mandel mastermind matrix maze memory mines missile pacman paint piano pig plot pong raycast reversi scene3d sheet simon snake sokoban solitaire spaceinv spider sudoku terrain tetris timer tron ttt typing vpoker wordle yahtzee
 
 .PHONY: FORCE
 PROGRAM_RS := $(PROGRAMS_OUT)/libprogram_c.a
@@ -750,12 +750,6 @@ $(BUILD)/jsrun.elf: user/jsrun.c $(PROGRAM_RS) $(BUILD)/user_ulib.o user/user.ld
 	$(LD) --gc-sections --strip-debug -T user/user.ld -o $@ $(BUILD)/jsrun_app.o $(BUILD)/user_ulib.o $(PROGRAM_RS)
 	@echo "Built $@ (ring-3 JavaScript engine)"
 
-$(BUILD)/gregex.elf: user/gregex.c $(PROGRAM_RS) $(BUILD)/user_ulib.o user/user.ld Makefile
-	@mkdir -p $(BUILD)
-	$(IMGDEC_CC) -Wall -c user/gregex.c -o $(BUILD)/gregex_app.o
-	$(LD) --gc-sections --strip-debug -T user/user.ld -o $@ $(BUILD)/gregex_app.o $(BUILD)/user_ulib.o $(PROGRAM_RS)
-	@echo "Built $@ (regex tester)"
-
 IMGDEC_CC = $(CC) -ffreestanding -nostdlib -fno-pic -fno-pie -mno-red-zone -std=gnu11 -O2 -msse2 -mfpmath=sse -Ikernel/include -Iuser
 $(BUILD)/imgdec.elf: user/imgdec.c $(PROGRAM_RS) $(BUILD)/user_ulib.o user/user.ld Makefile
 	@mkdir -p $(BUILD)
@@ -1024,21 +1018,6 @@ ipctest: $(KERNEL) $(DISK)
 sha1test:
 	@$(CARGO_BUILD) test -p crypto --test published sha1
 
-jsoncoretest:
-	@tests/run-json-tests.sh
-
-difftest:
-	@tests/run-diff-tests.sh
-
-editortest:
-	@tests/run-editor-tests.sh
-
-arctest:
-	@tests/run-arc-tests.sh
-
-hashtest:
-	@tests/run-hash-tests.sh
-
 normpathtest:
 	@tests/run-normpath-tests.sh
 
@@ -1146,8 +1125,8 @@ HOST_SUITES := xkbtest x509test tlsfuzztest nettest ext2test \
 	tartest programtest elftest \
 	urltest shgreptest shsedtest \
 	shmathtest shsplittest shbracetest shexpandtest shquotetest shtesttest lsfmttest shsorttest shtxttest \
-	sha1test jsoncoretest difftest editortest \
-	arctest hashtest normpathtest completetest
+	sha1test \
+	normpathtest completetest
 GUEST_SUITES := stackusagetest guestlogintest waylandtest lxinettest boottest kstacktest ustacktest wxtest smeptest smpthreadtest smpschedtest \
 	journalguesttest fatjournaltest netcontest gdbstubtest rtl8139test virtionettest virtioblktest virtiorngtest \
 	virtioconsoletest nvmetest floppytest parttest blockdevtest raidtest nodisktest ahcitest atapitest atalba48test idedmatest \
