@@ -1,0 +1,4 @@
+mirror	096bc1965e4d7ad8
+stripe	ef804f71179271a7
+parity	d9a48c31072afe62
+linear	d9940ac7bf757305

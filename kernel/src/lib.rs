@@ -6,6 +6,7 @@ extern crate capi;
 
 mod acpi;
 #[allow(dead_code, non_camel_case_types, non_snake_case, non_upper_case_globals)]
+#[rustfmt::skip]
 mod bindings;
 mod blobs;
 mod bpf;
@@ -34,6 +35,7 @@ mod random;
 mod serial;
 mod shared;
 mod speaker;
+mod storage;
 mod string;
 mod symbols;
 mod task;

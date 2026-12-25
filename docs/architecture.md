@@ -66,7 +66,7 @@ Linux program connects to the built-in Wayland compositor over a Unix socket and
 | Network frames, DNS, DHCP | `net.c` | Kernel |
 | TLS records, certificates | `crates/tls` | Browser and `httpget`: ring 3. Shell downloads: kernel |
 | Web pages, scripts, images | `crates/browser`, `crates/js`, `crates/image` | Ring 3, sandboxed |
-| Disks and partition tables | `fat32.c`, `ext2.c`, `partition.c` | Kernel |
+| Disks and partition tables | `crates/disk`, `fat32.c`, `ext2.c` | Kernel |
 | Programs | `elf.c` | Kernel |
 | ACPI tables from firmware | `crates/acpi` | Kernel |
 | System call arguments | `syscall.c`, `linuxabi.c` | Kernel |

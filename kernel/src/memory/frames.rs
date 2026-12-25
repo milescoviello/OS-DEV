@@ -158,6 +158,10 @@ pub fn bytes_spanned() -> u64 {
     FRAMES.lock().total * PAGE
 }
 
+pub fn bytes_free() -> u64 {
+    FRAMES.lock().free * PAGE
+}
+
 pub fn bytes_of_ram() -> u64 {
     FRAMES.lock().ram * PAGE
 }
@@ -216,7 +220,7 @@ export! {
     fn pmm_refcount(address: u64) -> c_int { sharers(address).map_or(0, |sharers| sharers.load(Relaxed)).into() }
     fn pmm_refcountable(address: u64) -> c_int { is_counted(address).into() }
     fn pmm_total_bytes() -> u64 { bytes_of_ram() }
-    fn pmm_free_bytes() -> u64 { FRAMES.lock().free * PAGE }
+    fn pmm_free_bytes() -> u64 { bytes_free() }
     fn pmm_init(info: u64) {
         unsafe extern "C" {
             static mut kernel_end: u8;

@@ -61,7 +61,7 @@ ASM_SRCS:= $(shell find boot kernel -name '*.asm')
 OBJS    := $(patsubst %.c,$(BUILD)/%.o,$(C_SRCS)) \
            $(patsubst %.asm,$(BUILD)/%.o,$(ASM_SRCS))
 
-.PHONY: all stackusagetest guestlogintest nodetest selfhosttest linuxabitest run run-rtl8139 run-virtio-net run-hda test rtl8139test virtionettest virtioblktest virtiorngtest virtioconsoletest nvmetest floppytest parttest blockdevtest raidtest ahcitest atapitest atalba48test idedmatest virtiogputest svgatest usbstoragetest usbkbdtest ehcitest xhcitest usbbottest desktoptest ipctest hdatest httpdtest lxinettest claudetest waylandtest firefoxtest firefoxpagetest lanreachabletest claudebashtest firefoxonscreentest faultvaddrtest ext2racetest bcachetest check check-all clean
+.PHONY: all stackusagetest guestlogintest nodetest selfhosttest linuxabitest run run-rtl8139 run-virtio-net run-hda test rtl8139test virtionettest virtioblktest virtiorngtest virtioconsoletest nvmetest floppytest parttest blockdevtest raidtest ahcitest atapitest atalba48test idedmatest virtiogputest svgatest usbstoragetest usbkbdtest ehcitest xhcitest usbbottest desktoptest ipctest hdatest httpdtest lxinettest claudetest waylandtest firefoxtest firefoxpagetest lanreachabletest claudebashtest firefoxonscreentest faultvaddrtest ext2racetest check check-all clean
 
 all: $(KERNEL) $(DISK)
 
@@ -1087,9 +1087,6 @@ usbbottest:
 desktoptest: $(KERNEL) $(DISK)
 	@tests/run-desktop-tests.sh
 
-bcachetest:
-	@tests/run-bcache-tests.sh
-
 ext2racetest: $(KERNEL) $(DISK) $(EXT2IMG)
 	@tests/run-ext2-race-test.sh
 
@@ -1240,7 +1237,7 @@ HOST_SUITES := xkbtest x509test tlsfuzztest nettest tcpreliabletest fstest ext2t
 	urltest shgreptest shsedtest \
 	shmathtest shsplittest shbracetest shexpandtest shquotetest shtesttest lsfmttest shsorttest shtxttest wsframetest \
 	wsclienttest usbbottest sha1test calctest sheettest plottest jsoncoretest difftest editortest \
-	arctest hashtest normpathtest completetest lxargsplittest bcachetest
+	arctest hashtest normpathtest completetest lxargsplittest
 GUEST_SUITES := stackusagetest guestlogintest waylandtest lxinettest boottest kstacktest ustacktest wxtest smeptest smpthreadtest smpschedtest \
 	journalguesttest fatjournaltest netcontest gdbstubtest rtl8139test virtionettest virtioblktest virtiorngtest \
 	virtioconsoletest nvmetest floppytest parttest blockdevtest raidtest ahcitest atapitest atalba48test idedmatest \

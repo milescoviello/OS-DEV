@@ -1,21 +1,20 @@
 use alloc::boxed::Box;
 use alloc::vec::Vec;
-use core::ffi::{CStr, c_char, c_int};
+use core::ffi::{c_char, c_int};
 use core::fmt::{self, Write};
 
 use capi::export;
 
 use super::{PAGE, window};
-use crate::bindings::{blockdev_count, blockdev_get, blockdev_read, blockdev_write};
 use crate::lock::Lock;
+use crate::storage::ScratchDisk;
 use crate::{compress, log};
 
 const SLOTS: usize = 8192;
-const SECTORS_PER_PAGE: u32 = (PAGE / 512) as u32;
+const SECTORS_PER_PAGE: usize = PAGE as usize / disk::SECTOR;
 const SECTORS: u64 = SLOTS as u64 * SECTORS_PER_PAGE as u64;
 const ROOM_BEFORE: u64 = 4096;
 const START_ON_UNSIZED_DISK: u64 = 200_000;
-const BOOT_DISK: &CStr = c"ata0";
 
 type Page = [u8; PAGE as usize];
 
@@ -48,45 +47,32 @@ impl Slot {
 
 #[derive(Clone, Copy)]
 struct Disk {
-    index: c_int,
+    disk: ScratchDisk,
     start: u64,
 }
 
 impl Disk {
-    /// The boot disk holds the user's files up to its end, so it is never used.
     fn find() -> Option<Self> {
-        // SAFETY: the list of disks only grows, and its names are C strings.
-        (0..unsafe { blockdev_count() }).find_map(|index| unsafe {
-            let disk = blockdev_get(index).as_ref()?;
-            let is_usable = !disk.name.is_null()
-                && disk.write.is_some()
-                && !CStr::from_ptr(disk.name).to_bytes().starts_with(BOOT_DISK.to_bytes())
-                && (disk.sectors == 0 || disk.sectors >= SECTORS + ROOM_BEFORE);
-            let start = if disk.sectors == 0 { START_ON_UNSIZED_DISK } else { disk.sectors.wrapping_sub(SECTORS) };
-            is_usable.then_some(Self { index, start })
+        ScratchDisk::all().find_map(|disk| {
+            let start = match disk.sectors() {
+                None => START_ON_UNSIZED_DISK,
+                Some(sectors) if sectors >= SECTORS + ROOM_BEFORE => sectors - SECTORS,
+                Some(_) => return None,
+            };
+            Some(Self { disk, start })
         })
     }
 
     fn sector(self, slot: usize) -> u64 {
-        self.start + slot as u64 * u64::from(SECTORS_PER_PAGE)
+        self.start + (slot * SECTORS_PER_PAGE) as u64
     }
 
     fn read(self, slot: usize, page: &mut Page) -> Option<()> {
-        let start = page.as_mut_ptr().cast();
-        // SAFETY: the page has as many bytes as the sectors read.
-        let result = unsafe { blockdev_read(self.index, self.sector(slot), SECTORS_PER_PAGE, start) };
-        (result >= 0).then_some(())
+        self.disk.read(self.sector(slot), page)
     }
 
     fn write(self, slot: usize, page: &Page) -> Option<()> {
-        // SAFETY: the page has as many bytes as the sectors written.
-        let result = unsafe { blockdev_write(self.index, self.sector(slot), SECTORS_PER_PAGE, page.as_ptr().cast()) };
-        (result == 0).then_some(())
-    }
-
-    fn name(self) -> &'static CStr {
-        // SAFETY: as in `find`.
-        unsafe { CStr::from_ptr((*blockdev_get(self.index)).name) }
+        self.disk.write(self.sector(slot), page)
     }
 }
 
@@ -119,7 +105,7 @@ impl Swap {
         if self.disk.is_none() {
             self.disk = Disk::find();
             if let Some(disk) = self.disk {
-                log!("[swap] disk spill tier on {} at lba {}", disk.name().to_bytes().escape_ascii(), disk.start);
+                log!("[swap] disk spill tier on {} at lba {}", disk.disk.name(), disk.start);
             }
         }
         self.disk?.write(slot, page)?;
@@ -161,7 +147,7 @@ impl Swap {
         let (count, bytes) = held.fold((0, 0), |(count, bytes), len| (count + 1, bytes + len));
         write!(out, "Backing:\tzram (compressed RAM)")?;
         if let Some(disk) = self.disk {
-            write!(out, " + disk spill on {}", disk.name().to_bytes().escape_ascii())?;
+            write!(out, " + disk spill on {}", disk.disk.name())?;
         }
         writeln!(out, "\nSlots:\t{SLOTS}")?;
         writeln!(out, "Resident:\t{} pages", self.slots.iter().filter(|slot| !matches!(slot, Slot::Free)).count())?;

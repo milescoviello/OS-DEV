@@ -4,6 +4,10 @@ use core::hint::spin_loop;
 use core::ops::{Deref, DerefMut};
 use core::sync::atomic::{AtomicBool, Ordering::*};
 
+use crate::task;
+
+const SPINS_PER_TURN: u32 = 1000;
+
 /// Interrupts stay off while the lock is held: a task that is preempted with it would leave its CPU spinning.
 pub struct Lock<T> {
     held: AtomicBool,
@@ -30,14 +34,21 @@ impl NoInterrupts {
     }
 }
 
+fn are_interrupts_on() -> bool {
+    const INTERRUPTS_ON: u64 = 1 << 9;
+    let flags: u64;
+    // SAFETY: only reads the flags.
+    unsafe { asm!("pushfq", "pop {}", out(reg) flags) };
+    flags & INTERRUPTS_ON != 0
+}
+
 #[cfg(not(test))]
 impl NoInterrupts {
     pub fn new() -> Self {
-        const INTERRUPTS_ON: u64 = 1 << 9;
-        let flags: u64;
-        // SAFETY: reads the flags and turns interrupts off, which `drop` undoes.
-        unsafe { asm!("pushfq", "pop {}", "cli", out(reg) flags) };
-        Self { were_on: flags & INTERRUPTS_ON != 0 }
+        let were_on = are_interrupts_on();
+        // SAFETY: `drop` turns them on again.
+        unsafe { asm!("cli", options(nomem, nostack)) };
+        Self { were_on }
     }
 }
 
@@ -103,10 +114,21 @@ impl<T> TaskLock<T> {
     }
 
     pub fn lock(&self) -> TaskGuard<'_, T> {
-        while self.held.swap(true, Acquire) {
-            spin_loop();
+        while (0..SPINS_PER_TURN).all(|_| self.is_held_by_another()) {
+            // With interrupts off the caller can hold a `Lock`, and the next task here would wait for it forever.
+            if are_interrupts_on() {
+                task::give_way();
+            }
         }
         TaskGuard(self)
+    }
+
+    fn is_held_by_another(&self) -> bool {
+        let is_held = self.held.swap(true, Acquire);
+        if is_held {
+            spin_loop();
+        }
+        is_held
     }
 }
 
@@ -116,6 +138,13 @@ impl<T> Deref for TaskGuard<'_, T> {
     fn deref(&self) -> &T {
         // SAFETY: this guard holds the lock.
         unsafe { &*self.0.value.get() }
+    }
+}
+
+impl<T> DerefMut for TaskGuard<'_, T> {
+    fn deref_mut(&mut self) -> &mut T {
+        // SAFETY: this guard holds the lock.
+        unsafe { &mut *self.0.value.get() }
     }
 }
 
