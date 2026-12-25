@@ -1,4 +1,4 @@
-use core::ffi::{c_char, c_int, c_long, c_uint, c_ulong, c_void};
+use core::ffi::{c_int, c_long, c_ulong, c_void};
 use core::sync::atomic::{AtomicBool, AtomicU64, Ordering::Relaxed};
 
 use capi::export;
@@ -9,6 +9,7 @@ use crate::bindings::{app_killpg, app_sys_getpid};
 use crate::lock::Lock;
 use crate::task::Task;
 use crate::wait::{Waiters, wait};
+use crate::window::watch_for_full_screen;
 use crate::{log, timer};
 
 const TERMINALS: usize = 8;
@@ -226,14 +227,11 @@ fn report_loss(lost: u64) {
 fn report_first_output(bytes: &[u8]) {
     unsafe extern "C" {
         static g_claude_exec_ms: AtomicU64;
-        fn tui_watch(text: *const c_char, len: c_uint);
     }
     static IS_REPORTED: AtomicBool = AtomicBool::new(false);
-    // SAFETY: C defines the counter, and `AtomicU64` has the layout of its `unsigned long`. The text is `bytes`.
-    let started = unsafe {
-        tui_watch(bytes.as_ptr().cast(), bytes.len() as c_uint);
-        g_claude_exec_ms.load(Relaxed)
-    };
+    watch_for_full_screen(bytes);
+    // SAFETY: C defines the counter, and `AtomicU64` has the layout of its `unsigned long`.
+    let started = unsafe { g_claude_exec_ms.load(Relaxed) };
     if started != 0 && !bytes.is_empty() && !IS_REPORTED.swap(true, Relaxed) {
         let now = timer::ms();
         log!(

@@ -12,7 +12,25 @@ unsafe extern "C" {
     pub fn aes128_ctr(data: *mut u8, len: usize, key: *const u8, nonce: *const u8);
     pub fn ahci_init() -> core::ffi::c_int;
     pub fn ahci_selftest();
+    pub fn app_slot_of(a: *mut app_t) -> core::ffi::c_int;
+    pub fn app_is_killed(a: *mut app_t) -> core::ffi::c_int;
+    pub static mut g_lx_keytrace: core::ffi::c_int;
+    pub static mut g_lx_out_log: core::ffi::c_int;
+    pub fn window_reset(a: *mut app_t);
+    pub fn window_clear(a: *mut app_t);
+    pub fn window_take_change(a: *mut app_t) -> core::ffi::c_int;
+    pub fn window_take_color(a: *mut app_t, of: *mut app_t);
+    pub fn window_keys(a: *mut app_t) -> core::ffi::c_int;
+    pub fn window_press(a: *mut app_t, key: core::ffi::c_char);
+    pub fn window_wants_signals(a: *mut app_t) -> core::ffi::c_int;
+    pub fn window_read(
+        a: *mut app_t, buf: *mut core::ffi::c_void, max: core::ffi::c_ulong, waits: core::ffi::c_int,
+    ) -> core::ffi::c_long;
+    pub fn app_write_to(dest: *mut app_t, buf: *const core::ffi::c_char, len: core::ffi::c_uint);
     pub fn app_fault_signal(r: *mut registers, cr2: u64) -> core::ffi::c_int;
+    pub fn app_out_to_of(a: *mut app_t) -> *mut app_t;
+    pub fn app_pid_of(a: *mut app_t) -> core::ffi::c_int;
+    pub fn app_console_size(cols: *mut core::ffi::c_int, rows: *mut core::ffi::c_int) -> core::ffi::c_int;
     pub fn app_title(a: *mut app_t) -> *const core::ffi::c_char;
     pub fn app_arg(a: *mut app_t) -> *const core::ffi::c_char;
     pub fn app_task(a: *mut app_t) -> *mut core::ffi::c_void;
@@ -28,9 +46,32 @@ unsafe extern "C" {
     pub fn app_sid_of(a: *mut app_t) -> core::ffi::c_int;
     pub fn app_format_maps(a: *mut app_t, buf: *mut core::ffi::c_char, max: core::ffi::c_int) -> core::ffi::c_int;
     pub fn app_format_fds(a: *mut app_t, buf: *mut core::ffi::c_char, max: core::ffi::c_int) -> core::ffi::c_int;
+    pub fn app_shows_caret(a: *mut app_t) -> core::ffi::c_int;
     pub fn app_request_kill(a: *mut app_t);
+    pub fn app_kill_check();
+    pub fn app_sys_pollkey() -> core::ffi::c_int;
+    pub fn app_render(a: *mut app_t, px: core::ffi::c_int, py: core::ffi::c_int, focused: core::ffi::c_int);
+    pub fn app_sel_begin(a: *mut app_t, row: core::ffi::c_int, col: core::ffi::c_int);
+    pub fn app_sel_extend(a: *mut app_t, row: core::ffi::c_int, col: core::ffi::c_int);
+    pub fn app_sel_commit(a: *mut app_t);
+    pub fn app_sel_clear(a: *mut app_t);
+    pub fn app_sel_word(a: *mut app_t, row: core::ffi::c_int, col: core::ffi::c_int);
+    pub fn app_scroll_frac(a: *mut app_t, num: core::ffi::c_int, den: core::ffi::c_int);
+    pub fn app_paste(a: *mut app_t);
     pub fn clip_set(s: *const core::ffi::c_char, n: core::ffi::c_int);
     pub fn clip_get(out: *mut core::ffi::c_char, max: core::ffi::c_int) -> core::ffi::c_int;
+    pub fn app_cols() -> core::ffi::c_int;
+    pub fn app_rows() -> core::ffi::c_int;
+    pub fn app_grid_cols(a: *mut app_t) -> core::ffi::c_int;
+    pub fn app_grid_rows(a: *mut app_t) -> core::ffi::c_int;
+    pub fn app_set_grid(a: *mut app_t, cols: core::ffi::c_int, rows: core::ffi::c_int);
+    pub fn app_is_gfx(a: *mut app_t) -> core::ffi::c_int;
+    pub fn app_sys_write(buf: *const core::ffi::c_char, len: core::ffi::c_uint);
+    pub fn app_sys_read(buf: *mut core::ffi::c_char, max: core::ffi::c_uint) -> core::ffi::c_int;
+    pub fn app_tcgetattr(t: *mut termios) -> core::ffi::c_int;
+    pub fn app_tcsetattr(t: *const termios) -> core::ffi::c_int;
+    pub fn app_tcflush(queue_selector: core::ffi::c_int) -> core::ffi::c_int;
+    pub fn app_tcdrain() -> core::ffi::c_int;
     pub fn app_sys_getpid() -> core::ffi::c_int;
     pub fn app_cwd_str(a: *mut app_t) -> *const core::ffi::c_char;
     pub fn app_exe_str(a: *mut app_t) -> *const core::ffi::c_char;
@@ -51,9 +92,14 @@ unsafe extern "C" {
     pub fn app_fd_write(
         fd: core::ffi::c_int, buf: *const core::ffi::c_void, len: core::ffi::c_ulong,
     ) -> core::ffi::c_long;
+    pub fn app_termios_get(ifl: *mut u32, ofl: *mut u32, cfl: *mut u32, lfl: *mut u32, cc: *mut u8)
+    -> core::ffi::c_int;
+    pub fn app_termios_set(ifl: u32, ofl: u32, cfl: u32, lfl: u32, cc: *const u8) -> core::ffi::c_int;
+    pub fn app_tio_echo() -> core::ffi::c_int;
     pub fn app_current_pid() -> core::ffi::c_int;
     pub fn app_describe_fault_addr(cr2: u64);
     pub fn app_describe_addr(addr: u64);
+    pub fn app_console_nread() -> core::ffi::c_long;
     pub fn app_oom_kill() -> core::ffi::c_int;
     pub fn app_oom_score_of(a: *mut app_t) -> core::ffi::c_long;
     pub fn app_oom_adj_get(a: *mut app_t) -> core::ffi::c_int;
@@ -62,6 +108,10 @@ unsafe extern "C" {
     pub fn app_alarm_tick();
     pub fn app_cpulimit_tick();
     pub fn app_set_traced(a: *mut app_t, on: core::ffi::c_int);
+    pub fn app_set_caret(on: core::ffi::c_int);
+    pub fn app_caret_hidden(a: *mut app_t) -> core::ffi::c_int;
+    pub fn app_sys_clear();
+    pub fn app_setcolor(idx: core::ffi::c_int);
     pub fn app_fault_current(r: *mut registers);
     pub fn app_current() -> *mut app_t;
     pub fn app_cwd_save(a: *mut app_t, synth: core::ffi::c_int, sub: *const core::ffi::c_char, fat: u32);
@@ -77,6 +127,7 @@ unsafe extern "C" {
     pub fn app_unveil_ok(
         a: *mut app_t, path: *const core::ffi::c_char, need_write: core::ffi::c_int,
     ) -> core::ffi::c_int;
+    pub fn app_sys_history(buf: *mut core::ffi::c_char, max: core::ffi::c_int) -> core::ffi::c_int;
     pub fn ata_read(lba: u32, count: u8, buf: *mut core::ffi::c_void) -> core::ffi::c_int;
     pub fn ata_write(lba: u32, count: u8, buf: *const core::ffi::c_void) -> core::ffi::c_int;
     pub fn ata_cache_flush();
@@ -139,6 +190,7 @@ unsafe extern "C" {
     pub fn console_selftest();
     pub fn console_in_panic() -> core::ffi::c_int;
     pub fn console_panic_selftest();
+    pub fn desktop_wallpaper_sample(x: core::ffi::c_int, y: core::ffi::c_int) -> u32;
     pub fn dm_selftest();
     pub fn ehci_init() -> core::ffi::c_int;
     pub fn ehci_selftest();
@@ -151,6 +203,8 @@ unsafe extern "C" {
     pub fn fb_width() -> core::ffi::c_int;
     pub fn fb_height() -> core::ffi::c_int;
     pub fn fb_pixel(x: core::ffi::c_int, y: core::ffi::c_int, color: u32);
+    pub fn fb_fill_rect(x: core::ffi::c_int, y: core::ffi::c_int, w: core::ffi::c_int, h: core::ffi::c_int, color: u32);
+    pub fn fb_glyph(x: core::ffi::c_int, y: core::ffi::c_int, c: core::ffi::c_char, fg: u32, bg: u32);
     pub fn fbcon_putc(c: core::ffi::c_char);
     pub fn fifo_make(path: *const core::ffi::c_char) -> core::ffi::c_int;
     pub fn fifo_pipe(path: *const core::ffi::c_char) -> core::ffi::c_int;

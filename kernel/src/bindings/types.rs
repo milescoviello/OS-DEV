@@ -1,3 +1,7 @@
+pub const APP_FD_EAGAIN: i32 = -11;
+pub const TCIFLUSH: u32 = 0;
+pub const TCOFLUSH: u32 = 1;
+pub const TCIOFLUSH: u32 = 2;
 pub const SOL_SOCKET: u32 = 1;
 pub const SO_REUSEADDR: u32 = 2;
 pub const SO_KEEPALIVE: u32 = 9;
@@ -9,6 +13,9 @@ pub const ENETUNREACH: u32 = 101;
 pub const ENOBUFS: u32 = 105;
 pub const ETIMEDOUT: u32 = 110;
 pub const ECONNREFUSED: u32 = 111;
+pub const ISIG: u32 = 1;
+pub const ICANON: u32 = 2;
+pub const ECHO: u32 = 8;
 #[repr(C)]
 #[derive(Debug)]
 pub struct app {
@@ -185,6 +192,12 @@ pub struct flock {
     pub l_start: core::ffi::c_long,
     pub l_len: core::ffi::c_long,
     pub l_pid: core::ffi::c_int,
+}
+#[repr(C)]
+#[derive(Debug, Copy, Clone)]
+pub struct termios {
+    pub c_lflag: core::ffi::c_uint,
+    pub c_cc: [core::ffi::c_uchar; 8usize],
 }
 #[repr(C)]
 #[derive(Debug, Copy, Clone)]
