@@ -119,6 +119,14 @@ const CLAUDE_WITH_KEY: Step = Step::new(
     "claude -p (fake key)",
 );
 
+const OWN_KERNEL: Step = Step::new(
+    "building OS-DEV's OWN KERNEL inside OS-DEV",
+    "/disk2/usr/bin/bash",
+    &["/src/tools/lx/build-kernel.sh"],
+    4 * 3600,
+    "the build",
+);
+
 const VERSIONS: [Step; 2] = [
     Step::new("running real Node.js", NODE, &["--version"], 600, "node --version"),
     Step::new("running CLAUDE CODE (214 MB single-file Node app)", CLAUDE, &["--version"], 900, "claude --version"),
@@ -191,6 +199,9 @@ pub fn run_programs(options: &Options) {
     }
     if options.lxnodetest {
         run_javascript();
+    }
+    if options.lxbuildtest {
+        OWN_KERNEL.run("lxbuild");
     }
     if options.lxgcctest {
         remove_results(&["/disk2/enemy.o", "/disk2/big.o"]);

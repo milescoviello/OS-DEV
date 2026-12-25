@@ -20,7 +20,7 @@ options! {
     bcachesmall diskbench fatjournaltest faultvaddr featuretest gdbstub glverbose journalguest kstackover netcon nodisk
     nodma nodmawrite noflush nonetdemo noprobes nvexec polltrace probes readers selftest smeptest smpschedtest
     smpthreadtest unixverbose ustackover watchdog wdhang wxtest
-    lxabitest lxask lxbash lxcagetest lxclaudetest lxdesktop lxdns lxdrm lxedit lxfaulttest lxfulltest
+    lxabitest lxask lxbash lxbuildtest lxcagetest lxclaudetest lxdesktop lxdns lxdrm lxedit lxfaulttest lxfulltest
     lxgcctest lxgl lxgtk lxgtk3 lxhist lxinettest lxjava lxkeys lxmapcmp lxnettrace lxnodetest lxnogc lxnogen lxnojit
     lxnvdrm lxout lxport lxsigctx lxstress lxtooltest
     ffalone ffdata ffe10s ffgl ffgpu ffimlog ffimsimple ffin ffmozlog ffnav ffnavlog ffnet ffnowr ffshot ffshow fftest
@@ -64,6 +64,7 @@ impl Options {
         self.starts_browser()
             || self.asks_claude()
             || self.lxabitest
+            || self.lxbuildtest
             || self.lxcagetest
             || self.lxclaudetest
             || self.lxdesktop

@@ -110,7 +110,7 @@ if [ -n "$ksz" ] && [ "$ksz" = "$csz" ]; then
     echo "  ok: the compositor handed over its own XKB keymap as a kernel-created memfd ($ksz bytes, and the client sees the same size)"
 else
     echo "  FAIL: the keymap was not delivered intact (compositor sent '$ksz', client saw '$csz'):"
-    grep -a "keymap" "$SLOG" | head -3; f=1
+    grep -an "keymap\|\[wl\]\|LXWL-INPUT\|as a memfd" "$SLOG" | head -40; f=1
 fi
 if grep -aq "LXWL-XKB: compiled the compositor's keymap" "$SLOG"; then
     echo "  ok: the client mmap'd that descriptor and libxkbcommon COMPILED it ($(grep -ao "compiled the compositor's keymap ([^)]*)" "$SLOG" | head -1))"

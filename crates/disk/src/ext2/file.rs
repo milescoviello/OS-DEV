@@ -38,7 +38,8 @@ impl<D: Disk> Volume<D> {
             let rest = &mut out[done..];
             done += match self.block_of(&file.inode, index)? {
                 Some(first) if within == 0 && rest.len() >= self.block_size => {
-                    let len = self.run_from(&file.inode, index, first, rest.len())? * self.block_size;
+                    let most = (rest.len() / self.block_size).min(MOST_BLOCKS_AT_ONCE) as u32;
+                    let len = self.count_in_a_row(&file.inode, index, first, most)? as usize * self.block_size;
                     self.read(self.sector_of(first), &mut rest[..len])?;
                     len
                 }
@@ -50,16 +51,6 @@ impl<D: Disk> Volume<D> {
             };
         }
         Ok(len)
-    }
-
-    fn run_from(&self, inode: &Inode, index: u32, first: BlockNumber, room: usize) -> Result<usize> {
-        let most = (room / self.block_size).min(MOST_BLOCKS_AT_ONCE) as u32;
-        for count in 1..most {
-            if !self.block_of(inode, index + count)?.is_some_and(|block| block.is_after(first, count)) {
-                return Ok(count as usize);
-            }
-        }
-        Ok(most as usize)
     }
 
     fn read_part(&self, block: Option<BlockNumber>, within: usize, out: &mut [u8]) -> Result<()> {
