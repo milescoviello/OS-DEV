@@ -11,7 +11,6 @@ test = false
 doctest = false
 
 [dependencies]
-capi = { path = "../capi", features = ["browser", "deflate"] }
 ulib = { path = "../ulib" }
 
 [lints]

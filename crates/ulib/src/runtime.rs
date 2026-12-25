@@ -1,14 +1,13 @@
 use core::alloc::{GlobalAlloc, Layout};
 use core::arch::asm;
-use core::cell::UnsafeCell;
 use core::ffi::{c_int, c_void};
 use core::panic::PanicInfo;
 use core::ptr::NonNull;
-use core::sync::atomic::{AtomicU32, Ordering::*};
 
-use crate::bindings::{SYS_futex, SYS_sbrk};
-use crate::calls::{ask, call};
+use crate::bindings::SYS_sbrk;
+use crate::calls::ask;
 use crate::heap::{ALIGNMENT, Heap, Source};
+use crate::lock::Lock;
 use crate::{println, program};
 
 const EXIT_PANIC: i32 = 101;
@@ -38,60 +37,28 @@ unsafe impl Source for Break {
     }
 }
 
-const FREE: u32 = 0;
-const TAKEN: u32 = 1;
-
-pub struct SharedHeap {
-    state: AtomicU32,
-    heap: UnsafeCell<Heap<Break>>,
-}
-
-// SAFETY: `use_heap` lets one thread at a time at the heap.
-unsafe impl Sync for SharedHeap {}
+pub struct SharedHeap(Lock<Heap<Break>>);
 
 #[global_allocator]
-pub static HEAP: SharedHeap = SharedHeap { state: AtomicU32::new(FREE), heap: UnsafeCell::new(Heap::new(Break)) };
+pub static HEAP: SharedHeap = SharedHeap(Lock::new(Heap::new(Break)));
 
 impl SharedHeap {
-    fn futex(&self, operation: u64, value: u32) {
-        const FOREVER: u64 = u64::MAX;
-        // SAFETY: the kernel only reads the state.
-        unsafe { call(SYS_futex, [self.state.as_ptr().addr() as u64, operation, value.into(), FOREVER, 0, 0]) };
-    }
-
-    fn use_heap<T>(&self, action: impl FnOnce(&mut Heap<Break>) -> T) -> T {
-        const WAIT: u64 = 0;
-        const WAKE: u64 = 1;
-        const TAKEN_AND_WANTED: u32 = 2;
-        if self.state.compare_exchange(FREE, TAKEN, Acquire, Relaxed).is_err() {
-            while self.state.swap(TAKEN_AND_WANTED, Acquire) != FREE {
-                self.futex(WAIT, TAKEN_AND_WANTED);
-            }
-        }
-        // SAFETY: the state says that nobody else is here.
-        let result = action(unsafe { &mut *self.heap.get() });
-        if self.state.swap(FREE, Release) == TAKEN_AND_WANTED {
-            self.futex(WAKE, 1);
-        }
-        result
-    }
-
     pub fn allocate(&self, bytes: usize) -> *mut u8 {
-        self.use_heap(|heap| heap.allocate(bytes))
+        self.0.with(|heap| heap.allocate(bytes))
     }
 
     /// # Safety
     /// As for `Heap::free`.
     pub unsafe fn free(&self, start: *mut u8) {
         // SAFETY: passed on to the caller.
-        self.use_heap(|heap| unsafe { heap.free(start) });
+        self.0.with(|heap| unsafe { heap.free(start) });
     }
 
     /// # Safety
     /// As for `Heap::resize`.
     pub unsafe fn resize(&self, start: *mut u8, bytes: usize) -> *mut u8 {
         // SAFETY: passed on to the caller.
-        self.use_heap(|heap| unsafe { heap.resize(start, bytes) })
+        self.0.with(|heap| unsafe { heap.resize(start, bytes) })
     }
 }
 

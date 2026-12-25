@@ -12,12 +12,17 @@ mod heap;
 #[cfg(not(test))]
 pub mod interrupt;
 pub mod keys;
+pub mod lock;
+pub mod network;
+pub mod process;
 pub mod program;
 pub mod random;
 #[cfg(not(test))]
 pub mod runtime;
 pub mod score;
 pub mod sound;
+#[cfg(not(test))]
+pub mod thread;
 pub mod time;
 
 extern crate alloc;

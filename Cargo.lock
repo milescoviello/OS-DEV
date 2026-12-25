@@ -24,14 +24,7 @@ dependencies = [
 name = "capi"
 version = "0.0.0"
 dependencies = [
- "browser",
  "codec",
- "crypto",
- "font",
- "image",
- "js",
- "tls",
- "web",
 ]
 
 [[package]]
@@ -181,7 +174,6 @@ dependencies = [
 name = "program-c"
 version = "0.0.0"
 dependencies = [
- "capi",
  "ulib",
 ]
 
@@ -189,6 +181,7 @@ dependencies = [
 name = "programs"
 version = "0.0.0"
 dependencies = [
+ "browser",
  "codec",
  "documents",
  "draw",
@@ -196,7 +189,9 @@ dependencies = [
  "image",
  "js",
  "number",
+ "tls",
  "ulib",
+ "web",
 ]
 
 [[package]]

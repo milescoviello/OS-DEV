@@ -1,7 +1,5 @@
 #![no_std]
 
-extern crate capi;
-
 use core::ffi::{c_ulong, c_void};
 use core::ptr::null_mut;
 
