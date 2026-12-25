@@ -221,7 +221,7 @@ fn remove_segment(id: c_int) -> Option<()> {
     Some(())
 }
 
-pub fn sysv_semget(key: c_int, count: c_int, flags: c_int) -> c_int {
+pub fn semget(key: c_int, count: c_int, flags: c_int) -> c_int {
     match usize::try_from(count) {
         Ok(count @ 1..=SEMAPHORES_EACH) => {
             let set = Set { values: [0; SEMAPHORES_EACH], count, waiting: Waiters::new() };
@@ -231,16 +231,16 @@ pub fn sysv_semget(key: c_int, count: c_int, flags: c_int) -> c_int {
     }
 }
 
-pub fn sysv_semctl(id: c_int, semaphore: c_int, command: c_int, value: c_int) -> c_int {
+pub fn semctl(id: c_int, semaphore: c_int, command: c_int, value: c_int) -> c_int {
     control_set(id, semaphore, command, value).unwrap_or(-1)
 }
 
-pub fn sysv_msgget(key: c_int, flags: c_int) -> c_int {
+pub fn msgget(key: c_int, flags: c_int) -> c_int {
     let queue = Queue { messages: Vec::new(), senders: Waiters::new(), receivers: Waiters::new() };
     find_or_make(&ALL_QUEUES, key, flags, queue)
 }
 
-pub fn sysv_msgctl(id: c_int, command: c_int) -> c_int {
+pub fn msgctl(id: c_int, command: c_int) -> c_int {
     let mut queues = ALL_QUEUES.lock();
     let Some(slot) = slot(&mut queues, id).filter(|_| command == REMOVE) else { return -1 };
     if let Some(mut queue) = slot.take() {
@@ -250,18 +250,18 @@ pub fn sysv_msgctl(id: c_int, command: c_int) -> c_int {
     0
 }
 
-pub fn sysv_shmget(key: c_int, size: u64, flags: c_int) -> c_int {
+pub fn shmget(key: c_int, size: u64, flags: c_int) -> c_int {
     if size == 0 || size > shared_memory::MOST_BYTES {
         return -1;
     }
     find_or_make(&ALL_SEGMENTS, key, flags, Segment { size })
 }
 
-pub fn sysv_shmat(id: c_int) -> u64 {
+pub fn shmat(id: c_int) -> u64 {
     attach(id)
 }
 
-pub fn sysv_shmctl(id: c_int, command: c_int) -> c_int {
+pub fn shmctl(id: c_int, command: c_int) -> c_int {
     if command == REMOVE && remove_segment(id).is_some() { 0 } else { -1 }
 }
 

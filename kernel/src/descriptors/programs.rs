@@ -1,16 +1,17 @@
-use core::ffi::{CStr, c_char, c_int, c_long, c_uint, c_ulong, c_void};
+use core::ffi::{CStr, c_int, c_long, c_uint, c_ulong};
 
 use capi::export;
-use capi::memory::{slice, slice_mut, text};
 
 use super::channels::{Pipe, Terminal, Watches};
 use super::epoll::Epoll;
 use super::event::{Event, Timer};
 use super::file::{MemoryFile, RegularFile, Seek, set_times};
 use super::handles::{Buffer, Console, Node, Program};
-use super::kinds::{Kind, NoCount, Outcome};
+pub use super::kinds::NoCount;
+use super::kinds::{Kind, Outcome};
+pub use super::sockets::State;
 use super::*;
-use crate::bindings::{app_t, drm_is_node_path, epoll_event};
+use crate::bindings::{drm_is_node_path, epoll_event};
 use crate::files::{self, Path};
 use crate::ipc::{named_pipe, terminal};
 use crate::signals::Signal;
@@ -21,8 +22,6 @@ const O_APPEND: c_int = 2;
 const O_TRUNC: c_int = 4;
 const O_CREAT: c_int = 8;
 const O_CLOEXEC: c_int = 0x10;
-
-const MOST_EVENTS: usize = 64;
 
 const F_DUPFD: c_int = 0;
 const F_GETFD: c_int = 1;
@@ -45,7 +44,7 @@ pub fn add_own(kind: Kind, waits: bool, ends_at_exec: bool) -> Option<c_int> {
     add(Process::current()?, Open::new(kind, waits), ends_at_exec)
 }
 
-fn terminal_number(path: &[u8]) -> Option<usize> {
+fn number_in_path(path: &[u8]) -> Option<usize> {
     let digits = path.strip_prefix(b"/dev/pts/")?;
     digits.iter().all(u8::is_ascii_digit).then_some(())?;
     str::from_utf8(digits).ok()?.parse().ok()
@@ -74,7 +73,7 @@ pub fn open(path: &CStr, flags: c_int) -> Option<c_int> {
     } else if path == b"/dev/ptmx" {
         Kind::Terminal(Terminal::open()?)
     } else if path.starts_with(b"/dev/pts/") {
-        Kind::Terminal(Terminal::open_program_side(terminal_number(path)?)?)
+        Kind::Terminal(Terminal::open_program_side(number_in_path(path)?)?)
     } else {
         Kind::File(open_file(path, flags)?)
     };
@@ -123,7 +122,7 @@ fn program(number: c_int) -> Option<Process> {
     }
 }
 
-fn seek(number: c_int, offset: c_long, from: c_int) -> Option<c_long> {
+pub fn seek(number: c_int, offset: c_long, from: c_int) -> Option<c_long> {
     match &own(number)?.kind {
         Kind::File(file) => file.seek(offset, from),
         Kind::Memory(file) => file.seek(offset, from),
@@ -131,7 +130,7 @@ fn seek(number: c_int, offset: c_long, from: c_int) -> Option<c_long> {
     }
 }
 
-fn resize(number: c_int, size: c_long) -> Option<()> {
+pub fn resize(number: c_int, size: c_long) -> Option<()> {
     let size = u64::try_from(size).ok()?;
     match &own(number)?.kind {
         Kind::File(file) => file.resize(size),
@@ -140,7 +139,7 @@ fn resize(number: c_int, size: c_long) -> Option<()> {
     }
 }
 
-fn inner_number(number: c_int) -> Option<c_int> {
+pub fn inner_number(number: c_int) -> Option<c_int> {
     match &own(number)?.kind {
         Kind::Terminal(terminal) => Some(terminal.number()),
         Kind::Node(node) => Some(node.number()),
@@ -149,7 +148,7 @@ fn inner_number(number: c_int) -> Option<c_int> {
     }
 }
 
-fn dup2(from: c_int, to: c_int) -> Option<c_int> {
+pub fn dup2(from: c_int, to: c_int) -> Option<c_int> {
     let process = Process::current()?;
     get(process, from)?;
     let place = index(to)?;
@@ -180,8 +179,10 @@ pub fn control(number: c_int, command: c_int, argument: c_long) -> Option<c_int>
     }
 }
 
-fn close_range(first: c_uint, last: c_uint, keeps_until_exec: bool) -> Option<()> {
-    let process = Process::current()?;
+pub fn close_range(first: c_uint, last: c_uint, flags: c_int) -> Option<()> {
+    const UNTIL_EXEC: c_int = 4;
+    let keeps_until_exec = flags & UNTIL_EXEC != 0;
+    let process = Process::current().filter(|_| first <= last)?;
     for number in first as c_int..=last.min(MOST as c_uint - 1) as c_int {
         if keeps_until_exec {
             change(process, number, |descriptor| descriptor.ends_at_exec = true);
@@ -192,29 +193,93 @@ fn close_range(first: c_uint, last: c_uint, keeps_until_exec: bool) -> Option<()
     Some(())
 }
 
-fn move_between_pipes(from: c_int, to: c_int, most: c_ulong, removes: bool) -> c_long {
-    let moved =
-        Process::current().and_then(|process| transfer::move_between_pipes(process, from, to, most as usize, removes));
-    moved.map_or(-1, |len| len as c_long)
+pub fn move_between_pipes(from: c_int, to: c_int, most: c_ulong, removes: bool) -> Option<usize> {
+    transfer::move_between_pipes(Process::current()?, from, to, most as usize, removes)
 }
 
-fn send_signal(number: c_int, signal: c_int) -> Option<()> {
+pub fn send_signal(number: c_int, signal: c_int) -> Option<()> {
     let process = program(number).filter(|process| !process.has_ended())?;
     signals::send(process, Signal::new(signal)?);
     Some(())
 }
 
-fn take_from(number: c_int, other: c_int) -> Option<c_int> {
+pub fn take_from(number: c_int, other: c_int) -> Option<c_int> {
     let process = program(number).filter(|process| !process.has_ended())?;
     add(Process::current()?, get(process, other)?, false)
 }
 
-fn open_shared(name: &[u8], creates: bool, is_new: bool) -> c_int {
+pub fn open_shared(name: &[u8], creates: bool, is_new: bool) -> c_int {
     const TOO_MANY: c_int = -24;
     match memory_files::open(name, creates, is_new) {
         Ok(file) => add_own(Kind::Memory(MemoryFile::new(file)), true, false).unwrap_or(TOO_MANY),
         Err(error) => error,
     }
+}
+
+#[derive(Clone, Copy)]
+pub enum Sort {
+    File,
+    Memory,
+    Terminal,
+    Console,
+    Node,
+    Socket(State),
+    Other,
+}
+
+pub fn sort(number: c_int) -> Option<Sort> {
+    Some(match &own(number)?.kind {
+        Kind::File(_) => Sort::File,
+        Kind::Memory(_) => Sort::Memory,
+        Kind::Terminal(_) => Sort::Terminal,
+        Kind::Console(_) => Sort::Console,
+        Kind::Node(_) => Sort::Node,
+        Kind::Socket(socket) => Sort::Socket(socket.state()),
+        _ => Sort::Other,
+    })
+}
+
+pub fn next_records(number: c_int, room: usize) -> Option<Option<alloc::vec::Vec<u8>>> {
+    on_file(number, |file| file.next_records(room))
+}
+
+pub fn memory_size(number: c_int) -> Option<u64> {
+    on_memory(number, |file| file.file().info().size)
+}
+
+pub fn read_memory_at(number: c_int, out: &mut [u8], offset: u64) -> Option<usize> {
+    on_memory(number, |file| file.file().read(offset, out))
+}
+
+pub fn write_memory_at(number: c_int, data: &[u8], offset: u64) -> Option<()> {
+    on_memory(number, |file| file.file().write(offset, data)).flatten()
+}
+
+pub fn terminal_number(number: c_int) -> Option<c_int> {
+    inner_number(number)
+        .filter(|inner| matches!(sort(number), Some(Sort::Terminal)) && inner % 2 == 0)
+        .map(|inner| inner / 2)
+}
+
+pub fn waits(number: c_int) -> bool {
+    own(number).is_none_or(|open| open.waits())
+}
+
+pub fn set_waits(number: c_int, waits: bool) -> Option<()> {
+    own(number).map(|open| open.waits.store(waits, Relaxed))
+}
+
+pub fn set_ends_at_exec(number: c_int, ends_at_exec: bool) -> Option<()> {
+    change(Process::current()?, number, |descriptor| descriptor.ends_at_exec = ends_at_exec)
+}
+
+pub fn open_console() -> Option<c_int> {
+    add_from(Process::current()?, 0, Open::new(Kind::Console(Console), true), false)
+}
+
+pub fn unread(number: c_int) -> Option<Result<usize, NoCount>> {
+    let process = Process::current()?;
+    Some(get(process, number)?.kind.file().unread(process))
 }
 
 pub fn leads_elsewhere(process: Process, number: c_int) -> bool {
@@ -297,121 +362,86 @@ pub fn end(process: Process) {
     close_all(process, |_| true);
 }
 
-pub fn fsync(number: c_int) -> c_long {
-    status(on_file(number, |_| ())).into()
+pub fn is_file(number: c_int) -> Option<()> {
+    on_file(number, |_| ())
 }
 
-pub fn futimens(number: c_int, read: c_long, modified: c_long) -> c_long {
-    status(on_file(number, |file| set_times(file.path().to_bytes(), read, modified)).flatten()).into()
+pub fn set_times_of(number: c_int, read: c_long, modified: c_long) -> Option<()> {
+    on_file(number, |file| set_times(file.path().to_bytes(), read, modified)).flatten()
 }
 
-pub fn pidfd_send_signal(number: c_int, signal: c_int) -> c_int {
-    status(send_signal(number, signal))
+pub fn close_own(number: c_int) -> Option<()> {
+    close(Process::current()?, number)
 }
 
-pub fn pidfd_getfd(from: c_int, other: c_int) -> c_int {
-    number(take_from(from, other))
+pub fn dup3(from: c_int, to: c_int, ends_at_exec: bool) -> Option<c_int> {
+    let process = Process::current().filter(|_| from != to)?;
+    duplicate(process, from, index(to)?, ends_at_exec)
 }
 
-pub fn splice(from: c_int, to: c_int, most: c_ulong) -> c_long {
-    move_between_pipes(from, to, most, true)
+pub fn seal(number: c_int, more: u32) -> Option<u32> {
+    on_memory(number, |file| file.file().seal(more)).flatten()
 }
 
-pub fn tee(from: c_int, to: c_int, most: c_ulong) -> c_long {
-    move_between_pipes(from, to, most, false)
+pub fn new_timer() -> Option<c_int> {
+    add_own(Kind::Timer(Timer::new()), true, false)
+}
+
+pub fn set_timer(number: c_int, delay_ms: c_long, interval_ms: c_long) -> Option<()> {
+    on_timer(number, |timer| timer.set(delay_ms, interval_ms))
+}
+
+pub fn timer_interval_and_rest(number: c_int) -> Option<[c_long; 2]> {
+    on_timer(number, |timer| [timer.interval_ms(), timer.remaining_ms().unwrap_or(0)].map(u64::cast_signed))
+}
+
+pub fn follow_the_clock(number: c_int, follows: bool) {
+    on_timer(number, |timer| timer.follow_the_clock(follows));
+}
+
+pub fn follows_the_clock(number: c_int) -> bool {
+    on_timer(number, Timer::follows_the_clock).unwrap_or(false)
+}
+
+pub fn new_event(value: c_uint, flags: c_int) -> Option<c_int> {
+    const GIVES_ONE: c_int = 1;
+    const ENDS_AT_EXEC: c_int = 2;
+    const DOES_NOT_WAIT: c_int = 4;
+    let event = Event::new(value, flags & GIVES_ONE != 0);
+    add_own(Kind::Event(event), flags & DOES_NOT_WAIT == 0, flags & ENDS_AT_EXEC != 0)
+}
+
+pub fn new_watches() -> Option<c_int> {
+    add_own(Kind::Watches(Watches::new()?), true, false)
+}
+
+pub fn stop_watching(number: c_int, id: c_int) -> Option<()> {
+    on_watches(number, |watches| watches.remove(id)).flatten()
+}
+
+pub fn new_epoll() -> Option<c_int> {
+    add_own(Kind::Epoll(Epoll::new()), true, false)
+}
+
+pub fn change_epoll(epoll: c_int, operation: c_int, number: c_int, events: c_uint, data: c_ulong) -> c_int {
+    const BAD_DESCRIPTOR: c_int = -9;
+    const WRONG_ARGUMENT: c_int = -22;
+    if index(number).is_none() {
+        return BAD_DESCRIPTOR;
+    }
+    let change = |on: &Epoll| {
+        if epoll == number { Err(WRONG_ARGUMENT) } else { on.change(operation, number, own(number), events, data) }
+    };
+    on_epoll(epoll, change).unwrap_or(Err(BAD_DESCRIPTOR)).err().unwrap_or(0)
+}
+
+pub fn open_process(id: c_int) -> Option<c_int> {
+    Process::find(id).filter(|process| !process.has_ended())?;
+    add_own(Kind::Program(Program(id)), true, false)
 }
 
 export! {
-    fn app_nfd_max() -> c_int { MOST as c_int }
-    fn app_fd_is_open(number: c_int) -> c_int { own(number).is_some().into() }
-    fn app_fd_type(number: c_int) -> c_int { own(number).map_or(-1, |open| open.kind.number()) }
     fn app_fd_obj(number: c_int) -> c_int { inner_number(number).unwrap_or(-1) }
-    fn app_fd_close(number: c_int) -> c_int {
-        status(Process::current().and_then(|process| close(process, number)))
-    }
-    fn app_fd_nonblock(number: c_int) -> c_int { own(number).is_some_and(|open| !open.waits()).into() }
-    fn app_fd_set_nonblock(number: c_int, is_on: c_int) -> c_int {
-        status(own(number).map(|open| open.waits.store(is_on == 0, Relaxed)))
-    }
-    fn app_fd_set_cloexec(number: c_int, is_on: c_int) -> c_int {
-        let set = |process| change(process, number, |descriptor| descriptor.ends_at_exec = is_on != 0);
-        status(Process::current().and_then(set))
-    }
-    fn app_fd_ready(program: *mut app_t, number: c_int, wanted: c_int) -> c_int {
-        const NOT_OPEN: c_int = 0x20;
-        let process = Process::of(program.cast());
-        let ready = process.and_then(|process| Some(get(process, number)?.ready(process, wanted.cast_unsigned())));
-        ready.map_or(NOT_OPEN, u32::cast_signed)
-    }
-    fn app_dup2(from: c_int, to: c_int) -> c_int { number(dup2(from, to)) }
-    fn app_dup3(from: c_int, to: c_int, flags: c_int) -> c_int {
-        let process = Process::current().filter(|_| from != to);
-        number(process.and_then(|process| duplicate(process, from, index(to)?, flags & O_CLOEXEC != 0)))
-    }
-    fn app_fcntl(number: c_int, command: c_int, argument: c_long) -> c_long {
-        control(number, command, argument).unwrap_or(-1).into()
-    }
-    fn app_close_range(first: c_uint, last: c_uint, flags: c_int) -> c_long {
-        const UNTIL_EXEC: c_int = 4;
-        if first > last { -2 } else { status(close_range(first, last, flags & UNTIL_EXEC != 0)).into() }
-    }
-    fn app_open_console_alias() -> c_int {
-        let open = || Open::new(Kind::Console(Console), true);
-        number(Process::current().and_then(|process| add_from(process, 0, open(), false)))
-    }
-    fn app_lseek(number: c_int, offset: c_long, from: c_int) -> c_long { seek(number, offset, from).unwrap_or(-1) }
-    fn app_ftruncate(number: c_int, size: c_long) -> c_long { status(resize(number, size)).into() }
-    fn app_memfd_size(number: c_int) -> c_long { on_memory(number, |file| file.file().info().size as c_long).unwrap_or(-1) }
-    fn app_memfd_seal(number: c_int, more: u32) -> c_long {
-        on_memory(number, |file| file.file().seal(more)).flatten().map_or(-1, c_long::from)
-    }
-    fn app_timerfd_create() -> c_int { number(add_own(Kind::Timer(Timer::new()), true, false)) }
-    fn app_timerfd_settime(number: c_int, delay_ms: c_long, interval_ms: c_long) -> c_long {
-        status(on_timer(number, |timer| timer.set(delay_ms, interval_ms))).into()
-    }
-    fn app_timerfd_remaining_ms(number: c_int) -> c_long {
-        on_timer(number, |timer| timer.remaining_ms().unwrap_or(0) as c_long).unwrap_or(-1)
-    }
-    fn app_timerfd_interval_ms(number: c_int) -> c_long {
-        on_timer(number, |timer| timer.interval_ms() as c_long).unwrap_or(0)
-    }
-    fn app_timerfd_set_realtime(number: c_int, is_on: c_int) {
-        on_timer(number, |timer| timer.follow_the_clock(is_on != 0));
-    }
-    fn app_timerfd_is_realtime(number: c_int) -> c_int { on_timer(number, Timer::follows_the_clock).unwrap_or(false).into() }
-    fn app_eventfd_create(value: c_uint, flags: c_int) -> c_int {
-        const GIVES_ONE: c_int = 1;
-        const ENDS_AT_EXEC: c_int = 2;
-        const DOES_NOT_WAIT: c_int = 4;
-        let event = Event::new(value, flags & GIVES_ONE != 0);
-        number(add_own(Kind::Event(event), flags & DOES_NOT_WAIT == 0, flags & ENDS_AT_EXEC != 0))
-    }
-    fn app_inotify_init() -> c_int {
-        number(Watches::new().and_then(|watches| add_own(Kind::Watches(watches), true, false)))
-    }
-    fn app_inotify_rm(number: c_int, id: c_int) -> c_int { status(on_watches(number, |watches| watches.remove(id)).flatten()) }
-    fn app_epoll_create() -> c_int { number(add_own(Kind::Epoll(Epoll::new()), true, false)) }
-    fn app_epoll_ctl(epoll: c_int, operation: c_int, number: c_int, events: c_uint, data: c_ulong) -> c_int {
-        const BAD_DESCRIPTOR: c_int = -9;
-        const WRONG_ARGUMENT: c_int = -22;
-        if index(number).is_none() {
-            return BAD_DESCRIPTOR;
-        }
-        let change = |on: &Epoll| {
-            if epoll == number { Err(WRONG_ARGUMENT) } else { on.change(operation, number, own(number), events, data) }
-        };
-        on_epoll(epoll, change).unwrap_or(Err(BAD_DESCRIPTOR)).err().unwrap_or(0)
-    }
-    fn app_pidfd_open(id: c_int) -> c_int {
-        let is_alive = Process::find(id).is_some_and(|process| !process.has_ended());
-        number(is_alive.then(|| add_own(Kind::Program(Program(id)), true, false)).flatten())
-    }
-    fn app_pts_number(number: c_int) -> c_long {
-        match own(number).as_deref() {
-            Some(Open { kind: Kind::Terminal(terminal), .. }) if terminal.number() % 2 == 0 => (terminal.number() / 2).into(),
-            _ => -1,
-        }
-    }
     fn app_drm_prime_fd(buffer: u32) -> c_int {
         number((buffer != 0).then(|| add_own(Kind::Buffer(Buffer(buffer)), true, false)).flatten())
     }
@@ -420,48 +450,5 @@ export! {
             Some(Open { kind: Kind::Buffer(Buffer(buffer)), .. }) => buffer.cast_signed(),
             _ => -1,
         }
-    }
-}
-
-export! {
-    unsafe fn app_open(path: *const c_char, flags: c_int) -> c_int { number(open(CStr::from_ptr(path), flags)) }
-    unsafe fn app_fd_read(number: c_int, out: *mut c_void, most: c_ulong) -> c_long {
-        code(transfer::read(number, slice_mut(out.cast(), most as usize)))
-    }
-    unsafe fn app_fd_write(number: c_int, data: *const c_void, len: c_ulong) -> c_long {
-        code(transfer::write(number, slice(data.cast(), len as usize)))
-    }
-    unsafe fn app_pread(number: c_int, out: *mut c_void, most: c_ulong, offset: c_long) -> c_long { read_at(number, slice_mut(out.cast(), most as usize), offset).unwrap_or(-1) }
-    unsafe fn app_fd_nread(number: c_int, out: *mut c_long) -> c_int {
-        let unread = Process::current().and_then(|process| Some(get(process, number)?.kind.file().unread(process)));
-        match unread {
-            Some(Ok(len)) => {
-                out.write(len as c_long);
-                0
-            }
-            Some(Err(NoCount::NotConnected)) => -2,
-            Some(Err(NoCount::NotKept)) | None => -1,
-        }
-    }
-    unsafe fn descriptor_path(number: c_int, out: *mut c_char) -> *const c_char {
-        let is_written = on_file(number, |file| {
-            let path = file.path().to_bytes_with_nul();
-            out.copy_from_nonoverlapping(path.as_ptr().cast(), path.len());
-        });
-        if is_written.is_some() { out } else { core::ptr::null() }
-    }
-    unsafe fn app_pipe2(out: *mut c_int, flags: c_int) -> c_int { status(new_pipe(flags).map(|numbers| out.cast::<[c_int; 2]>().write(numbers))) }
-    unsafe fn app_memfd_create(name: *const c_char, _flags: c_int) -> c_int {
-        number(new_memory_file(if name.is_null() { &[] } else { text(name) }))
-    }
-    unsafe fn app_shm_fd(name: *const c_char, creates: c_int, is_new: c_int) -> c_int {
-        open_shared(if name.is_null() { &[] } else { text(name) }, creates != 0, is_new != 0)
-    }
-    unsafe fn app_inotify_add(number: c_int, path: *const c_char, mask: c_uint) -> c_int { watch_path(number, text(path), mask).unwrap_or(-1) }
-    unsafe fn app_epoll_check(epoll: c_int, out: *mut epoll_event, most: c_int) -> c_int {
-        let mut events = [epoll_event { events: 0, data: 0 }; MOST_EVENTS];
-        let count = epoll_events(epoll, &mut events[..(most.max(0) as usize).min(MOST_EVENTS)]);
-        out.copy_from_nonoverlapping(events.as_ptr(), count.max(0) as usize);
-        count
     }
 }

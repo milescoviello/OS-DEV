@@ -1,7 +1,5 @@
-use core::ffi::{c_int, c_long, c_void};
+use core::ffi::c_void;
 use core::sync::atomic::{AtomicU32, Ordering::*};
-
-use capi::export;
 
 use super::settings::change_mask;
 use super::{NEVER_BLOCKED, Signal, action_of, linux, own_task, pending, pending_of, with};
@@ -243,17 +241,4 @@ pub fn deliver_for_fault(now: &mut registers, page_address: u64) -> bool {
     let signal = signal_of_fault(now, page_address).unwrap_or(BAD_ACCESS);
     let (Some(process), Some(task)) = (Process::current(), own_task()) else { return false };
     enter_handler(process, task, now, signal)
-}
-
-export! {
-    unsafe fn app_deliver_pending(now: *mut registers) -> c_int {
-        deliver_pending(&mut *now).into()
-    }
-    unsafe fn app_sigreturn(now: *mut registers) { leave_handler(&mut *now); }
-    unsafe fn app_sigsuspend(now: *mut registers, mask: u64) -> c_long {
-        wait_with_mask(&mut *now, mask)
-    }
-    unsafe fn app_pause(now: *mut registers) -> c_long {
-        wait_for_one(&mut *now)
-    }
 }

@@ -1,8 +1,6 @@
 use core::ffi::c_long;
 use core::sync::atomic::Ordering::*;
 
-use capi::export;
-
 use super::limits::{self, Limit};
 use super::{Process, Stage, end, names, rights, threads, waiting_windows};
 use crate::bindings::registers;
@@ -66,18 +64,9 @@ fn fork(parent: Process, start: registers, waits: bool) -> Option<c_long> {
 }
 
 pub fn fork_here(process: Process, caller: &registers) -> Option<c_long> {
-    fork(process, registers { rax: 0, ..*caller }, false)
+    fork_at(process, caller, caller.rsp, false)
 }
 
-export! {
-    unsafe fn app_fork(caller: *mut registers) -> c_long { app_fork_at(caller, 0) }
-    unsafe fn app_fork_at(caller: *mut registers, stack: u64) -> c_long { fork_for_c(caller, stack, false) }
-    unsafe fn app_vfork_at(caller: *mut registers, stack: u64) -> c_long { fork_for_c(caller, stack, true) }
-}
-
-unsafe fn fork_for_c(caller: *mut registers, stack: u64, waits: bool) -> c_long {
-    // SAFETY: passed on to the caller, whose registers these are.
-    let start = registers { rax: 0, ..unsafe { caller.read() } };
-    let rsp = if stack == 0 { start.rsp } else { stack };
-    Process::current().and_then(|parent| fork(parent, registers { rsp, ..start }, waits)).unwrap_or(-1)
+pub fn fork_at(process: Process, caller: &registers, stack: u64, waits: bool) -> Option<c_long> {
+    fork(process, registers { rax: 0, rsp: stack, ..*caller }, waits)
 }

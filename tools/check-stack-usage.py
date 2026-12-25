@@ -168,14 +168,27 @@ def find(name, path, functions):
             if f.name.split('::')[-1].rstrip('>') == last and (module in f.name or f.name == last)]
 
 
+def follow_table(functions, entry, module):
+    """System calls are run through a table, which the disassembly does not show as calls."""
+    is_call = re.compile(rf'{module}::\w+::CALLS::{{closure#\d+}}(?: as .*)?>*(?:::call_once)?>*$')
+    without_hashes = lambda name: re.sub(r'\[[0-9a-f]{16}\]', '', name)
+    found = [address for address, f in functions.items() if is_call.search(without_hashes(f.name))]
+    if len(found) < 100:
+        sys.exit(f'FAIL: only {len(found)} of the calls in {module} found')
+    functions[entry].calls += [Call(functions[entry].deepest + 8, address) for address in found]
+
+
 def main():
     functions = read_kernel()
     known, recursive = {}, set()
     need = lambda address: deepest_chain(address, functions, known, set(), recursive)
     by_name = {f.name: address for address, f in functions.items()}
     interrupt = next(address for name, address in by_name.items() if name.endswith('cpu::interrupt::dispatch'))
+    linux = next(address for name, address in by_name.items() if name.endswith('linux_calls::handle'))
+    follow_table(functions, linux, 'linux_calls')
+    follow_table(functions, interrupt, 'native_calls')
 
-    stacks = {interrupt: LARGE_STACK, by_name['kmain']: LARGE_STACK, by_name['linux_syscall_dispatch']: LARGE_STACK}
+    stacks = {interrupt: LARGE_STACK, by_name['kmain']: LARGE_STACK, linux: LARGE_STACK}
     missing = []
     for path, source, creator, arguments in calls_in_sources('task_create_stack', 'task_create'):
         name = function_name(arguments[0])

@@ -1,7 +1,7 @@
 use core::ffi::c_int;
 
 use super::{Arguments, calls};
-use crate::bindings::{epoll_event, flock};
+use crate::bindings::{O_CLOEXEC, epoll_event, flock};
 use crate::descriptors::programs as own;
 use crate::descriptors::{code, transfer};
 use crate::ipc::{file_lock, named_pipe, terminal};
@@ -208,7 +208,7 @@ fn can_take_events(a: &Arguments) -> Option<()> {
 
 fn change_epoll(a: &Arguments) -> Option<c_int> {
     let event = if a.has(3) { a.read::<epoll_event>(3)? } else { epoll_event { events: 0, data: 0 } };
-    Some(own::app_epoll_ctl(a.int(0), a.int(1), a.int(2), event.events, event.data))
+    Some(own::change_epoll(a.int(0), a.int(1), a.int(2), event.events, event.data))
 }
 
 fn control(a: &Arguments) -> Option<i64> {
@@ -217,7 +217,7 @@ fn control(a: &Arguments) -> Option<i64> {
     const UNLOCKED: i16 = 2;
     let (number, command) = (a.int(0), a.int(1));
     if !(GET_LOCK..=SET_LOCK_AND_WAIT).contains(&command) {
-        return Some(own::app_fcntl(number, command, a.signed(2)));
+        return Some(own::control(number, command, a.signed(2))?.into());
     }
     let lock = a.read::<flock>(2)?;
     let (path, id) = (own::path_of(number)?, a.process?.id());
@@ -263,47 +263,47 @@ calls! {
     SYS_writev STDIO |a| => move_parts(a, |start, len, _| write_part(a, start, len, None))?;
     SYS_preadv STDIO |a| => move_parts(a, |start, len, done| read_part(a, start, len, Some(a.signed(3) + done)))?;
     SYS_pwritev STDIO |a| => move_parts(a, |start, len, done| write_part(a, start, len, Some(a.signed(3) + done)))?;
-    SYS_fdclose STDIO |a| => own::app_fd_close(a.int(0));
-    SYS_dup STDIO |a| => own::app_fcntl(a.int(0), 0, 0);
-    SYS_dup2 STDIO |a| => own::app_dup2(a.int(0), a.int(1));
-    SYS_dup3 NOTHING |a| => own::app_dup3(a.int(0), a.int(1), a.int(2));
-    SYS_close_range NOTHING |a| => own::app_close_range(a.word(0) as u32, a.word(1) as u32, a.int(2));
+    SYS_fdclose STDIO |a| => own::close_own(a.int(0));
+    SYS_dup STDIO |a| => own::control(a.int(0), 0, 0);
+    SYS_dup2 STDIO |a| => own::dup2(a.int(0), a.int(1));
+    SYS_dup3 NOTHING |a| => own::dup3(a.int(0), a.int(1), a.int(2) as u32 & O_CLOEXEC != 0);
+    SYS_close_range NOTHING |a| => own::close_range(a.word(0) as u32, a.word(1) as u32, a.int(2));
     SYS_fcntl NOTHING |a| => control(a)?;
     SYS_open RPATH |a| => own::open(a.path(0)?.as_c(), a.int(1))?;
     SYS_openat RPATH |a| => own::open(super::files::path_at(a, 0, 1)?.as_c(), a.int(2))?;
-    SYS_lseek STDIO |a| => own::app_lseek(a.int(0), a.signed(1), a.int(2));
-    SYS_ftruncate NOTHING |a| => own::app_ftruncate(a.int(0), a.signed(1));
-    SYS_fsync WPATH |a| => own::fsync(a.int(0));
-    SYS_fdatasync WPATH |a| => own::fsync(a.int(0));
-    SYS_sync_file_range WPATH |a| => own::fsync(a.int(0));
+    SYS_lseek STDIO |a| => own::seek(a.int(0), a.signed(1), a.int(2));
+    SYS_ftruncate NOTHING |a| => own::resize(a.int(0), a.signed(1));
+    SYS_fsync WPATH |a| => own::is_file(a.int(0));
+    SYS_fdatasync WPATH |a| => own::is_file(a.int(0));
+    SYS_sync_file_range WPATH |a| => own::is_file(a.int(0));
     SYS_sync WPATH |_a| => ();
-    SYS_futimens WPATH |a| => own::futimens(a.int(0), a.signed(1), a.signed(2));
+    SYS_futimens WPATH |a| => own::set_times_of(a.int(0), a.signed(1), a.signed(2));
     SYS_sendfile NOTHING |a| => send_file(a)?;
-    SYS_splice NOTHING |a| => own::splice(a.int(0), a.int(1), a.word(2));
-    SYS_tee NOTHING |a| => own::tee(a.int(0), a.int(1), a.word(2));
+    SYS_splice NOTHING |a| => own::move_between_pipes(a.int(0), a.int(1), a.word(2), true);
+    SYS_tee NOTHING |a| => own::move_between_pipes(a.int(0), a.int(1), a.word(2), false);
     SYS_pipe STDIO |a| => a.write(0, own::new_pipe(0)?)?;
     SYS_pipe2 STDIO |a| => a.write(0, own::new_pipe(a.int(1))?)?;
     SYS_mkfifo STDIO |a| => named_pipe::make(a.path(0)?.bytes())?;
     SYS_fifo_open STDIO |a| => own::open_named_pipe(a.path(0)?.bytes(), a.int(1) != 0)?;
     SYS_memfd_create NOTHING |a| => own::new_memory_file(&a.text_or_empty(0)?)?;
-    SYS_memfd_seal NOTHING |a| => own::app_memfd_seal(a.int(0), a.word(1) as u32);
-    SYS_timerfd_create NOTHING |_a| => own::app_timerfd_create();
-    SYS_timerfd_settime NOTHING |a| => own::app_timerfd_settime(a.int(0), a.signed(1), a.signed(2));
-    SYS_eventfd STDIO |a| => own::app_eventfd_create(a.word(0) as u32, a.int(1));
-    SYS_inotify_init NOTHING |_a| => own::app_inotify_init();
+    SYS_memfd_seal NOTHING |a| => own::seal(a.int(0), a.word(1) as u32).map(i64::from);
+    SYS_timerfd_create NOTHING |_a| => own::new_timer();
+    SYS_timerfd_settime NOTHING |a| => own::set_timer(a.int(0), a.signed(1), a.signed(2));
+    SYS_eventfd STDIO |a| => own::new_event(a.word(0) as u32, a.int(1));
+    SYS_inotify_init NOTHING |_a| => own::new_watches();
     SYS_inotify_add_watch NOTHING |a| => own::watch_path(a.int(0), a.path(1)?.bytes(), a.word(2) as u32)?;
-    SYS_inotify_rm_watch NOTHING |a| => own::app_inotify_rm(a.int(0), a.int(1));
-    SYS_pidfd_open NOTHING |a| => own::app_pidfd_open(a.int(0));
-    SYS_pidfd_send_signal NOTHING |a| => own::pidfd_send_signal(a.int(0), a.int(1));
-    SYS_pidfd_getfd STDIO |a| => own::pidfd_getfd(a.int(0), a.int(1));
-    SYS_epoll_create1 NOTHING |_a| => own::app_epoll_create();
+    SYS_inotify_rm_watch NOTHING |a| => own::stop_watching(a.int(0), a.int(1));
+    SYS_pidfd_open NOTHING |a| => own::open_process(a.int(0));
+    SYS_pidfd_send_signal NOTHING |a| => own::send_signal(a.int(0), a.int(1));
+    SYS_pidfd_getfd STDIO |a| => own::take_from(a.int(0), a.int(1));
+    SYS_epoll_create1 NOTHING |_a| => own::new_epoll();
     SYS_epoll_ctl NOTHING |a| => change_epoll(a)?;
     SYS_epoll_wait NOTHING waits |a| => { can_take_events(a)?; wait_for_events(a, false)?.unwrap_or(0) };
     SYS_epoll_pwait NOTHING |a| => { can_take_events(a)?; with_mask(a, a.word(4), |a| wait_for_events(a, true)) };
     SYS_poll NOTHING waits |a| => { can_poll(a)?; poll(a, false)?.unwrap_or(0) };
     SYS_ppoll NOTHING |a| => { can_poll(a)?; with_mask(a, a.word(3), |a| poll(a, true)) };
     SYS_select NOTHING waits |a| => select(a)?;
-    SYS_ptsname STDIO |a| => own::app_pts_number(a.int(0));
+    SYS_ptsname STDIO |a| => own::terminal_number(a.int(0))?;
     SYS_pty_open STDIO |_a| => terminal::open()?;
     SYS_pty_read STDIO |a| => own::read_terminal(a.int(0), a.output(1, a.len(2))?)?;
     SYS_pty_write STDIO |a| => terminal::write(a.int(0), a.input(1, a.len(2))?)?;

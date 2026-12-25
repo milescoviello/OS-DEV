@@ -75,29 +75,38 @@ fn test() {
     log!("[ {result} ] tasks: a thread pointer is loaded again after a selector cleared it");
 }
 
-pub fn task_fs_base() -> u64 {
+pub fn saved() -> u64 {
     with_current(0, |task| task.fs_base)
 }
 
-export! {
-    fn task_set_fs_base(address: u64) {
-        with_current((), |task| task.fs_base = address);
-        load(address);
-    }
-    fn task_fs_base_selftest() { test() }
+pub fn change(address: u64) {
+    with_current((), |task| task.fs_base = address);
+    load(address);
 }
 
 export! {
-    unsafe fn task_fs_base_live(address: *mut u64, cached: *mut u64, cpu: *mut c_int) {
-        let _interrupts = NoInterrupts::new();
-        address.write(live());
-        cached.write(LOADED[cpu::this()].address.load(Relaxed));
-        cpu.write(cpu::this() as c_int);
-    }
-    unsafe fn task_fs_base_last(task: *mut c_int, load: *mut u64, loads: *mut u64) {
-        let last = &LOADED[cpu::this()];
-        task.write(last.task.load(Relaxed));
-        load.write(last.load.load(Relaxed));
-        loads.write(LOADS.load(Relaxed));
+    fn task_fs_base_selftest() { test() }
+}
+
+pub struct Facts {
+    pub cpu: usize,
+    pub live: u64,
+    pub cached: u64,
+    pub writer: c_int,
+    pub write: u64,
+    pub writes: u64,
+}
+
+pub fn facts() -> Facts {
+    let _interrupts = NoInterrupts::new();
+    let cpu = cpu::this();
+    let last = &LOADED[cpu];
+    Facts {
+        cpu,
+        live: live(),
+        cached: last.address.load(Relaxed),
+        writer: last.task.load(Relaxed),
+        write: last.load.load(Relaxed),
+        writes: LOADS.load(Relaxed),
     }
 }

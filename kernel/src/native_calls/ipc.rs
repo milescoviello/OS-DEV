@@ -74,10 +74,6 @@ fn wait_for_any(a: &Arguments) -> Option<usize> {
     socket::wait_for_any(&numbers[..count])
 }
 
-fn status(result: c_int) -> Option<()> {
-    (result == 0).then_some(())
-}
-
 calls! {
     SYS_mq_open STDIO |a| => queue::open(&a.text(0)?, a.int(1), a.int(2))?;
     SYS_mq_unlink STDIO |a| => queue::unlink(&a.text(0)?)?;
@@ -85,24 +81,24 @@ calls! {
     SYS_mq_receive STDIO |a| => receive_from_queue(a)?;
     SYS_mq_getattr STDIO |a| => { a.can_write::<mq_attr>(1)?; a.write(1, queue_settings(a.int(0))?)? };
     SYS_mq_setattr STDIO |a| => change_queue(a)?;
-    SYS_semget STDIO |a| => system_v::sysv_semget(a.int(0), a.int(1), a.int(2));
+    SYS_semget STDIO |a| => system_v::semget(a.int(0), a.int(1), a.int(2));
     SYS_semop STDIO |a| => change_semaphores(a)?;
-    SYS_semctl STDIO |a| => system_v::sysv_semctl(a.int(0), a.int(1), a.int(2), a.int(3));
-    SYS_msgget STDIO |a| => system_v::sysv_msgget(a.int(0), a.int(1));
+    SYS_semctl STDIO |a| => system_v::semctl(a.int(0), a.int(1), a.int(2), a.int(3));
+    SYS_msgget STDIO |a| => system_v::msgget(a.int(0), a.int(1));
     SYS_msgsnd STDIO |a| => send_message(a)?;
     SYS_msgrcv STDIO |a| => receive_message(a)?;
-    SYS_msgctl STDIO |a| => system_v::sysv_msgctl(a.int(0), a.int(1));
-    SYS_shmget VM |a| => system_v::sysv_shmget(a.int(0), a.word(1), a.int(2));
-    SYS_shmat VM |a| => system_v::sysv_shmat(a.int(0));
-    SYS_shmdt VM |a| => mappings::app_munmap(a.word(0), 0);
-    SYS_shmctl VM |a| => system_v::sysv_shmctl(a.int(0), a.int(1));
+    SYS_msgctl STDIO |a| => system_v::msgctl(a.int(0), a.int(1));
+    SYS_shmget VM |a| => system_v::shmget(a.int(0), a.word(1), a.int(2));
+    SYS_shmat VM |a| => system_v::shmat(a.int(0));
+    SYS_shmdt VM |a| => mappings::munmap(a.word(0), 0);
+    SYS_shmctl VM |a| => system_v::shmctl(a.int(0), a.int(1));
     SYS_shm_unlink VM |a| => shared_memory::unlink(&a.text(0)?)?;
     SYS_sem_open STDIO |a| => semaphore::open(&a.text(0)?, a.int(1), a.word(2) as u32)?;
-    SYS_sem_close STDIO |a| => semaphore::sem_named_close(a.int(0));
+    SYS_sem_close STDIO |a| => semaphore::close(a.int(0));
     SYS_sem_unlink STDIO |a| => semaphore::unlink(&a.text(0)?)?;
-    SYS_sem_wait STDIO |a| => semaphore::sem_named_wait(a.int(0));
-    SYS_sem_trywait STDIO |a| => semaphore::sem_named_trywait(a.int(0));
-    SYS_sem_post STDIO |a| => semaphore::sem_named_post(a.int(0));
+    SYS_sem_wait STDIO |a| => semaphore::wait_for(a.int(0));
+    SYS_sem_trywait STDIO |a| => semaphore::try_wait(a.int(0));
+    SYS_sem_post STDIO |a| => semaphore::post(a.int(0));
     SYS_sem_getvalue STDIO |a| => a.write(1, semaphore::value(a.int(0))? as c_int)?;
     SYS_unix_listen STDIO |a| => socket::listen(a.path(0)?.bytes())?;
     SYS_unix_connect STDIO |a| => socket::connect(a.path(0)?.bytes())?;
@@ -114,6 +110,6 @@ calls! {
     SYS_unix_unlisten STDIO |a| => socket::unix_unlisten(a.int(0));
     SYS_unix_wait_any STDIO |a| => wait_for_any(a)?;
     SYS_socketpair STDIO |a| => { a.can_write::<[c_int; 2]>(0)?; a.write(0, socket::pair()?)? };
-    SYS_sendfd STDIO |a| => status(socket_programs::scm_send(a.int(0), a.int(1)))?;
-    SYS_recvfd STDIO |a| => socket_programs::scm_recv(a.int(0));
+    SYS_sendfd STDIO |a| => socket_programs::send_file(a.int(0), a.int(1));
+    SYS_recvfd STDIO |a| => socket_programs::receive_file(a.int(0));
 }

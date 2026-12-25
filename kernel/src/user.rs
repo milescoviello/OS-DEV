@@ -80,24 +80,6 @@ pub fn prepare_write(start: u64, len: u64) -> bool {
             .all(|page| is_own(page) || handle_fault(page, WRITE_TO_PRESENT_PAGE) && is_own(page))
 }
 
-pub fn has_end(start: u64, most: u64) -> bool {
-    let mut at = start;
-    let end = start.saturating_add(most);
-    while at < end {
-        let next_page = (at & !(PAGE - 1)).saturating_add(PAGE);
-        if !is_ready(at & !(PAGE - 1)) {
-            return false;
-        }
-        // SAFETY: the page is mapped for the program.
-        let is_end = |at: u64| unsafe { core::ptr::with_exposed_provenance::<u8>(at as usize).read_volatile() } == 0;
-        if (at..next_page.min(end)).any(is_end) {
-            return true;
-        }
-        at = next_page;
-    }
-    false
-}
-
 /// Another thread of the program can still change these bytes, so whoever checks one uses its own copy of it.
 pub fn slice<'a>(start: u64, len: usize) -> Option<&'a [u8]> {
     is_range_ready(start, len as u64).then_some(())?;
@@ -135,5 +117,4 @@ pub fn text(start: u64, most: usize) -> Option<Vec<u8>> {
 
 export! {
     fn vmm_user_ok(start: u64, len: u64) -> c_int { is_range_ready(start, len).into() }
-    fn vmm_user_str_ok(start: u64, most: u64) -> c_int { has_end(start, most).into() }
 }

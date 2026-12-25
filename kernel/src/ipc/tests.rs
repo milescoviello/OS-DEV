@@ -150,12 +150,12 @@ impl Machine {
                 27 => {
                     let command = self.number(7);
                     let value = self.rng.below(12) as c_int;
-                    self.result(pty_ctl(a, command, value));
+                    self.result(terminal::control(a, command, value));
                 }
                 28 => match (which, nb) {
                     (0, _) => terminal::give_away(a),
                     (1, _) => self.result(status(terminal::open_program_side(other).map(|_| ()))),
-                    (_, 0) => pty_release_pid(program),
+                    (_, 0) => release_of(program),
                     _ => self.result(status(terminal::close(a).then_some(()))),
                 },
                 29 => {
@@ -222,9 +222,9 @@ impl Machine {
                     let result = match (which, nb) {
                         (0, 0) => status(semaphore::unlink(name)) as c_int,
                         (0, _) => or_failed(semaphore::open(name, 8 | (count & 128), (a + 1) as u32)) as c_int,
-                        (1, 0) => sem_named_close(a),
-                        (1, _) => sem_named_post(a),
-                        (2, _) => sem_named_trywait(a),
+                        (1, 0) => semaphore::close(a),
+                        (1, _) => post(a),
+                        (2, _) => try_wait(a),
                         _ => {
                             let found = semaphore::value(a);
                             value = found.unwrap_or(0) as c_int;
@@ -242,11 +242,11 @@ impl Machine {
                         sembuf { sem_num: b as i16, sem_op: second, sem_flg: 0x800 },
                     ];
                     let result = match which {
-                        0 => sysv_semget(a + 1, b + 3, if nb != 0 { 0x200 } else { 0 }),
+                        0 => semget(a + 1, b + 3, if nb != 0 { 0x200 } else { 0 }),
                         1 | 2 => system_v::change_set(a, &changes[..1 + nb as usize]),
                         _ => {
                             let command = if nb != 0 { 12 } else { self.rng.below(5) as c_int * 4 };
-                            sysv_semctl(a, b, command, count)
+                            semctl(a, b, command, count)
                         }
                     };
                     self.result(result);
@@ -254,8 +254,8 @@ impl Machine {
                 37 => {
                     let mut kind = 0;
                     match which {
-                        0 if nb != 0 => self.result(sysv_msgget(a + 1, 0x200)),
-                        0 => self.result(if len < 20 { sysv_msgctl(a, 0) } else { 0 }),
+                        0 if nb != 0 => self.result(msgget(a + 1, 0x200)),
+                        0 => self.result(if len < 20 { msgctl(a, 0) } else { 0 }),
                         1 => self.result(system_v::send(a, (1 + b).into(), &self.data[..len], 0x800)),
                         _ => {
                             let message = system_v::receive(a, (b - 1).into(), 0x800);
@@ -270,7 +270,7 @@ impl Machine {
                     }
                     self.result(kind);
                     let create = if which != 0 { 0x200 } else { 0 };
-                    self.result(if nb != 0 { sysv_shmget(a + 1, size, create) } else { sysv_shmctl(a, which) });
+                    self.result(if nb != 0 { shmget(a + 1, size, create) } else { shmctl(a, which) });
                 }
                 38 => {
                     match (which, nb) {
@@ -296,13 +296,18 @@ impl Machine {
                     let (mut s, mut at): ([c_int; 2], [c_long; 2]) = ([0; 2], [0; 2]);
                     let (start, length) = (c_long::from(a * 10), c_long::from(b * 10));
                     match which {
-                        0 => self.result(flock_op(path, program, 1 << (len % 4) | (count & 4))),
-                        1 | 2 => self.result(rlock_set(path, program, count % 3, start, length, nb)),
+                        0 => self.result(status(lock_file(name, program, 1 << (len % 4) | (count & 4)).then_some(()))),
+                        1 | 2 => {
+                            let range = Range { start, len: length };
+                            self.result(status(lock_range(name, program, count % 3, range, nb != 0).then_some(())));
+                        }
                         _ if len % 4 == 0 => flock_release_pid(program),
                         _ => {
-                            let ([owner, kind], [from, to]) = (s.each_mut(), at.each_mut());
-                            let result = rlock_get(path, program, count % 2, start, length, owner, kind, from, to);
-                            self.result(result);
+                            let found = find_conflict(name, program, count % 2, Range { start, len: length });
+                            if let Some((owner, kind, range)) = &found {
+                                (s, at) = ([*owner, *kind], [range.start, range.len]);
+                            }
+                            self.result(c_int::from(found.is_some()));
                         }
                     }
                     self.numbers(&s, 4);
@@ -406,7 +411,7 @@ fn give_everything_back() {
         }
         watch::end(number as usize);
         unix_unlisten(number);
-        sysv_semctl(number, 0, REMOVE, 0);
-        sysv_msgctl(number, REMOVE);
+        semctl(number, 0, REMOVE, 0);
+        msgctl(number, REMOVE);
     }
 }

@@ -23,7 +23,7 @@ use crate::processes::rights::{self, Verdict};
 use crate::processes::{Process, names, trace as tracing};
 use crate::{bpf, log, signals as deliver, task, trace};
 
-pub use arguments::{Answer, Arguments};
+pub use arguments::{Answer, Arguments, Plain};
 
 const MOST: usize = 400;
 

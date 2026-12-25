@@ -209,7 +209,6 @@ impl Test {
 }
 
 export! {
-    fn rtc_unix() -> u32 { seconds() }
     fn rtc_selftest() { TEST.run() }
 }
 

@@ -1,7 +1,4 @@
-use core::ffi::c_ulong;
 use core::sync::atomic::{AtomicU32, AtomicU64, Ordering::Relaxed};
-
-use capi::export;
 
 use super::{MOST, Process};
 
@@ -55,13 +52,10 @@ pub fn count_transfer(process: Process, is_write: bool, len: u64) {
     if is_write { &activity.written } else { &activity.read }.fetch_add(len, Relaxed);
 }
 
-export! {
-    fn app_count_lx_syscall(number: c_ulong) {
-        let Some(process) = Process::current() else { return };
-        let activity = activity(process);
-        activity.calls.fetch_add(1, Relaxed);
-        if let Some(count) = activity.since_last_look.get(number as usize) {
-            count.fetch_add(1, Relaxed);
-        }
+pub fn count_linux_call(process: Process, number: usize) {
+    let activity = activity(process);
+    activity.calls.fetch_add(1, Relaxed);
+    if let Some(count) = activity.since_last_look.get(number) {
+        count.fetch_add(1, Relaxed);
     }
 }

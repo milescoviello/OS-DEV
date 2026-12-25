@@ -1698,15 +1698,7 @@ int wl_page_probe(uint32_t want) {
                         (unsigned long)timer_ms()); } }
         kprintf("[page] VERDICT: the PAGE is on screen -- %d%% of the content area is %06x\n",
                 pct, want & 0x00ffffffu);
-    } else
-        {   unsigned long ho = 0, hr = 0, hb = 0;
-            extern void lx_html_stats(unsigned long *, unsigned long *, unsigned long *);
-            lx_html_stats(&ho, &hr, &hb);
-            kprintf("[page]   the document was OPENED %lu time(s) and %lu read(s) delivered %lu "
-                    "byte(s) -- %s\n", ho, hr, hb,
-                    hb ? "so it was fetched and the content area is still blank: look at "
-                         "navigation, not at paint"
-                       : "so it was never fetched: look at the load, not at the renderer"); }
+    } else {
         if (g_wl_commits_seen)
             kprintf("[page]   across ALL %u commit(s) the content area was at most %u%% the "
                     "page's colour, and %u commit(s) were mostly it -- %s\n",
@@ -1715,6 +1707,7 @@ int wl_page_probe(uint32_t want) {
                                       : "so the page was NEVER presented in any frame");
         kprintf("[page] VERDICT: only the CHROME -- %d%% of the content area is the page's %06x, "
                 "so the content area is showing something else\n", pct, want & 0x00ffffffu);
+    }
     return pct >= 50;
 }
 

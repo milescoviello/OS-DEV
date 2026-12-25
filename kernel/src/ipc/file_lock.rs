@@ -1,11 +1,10 @@
-use core::ffi::{c_char, c_int, c_long};
+use core::ffi::{c_int, c_long};
 use core::fmt::{self, Write};
 use core::sync::atomic::{AtomicBool, Ordering::Relaxed};
 
 use alloc::vec::Vec;
-use capi::export;
 
-use super::{Name, bytes};
+use super::Name;
 use crate::lock::Lock;
 use crate::log;
 use crate::task::Task;
@@ -181,10 +180,6 @@ pub fn print(out: &mut impl Write) -> fmt::Result {
     Ok(())
 }
 
-fn status(is_done: bool) -> c_int {
-    if is_done { 0 } else { -1 }
-}
-
 pub fn find_conflict(path: &[u8], owner: c_int, kind: c_int, range: Range) -> Option<(c_int, c_int, Range)> {
     let path = Path::cut(path)?;
     let all = ALL.lock();
@@ -197,29 +192,5 @@ pub fn flock_release_pid(owner: c_int) {
     let had_range = all.ranges.remove(|lock| lock.owner == owner);
     if had_file || had_range {
         all.waiting.wake();
-    }
-}
-
-export! {
-    unsafe fn flock_op(path: *const c_char, owner: c_int, operation: c_int) -> c_int {
-        status(lock_file(bytes(path), owner, operation))
-    }
-    unsafe fn rlock_set(
-        path: *const c_char, owner: c_int, kind: c_int, start: c_long, len: c_long, waits: c_int,
-    ) -> c_int {
-        status(lock_range(bytes(path), owner, kind, Range { start, len }, waits != 0))
-    }
-    unsafe fn rlock_get(
-        path: *const c_char, owner: c_int, kind: c_int, start: c_long, len: c_long, out_owner: *mut c_int,
-        out_kind: *mut c_int, out_start: *mut c_long, out_len: *mut c_long,
-    ) -> c_int {
-        let Some(path) = Path::cut(bytes(path)) else { return 0 };
-        let all = ALL.lock();
-        let Some(lock) = all.conflict(&path, owner, kind, Range { start, len }) else { return 0 };
-        out_owner.write(lock.owner);
-        out_kind.write(lock.kind);
-        out_start.write(lock.range.start);
-        out_len.write(lock.range.len);
-        1
     }
 }

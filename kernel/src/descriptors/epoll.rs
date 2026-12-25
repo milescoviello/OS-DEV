@@ -2,11 +2,12 @@ use alloc::sync::{Arc, Weak};
 use alloc::vec::Vec;
 use core::ffi::{c_int, c_ulong};
 use core::fmt::{self, Write};
-use core::sync::atomic::{AtomicI32, AtomicU8, Ordering::Relaxed};
+use core::sync::atomic::Ordering::Relaxed;
 
 use super::kinds::{File, Kind};
 use super::{Open, count};
 use crate::bindings::{EPOLL_CTL_ADD, EPOLL_CTL_DEL, EPOLL_CTL_MOD, epoll_event, task_state_t_TASK_BLOCKED};
+use crate::linux_calls::waiting;
 use crate::lock::TaskLock;
 use crate::processes::Process;
 use crate::task::{self, Task};
@@ -119,13 +120,8 @@ impl File for Epoll {
 }
 
 fn naps_until_ready(task: *mut Task) -> bool {
-    unsafe extern "C" {
-        static g_lx_pollnap: [AtomicU8; 64];
-    }
-    // SAFETY: a task stays in its process until it is freed, and C defines the table with this many bytes.
-    let naps = |task: &Task| unsafe { g_lx_pollnap[task.id as usize % 64].load(Relaxed) != 0 };
-    // SAFETY: as above.
-    unsafe { task.as_ref() }.is_some_and(|task| task.state == task_state_t_TASK_BLOCKED && naps(task))
+    // SAFETY: a task stays in its process until it is freed.
+    unsafe { task.as_ref() }.is_some_and(|task| task.state == task_state_t_TASK_BLOCKED && waiting::naps(task.id))
 }
 
 pub fn wake_pollers(process: Process) {
@@ -136,11 +132,7 @@ pub fn wake_pollers(process: Process) {
 }
 
 pub fn note_other_side_ready(is_it: impl Fn(&Kind) -> bool) {
-    unsafe extern "C" {
-        static g_lx_nappers: AtomicI32;
-    }
-    // SAFETY: C defines the counter, and `AtomicI32` has the layout of its `int`.
-    if unsafe { &g_lx_nappers }.load(Relaxed) <= 0 {
+    if !waiting::is_anyone_napping() {
         return;
     }
     for process in Process::alive() {

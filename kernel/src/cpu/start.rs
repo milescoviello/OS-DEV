@@ -6,6 +6,7 @@ use capi::export;
 use super::{
     COUNT, MOST_CPUS, count, enable_interrupts, fpu, local_apic, segments, time_stamp, vectors, wait_for_interrupt,
 };
+use crate::linux_calls;
 use crate::memory::{flush, stacks, tables, window};
 use crate::{acpi, bindings, log, parallel, task, timer};
 
@@ -131,11 +132,9 @@ unsafe extern "C" fn run() -> ! {
     segments::load_this_cpu();
     vectors::load();
     fpu::turn_on();
-    // SAFETY: these are the C parts of this CPU's own start-up.
-    unsafe {
-        bindings::linux_abi_init_this_cpu();
-        bindings::cpu_harden_ap();
-    }
+    linux_calls::set_up_this_cpu();
+    // SAFETY: a C part of this CPU's own start-up.
+    unsafe { bindings::cpu_harden_ap() };
     task::use_whole_float_state();
     local_apic::start_timer();
     COUNT.fetch_add(1, SeqCst);

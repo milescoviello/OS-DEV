@@ -2,9 +2,9 @@ mod channels;
 mod epoll;
 mod event;
 mod file;
-mod handles;
+pub mod handles;
 mod kinds;
-mod listing;
+pub mod listing;
 mod options;
 pub mod programs;
 pub mod socket_programs;
@@ -32,7 +32,7 @@ pub use programs::{code, end, end_at_exec, fork, process_of, start};
 pub use sockets::note_local_ready;
 pub use transfer::wait_until_done;
 
-const MOST: usize = 1024;
+pub const MOST: usize = 1024;
 /// The first three are the console, unless a program puts something else there.
 const FIRST_NEW: usize = 3;
 

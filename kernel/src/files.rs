@@ -409,14 +409,6 @@ export! {
     unsafe fn vfs_write(name: *const c_char, data: *const c_void, size: c_ulong) -> c_long {
         len(write(text(name), slice(data.cast(), size as usize)))
     }
-    unsafe fn vfs_pwrite(name: *const c_char, data: *const c_void, size: c_ulong, offset: u64) -> c_long {
-        const UNSUPPORTED: c_long = -2;
-        let data = slice(data.cast(), size as usize);
-        match write_at(text(name), offset, data) {
-            Err(Error::Unsupported) => UNSUPPORTED,
-            result => len(result),
-        }
-    }
     unsafe fn vfs_remove(name: *const c_char) -> c_long { done(remove(text(name))) }
     unsafe fn vfs_mkdir(name: *const c_char) -> c_long {
         const EXISTS: c_long = -2;
@@ -425,19 +417,10 @@ export! {
             result => done(result),
         }
     }
-    unsafe fn vfs_symlink(name: *const c_char, target: *const c_char) -> c_long { done(make_link(text(name), text(target))) }
-    unsafe fn vfs_readlink(name: *const c_char, out: *mut c_void, room: c_ulong) -> c_long { len(read_link(text(name), slice_mut(out.cast(), room as usize))) }
-    unsafe fn vfs_link(name: *const c_char, new: *const c_char) -> c_long { done(add_name(text(name), text(new))) }
-    unsafe fn vfs_rename2(name: *const c_char, new: *const c_char, flags: c_int) -> c_long { done(rename(text(name), text(new), flags)) }
-    unsafe fn vfs_rename_path(name: *const c_char, new: *const c_char) -> c_long { vfs_rename2(name, new, 0) }
-    unsafe fn vfs_utimes(name: *const c_char, read: c_long, modified: c_long) -> c_long {
-        done(set_times(text(name), unless_negative(read), unless_negative(modified)))
-    }
 }
 
 export! {
     unsafe fn vfs_stat(name: *const c_char, out: *mut statx) -> c_int { show_status(text(name), true, out) }
-    unsafe fn vfs_lstat(name: *const c_char, out: *mut statx) -> c_int { show_status(text(name), false, out) }
     unsafe fn vfs_list(out: *mut vfs_dirent, most: c_int) -> c_int {
         let out = core::slice::from_raw_parts_mut(out, most.max(0) as usize);
         len(list_for_c(b"", out, true)) as c_int
@@ -448,12 +431,6 @@ export! {
         }
         let name = if name.is_null() || *name == 0 { b"/" } else { text(name) };
         len(list_for_c(name, core::slice::from_raw_parts_mut(out, most as usize), false)) as c_int
-    }
-}
-
-export! {
-    unsafe fn vfs_chdir(name: *const c_char) -> c_int {
-        done(binds::resolve(text(name)).and_then(|name| directory::change(&name))) as c_int
     }
 }
 

@@ -1,0 +1,23 @@
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Errno(pub u16);
+
+macro_rules! errors {
+    ($($name:ident $number:literal)*) => { $(pub const $name: Errno = Errno($number);)* };
+}
+
+errors! {
+    EPERM 1 ENOENT 2 ESRCH 3 EINTR 4 EIO 5 E2BIG 7 EBADF 9 ECHILD 10 EAGAIN 11 ENOMEM 12 EFAULT 14 EEXIST 17
+    ENODEV 19 ENOTDIR 20 EISDIR 21 EINVAL 22 EMFILE 24 ENOTTY 25 ENOSPC 28 ESPIPE 29 EPIPE 32 ERANGE 34 ENOSYS 38
+    ENOTEMPTY 39 ELOOP 40 ENOTSOCK 88 EMSGSIZE 90 ESOCKTNOSUPPORT 94 EOPNOTSUPP 95 EAFNOSUPPORT 97 EADDRINUSE 98
+    ENETUNREACH 101 ENOBUFS 105 ENOTCONN 107 ETIMEDOUT 110 ECONNREFUSED 111
+}
+
+impl Errno {
+    pub fn from_linux(result: i32) -> Result<i32, Self> {
+        if result < 0 { Err(Self(result.unsigned_abs() as u16)) } else { Ok(result) }
+    }
+
+    pub fn word(self) -> u64 {
+        (-i64::from(self.0)).cast_unsigned()
+    }
+}

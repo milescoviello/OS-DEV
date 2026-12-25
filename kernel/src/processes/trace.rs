@@ -340,13 +340,13 @@ pub fn process_vm_write(id: c_int, address: u64, own: u64, len: u64) -> c_long {
     exchange(id, address, own, len, true).map_or(-1, |len| len as c_long)
 }
 
-pub fn seccomp_arm(call: c_int) -> c_long {
+pub fn watch_calls_of(call: c_int) -> c_long {
     let place = usize::try_from(call).ok().filter(|&call| call < MOST_CALLS);
     let armed = place.zip(Process::current()).map(|(call, process)| trace(process).lock().supervised[call] = true);
     if armed.is_some() { 0 } else { -1 }
 }
 
-pub fn seccomp_reply(id: c_int, runs_call: c_int, result: c_long) -> c_long {
+pub fn answer_call(id: c_int, runs_call: c_int, result: c_long) -> c_long {
     let Some(process) = Process::find(id) else { return -1 };
     let mut trace = trace(process).lock();
     if trace.call.is_none() || trace.answer.is_some() {

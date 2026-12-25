@@ -69,8 +69,6 @@ task_t *task_create_stack(void (*entry)(void), uint64_t cr3, void *proc, int sta
 void    task_yield(void);
 void    task_exit(void);
 int     task_current_id(void);
-task_t *task_self(void);
-void    task_set_fs_base(uint64_t b);
 void    task_block(void);
 void    task_block_timeout(uint64_t deadline_ms);
 void    task_sleep_ms(uint64_t ms);
@@ -80,8 +78,6 @@ const char *task_name_of(task_t *t);
 void task_fs_base_selftest(void);
 void    task_fs_base_live(uint64_t *live, uint64_t *cached, int *core);
 void    task_fs_base_last(int *tid, uint64_t *seq, uint64_t *now);
-void    task_kernel_enter(void);
-void    task_kernel_leave(void);
 int     task_count(void);
 void     sched_selftest(void);
 void     fpu_xsave_arm(void);

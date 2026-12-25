@@ -525,7 +525,7 @@ $(LXROOT)/ffnav2.html: tools/lx/ffnav2.html
 	@mkdir -p $(LXROOT)
 	@cp -f $< $@ && echo "  STAGE   $@ (link-navigation destination)"
 
-$(LXROOT)/big.s: kernel/linuxabi.c
+$(LXROOT)/big.s: kernel/desktop.c
 	@mkdir -p $(LXROOT)
 	@$(CC) $(filter-out -MMD -MP -g,$(CFLAGS)) -S $< -o $@ 2>/dev/null || true
 	@echo "  STAGE   $@ ($$(wc -c < $@) bytes of real assembly for the in-guest assembler)"

@@ -1,9 +1,6 @@
 use alloc::vec::Vec;
-use core::ffi::{CStr, c_char, c_int, c_long};
+use core::ffi::{CStr, c_char, c_int};
 use core::sync::atomic::Ordering::*;
-
-use capi::export;
-use capi::memory::text;
 
 use super::load::{self, File, Loaded};
 use super::{MOST, Process, embedded, names, screen, threads};
@@ -11,8 +8,6 @@ use crate::bindings::registers;
 use crate::lock::{Lock, with_interrupts};
 use crate::memory::space;
 use crate::{descriptors, signals, task, window};
-
-const MOST_TEXTS: c_int = 512;
 
 pub fn first_registers(loaded: &Loaded) -> registers {
     const CODE: u64 = 0x1B;
@@ -68,18 +63,27 @@ pub fn native(process: Process, name: &[u8], argument: &[u8], caller: &mut regis
     Some(())
 }
 
-fn linux(
+/// The texts are freed before the wait for the other threads, because one of those can end this one meanwhile.
+pub fn linux(
     process: Process,
     path: &[u8],
-    arguments: &[&[u8]],
-    variables: &[&[u8]],
+    arguments: Vec<Vec<u8>>,
+    variables: Vec<Vec<u8>>,
     caller: &mut registers,
 ) -> Option<()> {
-    let loaded = load::linux(&File::open(path)?, arguments, variables)?;
+    let loaded = load::linux(&File::open(path)?, &slices(&arguments)?, &slices(&variables)?)?;
+    drop((arguments, variables));
     replace(process, loaded, caller)?;
     names(process).change(path, path, b"");
     process.0.is_linux.store(true, Relaxed);
     Some(())
+}
+
+fn slices(texts: &[Vec<u8>]) -> Option<Vec<&[u8]>> {
+    let mut slices = Vec::new();
+    slices.try_reserve_exact(texts.len()).ok()?;
+    slices.extend(texts.iter().map(Vec::as_slice));
+    Some(slices)
 }
 
 /// # Safety
@@ -98,19 +102,4 @@ pub unsafe fn texts<'a>(list: *const *const c_char, most: c_int) -> Option<Vec<&
         texts.push(unsafe { CStr::from_ptr(text) }.to_bytes());
     }
     Some(texts)
-}
-
-fn status(done: Option<()>) -> c_long {
-    if done.is_some() { 0 } else { -1 }
-}
-
-export! {
-    unsafe fn app_execve_linux(
-        caller: *mut registers, path: *const c_char, arguments: *const *const c_char, variables: *const *const c_char,
-    ) -> c_long {
-        let Some(process) = Process::current() else { return -1 };
-        let [arguments, variables] = [arguments, variables].map(|list| texts(list, MOST_TEXTS));
-        let (Some(arguments), Some(variables)) = (arguments, variables) else { return -1 };
-        status(linux(process, text(path), &arguments, &variables, &mut *caller))
-    }
 }

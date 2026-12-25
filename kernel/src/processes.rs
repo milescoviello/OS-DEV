@@ -30,13 +30,12 @@ use capi::export;
 use crate::bindings::app;
 use crate::files::directory;
 use crate::lock::Lock;
-use crate::mappings::STACK;
 use crate::signals;
 use crate::task::{self, Task};
 
-pub use activity::{activity, count_transfer};
+pub use activity::{activity, count_linux_call, count_transfer};
 pub use end::{end_by_fault, end_if_killed};
-pub use names::{Title, enter_directory, names, write_directory};
+pub use names::{Copied, Name, Title, enter_directory, names, write_directory};
 pub use run::run_embedded;
 pub use screen::has_picture;
 pub use start::{from_file as start_from_file, linux_for as run_linux};
@@ -362,20 +361,13 @@ fn pointer(process: Option<Process>) -> *mut app {
 }
 
 export! {
-    fn app_current() -> *mut app { pointer(Process::current()) }
-    fn app_current_pid() -> c_int { Process::current().map_or(-1, Process::id) }
-    fn app_sys_getpid() -> c_int { Process::current().map_or(0, Process::id) }
-    fn app_sys_getppid() -> c_int { Process::current().map_or(0, Process::parent) }
     fn app_pid_of(program: *mut app) -> c_int { of(program, Process::id) }
-    fn app_proc_max() -> c_int { MOST as c_int }
     fn app_slot_max() -> c_int { MOST as c_int }
-    fn app_stack_bytes() -> u64 { STACK.end - STACK.start }
     fn app_alive(program: *mut app) -> c_int { of(program, |process| process.is_at(Stage::Alive).into()) }
     fn app_exited_slot(slot: c_int) -> *mut app {
         let place = usize::try_from(slot).ok().and_then(|slot| PLACES.get(slot));
         pointer(place.map(Process).filter(|process| process.is_at(Stage::Ended)))
     }
-    fn app_out_to() -> *mut app { pointer(Process::current().and_then(Process::shown_in)) }
     fn app_out_to_of(program: *mut app) -> *mut app { pointer(Process::of(program).and_then(Process::shown_in)) }
     fn app_request_kill(program: *mut app) {
         if let Some(process) = Process::of(program) { process.kill(); }

@@ -149,7 +149,7 @@ pub fn set_rawkb(is_on: c_int) {
     }
 }
 
-pub fn sys_getkbevent() -> c_int {
+pub fn next_key_event() -> c_int {
     own().and_then(|screen| screen.raw_keys.lock().pop_front()).map_or(-1, c_int::from)
 }
 

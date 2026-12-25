@@ -1,12 +1,10 @@
-use core::ffi::{c_char, c_int, c_long, c_ulong};
+use core::ffi::{c_int, c_long, c_ulong};
 use core::sync::atomic::Ordering::Relaxed;
 
 use capi::export;
-use capi::memory::text;
 
 use super::map::{ANYWHERE, At};
 use super::*;
-use crate::bindings::app_t;
 use crate::descriptors::{memory_file_of, node_of, process_of};
 use crate::memory::tables;
 use crate::memory_files::File;
@@ -72,7 +70,18 @@ fn advise_other(process: Process, other: c_int, start: u64, len: u64, advice: c_
 }
 
 pub fn map_file(process: Process, path: &[u8], len: u64, is_shared: bool) -> Option<u64> {
-    map::map_file(process, ANYWHERE, path, len, 0, is_shared)
+    map_file_at(process, path, None, len, 0, is_shared)
+}
+
+pub fn map_file_at(
+    process: Process,
+    path: &[u8],
+    at: Option<u64>,
+    len: u64,
+    offset: u64,
+    is_shared: bool,
+) -> Option<u64> {
+    map::map_file(process, at.map_or(ANYWHERE, At::Exactly), path, len, offset, is_shared)
 }
 
 fn mapper_of(file: File, offset: u64) -> Option<(Process, u64, u64)> {
@@ -137,75 +146,75 @@ pub fn uffd_read() -> c_long {
     supply::next_wanted().map_or(-1, |address| address as c_long)
 }
 
-export! {
-    fn mappings_test_library_address() { report::test_library_address() }
-    fn app_heap_base() -> u64 { heap::HEAP.start }
-    fn app_sbrk(more: c_long) -> u64 { own(|process| heap::grow(process, more)).unwrap_or(NO_ADDRESS) }
-    fn app_set_break(end: u64) {
-        if let Some(process) = Process::current() { heap::shrink(process, end); }
-    }
-    fn app_mmap(len: u64) -> u64 { address(own(|process| map::map_zeros(process, ANYWHERE, len))) }
-    fn app_mmap_fixed(start: u64, len: u64) -> u64 {
-        address(own(|process| map::map_zeros(process, At::Exactly(start), len)))
-    }
-    fn app_mmap_hint(start: u64, len: u64) -> u64 {
-        address(own(|process| map::map_zeros(process, At::IfFree(start), len)))
-    }
-    fn app_mmap_memfd_ex(number: c_int, len: u64, offset: u64, protection: c_int, is_private: c_int) -> u64 {
-        address(own(|process| {
-            let file = memory_file_of(process, number)?;
-            map::map_memory_file(process, file.file(), len, offset, access(protection), is_private == 0)
-        }))
-    }
-    fn app_mmap_drm(number: c_int, len: u64, offset: u64) -> u64 {
-        address(own(|process| map::map_graphics(process, node_of(process, number)?, len, offset)))
-    }
-    fn app_munmap(start: u64, len: u64) -> c_int {
-        status(own(|process| {
-            let range = start..start.checked_add(whole_pages(len)?)?;
-            start.is_multiple_of(PAGE).then(|| space(process).unmap(process, &range).ok())?
-        }))
-    }
-    fn app_mremap(start: u64, old_len: u64, new_len: u64, flags: c_int) -> u64 {
-        const MAY_MOVE: c_int = 1;
-        own(|process| change::resize(process, start, old_len, new_len, flags & MAY_MOVE != 0)).unwrap_or(NO_ADDRESS)
-    }
-    fn app_mprotect(start: u64, len: u64, protection: c_int) -> c_int {
-        status(own(|process| change::protect(process, start, len, access(protection))))
-    }
-    fn app_msync(start: u64, len: u64) -> c_int {
-        status(own(|process| {
-            space(process).write_back(process, &(start..start.saturating_add(len)));
-            Some(())
-        }))
-    }
-    fn app_madvise(start: u64, len: u64, advice: c_int) -> c_int {
-        counted(own(|process| advise(process, start, len, advice)))
-    }
-    fn app_vma_count(program: *mut app_t) -> c_int {
-        Process::of(program.cast()).map_or(0, super::count) as c_int
+pub fn heap_base() -> u64 {
+    heap::HEAP.start
+}
+
+pub fn sbrk(more: c_long) -> u64 {
+    own(|process| heap::grow(process, more)).unwrap_or(NO_ADDRESS)
+}
+
+pub fn set_break(end: u64) {
+    if let Some(process) = Process::current() {
+        heap::shrink(process, end);
     }
 }
 
+pub fn mmap(len: u64) -> u64 {
+    address(own(|process| map::map_zeros(process, ANYWHERE, len)))
+}
+
+pub fn mmap_fixed(start: u64, len: u64) -> u64 {
+    address(own(|process| map::map_zeros(process, At::Exactly(start), len)))
+}
+
+pub fn mmap_hint(start: u64, len: u64) -> u64 {
+    address(own(|process| map::map_zeros(process, At::IfFree(start), len)))
+}
+
+pub fn mmap_memfd_ex(number: c_int, len: u64, offset: u64, protection: c_int, is_private: c_int) -> u64 {
+    address(own(|process| {
+        let file = memory_file_of(process, number)?;
+        map::map_memory_file(process, file.file(), len, offset, access(protection), is_private == 0)
+    }))
+}
+
+pub fn mmap_drm(number: c_int, len: u64, offset: u64) -> u64 {
+    address(own(|process| map::map_graphics(process, node_of(process, number)?, len, offset)))
+}
+
+pub fn munmap(start: u64, len: u64) -> c_int {
+    status(own(|process| {
+        let range = start..start.checked_add(whole_pages(len)?)?;
+        start.is_multiple_of(PAGE).then(|| space(process).unmap(process, &range).ok())?
+    }))
+}
+
+pub fn mremap(start: u64, old_len: u64, new_len: u64, flags: c_int) -> u64 {
+    const MAY_MOVE: c_int = 1;
+    own(|process| change::resize(process, start, old_len, new_len, flags & MAY_MOVE != 0)).unwrap_or(NO_ADDRESS)
+}
+
+pub fn mprotect(start: u64, len: u64, protection: c_int) -> c_int {
+    status(own(|process| change::protect(process, start, len, access(protection))))
+}
+
+pub fn msync(start: u64, len: u64) -> c_int {
+    status(own(|process| {
+        space(process).write_back(process, &(start..start.saturating_add(len)));
+        Some(())
+    }))
+}
+
+pub fn madvise(start: u64, len: u64, advice: c_int) -> c_int {
+    counted(own(|process| advise(process, start, len, advice)))
+}
+
 export! {
-    unsafe fn app_mmap_file_at(path: *const c_char, start: u64, len: u64, offset: u64, is_shared: c_int) -> u64 {
-        let at = if start == 0 { ANYWHERE } else { At::Exactly(start) };
-        address(own(|process| map::map_file(process, at, text(path), len, offset, is_shared != 0)))
-    }
-    unsafe fn app_vma_info(
-        program: *mut app_t, index: c_int, start: *mut u64, len: *mut u64, protection: *mut c_int,
-    ) -> c_int {
-        let found = Process::of(program.cast()).and_then(|process| {
-            let space = space(process);
-            let mapping = space.ranges.all().get(usize::try_from(index).ok()?)?;
-            Some((mapping.start, mapping.len(), mapping.access))
-        });
-        let Some((found_start, found_len, access)) = found else { return -1 };
-        start.write(found_start);
-        len.write(found_len);
-        protection.write(access.into());
-        0
-    }
+    fn mappings_test_library_address() { report::test_library_address() }
+}
+
+export! {
     unsafe fn app_memfd_mapper_at(index: c_int, offset: c_ulong, address: *mut u64, frame: *mut u64) -> c_int {
         let Some((process, found, physical)) = File::get(index).and_then(|file| mapper_of(file, offset)) else { return -1 };
         address.write(found);

@@ -168,9 +168,5 @@ impl Files<'_> {
 }
 
 export! {
-    fn blockdev_mount_last_error() -> *const c_char {
-        let last = LAST_ERROR.load(Relaxed);
-        if last.is_null() { c"none".as_ptr() } else { last }
-    }
     fn blockdev_mount_paths_report() { paths::log_use() }
 }

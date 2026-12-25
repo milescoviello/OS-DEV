@@ -4,10 +4,10 @@ use core::sync::atomic::{AtomicPtr, AtomicU8, AtomicU32, AtomicU64, Ordering::*}
 use capi::export;
 
 use super::{MOST_CPUS, fault, io_apic, local_apic, pic, this, vectors};
-use crate::bindings::{self, irq_handler_fn, registers};
+use crate::bindings::{irq_handler_fn, registers};
 use crate::lock::NoInterrupts;
 use crate::memory::flush;
-use crate::signals::timers;
+use crate::signals::{self, timers};
 use crate::{acpi, native_calls, task, timer};
 
 pub const SYSTEM_CALL: usize = 0x80;
@@ -119,8 +119,7 @@ fn line_interrupt(line: u8, registers: &mut registers) {
         pic::acknowledge(line);
     }
     source.handle(registers);
-    // SAFETY: `registers` are what this interrupt returns to.
-    unsafe { bindings::app_deliver_pending(registers) };
+    signals::deliver_pending(registers);
 }
 
 pub unsafe extern "C" fn dispatch(registers: &mut registers) {

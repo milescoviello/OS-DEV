@@ -116,8 +116,3 @@ pub unsafe fn report(task: *mut Task) {
         task.off_cpu
     );
 }
-
-export! {
-    fn task_kernel_enter() { enter_kernel() }
-    fn task_kernel_leave() { leave_kernel() }
-}

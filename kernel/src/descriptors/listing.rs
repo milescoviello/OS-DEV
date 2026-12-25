@@ -36,12 +36,10 @@ pub fn count_streams(process: Process) -> usize {
     count(process, |open| matches!(&open.kind, Kind::Socket(socket) if socket.stream().is_some()))
 }
 
-export! {
-    fn descriptors_report_one(number: c_int) {
-        match Process::current().and_then(|process| get(process, number)) {
-            Some(open) => log!("[fd]   {number}: {}", Printed(&open)),
-            None => log!("[fd]   {number}: not open"),
-        }
+pub fn report_one(number: c_int) {
+    match Process::current().and_then(|process| get(process, number)) {
+        Some(open) => log!("[fd]   {number}: {}", Printed(&open)),
+        None => log!("[fd]   {number}: not open"),
     }
 }
 

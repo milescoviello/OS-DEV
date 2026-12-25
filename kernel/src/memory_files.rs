@@ -3,7 +3,7 @@ mod self_test;
 
 use core::sync::atomic::{AtomicU64, Ordering::Relaxed};
 
-pub use programs::open;
+pub use programs::{open, remove};
 
 use crate::lock::{Lock, TaskLock, with_interrupts};
 use crate::log;

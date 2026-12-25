@@ -1,8 +1,7 @@
-use core::ffi::{c_char, c_int, c_ulong, c_void};
+use core::ffi::{c_int, c_ulong, c_void};
 use core::sync::atomic::Ordering::Relaxed;
 
 use capi::export;
-use capi::memory::text;
 
 use super::{File, LONGEST_NAME, PAGES_ADDED, end_all};
 use crate::task;
@@ -35,18 +34,19 @@ fn on<T>(index: c_int, or: T, run: impl FnOnce(File) -> T) -> T {
     File::get(index).map_or(or, run)
 }
 
-/// # Safety
-/// `name` is null or a C string.
-unsafe fn name_of<'a>(name: *const c_char) -> &'a [u8] {
-    // SAFETY: passed on to the caller.
-    if name.is_null() { &[] } else { unsafe { text(name) } }
-}
-
 unsafe extern "C" fn end_files(_: *mut c_void) {
     const LOOK_AGAIN_MS: u64 = 200;
     loop {
         end_all();
         task::sleep_ms(LOOK_AGAIN_MS);
+    }
+}
+
+pub fn remove(name: &[u8]) -> c_int {
+    match name {
+        [] => WRONG_NAME,
+        name if File::take_off_list(name).is_some() => 0,
+        _ => NO_SUCH_FILE,
     }
 }
 
@@ -61,12 +61,6 @@ export! {
 }
 
 export! {
-    unsafe fn app_shm_unlink(name: *const c_char) -> c_int {
-        match name_of(name) {
-            [] => WRONG_NAME,
-            name => if File::take_off_list(name).is_some() { 0 } else { NO_SUCH_FILE },
-        }
-    }
     unsafe fn app_memfd_obj_info(
         index: c_int, start: *mut *mut c_void, size: *mut c_ulong, room: *mut c_ulong,
     ) -> c_int {

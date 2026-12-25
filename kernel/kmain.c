@@ -290,10 +290,8 @@ static void ffshow_watch_task(void) {
             if (csig) kprintf("[ffshow] *** pid %d CRASHED with signal %d -- what is on the "
                               "screen from here is the corpse ***\n", cpid, csig); }
         if (pw >= 640 && ph >= 480) {
-            {   extern void lx_syscall_top(int);
-                extern void lx_syscall_time_top(int);
-                lx_syscall_top(6);
-                lx_syscall_time_top(6); }
+            lx_syscall_top(6);
+            lx_syscall_time_top(6);
             {   static uint64_t pc, psx, ph2;
                 uint64_t c = 0, se = 0, h = 0, cx = 0, chh = 0;
                 ata_io_stats(&c, &se, &h, &cx, &chh);
@@ -332,7 +330,6 @@ static volatile int g_lxedit;
 static volatile int g_lxhist;
 static volatile int g_lxbuild_test;
 static volatile int g_lxgcc_test;
-static volatile int g_lxtrace_make;
 static volatile int g_lxfault_test;
 static volatile int g_diskbench;
 static volatile int g_lxabi_test;
@@ -523,27 +520,7 @@ void kmain_budget(const char *when) {
         {   extern unsigned long g_stack_samples, g_stack_offstack;
             kprintf("[budget]   kstack   from %lu on-stack sample(s), %lu discarded off-stack\n",
                     g_stack_samples, g_stack_offstack); } }
-    {   extern unsigned long g_poll_naps, g_poll_nap_ms;
-        {   extern unsigned long g_poll_yields;
-            extern unsigned long g_poll_nap_real_ms;
-            kprintf("[budget]   polling  %7lu thread-ms ASKED FOR across %lu naps, %lu ACTUALLY "
-                    "SLEPT (the tick is 100 Hz, so a 1 ms nap lasts until the next one), plus "
-                    "%lu yields, in poll/epoll (concurrent: NOT a share of the wall clock)\n",
-                    g_poll_nap_ms, g_poll_naps, g_poll_nap_real_ms, g_poll_yields);
-            {   extern unsigned long g_poll_nap_woken, g_poll_nap_expired, g_poll_nap_late_ms;
-                kprintf("[budget]   polling  %7lu nap(s) ended because somebody WOKE them, %lu ran "
-                        "their deadline out (%lu ms of that was overshoot past what they asked "
-                        "for) -- only the woken ones had work waiting\n",
-                        g_poll_nap_woken, g_poll_nap_expired, g_poll_nap_late_ms); }
-        }
-        {   extern unsigned long g_lx_dispatch_cycles;
-            unsigned long n = lx_syscalls_made();
-            kprintf("[budget]   syscalls %7lu Mcycles of THREAD-TIME inside the Linux dispatcher "
-                    "across %lu calls\n", g_lx_dispatch_cycles / 1000000, n);
-            kprintf("[budget]            (elapsed, so it includes every block and overlaps itself "
-                    "across threads -- NOT a per-call cost)\n");
-        }
-    }
+    linux_report_naps();
     blockdev_mount_paths_report();
     kprintf("[budget]   console  %7lu Mcycles elapsed   %lu lines, %lu full-screen scrolls\n",
             con / 1000000, ln, sc);
@@ -621,7 +598,7 @@ void kmain(uint64_t mb_info, uint64_t magic) {
         if (cmdline_has(cl, "lxtooltest")) { g_lxabi_test = 1; g_lxtool_test = 1; }
         if (cmdline_has(cl, "lxout")) { g_lx_out_log = 1; }
         if (cmdline_has(cl, "lxnettrace")) g_net_trace = 1;
-        if (cmdline_has(cl, "polltrace")) { extern int g_poll_trace; g_poll_trace = 1; }
+        if (cmdline_has(cl, "polltrace")) { g_poll_trace = 1; }
         if (cmdline_has(cl, "lxstress"))   { g_lxabi_test = 1; g_lxstress = 1; }
         if (cmdline_has(cl, "lxcagetest")) { g_lxabi_test = 1; g_lxcage = 1; }
         if (cmdline_has(cl, "lxnodetest"))  { g_lxabi_test = 1; g_lxnode_test = 1; }
@@ -699,8 +676,6 @@ void kmain(uint64_t mb_info, uint64_t magic) {
         if (g_force_probes) g_noprobes = 0;
         if (cmdline_has(cl, "lxbuildtest")) { g_lxabi_test = 1; g_lxbuild_test = 1; }
         if (cmdline_has(cl, "lxgcctest"))  { g_lxabi_test = 1; g_lxgcc_test = 1; }
-        if (cmdline_has(cl, "lxmmaptrace")) g_lx_mmap_trace = 1;
-        if (cmdline_has(cl, "lxsystrace")) g_lxtrace_make = 1;
         if (cmdline_has(cl, "netcon"))     g_netcon = 1;
         if (cmdline_has(cl, "nodisk"))     g_nodisk = 1;
         if (cmdline_has(cl, "watchdog"))   g_watchdog = 1;
@@ -713,7 +688,7 @@ void kmain(uint64_t mb_info, uint64_t magic) {
 
     gdt_init();
     interrupts_init();
-    linux_abi_init_this_cpu();
+    linux_set_up_this_cpu();
     fpu_init();
     { extern void fpu_xsave_arm(void); fpu_xsave_arm(); }
     cpu_harden();
@@ -1087,9 +1062,7 @@ void kmain(uint64_t mb_info, uint64_t magic) {
             kprintf("[lxabi] launching a DYNAMICALLY-LINKED binary...\n");
             app_spawn_linux_from_file("/disk2/lxdyn");
             kprintf("[lxabi] launching a REAL PTHREADS binary...\n");
-            if (g_lxtrace_make) g_lx_systrace = 1;
             int trc = app_run_linux_sync("/disk2/lxthread", 0, 0, 120000);
-            g_lx_systrace = 0;
             kprintf("[lxabi] LXTHREAD exit -> %d\n", trc);
             kprintf("[lxabi] TLB shootdowns performed: %lu\n", vmm_tlb_shootdown_count());
         }
@@ -1186,7 +1159,6 @@ void kmain(uint64_t mb_info, uint64_t magic) {
                         app_set_next_env("MOZ_ACCELERATED=0");
                     }
                     app_set_next_env("MOZ_DISABLE_CONTENT_SANDBOX=1");
-                    unsigned long trunc0 = lx_path_truncations();
                     kprintf("[ff] spawning FIREFOX against our compositor "
                             "(content in the PARENT process: MOZ_FORCE_DISABLE_E10S)...\n");
                     int spid;
@@ -1233,8 +1205,7 @@ void kmain(uint64_t mb_info, uint64_t magic) {
                                 uint64_t pf1 = g_pf_count;
                                 kprintf("[t] %ds syscalls +%lu faults +%lu\n",
                                         q + 1, ns - ps, (unsigned long)(pf1 - pf0));
-                                if (ns - ps > 50000) lx_ring_top();
-                                else if (ns - ps < 400) {
+                                if (ns - ps < 400) {
                                     int bp = app_biggest_pid();
                                     app_wait_summary(bp > 0 ? bp : fpid);
                                     if (ns == ps) {
@@ -1261,10 +1232,8 @@ void kmain(uint64_t mb_info, uint64_t magic) {
                                                         sc > psc ? sc - psc : 0,
                                                         pfn > ppf ? pfn - ppf : 0);
                                                 psc = sc; ppf = pfn; }
-                                            {   extern void lx_syscall_top(int);
-                                                extern void lx_syscall_time_top(int);
-                                                lx_syscall_top(6);
-                                                lx_syscall_time_top(6); }
+                                            lx_syscall_top(6);
+                                            lx_syscall_time_top(6);
                                             {   static uint64_t pc, ps, ph;
                                                 uint64_t c = 0, se = 0, h = 0, cx = 0, chh = 0;
                                                 ata_io_stats(&c, &se, &h, &cx, &chh);
@@ -1342,9 +1311,8 @@ void kmain(uint64_t mb_info, uint64_t magic) {
                             int st = app_state_of(fpid);
                             int bp2 = app_biggest_pid();
                             kprintf("[ff] t=%ds launcher pid %d state=%d, browser pid %d, "
-                                    "%u Wayland client(s), syscalls +%lu, %lu truncated path(s)\n",
-                                    (t + 1) * 15, fpid, st, bp2, wl_clients_connected(), now - prev,
-                                    lx_path_truncations() - trunc0);
+                                    "%u Wayland client(s), syscalls +%lu\n",
+                                    (t + 1) * 15, fpid, st, bp2, wl_clients_connected(), now - prev);
                             prev = now;
                             {   int cpid = 0, csig = lx_fatal_signal(&cpid);
                                 if (csig) { kprintf("[ff] *** pid %d CRASHED with signal %d ***\n",
@@ -1382,7 +1350,7 @@ void kmain(uint64_t mb_info, uint64_t magic) {
                     kprintf("[wl] window ready: root surface %ux%u, biggest client tree %ux%u -- "
                             "handing over to the desktop\n",
                             wl_last_width(), wl_last_height(), ew, eh); }
-                if (wl_messages_handled() < 4) lx_trace_dump("a stalled Wayland client");
+                if (wl_messages_handled() < 4) lx_trace_dump_last("a stalled Wayland client", 0);
                 kprintf("[wl] summary: %u client(s), %u message(s), %u global(s) sent\n",
                         wl_clients_connected(), wl_messages_handled(), wl_globals_sent());
             }
@@ -1440,9 +1408,7 @@ void kmain(uint64_t mb_info, uint64_t magic) {
             }
             static const char *av_cv1[] = { "--version" };
             kprintf("[lxclaude] running CLAUDE CODE (214 MB non-PIE ET_EXEC at 0x200000)...\n");
-            if (g_lxtrace_make) g_lx_systrace = 1;
             int crc1 = app_run_linux_sync("/disk2/usr/bin/claude", av_cv1, 1, 900000);
-            g_lx_systrace = 0;
             kprintf("[lxclaude] claude --version -> %d\n", crc1);
 
             static const char *av_ch[] = { "--help" };
@@ -1564,9 +1530,7 @@ void kmain(uint64_t mb_info, uint64_t magic) {
             vfs_remove("/disk2/mk.elf");
             static const char *av_make[] = { "-f", "/Makefile.guest" };
             kprintf("[lxtool] running GNU make inside OS-DEV...\n");
-            if (g_lxtrace_make) g_lx_systrace = 1;
             rc = app_run_linux_sync("/disk2/usr/bin/make", av_make, 2, 240000);
-            g_lx_systrace = 0;
             kprintf("[lxtool] make -> %d\n", rc);
             kprintf("[lxtool] running what make built...\n");
             rc = app_run_linux_sync("/disk2/mk.elf", 0, 0, 60000);
@@ -1600,9 +1564,7 @@ void kmain(uint64_t mb_info, uint64_t magic) {
                 "s.listen('/nodesock',()=>{const k=net.connect('/nodesock',()=>k.write('ping'));"
                 "k.on('data',d=>{console.log('LXNODESOCK:',d.toString());k.end();s.close();});});" };
             kprintf("[lxnode] running JavaScript that uses SOCKETS...\n");
-            if (g_lxtrace_make) g_lx_systrace = 1;
             rc = app_run_linux_sync("/disk2/usr/bin/node", av_ns, 2, 600000);
-            g_lx_systrace = 0;
             kprintf("[lxnode] node net -> %d\n", rc);
 
             static const char *av_nn[] = { "-e",
@@ -1655,10 +1617,8 @@ void kmain(uint64_t mb_info, uint64_t magic) {
             kprintf("[lxtool] assembling a large .s...\n");
             rc = app_run_linux_sync("/disk2/usr/bin/as", av_bigas, 3, 240000);
             kprintf("[lxtool] as(big.s) -> %d\n", rc);
-            if (g_lxtrace_make) g_lx_systrace = 1;
             kprintf("[lxtool] COMPILING OS-DEV's OWN kernel/fb.c with the real gcc driver...\n");
             rc = app_run_linux_sync("/disk2/usr/bin/gcc", av_gcc, 18, 1200000);
-            g_lx_systrace = 0;
             kprintf("[lxtool] gcc(kernel/fb.c) -> %d\n", rc);
             static const char *av_nm[] = { "/fb.o" };
             rc = app_run_linux_sync("/disk2/usr/bin/nm", av_nm, 1, 60000);

@@ -6,13 +6,14 @@ use capi::export;
 
 use super::activity::CALLS;
 use super::{MOST, Process, activity, names};
-use crate::bindings::{app_futex_dump, lx_syscall_name, lx_trace_dump_last, lx_trace_dump_pid};
 use crate::descriptors::{
     self,
     transfer::{NETWORK_CALLS, g_net_trace},
 };
+use crate::linux_calls::record::{self, Of};
 use crate::memory::{frames, tables, window};
 use crate::task::Task;
+use crate::{futex, linux_calls};
 use crate::{log, mappings, task, timer};
 
 const STATES: [&str; 5] = ["READY", "RUNNING", "BLOCKED", "DEAD", "STOPPED"];
@@ -143,13 +144,10 @@ fn log_calls(process: Process) {
     let total: u32 = taken.iter().map(|(_, count)| count).sum();
     log!("[syshist] pid {}: {total} call(s) since the last sample, {}K free", process.id(), frames::bytes_free() >> 10);
     for (number, count) in taken.iter().take(SHOWN) {
-        // SAFETY: returns a constant text.
-        let name = unsafe { CStr::from_ptr(lx_syscall_name(*number as u64)) };
-        log!("[syshist]   {count:6} x syscall {number} ({})", name.to_bytes().escape_ascii());
+        log!("[syshist]   {count:6} x {}", linux_calls::name(*number));
     }
     if (1..FEW).contains(&total) {
-        // SAFETY: prints a table of plain numbers.
-        unsafe { lx_trace_dump_pid(c"this sample".as_ptr(), 24, process.id()) };
+        record::print_recent("this sample", Of::Process(process.id()), 24);
     }
 }
 
@@ -180,11 +178,8 @@ fn watch_for_silence(process: Process) {
             unsafe { task::report(core::ptr::from_ref(task).cast_mut()) };
         }
     });
-    // SAFETY: these print tables of plain numbers.
-    unsafe {
-        app_futex_dump();
-        lx_trace_dump_pid(c"the stall".as_ptr(), 40, process.id());
-    }
+    futex::app_futex_dump();
+    record::print_recent("the stall", Of::Process(process.id()), 40);
 }
 
 export! {
@@ -215,8 +210,7 @@ export! {
         let mut waiting = running_linux_programs().filter(|&process| descriptors::count_streams(process) > 0);
         let Some(process) = waiting.next().filter(|_| !IS_REPORTED.swap(true, Relaxed)) else { return };
         log!("[nettrace] pid {} has not touched a socket in 5 s. It does this instead:", process.id());
-        // SAFETY: prints a table of plain numbers.
-        unsafe { lx_trace_dump_last(c"the quiet socket".as_ptr(), 0) };
+        record::print_recent("the quiet socket", Of::Everyone, 0);
         descriptors::report(process, "no network traffic for 5 s");
         log_threads(process);
     }

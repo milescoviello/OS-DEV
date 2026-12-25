@@ -1,0 +1,141 @@
+use core::sync::atomic::{AtomicU32, Ordering::Relaxed};
+
+use super::errors::{ENOENT, Errno};
+use crate::descriptors::programs::path_of;
+use crate::files::Path;
+use crate::log;
+use crate::processes::{Process, names};
+
+const ROOT: &[u8] = b"/disk2";
+pub const FROM_CURRENT_DIRECTORY: i32 = -100;
+
+fn join(parts: &[&[u8]]) -> Result<Path, Errno> {
+    const REPORTS: u32 = 8;
+    static TOO_LONG: AtomicU32 = AtomicU32::new(0);
+    Path::new(parts).map_err(|_| {
+        if TOO_LONG.fetch_add(1, Relaxed) < REPORTS {
+            let name = parts.last().copied().unwrap_or_default();
+            log!("[linux] a path is too long: \"{}\"", name.escape_ascii());
+        }
+        ENOENT
+    })
+}
+
+fn without_slashes(path: &[u8]) -> Result<Path, Errno> {
+    let end = path.iter().rposition(|&byte| byte != b'/').map_or(1, |last| last + 1);
+    join(&[&path[..end.min(path.len())]])
+}
+
+pub fn in_own_proc(id: i32, name: &[u8]) -> Option<&[u8]> {
+    let name = name.strip_prefix(b"/proc/")?;
+    if let Some(rest) = name.strip_prefix(b"self/") {
+        return Some(rest);
+    }
+    let (number, rest) = split_number(name)?;
+    (number == id).then(|| rest.strip_prefix(b"/"))?
+}
+
+fn split_number(text: &[u8]) -> Option<(i32, &[u8])> {
+    let end = text.iter().position(|byte| !byte.is_ascii_digit()).unwrap_or(text.len());
+    Some((str::from_utf8(&text[..end]).ok()?.parse().ok()?, &text[end..]))
+}
+
+pub fn own_descriptor(id: i32, name: &[u8]) -> Option<(i32, &[u8])> {
+    split_number(in_own_proc(id, name)?.strip_prefix(b"fd/")?)
+}
+
+fn is_made_by_the_kernel(name: &[u8]) -> bool {
+    [&b"/proc/"[..], b"/dev/", b"/sys/"].iter().any(|start| name.starts_with(start))
+}
+
+fn without_dots(mut name: &[u8]) -> &[u8] {
+    while let Some(rest) = name.strip_prefix(b"./") {
+        name = rest;
+    }
+    name
+}
+
+/// Linux programs see the second disk as their root.
+pub fn translate(process: Process, name: &[u8]) -> Result<Path, Errno> {
+    if name.starts_with(b"/") {
+        let inside_open = own_descriptor(process.id(), name).filter(|(_, rest)| rest.starts_with(b"/"));
+        if let Some((directory, rest)) = inside_open.and_then(|(number, rest)| Some((path_of(number)?, rest))) {
+            let directory = directory.bytes();
+            return join(&[directory.strip_suffix(b"/").unwrap_or(directory), rest]);
+        }
+        if is_made_by_the_kernel(name) {
+            return join(&[name]);
+        }
+        return without_slashes(join(&[ROOT, name])?.bytes());
+    }
+    let directory = names(process).directory.get();
+    let directory = if directory.is_empty() { ROOT } else { &directory };
+    let slash: &[u8] = if directory.ends_with(b"/") { b"" } else { b"/" };
+    without_slashes(join(&[directory, slash, without_dots(name)])?.bytes())
+}
+
+pub fn translate_at(process: Process, directory: i32, name: &[u8]) -> Result<Path, Errno> {
+    if name.starts_with(b"/") || directory == FROM_CURRENT_DIRECTORY {
+        return translate(process, name);
+    }
+    match path_of(directory) {
+        Some(directory) => {
+            let slash: &[u8] = if directory.bytes().ends_with(b"/") { b"" } else { b"/" };
+            without_slashes(join(&[directory.bytes(), slash, without_dots(name)])?.bytes())
+        }
+        None => translate(process, name),
+    }
+}
+
+pub fn as_seen(path: &[u8]) -> &[u8] {
+    match path.strip_prefix(ROOT) {
+        Some(b"") => b"/",
+        Some(rest) if rest.starts_with(b"/") => rest,
+        _ => path,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::processes::tests::{end, start};
+
+    #[test]
+    fn names_lead_to_the_second_disk() {
+        let process = start(71);
+        names(process).directory.set(b"/disk2/home");
+        for (name, path) in [
+            ("/", "/disk2"),
+            ("/usr/lib/", "/disk2/usr/lib"),
+            ("/proc/self/maps", "/proc/self/maps"),
+            ("/dev/null", "/dev/null"),
+            ("/device", "/disk2/device"),
+            ("././a", "/disk2/home/a"),
+            ("", "/disk2/home"),
+        ] {
+            assert_eq!(translate(process, name.as_bytes()).unwrap().bytes(), path.as_bytes(), "{name}");
+            assert_eq!(translate_at(process, -100, name.as_bytes()).unwrap().bytes(), path.as_bytes(), "{name}");
+        }
+        assert_eq!(translate(process, &[b'a'; 300]).err(), Some(ENOENT));
+        end(process);
+    }
+
+    #[test]
+    fn a_program_finds_itself_in_proc() {
+        assert_eq!(in_own_proc(7, b"/proc/self/exe"), Some(&b"exe"[..]));
+        assert_eq!(in_own_proc(7, b"/proc/7/exe"), Some(&b"exe"[..]));
+        assert_eq!(in_own_proc(7, b"/proc/8/exe"), None);
+        assert_eq!(in_own_proc(7, b"/proc/7"), None);
+        assert_eq!(own_descriptor(7, b"/proc/self/fd/12"), Some((12, &b""[..])));
+        assert_eq!(own_descriptor(7, b"/proc/self/fd/12/a"), Some((12, &b"/a"[..])));
+        assert_eq!(own_descriptor(7, b"/proc/self/fd/a"), None);
+    }
+
+    #[test]
+    fn programs_see_their_own_root() {
+        assert_eq!(as_seen(b"/disk2"), b"/");
+        assert_eq!(as_seen(b"/disk2/usr"), b"/usr");
+        assert_eq!(as_seen(b"/disk20"), b"/disk20");
+        assert_eq!(as_seen(b"/proc/self"), b"/proc/self");
+    }
+}
