@@ -1242,11 +1242,11 @@ static void syscall_dispatch_body(struct registers *r) {
         break;
     case SYS_process_vm_read:
         if (!ubuf(r->rdx, r->r10)) { r->rax = (uint64_t)-1; break; }
-        r->rax = (uint64_t)(int64_t)app_process_vm_read((int)r->rdi, r->rsi, (void *)r->rdx, r->r10);
+        r->rax = (uint64_t)(int64_t)app_process_vm_read((int)r->rdi, r->rsi, r->rdx, r->r10);
         break;
     case SYS_process_vm_write:
         if (!ubuf(r->rdx, r->r10)) { r->rax = (uint64_t)-1; break; }
-        r->rax = (uint64_t)(int64_t)app_process_vm_write((int)r->rdi, r->rsi, (const void *)r->rdx, r->r10);
+        r->rax = (uint64_t)(int64_t)app_process_vm_write((int)r->rdi, r->rsi, r->rdx, r->r10);
         break;
     case SYS_unix_listen:
         if (!ustr(r->rdi)) { r->rax = (uint64_t)-1; break; }

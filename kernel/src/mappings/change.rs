@@ -47,9 +47,9 @@ pub fn seal(process: Process, start: u64, len: u64) -> Option<usize> {
 
 pub fn lock(process: Process, start: u64, len: u64, is_locked: bool) -> Option<()> {
     let range = pages_around(start, len)?;
-    let limit = process.get(|program| program.rlim_memlock);
+    let limit = limits::get(process, Limit::LockedMemory);
     let mut space = space(process);
-    if is_locked && limit != 0 {
+    if is_locked {
         let is_new = |mapping: &&Mapping| !mapping.is_locked;
         let before: u64 = space.ranges.all().iter().filter(|mapping| mapping.is_locked).map(Mapping::len).sum();
         let new: u64 = space.ranges.within(&range).iter().filter(is_new).map(Mapping::len).sum();
@@ -61,10 +61,10 @@ pub fn lock(process: Process, start: u64, len: u64, is_locked: bool) -> Option<(
 }
 
 pub fn lock_all(process: Process, locks_present: bool, locks_new: bool) -> Option<()> {
-    let limit = process.get(|program| program.rlim_memlock);
+    let limit = limits::get(process, Limit::LockedMemory);
     let mut space = space(process);
     if locks_present {
-        (limit == 0 || space.ranges.total() <= limit).then_some(())?;
+        (space.ranges.total() <= limit).then_some(())?;
         space.ranges.change_all(|mapping| mapping.is_locked = true);
     }
     space.locks_new = locks_new;

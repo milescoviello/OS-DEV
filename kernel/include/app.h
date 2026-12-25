@@ -207,17 +207,15 @@ int      app_is_main_thread(void);
 long     app_fork_at(struct registers *r, uint64_t child_rsp);
 long     app_vfork_at(struct registers *r, uint64_t child_rsp);
 void     app_vfork_release(app_t *a);
-long     app_process_vm_read(int pid, uint64_t raddr, void *local, uint64_t len);
-long     app_process_vm_write(int pid, uint64_t raddr, const void *local, uint64_t len);
+long     app_process_vm_read(int pid, uint64_t raddr, uint64_t own, uint64_t len);
+long     app_process_vm_write(int pid, uint64_t raddr, uint64_t own, uint64_t len);
 int      app_setrlimit(int resource, uint64_t val);
 uint64_t app_getrlimit(int resource);
 long     app_prlimit(int pid, int resource, uint64_t newval, int do_set);
-int      app_format_limits(app_t *a, char *b, int max);
 int      app_format_auxv(app_t *a, char *b, int max);
 long     app_exec(struct registers *r, const char *name, const char *arg);
 long     app_singlestep(struct registers *r, int n);
 void     app_singlestep_trap(struct registers *r);
-int      app_sstep_get(app_t *a, uint64_t *out, int max);
 long     app_seccomp_arm(int nr);
 int      app_seccomp_traps(app_t *a, uint64_t nr);
 long     app_seccomp_notify(app_t *a, uint64_t nr, uint64_t a1, uint64_t a2, uint64_t a3, int *run_real);
@@ -349,7 +347,6 @@ void app_alarm_tick(void);
 void app_setitimer(uint64_t delay_ticks, uint64_t interval_ticks);
 void app_getitimer(uint64_t *remain_ticks, uint64_t *interval_ticks);
 void app_cpulimit_tick(void);
-void app_set_traced(app_t *a, int on);
 int  app_is_traced(app_t *a);
 void app_jail_next(uint32_t promises, const char *path);
 int    app_gfx_init(int w, int h);
@@ -394,7 +391,6 @@ int      app_pledge(app_t *a, uint32_t mask);
 int      app_is_pledged(app_t *a);
 uint32_t app_promises(app_t *a);
 int      app_pledge_parse(const char *s, uint32_t *out);
-int      app_pledge_format(uint32_t mask, char *buf, int max);
 
 #define UV_R (1u<<0)
 #define UV_W (1u<<1)

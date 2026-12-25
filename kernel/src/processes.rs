@@ -1,4 +1,11 @@
+pub mod limits;
+pub mod rights;
+pub mod threads;
+pub mod trace;
+
 use core::ffi::c_int;
+
+use capi::export;
 
 use crate::bindings::{MAX_APPS, app, apps};
 use crate::task::{self, Task};
@@ -11,6 +18,21 @@ pub struct Process(*mut app);
 
 fn table() -> *mut app {
     (&raw mut apps).cast()
+}
+
+export! {
+    fn process_state_start(program: *mut app) {
+        let Some(process) = Process::of(program) else { return };
+        limits::start(process);
+        rights::start(process);
+        trace::start(process);
+    }
+    fn process_state_fork(child: *mut app, parent: *mut app) -> c_int {
+        let Some((child, parent)) = Process::of(child).zip(Process::of(parent)) else { return -1 };
+        limits::fork(child, parent);
+        trace::start(child);
+        if rights::fork(child, parent).is_some() { 0 } else { -1 }
+    }
 }
 
 impl Process {
@@ -54,6 +76,15 @@ impl Process {
 
     pub fn id(self) -> c_int {
         self.get(|program| program.pid)
+    }
+
+    pub fn parent(self) -> c_int {
+        self.get(|program| program.parent)
+    }
+
+    /// The same process, a parent or a child, which may look into each other's memory.
+    pub fn is_close_to(self, other: Self) -> bool {
+        self == other || self.parent() == other.id() || other.parent() == self.id()
     }
 
     pub fn group(self) -> c_int {

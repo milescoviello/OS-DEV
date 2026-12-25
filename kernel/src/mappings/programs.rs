@@ -70,9 +70,7 @@ fn advise_other(process: Process, other: c_int, start: u64, len: u64, advice: c_
     const COLD: c_int = 20;
     // SAFETY: takes a plain number.
     let other = Process::find(unsafe { app_pidfd_process(other) }).filter(|other| !other.has_ended())?;
-    let parent = |process: Process| process.get(|program| program.parent);
-    let is_close = other == process || parent(other) == process.id() || parent(process) == other.id();
-    (is_close && advice == COLD).then(|| change::mark_unused(other, start, len))?
+    (other.is_close_to(process) && advice == COLD).then(|| change::mark_unused(other, start, len))?
 }
 
 fn mapper_of(file: File, offset: u64) -> Option<(Process, u64, u64)> {
@@ -180,9 +178,6 @@ export! {
     fn app_uffd_read() -> c_long { supply::next_wanted().map_or(-1, |address| address as c_long) }
     fn app_vma_count(program: *mut app_t) -> c_int {
         Process::of(program.cast()).map_or(0, super::count) as c_int
-    }
-    fn mappings_is_shared(at: u64) -> c_int {
-        own(|process| Some(space(process).ranges.find(at)?.is_shared)).unwrap_or(false).into()
     }
 }
 

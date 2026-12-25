@@ -1,7 +1,6 @@
 #pragma once
 #include <stdint.h>
 #include "app.h"
-#include "bpf.h"
 #include "interrupts.h"
 #include "task.h"
 #include "vfs.h"
@@ -40,7 +39,6 @@ struct app {
     char     cwd_path[160];
     uint64_t fork_sig_blocked;
     int      lxabi;
-    int      traced;
     uint32_t *gfx;
     int       gfx_w, gfx_h;
     int       rawkb;
@@ -53,17 +51,10 @@ struct app {
     int      oom_adj;
     volatile int gdirty;
     char     launch_arg[128];
-    uint32_t promises;
-    int      pledged;
-#define APP_NUNVEIL 8
-    struct { char path[48]; uint8_t perms; } uv[APP_NUNVEIL];
-    int      nuv;
     volatile int reaping;
 #define LX_SYSHIST_N 460
     unsigned int syshist[LX_SYSHIST_N];
     unsigned int syshist_seen[LX_SYSHIST_N];
-    int      uv_active;
-    int      uv_locked;
     const void *exec_img; uint64_t exec_imgsz;
     const char *const *exec_argv; const char *const *exec_envp;
     struct registers fork_frame;
@@ -71,39 +62,13 @@ struct app {
     int      pgid;
     int      sid;
     uint64_t rchar, wchar;
-    uint64_t rlim_nproc;
-    uint64_t rlim_as;
-    uint64_t rlim_data;
-    uint64_t rlim_nofile;
-    uint64_t rlim_cpu;
     uint64_t cpulimit_next;
-    uint64_t rlim_fsize;
-    uint64_t rlim_memlock;
-    uint64_t rlim_core;
     int      pdeathsig;
     int      exit_code;
     int      kill_sig;
     int      zombie;
     volatile int waiting;
     int      ns_id;
-#define APP_SSTEP_N 64
-    uint64_t sstep_rips[APP_SSTEP_N];
-    int      sstep_n;
-    int      sstep_remaining;
-    uint64_t sc_mask[2];
-    int      sc_armed;
-    volatile int sc_pending;
-    volatile uint64_t sc_nr, sc_a, sc_b, sc_c;
-    volatile long sc_retval;
-    volatile int sc_run_real;
-    void    *sc_sup;
-    int      ptraced;
-    volatile int trace_stopped;
-    volatile int trace_sig;
-    void    *trace_sup;
-    int      trace_stepping;
-    struct bpf_insn seccomp_prog[BPF_MAXINSN];
-    int      seccomp_n;
 };
 
 extern struct app apps[MAX_APPS];
@@ -123,5 +88,10 @@ int  mappings_fork(struct app *child, struct app *parent);
 void mappings_begin_exec(struct app *a);
 void mappings_finish_exec(struct app *a, int is_started);
 void mappings_end(struct app *a);
-int  mappings_is_shared(uint64_t at);
 int  mappings_place(struct app *a, uint64_t at, char *path, uint64_t *offset);
+
+void process_state_start(struct app *a);
+int  process_state_fork(struct app *child, struct app *parent);
+int  rights_jail(struct app *a, uint32_t promises, const char *path);
+uint64_t limits_core(struct app *a);
+uint64_t limits_processes(struct app *a);

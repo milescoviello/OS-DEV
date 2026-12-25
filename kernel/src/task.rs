@@ -14,7 +14,7 @@ pub mod threads;
 
 use core::ffi::{CStr, c_char, c_int, c_long};
 use core::ptr::null_mut;
-use core::sync::atomic::{AtomicPtr, AtomicU64, Ordering::*};
+use core::sync::atomic::{AtomicI32, AtomicPtr, AtomicU64, Ordering::*};
 
 use capi::export;
 
@@ -25,7 +25,7 @@ pub use new::adopt_this_cpu;
 pub use sleep::WouldWait;
 pub use sleep::{do_not_wait, forget_wake, sleep_ms, sleep_until_woken, wait as block, wake, wake_sleepers};
 pub use stop::{enter_kernel, leave_kernel, resume, stop};
-pub use switch::{give_way, give_way_to_all, tick};
+pub use switch::{exit, give_way, give_way_to_all, tick};
 pub use thread_pointer::{REPAIRS, repair as repair_thread_pointer};
 
 use crate::bindings::{
@@ -100,6 +100,14 @@ fn this_cpu() -> &'static Cpu {
 pub fn current() -> *mut Task {
     let _interrupts = NoInterrupts::new();
     this_cpu().current.load(Relaxed)
+}
+
+/// # Safety
+/// `task` is null or allocated.
+pub unsafe fn has_ended(task: *mut Task) -> bool {
+    // SAFETY: passed on to the caller. The CPU that ran the task sets the flag last, after it left the stack.
+    !task.is_null()
+        && unsafe { (*task).state == DEAD && AtomicI32::from_ptr(&raw mut (*task).off_cpu).load(Acquire) != 0 }
 }
 
 /// # Safety

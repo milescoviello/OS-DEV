@@ -376,92 +376,6 @@ void app_cwd_load(app_t *a, int *synth, char *sub, int submax, uint32_t *fat) {
     int i = 0; for (; a->cwd_sub[i] && i < submax - 1; i++) sub[i] = a->cwd_sub[i]; sub[i] = 0;
 }
 
-int app_pledge(app_t *a, uint32_t mask) {
-    if (!a) return -1;
-    if (a->pledged && (mask & ~a->promises)) return -1;
-    a->promises = mask;
-    a->pledged  = 1;
-    return 0;
-}
-int      app_is_pledged(app_t *a) { return a && a->pledged; }
-uint32_t app_promises(app_t *a)   { return a ? a->promises : 0; }
-
-static const struct { const char *name; uint32_t bit; } pledge_tab[] = {
-    {"stdio",PL_STDIO},{"rpath",PL_RPATH},{"wpath",PL_WPATH},{"inet",PL_INET},
-    {"gfx",PL_GFX},{"proc",PL_PROC},{"vm",PL_VM},{"power",PL_POWER},{"thread",PL_THREAD},
-};
-#define PLEDGE_NTAB (int)(sizeof(pledge_tab)/sizeof(pledge_tab[0]))
-
-int app_pledge_parse(const char *s, uint32_t *out) {
-    uint32_t mask = 0;
-    while (*s) {
-        while (*s == ' ' || *s == '\t') s++;
-        if (!*s) break;
-        const char *w = s; int len = 0;
-        while (s[len] && s[len] != ' ' && s[len] != '\t') len++;
-        s += len;
-        int matched = 0;
-        for (int i = 0; i < PLEDGE_NTAB; i++) {
-            const char *n = pledge_tab[i].name; int j = 0;
-            while (j < len && n[j] && n[j] == w[j]) j++;
-            if (j == len && n[j] == 0) { mask |= pledge_tab[i].bit; matched = 1; break; }
-        }
-        if (!matched) return -1;
-    }
-    *out = mask;
-    return 0;
-}
-
-int app_pledge_format(uint32_t mask, char *buf, int max) {
-    int p = 0;
-    for (int i = 0; i < PLEDGE_NTAB; i++)
-        if (mask & pledge_tab[i].bit) {
-            if (p && p < max - 1) buf[p++] = ' ';
-            const char *n = pledge_tab[i].name;
-            while (*n && p < max - 1) buf[p++] = *n++;
-        }
-    if (p < max) buf[p] = 0;
-    return p;
-}
-
-uint32_t app_unveil_parse(const char *s) {
-    uint32_t b = 0;
-    for (; s && *s; s++) {
-        if (*s == 'r' || *s == 'R') b |= UV_R;
-        else if (*s == 'w' || *s == 'W' || *s == 'c' || *s == 'C') b |= UV_W;
-    }
-    return b;
-}
-
-int app_unveil(app_t *a, const char *path, uint32_t perms) {
-    if (!a) return -1;
-    if (!path || !path[0]) { a->uv_locked = 1; a->uv_active = 1; return 0; }
-    if (a->uv_locked || a->nuv >= APP_NUNVEIL) return -1;
-    int i = 0; while (path[i] && i < (int)sizeof a->uv[0].path - 1) { a->uv[a->nuv].path[i] = path[i]; i++; }
-    a->uv[a->nuv].path[i] = 0;
-    a->uv[a->nuv].perms = (uint8_t)perms;
-    a->nuv++;
-    a->uv_active = 1;
-    return 0;
-}
-
-static int uv_ci(char c) { return (c >= 'A' && c <= 'Z') ? c + 32 : c; }
-static int uv_match(const char *prefix, const char *path) {
-    int i = 0;
-    while (prefix[i] && uv_ci(prefix[i]) == uv_ci(path[i])) i++;
-    if (prefix[i] != 0) return 0;
-    return path[i] == 0 || path[i] == '/';
-}
-
-int app_unveil_ok(app_t *a, const char *path, int need_write) {
-    if (!a || !a->uv_active) return 1;
-    for (int i = 0; i < a->nuv; i++)
-        if (uv_match(a->uv[i].path, path) &&
-            (need_write ? (a->uv[i].perms & UV_W) : (a->uv[i].perms & UV_R)))
-            return 1;
-    return 0;
-}
-
 int app_alive(app_t *a) { return a && a->used && !a->exited; }
 
 int app_slot_max(void) { return MAX_APPS; }
@@ -477,128 +391,6 @@ static struct app *app_by_pid(int pid) {
     return 0;
 }
 
-long app_process_vm_read(int pid, uint64_t raddr, void *local, uint64_t len) {
-    struct app *me = cur(), *t = app_by_pid(pid);
-    if (!me || !t || !t->used) return -1;
-    if (t != me && t->parent != me->pid && me->parent != t->pid) return -1;
-    uint8_t *out = (uint8_t *)local;
-    uint64_t done = 0;
-    while (done < len) {
-        uint64_t va = raddr + done;
-        uint64_t phys = vmm_translate_in(t->cr3, va);
-        if (!phys) break;
-        uint64_t chunk = 0x1000 - (va & 0xFFF);
-        if (chunk > len - done) chunk = len - done;
-        const uint8_t *src = (const uint8_t *)hhdm(phys);
-        for (uint64_t i = 0; i < chunk; i++) out[done + i] = src[i];
-        done += chunk;
-    }
-    return (long)done;
-}
-
-long app_process_vm_write(int pid, uint64_t raddr, const void *local, uint64_t len) {
-    struct app *me = cur(), *t = app_by_pid(pid);
-    if (!me || !t || !t->used) return -1;
-    if (t != me && t->parent != me->pid && me->parent != t->pid) return -1;
-    const uint8_t *in = (const uint8_t *)local;
-    uint64_t done = 0;
-    while (done < len) {
-        uint64_t va = raddr + done;
-        uint64_t vpage = va & ~(uint64_t)0xFFF;
-        uint64_t pte = vmm_pte_in(t->cr3, vpage);
-        if (!(pte & PTE_PRESENT)) break;
-        uint64_t frame = pte & PTE_ADDR_MASK;
-        if ((pte & PTE_COW) || pmm_refcount(frame) != 0) {
-            uint64_t nf = pmm_alloc_frame();
-            if (!nf) break;
-            uint8_t *s = (uint8_t *)hhdm(frame), *d = (uint8_t *)hhdm(nf);
-            memcpy(d, s, PAGE_SIZE);
-            vmm_set_pte_in(t->cr3, vpage, nf | PTE_PRESENT | PTE_USER | PTE_WRITABLE | (pte & PTE_NX));
-            pmm_free_frame(frame);
-            frame = nf;
-        } else if (!(pte & PTE_WRITABLE)) {
-            break;
-        }
-        uint64_t off = va & 0xFFF;
-        uint64_t chunk = 0x1000 - off; if (chunk > len - done) chunk = len - done;
-        uint8_t *dst = (uint8_t *)hhdm(frame + off);
-        for (uint64_t i = 0; i < chunk; i++) dst[i] = in[done + i];
-        done += chunk;
-    }
-    return (long)done;
-}
-
-int app_setrlimit(int resource, uint64_t val) {
-    struct app *a = cur(); if (!a) return -1;
-    uint64_t v = (val == RLIM_INFINITY) ? 0 : val;
-    if (resource == RLIMIT_NPROC)  { a->rlim_nproc  = v; return 0; }
-    if (resource == RLIMIT_AS)     { a->rlim_as     = v; return 0; }
-    if (resource == RLIMIT_DATA)   { a->rlim_data   = v; return 0; }
-    if (resource == RLIMIT_NOFILE) { a->rlim_nofile = v; return 0; }
-    if (resource == RLIMIT_CPU)    { a->rlim_cpu    = v; return 0; }
-    if (resource == RLIMIT_FSIZE)  { a->rlim_fsize  = v; return 0; }
-    if (resource == RLIMIT_MEMLOCK) { a->rlim_memlock = v; return 0; }
-    if (resource == RLIMIT_CORE)   { a->rlim_core    = v; return 0; }
-    return -1;
-}
-uint64_t app_getrlimit(int resource) {
-    struct app *a = cur(); if (!a) return RLIM_INFINITY;
-    uint64_t v = (resource == RLIMIT_NPROC)  ? a->rlim_nproc  :
-                 (resource == RLIMIT_AS)     ? a->rlim_as     :
-                 (resource == RLIMIT_DATA)   ? a->rlim_data   :
-                 (resource == RLIMIT_NOFILE) ? a->rlim_nofile :
-                 (resource == RLIMIT_CPU)    ? a->rlim_cpu    :
-                 (resource == RLIMIT_FSIZE)  ? a->rlim_fsize  :
-                 (resource == RLIMIT_MEMLOCK) ? a->rlim_memlock :
-                 (resource == RLIMIT_CORE)   ? a->rlim_core   : 0;
-    return v ? v : RLIM_INFINITY;
-}
-long app_prlimit(int pid, int resource, uint64_t newval, int do_set) {
-    struct app *t = pid ? app_by_pid(pid) : cur();
-    if (!t) return (long)RLIM_INFINITY;
-    uint64_t *slot = (resource == RLIMIT_NPROC)  ? &t->rlim_nproc :
-                     (resource == RLIMIT_AS)     ? &t->rlim_as :
-                     (resource == RLIMIT_DATA)   ? &t->rlim_data :
-                     (resource == RLIMIT_NOFILE) ? &t->rlim_nofile :
-                     (resource == RLIMIT_CPU)    ? &t->rlim_cpu :
-                     (resource == RLIMIT_FSIZE)  ? &t->rlim_fsize :
-                     (resource == RLIMIT_MEMLOCK) ? &t->rlim_memlock :
-                     (resource == RLIMIT_CORE)   ? &t->rlim_core : 0;
-    if (!slot) return (long)RLIM_INFINITY;
-    uint64_t old = *slot ? *slot : RLIM_INFINITY;
-    if (do_set) *slot = (newval == RLIM_INFINITY) ? 0 : newval;
-    return (long)old;
-}
-static int lim_dec(char *b, int p, int max, uint64_t v) {
-    char t[24]; int n = 0;
-    if (v == 0) t[n++] = '0';
-    while (v) { t[n++] = (char)('0' + v % 10); v /= 10; }
-    while (n > 0 && p < max - 1) b[p++] = t[--n];
-    return p;
-}
-int app_format_limits(app_t *ap, char *b, int max) {
-    struct app *a = (struct app *)ap;
-    if (!a || max <= 0) return 0;
-    int p = 0;
-    p = maps_str(b, p, max, "Limit           Value\n");
-    struct { const char *name; uint64_t v; } row[8] = {
-        { "RLIMIT_AS       ", a->rlim_as },
-        { "RLIMIT_DATA     ", a->rlim_data },
-        { "RLIMIT_NPROC    ", a->rlim_nproc },
-        { "RLIMIT_NOFILE   ", a->rlim_nofile },
-        { "RLIMIT_CPU      ", a->rlim_cpu },
-        { "RLIMIT_FSIZE    ", a->rlim_fsize },
-        { "RLIMIT_MEMLOCK  ", a->rlim_memlock },
-        { "RLIMIT_CORE     ", a->rlim_core },
-    };
-    for (int i = 0; i < 8; i++) {
-        p = maps_str(b, p, max, row[i].name);
-        if (row[i].v == 0) p = maps_str(b, p, max, "unlimited");
-        else                p = lim_dec(b, p, max, row[i].v);
-        p = maps_str(b, p, max, "\n");
-    }
-    return p;
-}
 static int auxv_put(char *b, int p, int max, uint64_t type, uint64_t val) {
     for (int k = 0; k < 8 && p < max; k++) b[p++] = (char)(type >> (8 * k));
     for (int k = 0; k < 8 && p < max; k++) b[p++] = (char)(val  >> (8 * k));
@@ -721,7 +513,6 @@ long app_waitid(int idtype, int id, struct siginfo *si, int options) {
     }
 }
 
-void app_task_forget_everywhere(void *t);
 static int app_task_reapable(task_t *t) {
     if (!t) return 1;
     if (t->state == TASK_DEAD)
@@ -755,7 +546,7 @@ int app_reap(app_t *a) {
         descriptors_end(a);
         if (a->task) {
             task_t *mt = a->task;
-            app_task_forget_everywhere(mt);
+            app_futex_forget(mt);
             if (app_task_reapable(mt))
                 app_task_release(mt);
             else
@@ -765,7 +556,7 @@ int app_reap(app_t *a) {
         for (int i = 0; i < APP_MAXTHREAD; i++) {
             task_t *t = a->thr[i];
             if (!t) continue;
-            app_task_forget_everywhere(t);
+            app_futex_forget(t);
             if (app_task_reapable(t)) app_task_release(t);
             else task_stop(t);
             a->thr[i] = 0;
@@ -1015,177 +806,12 @@ app_t *app_out_to(void) {
     return a ? (app_t *)a->out_to : 0;
 }
 
-int g_futex_trace;
-static int g_futex_traced;
-#define FUTEX_NWAIT 256
-static struct { uint64_t key; void *as; void *task; int used; uint64_t uaddr; int val; } g_futex[FUTEX_NWAIT];
-
-static void futex_key_of(uint64_t uaddr, uint64_t *key, void **as) {
-    struct app *a = cur();
-    int shared = 0;
-    if (a) shared = mappings_is_shared(uaddr);
-    if (shared) {
-        uint64_t phys = vmm_translate(uaddr & ~(uint64_t)(PAGE_SIZE - 1));
-        *key = phys | (uaddr & (PAGE_SIZE - 1));
-        *as  = 0;
-    } else {
-        *key = uaddr;
-        *as  = a;
-    }
-}
-
-static int futex_release(int slot) {
-    uint64_t f = irq_save();
-    int still_ours = (g_futex[slot].used && g_futex[slot].task == task_self());
-    if (still_ours) g_futex[slot].used = 0;
-    irq_restore(f);
-    return still_ours;
-}
-
-void app_futex_forget(void *t) {
-    if (!t) return;
-    uint64_t f = irq_save();
-    for (int i = 0; i < FUTEX_NWAIT; i++)
-        if (g_futex[i].used && (void *)g_futex[i].task == t) g_futex[i].used = 0;
-    irq_restore(f);
-}
-
-#define FUTEX_RING_N 384
-struct futex_note { int tid, wake, woke; uint64_t uaddr, key; };
-static struct futex_note g_futex_ring[FUTEX_RING_N];
-static unsigned long g_futex_ring_i;
-static void futex_note(int wake, uint64_t uaddr, uint64_t key, int woke) {
-    unsigned long i = __atomic_fetch_add(&g_futex_ring_i, 1, __ATOMIC_RELAXED);
-    struct futex_note *e = &g_futex_ring[i % FUTEX_RING_N];
-    e->tid = task_current_id(); e->wake = wake; e->uaddr = uaddr; e->key = key; e->woke = woke;
-}
-
-void app_futex_dump(void) {
-    for (int i = 0; i < FUTEX_NWAIT; i++) {
-        if (!g_futex[i].used) continue;
-        task_t *wt = (task_t *)g_futex[i].task;
-        uint64_t va = g_futex[i].uaddr;
-        uint64_t nowp = (wt && wt->cr3) ? vmm_translate_in(wt->cr3, va & ~(uint64_t)(PAGE_SIZE - 1)) : 0;
-        int cur = nowp ? *(volatile int *)hhdm(nowp | (va & (PAGE_SIZE - 1))) : 0;
-        kprintf("[futex] slot %d key=%lx as=%lx uaddr=%lx task=%d parked because *uaddr==%d; it is %d now%s\n",
-                i, g_futex[i].key, (unsigned long)(uintptr_t)g_futex[i].as, va,
-                wt ? wt->id : -1, g_futex[i].val, cur,
-                nowp ? "" : " -- ITS PAGE IS NOT MAPPED ANY MORE");
-    }
-    unsigned long n = g_futex_ring_i < FUTEX_RING_N ? g_futex_ring_i : FUTEX_RING_N;
-    if (!n) return;
-    kprintf("[futex] the last %lu operations (oldest first):\n", n);
-    for (unsigned long k = 0; k < n; k++) {
-        unsigned long idx = (g_futex_ring_i - n + k) % FUTEX_RING_N;
-        int parked = 0;
-        for (int i = 0; i < FUTEX_NWAIT; i++)
-            if (g_futex[i].used && g_futex[i].key == g_futex_ring[idx].key) { parked = 1; break; }
-        kprintf("[futex]   t%d %s uaddr=%lx key=%lx%s%s\n",
-                g_futex_ring[idx].tid, g_futex_ring[idx].wake ? "WAKE" : "WAIT",
-                g_futex_ring[idx].uaddr, g_futex_ring[idx].key,
-                g_futex_ring[idx].wake ? (g_futex_ring[idx].woke ? " -> woke one" : " -> woke NOBODY") : "",
-                parked ? "  [a thread is STILL parked on this key]" : "");
-    }
-}
-
-unsigned long g_tidaddr_unmapped, g_tidaddr_rescued;
-static int app_futex_wake_private(uint64_t uaddr, int val) {
-    struct app *a = cur();
-    uint64_t f = irq_save();
-    int woke = 0;
-    for (int i = 0; i < FUTEX_NWAIT && woke < val; i++)
-        if (g_futex[i].used && g_futex[i].key == uaddr && g_futex[i].as == (void *)a) {
-            task_t *wt = (task_t *)g_futex[i].task;
-            g_futex[i].used = 0;
-            if (wt && task_state_of(wt) != TASK_DEAD) { task_wake(wt); woke++; }
-        }
-    irq_restore(f);
-    if (woke)
-        kprintf("[futex] thread exit: tid address %lx was UNMAPPED, woke %d joiner(s) anyway\n",
-                (unsigned long)uaddr, woke);
-    return woke;
-}
-
-long app_futex(uint64_t uaddr, int op, int val, long timeout_ms) {
-    if (!vmm_user_ok(uaddr, 4)) return -1;
-    if (!vmm_translate(uaddr & ~(uint64_t)(PAGE_SIZE - 1))) return -1;
-    uint64_t key; void *as;
-    futex_key_of(uaddr, &key, &as);
-    if (!key) return -1;
-
-    if (op == FUTEX_WAIT) {
-        uint64_t f = irq_save();
-        if (*(volatile int *)uaddr != val) { irq_restore(f); return -1; }
-        int slot = -1;
-        for (int i = 0; i < FUTEX_NWAIT; i++) if (!g_futex[i].used) { slot = i; break; }
-        if (slot < 0) {
-            static int moaned;
-            if (!moaned) { moaned = 1;
-                kprintf("[futex] the wait table is FULL (%d slots) -- a wait is being "
-                        "reported as a timeout that never waited\n", FUTEX_NWAIT); }
-            irq_restore(f); return -1;
-        }
-        g_futex[slot].key = key; g_futex[slot].as = as; g_futex[slot].task = task_self();
-        g_futex[slot].uaddr = uaddr; g_futex[slot].val = val;
-        g_futex[slot].used = 1;
-        futex_note(0, uaddr, key, 0);
-        if (g_futex_trace && g_futex_traced < 240) {
-            g_futex_traced++;
-            kprintf("[futex] WAIT tid %d uaddr %lx key %lx\n", task_current_id(), uaddr, key);
-        }
-        irq_restore(f);
-        if (timeout_ms >= 0) {
-            task_block_timeout(timer_ms() + (uint64_t)timeout_ms);
-            int timed_out = futex_release(slot);
-            return timed_out ? -1 : 0;
-        }
-        task_block();
-        futex_release(slot);
-        return 0;
-    }
-    if (op == FUTEX_WAKE) {
-        uint64_t f = irq_save();
-        int woke = 0;
-        for (int i = 0; i < FUTEX_NWAIT && woke < val; i++)
-            if (g_futex[i].used && g_futex[i].key == key && g_futex[i].as == as) {
-                task_t *wt = (task_t *)g_futex[i].task;
-                g_futex[i].used = 0;
-                if (wt && task_state_of(wt) != TASK_DEAD) { task_wake(wt); woke++; }
-            }
-        irq_restore(f);
-        if (!woke) {
-            uint64_t g = irq_save();
-            for (int i = 0; i < FUTEX_NWAIT; i++)
-                if (g_futex[i].used && g_futex[i].uaddr == uaddr &&
-                    (g_futex[i].key != key || g_futex[i].as != as)) {
-                    kprintf("[futex] LOST WAKEUP: tid %d woke uaddr %lx (key %lx) and task %d is "
-                            "parked on the SAME uaddr under key %lx -- the page moved under it\n",
-                            task_current_id(), uaddr, key,
-                            g_futex[i].task ? ((task_t *)g_futex[i].task)->id : -1, g_futex[i].key);
-                    break;
-                }
-            irq_restore(g);
-        }
-        futex_note(1, uaddr, key, woke);
-        if (g_futex_trace && g_futex_traced < 240) {
-            g_futex_traced++;
-            kprintf("[futex] WAKE tid %d uaddr %lx key %lx -> %d\n",
-                    task_current_id(), uaddr, key, woke);
-        }
-        return woke;
-    }
-    return -1;
-}
-
 void app_jail_next(uint32_t promises, const char *path) {
     g_jail_promises = promises;
     int i = 0; if (path) while (path[i] && i < 63) { g_jail_path[i] = path[i]; i++; }
     g_jail_path[i] = 0;
     g_pend_jail = 1;
 }
-
-void app_set_traced(app_t *a, int on) { struct app *ap = (struct app *)a; if (ap) ap->traced = on ? 1 : 0; }
-int  app_is_traced(app_t *a)          { struct app *ap = (struct app *)a; return ap ? ap->traced : 0; }
 
 #define GFX_MAX_W 1024
 #define GFX_MAX_H 768
@@ -1310,7 +936,7 @@ void app_core_dump(struct registers *r) {
         if (app_vma_info((app_t *)a, i, &reg[nreg].va, &reg[nreg].len, &prot) == 0) nreg++;
     }
 
-    uint64_t core_cap = (a->rlim_core && a->rlim_core < CORE_MAX) ? a->rlim_core : CORE_MAX;
+    uint64_t core_cap = limits_core(a) < CORE_MAX ? limits_core(a) : CORE_MAX;
     const int NOTESZ = 12 + 8 + 336;
     int phnum = 1 + nreg;
     uint64_t off_note = 64 + (uint64_t)phnum * 56;
@@ -1466,6 +1092,7 @@ app_t *app_spawn(const void *elf, const char *title, uint64_t elfsz) {
     app_slot_publish(a);
     descriptors_start(a, g_pend_linux);
     mappings_start(a);
+    process_state_start(a);
     a->pid = app_new_pid();
     a->pgid = a->sid = a->pid;
     if (g_pend_out_to || g_pend_parent) {
@@ -1484,11 +1111,7 @@ app_t *app_spawn(const void *elf, const char *title, uint64_t elfsz) {
         a->launch_arg[ai] = 0; g_have_pend = 0;
     }
     if (g_pend_jail) {
-        a->promises = g_jail_promises; a->pledged = 1;
-        if (g_jail_path[0]) {
-            int pi = 0; while (g_jail_path[pi] && pi < (int)sizeof a->uv[0].path - 1) { a->uv[0].path[pi] = g_jail_path[pi]; pi++; }
-            a->uv[0].path[pi] = 0; a->uv[0].perms = UV_R | UV_W; a->nuv = 1; a->uv_active = 1;
-        }
+        rights_jail(a, g_jail_promises, g_jail_path);
         g_pend_jail = 0;
     }
     int take_linux = g_pend_linux;
@@ -1658,21 +1281,6 @@ static void fork_child_trampoline(void) {
     iret_to_user(&a->fork_frame);
 }
 
-static void thread_trampoline(void) {
-    task_finish_switch();
-    task_t *t = task_self();
-    if (!t || !t->start_frame) {
-        kprintf("[task] thread %d reached its trampoline with no start frame -- "
-                "it was made runnable before its context was complete (M2014)\n",
-                t ? t->id : -1);
-        task_exit();
-    }
-    struct registers f = *t->start_frame;
-    kfree(t->start_frame);
-    t->start_frame = 0;
-    iret_to_user(&f);
-}
-
 static int app_slot(struct app *a) {
     long i = a - apps;
     return (i >= 0 && i < MAX_APPS) ? (int)i : -1;
@@ -1683,15 +1291,6 @@ int app_is_killed(app_t *a) { return a->kill; }
 int app_current_pid(void) { struct app *a = cur(); return a ? a->pid : -1; }
 
 void app_sync(void) { }
-
-int app_seccomp_filter_install(const void *progv, int n) {
-    struct app *a = cur(); if (!a) return -1;
-    const struct bpf_insn *prog = (const struct bpf_insn *)progv;
-    if (n <= 0 || n > BPF_MAXINSN || bpf_verify(prog, n) != 0) return -1;
-    for (int i = 0; i < n; i++) a->seccomp_prog[i] = prog[i];
-    a->seccomp_n = n;
-    return 0;
-}
 
 int app_live_pids(int *out, int max) {
     int n = 0;
@@ -1804,12 +1403,6 @@ long app_prctl(int option, uint64_t arg2) {
     }
     return -1;
 }
-int app_seccomp_filter_active(app_t *ap) { return ap && ((struct app *)ap)->seccomp_n > 0; }
-long app_seccomp_filter_check(app_t *ap, uint64_t nr, uint64_t a0, uint64_t a1, uint64_t a2) {
-    struct app *a = (struct app *)ap;
-    struct bpf_ctx ctx = { (uint32_t)nr, (uint32_t)a0, (uint32_t)a1, (uint32_t)a2, 0 };
-    return bpf_run_prog(a->seccomp_prog, a->seccomp_n, &ctx);
-}
 
 void app_set_next_env(const char *e) {
     for (int k = 0; k < LX_PEND_ENV; k++)
@@ -1822,11 +1415,9 @@ static long app_fork_common(struct registers *r, uint64_t child_rsp, int share_v
     struct app *p = cur();
     if (!p || !r) return -1;
 
-    if (p->rlim_nproc) {
-        uint64_t nch = 0;
-        for (int i = 0; i < MAX_APPS; i++) if (apps[i].used && !apps[i].exited && apps[i].parent == p->pid) nch++;
-        if (nch >= p->rlim_nproc) return -1;
-    }
+    uint64_t nch = 0;
+    for (int i = 0; i < MAX_APPS; i++) if (apps[i].used && !apps[i].exited && apps[i].parent == p->pid) nch++;
+    if (nch >= limits_processes(p)) return -1;
 
     struct app *a = app_slot_claim();
     if (!a) return -1;
@@ -1843,7 +1434,7 @@ static long app_fork_common(struct registers *r, uint64_t child_rsp, int share_v
 
     a->cr3 = vmm_create_address_space();
     if (!a->cr3) { a->used = 0; return -1; }
-    if (mappings_fork(a, p) != 0 || descriptors_fork(a, p) != 0) { vmm_destroy_address_space(a->cr3); a->used = 0; return -1; }
+    if (mappings_fork(a, p) != 0 || descriptors_fork(a, p) != 0 || process_state_fork(a, p) != 0) { vmm_destroy_address_space(a->cr3); a->used = 0; return -1; }
     if (share_vm) a->vfork_parent = p->pid;
 
     a->entry = p->entry; a->ustack = p->ustack; a->heap_end = p->heap_end;
@@ -1851,16 +1442,6 @@ static long app_fork_common(struct registers *r, uint64_t child_rsp, int share_v
     a->lxabi = p->lxabi;
     window_take_color(a, p);
     a->out_to = p->out_to;
-    a->rlim_nproc = p->rlim_nproc;
-    a->rlim_as = p->rlim_as; a->rlim_data = p->rlim_data;
-    a->rlim_nofile = p->rlim_nofile;
-    a->rlim_cpu = p->rlim_cpu;
-    a->rlim_fsize = p->rlim_fsize;
-    a->rlim_memlock = p->rlim_memlock;
-    a->rlim_core = p->rlim_core;
-    a->promises = p->promises; a->pledged = p->pledged;
-    a->nuv = p->nuv; a->uv_active = p->uv_active; a->uv_locked = p->uv_locked;
-    for (int i = 0; i < APP_NUNVEIL; i++) a->uv[i] = p->uv[i];
     int li = 0; while (p->launch_arg[li] && li < 127) { a->launch_arg[li] = p->launch_arg[li]; li++; }
     a->launch_arg[li] = 0;
     a->parent = p->pid;
@@ -1869,8 +1450,6 @@ static long app_fork_common(struct registers *r, uint64_t child_rsp, int share_v
     vfs_cwd_inherit(a);
     { int ci = 0; for (; p->cwd_path[ci] && ci < (int)sizeof a->cwd_path - 1; ci++) a->cwd_path[ci] = p->cwd_path[ci];
       a->cwd_path[ci] = 0; }
-    a->seccomp_n = p->seccomp_n;
-    for (int i = 0; i < p->seccomp_n && i < BPF_MAXINSN; i++) a->seccomp_prog[i] = p->seccomp_prog[i];
     { task_t *pt = task_self();
       a->fork_sig_blocked = pt ? pt->sig_blocked : 0; }
 
@@ -1920,150 +1499,6 @@ void app_vfork_release(app_t *ap) {
 }
 
 long app_fork(struct registers *r) { return app_fork_at(r, 0); }
-
-void app_task_forget_everywhere(void *t) {
-    if (!t) return;
-    app_futex_forget(t);
-}
-
-static int app_thr_room(struct app *a) {
-    for (int i = 0; i < APP_MAXTHREAD; i++) {
-        task_t *t = a->thr[i];
-        if (!t || (t->state == TASK_DEAD && __atomic_load_n(&t->off_cpu, __ATOMIC_ACQUIRE))) return 1;
-    }
-    return 0;
-}
-
-static int app_thr_install(struct app *a, task_t *nt) {
-    for (int i = 0; i < APP_MAXTHREAD; i++) {
-        task_t *exp = 0;
-        if (!a->thr[i] &&
-            __atomic_compare_exchange_n(&a->thr[i], &exp, nt, 0, __ATOMIC_ACQ_REL, __ATOMIC_RELAXED))
-            return i;
-    }
-    for (int i = 0; i < APP_MAXTHREAD; i++) {
-        task_t *t = a->thr[i];
-        if (!t || t == nt || t->state != TASK_DEAD) continue;
-        if (!__atomic_load_n(&t->off_cpu, __ATOMIC_ACQUIRE)) continue;
-        if (!__atomic_compare_exchange_n(&a->thr[i], &t, nt, 0, __ATOMIC_ACQ_REL, __ATOMIC_RELAXED))
-            continue;
-        app_task_forget_everywhere(t);
-        task_free(t);
-        return i;
-    }
-    return -1;
-}
-
-long app_clone(struct registers *r, uint64_t fn, uint64_t stack, uint64_t arg) {
-    struct app *a = cur();
-    if (!a || !r || !fn || !stack) return -1;
-    struct registers *f = kmalloc(sizeof *f);
-    if (!f) return -1;
-    *f = *r;
-    f->rip = fn; f->rsp = stack; f->rdi = arg; f->rax = 0;
-    f->rflags |= 0x200;
-    task_t *t = task_create_stack_suspended(thread_trampoline, a->cr3, a, 256 * 1024);
-    if (!t) { kfree(f); return -1; }
-    t->start_frame = f;
-    if (app_thr_install(a, t) < 0) {
-        t->start_frame = 0; kfree(f); task_cont(t);
-        return -1;
-    }
-    task_cont(t);
-    return t->id;
-}
-
-#define LXC_SETTLS          0x00080000
-#define LXC_PARENT_SETTID   0x00100000
-#define LXC_CHILD_CLEARTID  0x00200000
-#define LXC_CHILD_SETTID    0x01000000
-long app_clone_linux(struct registers *r, unsigned long flags, uint64_t stack,
-                     uint64_t ptid, uint64_t ctid, uint64_t tls) {
-    struct app *a = cur();
-    if (!a || !r || !stack) return -1;
-    if (!app_thr_room(a)) return -1;
-
-    struct registers *f = kmalloc(sizeof *f);
-    if (!f) return -1;
-    *f = *r;
-    f->rsp = stack;
-    f->rax = 0;
-    f->rflags |= 0x200;
-    task_t *t = task_create_stack_suspended(thread_trampoline, a->cr3, a, 256 * 1024);
-    if (!t) { kfree(f); return -1; }
-    t->start_frame = f;
-    t->fs_base = (flags & LXC_SETTLS) ? tls : task_fs_base();
-    if (flags & LXC_CHILD_CLEARTID) t->clear_child_tid = ctid;
-    if ((flags & LXC_CHILD_SETTID) && vmm_user_ok(ctid, 4)) *(volatile int *)ctid = t->id;
-    if (app_thr_install(a, t) < 0) {
-        t->clear_child_tid = 0; t->start_frame = 0; kfree(f); task_cont(t);
-        return -1;
-    }
-    if ((flags & LXC_PARENT_SETTID) && vmm_user_ok(ptid, 4)) *(volatile int *)ptid = t->id;
-    task_cont(t);
-    return t->id;
-}
-
-int app_is_main_thread(void) {
-    struct app *a = cur();
-    return !a || !a->task || a->task == task_self();
-}
-
-void app_thread_exit(void) {
-    app_futex_forget(task_self());
-    uint64_t rp = task_robust();
-    if (rp && vmm_user_ok(rp, sizeof(robust_t))) {
-        robust_t *r = (robust_t *)rp;
-        int n = r->n, tid = task_current_id();
-        if (n < 0) n = 0;
-        if (n > ROBUST_MAX) n = ROBUST_MAX;
-        for (int i = 0; i < n; i++) {
-            uint64_t fa = (uint64_t)r->held[i];
-            if (!vmm_user_ok(fa, 4)) continue;
-            volatile int *w = (volatile int *)fa;
-            if ((*w & FUTEX_TID_MASK) == tid) {
-                *w |= FUTEX_OWNER_DIED;
-                app_futex(fa, FUTEX_WAKE, 1, -1);
-            }
-        }
-    }
-    uint64_t ct = task_self()->clear_child_tid;
-    if (ct) {
-        int mapped = vmm_user_ok(ct, 4) &&
-                     vmm_translate(ct & ~(uint64_t)(PAGE_SIZE - 1)) != 0;
-        if (mapped) { *(volatile int *)ct = 0; app_futex(ct, FUTEX_WAKE, 1, -1); }
-        else {
-            g_tidaddr_unmapped++;
-            if (app_futex_wake_private(ct, 1))
-                g_tidaddr_rescued++;
-        }
-    }
-    task_exit();
-}
-
-long app_set_tid_address(uint64_t tidptr) {
-    task_t *t = task_self(); if (!t) return -1;
-    t->clear_child_tid = tidptr;
-    return task_current_id();
-}
-
-int app_gettid(void) { return task_current_id(); }
-
-long app_join(int tid) {
-    struct app *a = cur();
-    if (!a) return -1;
-    int slot = -1;
-    for (int i = 0; i < APP_MAXTHREAD; i++) if (a->thr[i] && a->thr[i]->id == tid) { slot = i; break; }
-    if (slot < 0) return -1;
-    task_t *t = a->thr[slot];
-    __asm__ volatile("sti");
-    while (t->state != TASK_DEAD || !__atomic_load_n(&t->off_cpu, __ATOMIC_ACQUIRE))
-        task_sleep_ms(5);
-    a->thr[slot] = 0;
-    app_futex_forget(t);
-    task_free(t);
-    return 0;
-}
 
 long app_exec(struct registers *r, const char *name, const char *arg) {
     struct app *a = cur();
@@ -2144,7 +1579,7 @@ long app_exec(struct registers *r, const char *name, const char *arg) {
         for (int i = 0; i < APP_MAXTHREAD; i++) {
             task_t *t = a->thr[i];
             if (!t || t == me || !app_task_reapable(t)) continue;
-            app_task_forget_everywhere(t);
+            app_futex_forget(t);
             app_task_release(t);
             a->thr[i] = 0;
         }
@@ -2196,183 +1631,6 @@ fail:
     __asm__ volatile("push %0; popfq" : : "r"(flags) : "memory", "cc");
     mappings_finish_exec(a, 0);
     vmm_destroy_address_space(new_cr3);
-    return -1;
-}
-
-#define RFLAGS_TF (1ull << 8)
-
-long app_singlestep(struct registers *r, int n) {
-    struct app *a = cur();
-    if (!a || !r) return -1;
-    if (n < 1) n = 1;
-    if (n > APP_SSTEP_N) n = APP_SSTEP_N;
-    a->sstep_n = 0;
-    a->sstep_remaining = n;
-    r->rflags |= RFLAGS_TF;
-    return n;
-}
-
-static long app_trace_stop(int signo);
-
-void app_singlestep_trap(struct registers *r) {
-    struct app *a = cur();
-    if (a && a->ptraced && a->trace_stepping) {
-        if (r) r->rflags &= ~RFLAGS_TF;
-        a->trace_stepping = 0;
-        app_trace_stop(SIGTRAP);
-        return;
-    }
-    if (!a || a->sstep_remaining <= 0) {
-        if (r) r->rflags &= ~RFLAGS_TF;
-        return;
-    }
-    if (a->sstep_n < APP_SSTEP_N) a->sstep_rips[a->sstep_n++] = r->rip;
-    if (--a->sstep_remaining > 0) r->rflags |= RFLAGS_TF;
-    else                          r->rflags &= ~RFLAGS_TF;
-}
-
-int app_sstep_get(app_t *a, uint64_t *out, int max) {
-    if (!a || !out) return 0;
-    int n = a->sstep_n; if (n > max) n = max;
-    for (int i = 0; i < n; i++) out[i] = a->sstep_rips[i];
-    return n;
-}
-
-long app_seccomp_arm(int nr) {
-    struct app *a = cur();
-    if (!a || nr < 0 || nr >= 128) return -1;
-    a->sc_mask[nr >> 6] |= (1ull << (nr & 63));
-    a->sc_armed = 1;
-    return 0;
-}
-int app_seccomp_traps(app_t *a, uint64_t nr) {
-    return a && a->sc_armed && nr < 128 && (a->sc_mask[nr >> 6] & (1ull << (nr & 63))) != 0;
-}
-long app_seccomp_notify(app_t *a, uint64_t nr, uint64_t b1, uint64_t b2, uint64_t b3, int *run_real) {
-    uint64_t f = irq_save();
-    a->sc_nr = nr; a->sc_a = b1; a->sc_b = b2; a->sc_c = b3;
-    a->sc_run_real = 1; a->sc_retval = 0;
-    a->sc_pending = 1;
-    if (a->sc_sup) { task_wake((task_t *)a->sc_sup); a->sc_sup = 0; }
-    irq_restore(f);
-    task_block();
-    *run_real = a->sc_run_real;
-    return a->sc_retval;
-}
-long app_seccomp_wait(int childpid, uint64_t *ev) {
-    struct app *c = app_by_pid(childpid);
-    if (!c) return -1;
-    uint64_t f = irq_save();
-    if (!c->sc_pending) {
-        c->sc_sup = (void *)task_self();
-        irq_restore(f);
-        task_block();
-        f = irq_save();
-        c->sc_sup = 0;
-    }
-    int pending = c->sc_pending;
-    uint64_t nr = c->sc_nr, a1 = c->sc_a, a2 = c->sc_b, a3 = c->sc_c;
-    irq_restore(f);
-    if (!pending) return 0;
-    ev[0] = nr; ev[1] = a1; ev[2] = a2; ev[3] = a3;
-    return 1;
-}
-long app_seccomp_reply(int childpid, int run_real, long retval) {
-    struct app *c = app_by_pid(childpid);
-    if (!c) return -1;
-    uint64_t f = irq_save();
-    if (!c->sc_pending) { irq_restore(f); return -1; }
-    c->sc_run_real = run_real; c->sc_retval = retval;
-    c->sc_pending = 0;
-    if (c->task) task_wake((task_t *)c->task);
-    irq_restore(f);
-    return 0;
-}
-
-static long app_trace_stop(int signo) {
-    struct app *a = cur();
-    uint64_t f = irq_save();
-    a->trace_sig = signo;
-    a->trace_stopped = 1;
-    if (a->trace_sup) { task_wake((task_t *)a->trace_sup); a->trace_sup = 0; }
-    irq_restore(f);
-    task_block();
-    a->trace_stopped = 0;
-    return 0;
-}
-
-int app_trace_on_signal(app_t *a, int signo) {
-    struct app *ap = (struct app *)a;
-    if (!ap || !ap->ptraced) return 0;
-    app_trace_stop(signo);
-    return 1;
-}
-
-long app_ptrace(long req, int pid, uint64_t addr, uint64_t data) {
-    struct app *me = cur();
-    if (!me) return -1;
-    if (req == PT_TRACEME) { me->ptraced = 1; return 0; }
-
-    struct app *t = app_by_pid(pid);
-    if (!t || t->parent != me->pid) return -1;
-
-    if (req == PT_WAIT) {
-        uint64_t f = irq_save();
-        if (!t->trace_stopped) {
-            t->trace_sup = (void *)task_self();
-            irq_restore(f);
-            task_block();
-            f = irq_save();
-            t->trace_sup = 0;
-        }
-        int stopped = t->trace_stopped, sig = t->trace_sig;
-        irq_restore(f);
-        return stopped ? sig : -1;
-    }
-
-    if (!t->ptraced || !t->trace_stopped) return -1;
-    switch (req) {
-    case PT_PEEKDATA: {
-        uint64_t word = 0;
-        if (app_process_vm_read(pid, addr, &word, sizeof word) != (long)sizeof word) return -1;
-        return (long)word;
-    }
-    case PT_POKEDATA:
-        return app_process_vm_write(pid, addr, &data, sizeof data) == (long)sizeof data ? 0 : -1;
-    case PT_GETREGS: {
-        struct registers *u = task_uframe((task_t *)t->task);
-        if (!u || !vmm_user_ok(addr, sizeof *u)) return -1;
-        __builtin_memcpy((void *)addr, u, sizeof *u);
-        return 0;
-    }
-    case PT_SETREGS: {
-        struct registers *u = task_uframe((task_t *)t->task);
-        if (!u || !vmm_user_ok(addr, sizeof *u)) return -1;
-        struct registers nw; __builtin_memcpy(&nw, (void *)addr, sizeof nw);
-        nw.cs = u->cs; nw.ss = u->ss; nw.int_no = u->int_no; nw.err_code = u->err_code;
-        nw.rflags = (nw.rflags & 0x0CD5ull) | 0x202ull;
-        *u = nw;
-        return 0;
-    }
-    case PT_CONT: {
-        uint64_t f = irq_save();
-        t->trace_stopped = 0;
-        if (t->task) task_wake((task_t *)t->task);
-        irq_restore(f);
-        return 0;
-    }
-    case PT_SINGLESTEP: {
-        struct registers *u = task_uframe((task_t *)t->task);
-        if (!u) return -1;
-        u->rflags |= RFLAGS_TF;
-        t->trace_stepping = 1;
-        uint64_t f = irq_save();
-        t->trace_stopped = 0;
-        if (t->task) task_wake((task_t *)t->task);
-        irq_restore(f);
-        return 0;
-    }
-    }
     return -1;
 }
 

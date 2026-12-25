@@ -90,32 +90,27 @@ fn on_present_page(process: Process, mapping: Option<&Mapping>, page: u64, entry
     done(allowing.and_then(|mapping| tables::protect_entry(page, entry, page_flags(mapping.access))))
 }
 
-fn bring_back(page: u64, mapping: Option<&Mapping>, value: u64) -> Option<()> {
+fn bring_back(root: u64, page: u64, mapping: Option<&Mapping>, value: u64) -> Option<()> {
     let frame = Frame::new()?;
     swap::take((value / PAGE) as usize, &frame)?;
-    tables::map(
-        tables::root(),
-        page,
-        frame.address(),
-        page_flags(mapping.map_or(READ | WRITE, |mapping| mapping.access)),
-    )?;
+    tables::map(root, page, frame.address(), page_flags(mapping.map_or(READ | WRITE, |mapping| mapping.access)))?;
     frame.into_address();
     Some(())
 }
 
-fn map_empty(page: u64, access: u8) -> Option<()> {
+fn map_empty(root: u64, page: u64, access: u8) -> Option<()> {
     let frame = Frame::zeroed()?;
-    tables::map(tables::root(), page, frame.address(), page_flags(access))?;
+    tables::map(root, page, frame.address(), page_flags(access))?;
     frame.into_address();
     COUNTS.empty.fetch_add(1, Relaxed);
     Some(())
 }
 
-fn map_empty_huge(address: u64) -> Option<()> {
+fn map_empty_huge(root: u64, address: u64) -> Option<()> {
     let run = frames::huge_run()?;
     // SAFETY: nobody else knows these frames yet.
     unsafe { window::<u8>(run).write_bytes(0, HUGE_PAGE as usize) };
-    let is_mapped = tables::map_huge(address & !(HUGE_PAGE - 1), run, page_flags(READ | WRITE));
+    let is_mapped = tables::map_huge(root, address & !(HUGE_PAGE - 1), run, page_flags(READ | WRITE));
     if is_mapped.is_none() {
         frames::release_run(run, HUGE_PAGE / PAGE);
     }
@@ -123,7 +118,7 @@ fn map_empty_huge(address: u64) -> Option<()> {
 }
 
 /// A program that uses a buffer usually uses all of it, so the pages behind come along.
-fn map_memory_file(mapping: &Mapping, page: u64) -> Option<()> {
+fn map_memory_file(root: u64, mapping: &Mapping, page: u64) -> Option<()> {
     let Content::MemoryFile { file, offset } = &mapping.content else { return None };
     let flags = page_flags(mapping.access);
     let flags = if mapping.is_shared || flags & WRITABLE == 0 { flags } else { flags & !WRITABLE | COPY_ON_WRITE };
@@ -136,34 +131,33 @@ fn map_memory_file(mapping: &Mapping, page: u64) -> Option<()> {
         let Some(frame) = file.file().frame_at(offset + (address - mapping.start)).and_then(Frame::shared) else {
             break;
         };
-        tables::map(tables::root(), address, frame.address(), flags)?;
+        tables::map(root, address, frame.address(), flags)?;
         frame.into_address();
         count += 1;
     }
     (count > 0).then_some(())
 }
 
-fn resolve(process: Process, address: u64, access: u8) -> Step {
+fn resolve(process: Process, space: &Space, root: u64, address: u64, access: u8) -> Step {
     let page = page_of(address);
-    let space = space(process);
     let mapping = space.ranges.find(address);
-    let entry = tables::pages(tables::root(), page..page + PAGE).next().map(|(_, entry)| entry);
+    let entry = tables::pages(root, page..page + PAGE).next().map(|(_, entry)| entry);
     let value = entry.map_or(0, |entry| entry.load(Relaxed));
     if let Some(entry) = entry.filter(|_| value & PRESENT != 0) {
         let page = if value & HUGE != 0 { page & !(HUGE_PAGE - 1) } else { page };
         return on_present_page(process, mapping, page, entry, access);
     }
     if value & SWAPPED != 0 {
-        return done(bring_back(page, mapping, value));
+        return done(bring_back(root, page, mapping, value));
     }
     let Some(mapping) = mapping.filter(|mapping| allows(mapping, access)) else { return Step::Refused };
     if mapping.is_watched && supply::is_supplied_by_itself(process) {
         return Step::AskProgram;
     }
     match &mapping.content {
-        Content::Zeros => done(map_empty(page, mapping.access)),
-        Content::HugeZeros => done(map_empty_huge(address)),
-        Content::MemoryFile { .. } => done(map_memory_file(mapping, page)),
+        Content::Zeros => done(map_empty(root, page, mapping.access)),
+        Content::HugeZeros => done(map_empty_huge(root, address)),
+        Content::MemoryFile { .. } => done(map_memory_file(root, mapping, page)),
         Content::File { .. } => Step::ReadFile(mapping.clone()),
     }
 }
@@ -178,7 +172,8 @@ pub fn handle(address: u64, error: u64) -> bool {
     if task::repair_thread_pointer() {
         return true;
     }
-    match resolve(process, address, access_of(error)) {
+    let step = resolve(process, &space(process), tables::root(), address, access_of(error));
+    match step {
         Step::Done => count_for(process, false),
         Step::Refused => return false,
         Step::AskProgram => supply::ask_for(page_of(address)),
@@ -189,4 +184,30 @@ pub fn handle(address: u64, error: u64) -> bool {
         }
     }
     true
+}
+
+/// Makes the byte present for an access by another process, and says where it is. A file is not read for that.
+fn find_for_other(process: Process, space: &Space, address: u64, access: u8) -> Option<u64> {
+    let root = root_of(process);
+    let is_done = matches!(resolve(process, space, root, address, access), Step::Done);
+    is_done.then(|| tables::translate(root, address))?
+}
+
+/// The caller stays inside one page.
+pub fn read_other(process: Process, address: u64, out: &mut [u8]) -> Option<()> {
+    let space = space(process);
+    let from = find_for_other(process, &space, address, READ)?;
+    // SAFETY: the page stays while the space is locked, and the window maps it.
+    unsafe { window::<u8>(from).copy_to_nonoverlapping(out.as_mut_ptr(), out.len()) };
+    Some(())
+}
+
+pub fn write_other(process: Process, address: u64, data: &[u8]) -> Option<()> {
+    let space = space(process);
+    let to = find_for_other(process, &space, address, WRITE)?;
+    // The process can run on another CPU, which still knows the page that was shared.
+    flush::others_forget();
+    // SAFETY: as in `read_other`.
+    unsafe { window::<u8>(to).copy_from_nonoverlapping(data.as_ptr(), data.len()) };
+    Some(())
 }

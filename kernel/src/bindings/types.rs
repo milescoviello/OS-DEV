@@ -30,25 +30,15 @@ pub const O_CREAT: u32 = 8;
 pub const ISIG: u32 = 1;
 pub const ICANON: u32 = 2;
 pub const ECHO: u32 = 8;
+pub const RLIMIT_CPU: u32 = 0;
+pub const RLIMIT_FSIZE: u32 = 1;
+pub const RLIMIT_DATA: u32 = 2;
+pub const RLIMIT_CORE: u32 = 4;
+pub const RLIMIT_NOFILE: u32 = 7;
+pub const RLIMIT_MEMLOCK: u32 = 8;
+pub const RLIMIT_NPROC: u32 = 6;
+pub const RLIMIT_AS: u32 = 9;
 pub type app_t = app;
-#[repr(C)]
-#[derive(Debug, Copy, Clone)]
-pub struct bpf_insn {
-    pub op: u8,
-    pub a: u8,
-    pub b: u8,
-    pub _pad: u8,
-    pub imm: i32,
-}
-#[repr(C)]
-#[derive(Debug, Copy, Clone)]
-pub struct bpf_ctx {
-    pub dir: u32,
-    pub proto: u32,
-    pub sport: u32,
-    pub dport: u32,
-    pub len: u32,
-}
 #[repr(C)]
 #[derive(Debug)]
 pub struct registers {
@@ -119,7 +109,6 @@ pub struct task {
     pub fault_depth: core::ffi::c_int,
     pub wake_pending: core::ffi::c_int,
     pub uframe: *mut registers,
-    pub start_frame: *mut registers,
     pub fs_base: u64,
     pub fs_stamp: u64,
     pub fs_core: core::ffi::c_int,
@@ -208,7 +197,6 @@ pub struct app {
     pub cwd_path: [core::ffi::c_char; 160usize],
     pub fork_sig_blocked: u64,
     pub lxabi: core::ffi::c_int,
-    pub traced: core::ffi::c_int,
     pub gfx: *mut u32,
     pub gfx_w: core::ffi::c_int,
     pub gfx_h: core::ffi::c_int,
@@ -226,15 +214,9 @@ pub struct app {
     pub oom_adj: core::ffi::c_int,
     pub gdirty: core::ffi::c_int,
     pub launch_arg: [core::ffi::c_char; 128usize],
-    pub promises: u32,
-    pub pledged: core::ffi::c_int,
-    pub uv: [app__bindgen_ty_1; 8usize],
-    pub nuv: core::ffi::c_int,
     pub reaping: core::ffi::c_int,
     pub syshist: [core::ffi::c_uint; 460usize],
     pub syshist_seen: [core::ffi::c_uint; 460usize],
-    pub uv_active: core::ffi::c_int,
-    pub uv_locked: core::ffi::c_int,
     pub exec_img: *const core::ffi::c_void,
     pub exec_imgsz: u64,
     pub exec_argv: *const *const core::ffi::c_char,
@@ -245,47 +227,31 @@ pub struct app {
     pub sid: core::ffi::c_int,
     pub rchar: u64,
     pub wchar: u64,
-    pub rlim_nproc: u64,
-    pub rlim_as: u64,
-    pub rlim_data: u64,
-    pub rlim_nofile: u64,
-    pub rlim_cpu: u64,
     pub cpulimit_next: u64,
-    pub rlim_fsize: u64,
-    pub rlim_memlock: u64,
-    pub rlim_core: u64,
     pub pdeathsig: core::ffi::c_int,
     pub exit_code: core::ffi::c_int,
     pub kill_sig: core::ffi::c_int,
     pub zombie: core::ffi::c_int,
     pub waiting: core::ffi::c_int,
     pub ns_id: core::ffi::c_int,
-    pub sstep_rips: [u64; 64usize],
-    pub sstep_n: core::ffi::c_int,
-    pub sstep_remaining: core::ffi::c_int,
-    pub sc_mask: [u64; 2usize],
-    pub sc_armed: core::ffi::c_int,
-    pub sc_pending: core::ffi::c_int,
-    pub sc_nr: u64,
-    pub sc_a: u64,
-    pub sc_b: u64,
-    pub sc_c: u64,
-    pub sc_retval: core::ffi::c_long,
-    pub sc_run_real: core::ffi::c_int,
-    pub sc_sup: *mut core::ffi::c_void,
-    pub ptraced: core::ffi::c_int,
-    pub trace_stopped: core::ffi::c_int,
-    pub trace_sig: core::ffi::c_int,
-    pub trace_sup: *mut core::ffi::c_void,
-    pub trace_stepping: core::ffi::c_int,
-    pub seccomp_prog: [bpf_insn; 64usize],
-    pub seccomp_n: core::ffi::c_int,
 }
 #[repr(C)]
 #[derive(Debug, Copy, Clone)]
-pub struct app__bindgen_ty_1 {
-    pub path: [core::ffi::c_char; 48usize],
-    pub perms: u8,
+pub struct bpf_insn {
+    pub op: u8,
+    pub a: u8,
+    pub b: u8,
+    pub _pad: u8,
+    pub imm: i32,
+}
+#[repr(C)]
+#[derive(Debug, Copy, Clone)]
+pub struct bpf_ctx {
+    pub dir: u32,
+    pub proto: u32,
+    pub sport: u32,
+    pub dport: u32,
+    pub len: u32,
 }
 #[repr(C)]
 #[derive(Debug, Copy, Clone)]

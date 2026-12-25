@@ -6,7 +6,7 @@ use super::window::Window;
 use crate::bindings::*;
 use crate::mappings;
 use crate::memory::space;
-use crate::processes;
+use crate::processes::{self, limits, rights, trace as tracing};
 use crate::task::{self, account};
 use crate::trace;
 
@@ -219,18 +219,13 @@ impl Process {
     fn status(&self, out: &mut Window) -> fmt::Result {
         let program = self.program;
         // SAFETY: as in `pages`.
-        let (title, heap, regions, promises) = unsafe {
-            let promises = (app_is_pledged(program) != 0).then(|| app_promises(program));
-            (shown(app_title(program)), app_heap_bytes(program), app_vma_count(program), promises)
-        };
+        let (title, heap, regions) =
+            unsafe { (shown(app_title(program)), app_heap_bytes(program), app_vma_count(program)) };
         writeln!(out, "Name:\t{title}\nPid:\t{}\nState:\t{}", self.id, STATES[self.state])?;
         writeln!(out, "HeapKB:\t{}\nMmapRegions:\t{regions}", heap / 1024)?;
-        let Some(promises) = promises else { return writeln!(out, "Pledge:\t(unrestricted)") };
-        let mut names = [0; 64];
-        // SAFETY: the room is as large as the size passed with it.
-        let len = unsafe { app_pledge_format(promises, names.as_mut_ptr().cast(), names.len() as c_int) };
-        let names = &names[..usize::try_from(len).unwrap_or(0).min(names.len())];
-        writeln!(out, "Pledge:\t{}", Text(if names.is_empty() { b"(none)" } else { names }))
+        write!(out, "Pledge:\t")?;
+        self.print_own(out, rights::print)?;
+        writeln!(out)
     }
 
     fn statistics(&self, out: &mut Window) -> fmt::Result {
@@ -264,9 +259,9 @@ impl Process {
 
     fn steps(&self, out: &mut Window) -> fmt::Result {
         let mut taken = [0; 64];
-        // SAFETY: as in `pages`, and the room is as large as the size passed with it.
-        let count = unsafe { app_sstep_get(self.program, taken.as_mut_ptr(), taken.len() as c_int) };
-        steps(out, &taken[..usize::try_from(count).unwrap_or(0).min(taken.len())])
+        let count =
+            processes::Process::of(self.program.cast()).map_or(0, |process| tracing::steps(process, &mut taken));
+        steps(out, &taken[..count])
     }
 
     fn command(&self, out: &mut Window) -> fmt::Result {
@@ -316,7 +311,7 @@ impl Process {
             b"maps" => self.print_own(out, mappings::print_maps),
             // SAFETY: as in `pages`.
             b"comm" => writeln!(out, "{}", unsafe { shown(app_title(program)) }),
-            b"limits" => self.print_with(out, app_format_limits),
+            b"limits" => self.print_own(out, limits::print),
             b"auxv" => self.print_with(out, app_format_auxv),
             b"smaps" => self.print_own(out, mappings::print_usage),
             b"pagemap" => self.print_own(out, mappings::print_pages),
@@ -339,8 +334,10 @@ impl Process {
                 b"kill" => app_request_kill(program),
                 b"stop" => task_stop(app_task(program).cast()),
                 b"cont" => task_cont(app_task(program).cast()),
-                b"trace" => app_set_traced(program, 1),
-                b"untrace" => app_set_traced(program, 0),
+                b"trace" | b"untrace" => {
+                    let process = processes::Process::of(program.cast())?;
+                    tracing::set_logged(process, command == b"trace");
+                }
                 b"clearref" => space::clear_accessed(app_cr3(program)),
                 _ => return None,
             }

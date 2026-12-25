@@ -6,6 +6,7 @@ use capi::export;
 use super::send::{send, send_with_value};
 use super::{Sent, Signal, with};
 use crate::processes::Process;
+use crate::processes::limits::{self, Limit};
 use crate::{task, timer};
 
 const MOST: usize = 8;
@@ -118,10 +119,11 @@ export! {
     fn app_cpulimit_tick() {
         const REMIND_AFTER_TICKS: u64 = 100;
         let Some(process) = Process::current() else { return };
-        let (limit, next) = process.get(|program| (program.rlim_cpu, program.cpulimit_next));
+        let limit = limits::get(process, Limit::ProcessorTime);
+        let next = process.get(|program| program.cpulimit_next);
         // SAFETY: the running task stays while it runs.
         let used_ms = unsafe { task::current().as_ref() }.map_or(0, |task| task.utime_ms + task.stime_ms);
-        if limit != 0 && used_ms >= limit.saturating_mul(MS_PER_SECOND) && timer::ticks() >= next {
+        if used_ms >= limit.saturating_mul(MS_PER_SECOND) && timer::ticks() >= next {
             process.set(|program| program.cpulimit_next = timer::ticks() + REMIND_AFTER_TICKS);
             send(process, OUT_OF_TIME);
         }

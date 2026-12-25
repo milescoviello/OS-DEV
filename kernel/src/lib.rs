@@ -23,6 +23,7 @@ mod descriptors;
 mod disk_cipher;
 mod executable;
 mod files;
+mod futex;
 mod input;
 mod ipc;
 mod lock;

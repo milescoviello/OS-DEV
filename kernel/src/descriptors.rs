@@ -19,6 +19,7 @@ use core::ffi::c_int;
 use core::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, Ordering::Relaxed};
 
 use crate::lock::Lock;
+use crate::processes::limits::{self, Limit};
 use crate::processes::{MOST as MOST_PROCESSES, Process};
 use crate::wait::Wait;
 use crate::{log, memory_files};
@@ -108,8 +109,7 @@ impl Table {
     }
 
     fn has_room_for(&self, count: usize, process: Process) -> bool {
-        let limit = process.get(|program| program.rlim_nofile);
-        limit == 0 || (self.used_from(FIRST_NEW).count() + count) as u64 <= limit
+        (self.used_from(FIRST_NEW).count() + count) as u64 <= limits::get(process, Limit::Files)
     }
 
     fn add(&mut self, process: Process, start: usize, descriptor: Descriptor) -> Result<c_int, Descriptor> {
