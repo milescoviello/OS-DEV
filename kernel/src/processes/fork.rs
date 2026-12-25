@@ -3,7 +3,7 @@ use core::sync::atomic::Ordering::*;
 
 use super::limits::{self, Limit};
 use super::{Process, Stage, end, names, rights, threads, waiting_windows};
-use crate::bindings::registers;
+use crate::cpu::Registers;
 use crate::files::directory;
 use crate::lock::with_interrupts;
 use crate::task::{self, Task};
@@ -32,7 +32,7 @@ fn copy(child: Process, parent: Process) -> Option<()> {
     Some(())
 }
 
-fn add_task(child: Process, start: registers) -> Option<&'static mut Task> {
+fn add_task(child: Process, start: Registers) -> Option<&'static mut Task> {
     let new = threads::add_task(child, start)?;
     // SAFETY: the running task stays while it runs.
     let own = unsafe { &*task::current() };
@@ -41,7 +41,7 @@ fn add_task(child: Process, start: registers) -> Option<&'static mut Task> {
     Some(new)
 }
 
-fn fork(parent: Process, start: registers, waits: bool) -> Option<c_long> {
+fn fork(parent: Process, start: Registers, waits: bool) -> Option<c_long> {
     let children = parent.children().filter(|child| !child.has_ended()).count() as u64;
     (children < limits::get(parent, Limit::Processes)).then_some(())?;
     let child = Process::claim()?;
@@ -63,10 +63,10 @@ fn fork(parent: Process, start: registers, waits: bool) -> Option<c_long> {
     Some(id.into())
 }
 
-pub fn fork_here(process: Process, caller: &registers) -> Option<c_long> {
+pub fn fork_here(process: Process, caller: &Registers) -> Option<c_long> {
     fork_at(process, caller, caller.rsp, false)
 }
 
-pub fn fork_at(process: Process, caller: &registers, stack: u64, waits: bool) -> Option<c_long> {
-    fork(process, registers { rax: 0, rsp: stack, ..*caller }, waits)
+pub fn fork_at(process: Process, caller: &Registers, stack: u64, waits: bool) -> Option<c_long> {
+    fork(process, Registers { rax: 0, rsp: stack, ..*caller }, waits)
 }

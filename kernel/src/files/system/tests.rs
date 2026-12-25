@@ -5,9 +5,10 @@ use testkit::{Fold, Recording, Rng};
 
 use super::kernel::{self, Text, Times, Totals};
 use super::{SYSTEM, hardware, process};
-use crate::bindings::{registers, vmm_wss_t};
 use crate::console;
+use crate::cpu::Registers;
 use crate::files::{FileSystem, Path};
+use crate::memory::space::WorkingSet;
 use crate::processes::Title;
 
 const TITLES: [&CStr; 3] = [c"shell", c"a program", c"x"];
@@ -61,8 +62,8 @@ fn print_kernel(fold: &mut Fold, values: &[u64; 64], cpus: usize) {
     add(fold, |out| kernel::schedule(out, &tasks, count, uptime_ms, values[9], (total, free)));
 }
 
-fn frame(values: &[u64; 64]) -> registers {
-    const WORDS: usize = size_of::<registers>() / 8;
+fn frame(values: &[u64; 64]) -> Registers {
+    const WORDS: usize = size_of::<Registers>() / 8;
     let words: [u64; WORDS] = core::array::from_fn(|index| values[index % 64].wrapping_mul(0x9E37_79B9_7F4A_7C15));
     // SAFETY: the registers are numbers, and both have the same size.
     unsafe { core::mem::transmute(words) }
@@ -71,7 +72,7 @@ fn frame(values: &[u64; 64]) -> registers {
 fn print_process(fold: &mut Fold, values: &[u64; 64], memory: &[u8]) {
     let usage = || process::Usage { resident: values[34] % 100_000, heap_bytes: values[38] % 100_000_000 };
     let [referenced, dirty, writable] = [35, 36, 37].map(|index| values[index] % 1000);
-    let pages = vmm_wss_t { resident: values[34] % 100_000, referenced, dirty, writable };
+    let pages = WorkingSet { resident: values[34] % 100_000, referenced, dirty, writable };
     let task = &tasks(values)[1];
     let statistics = process::Statistics {
         id: 2,

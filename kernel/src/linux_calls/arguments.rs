@@ -3,7 +3,7 @@ use core::ops::Deref;
 
 use super::errors::{EFAULT, ESRCH, Errno};
 use super::paths;
-use crate::bindings::registers;
+use crate::cpu::Registers;
 use crate::files::Path;
 use crate::native_calls::{Arguments as Words, Plain};
 use crate::processes::Process;
@@ -22,11 +22,11 @@ impl<'a> Deref for Arguments<'a> {
 }
 
 impl<'a> Arguments<'a> {
-    pub fn new(registers: &'a mut registers) -> Self {
+    pub fn new(registers: &'a mut Registers) -> Self {
         Self(Words::new(registers, Process::current()))
     }
 
-    pub fn registers(&mut self) -> &mut registers {
+    pub fn registers(&mut self) -> &mut Registers {
         self.0.registers
     }
 

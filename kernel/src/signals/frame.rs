@@ -1,4 +1,4 @@
-use crate::bindings::registers;
+use crate::cpu::Registers;
 
 pub const WORDS: usize = 55;
 pub const SIZE: u64 = WORDS as u64 * 8;
@@ -48,7 +48,7 @@ pub struct Stack {
 
 pub struct Frame<'a> {
     pub returns_to: u64,
-    pub registers: &'a registers,
+    pub registers: &'a Registers,
     pub stack: Stack,
     pub fault: Option<Fault>,
     pub mask: u64,
@@ -66,8 +66,8 @@ pub struct Context {
     pub mask: u64,
 }
 
-fn general(from: &registers) -> [u64; 18] {
-    let &registers {
+fn general(from: &Registers) -> [u64; 18] {
+    let &Registers {
         r8, r9, r10, r11, r12, r13, r14, r15, rdi, rsi, rbp, rbx, rdx, rax, rcx, rsp, rip, rflags, ..
     } = from;
     [r8, r9, r10, r11, r12, r13, r14, r15, rdi, rsi, rbp, rbx, rdx, rax, rcx, rsp, rip, rflags]
@@ -116,7 +116,7 @@ impl Context {
         self.registers[16]
     }
 
-    pub fn put_into(&self, out: &mut registers) {
+    pub fn put_into(&self, out: &mut Registers) {
         const CHANGEABLE: u64 = 1 << 18 | 1 << 16 | 1 << 11 | 1 << 10 | 1 << 8 | 1 << 7 | 1 << 6 | 1 << 4 | 1 << 2 | 1;
         const ALWAYS_SET: u64 = 0x202;
         let flags;
@@ -132,9 +132,9 @@ impl Context {
 mod tests {
     use super::*;
 
-    fn numbered() -> registers {
+    fn numbered() -> Registers {
         // SAFETY: plain numbers.
-        let mut registers: registers = unsafe { core::mem::zeroed() };
+        let mut registers: Registers = unsafe { core::mem::zeroed() };
         [
             registers.r8,
             registers.r9,

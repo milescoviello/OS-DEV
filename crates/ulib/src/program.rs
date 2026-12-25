@@ -1,7 +1,7 @@
 use core::fmt::Debug;
 
-use crate::bindings::{SYS_exit, SYS_getarg};
 use crate::calls::{ask, call};
+use abi::{SYS_exit, SYS_getarg};
 
 pub fn exit(code: i32) -> ! {
     loop {

@@ -1,6 +1,6 @@
 use core::sync::atomic::{AtomicBool, Ordering::Relaxed};
 
-use crate::bindings::registers;
+use crate::cpu::Registers;
 use crate::cpu::interrupt::irq_install_handler;
 use crate::input;
 use crate::port::Port;
@@ -55,7 +55,7 @@ pub fn put(byte: u8) {
     IS_STUCK.store(!is_sent, Relaxed);
 }
 
-unsafe extern "C" fn receive(_: *mut registers) {
+unsafe extern "C" fn receive(_: *mut Registers) {
     while STATUS.read() & HAS_DATA != 0 {
         input::push(DATA.read());
     }

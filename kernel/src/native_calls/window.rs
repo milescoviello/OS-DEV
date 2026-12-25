@@ -3,11 +3,11 @@ use core::ffi::c_int;
 
 use super::{Arguments, calls};
 use crate::audio::{self, Frame};
-use crate::bindings::termios;
 use crate::desktop::wallpaper;
 use crate::processes::{screen, waiting_windows};
 use crate::window::{self, reading, settings};
 use crate::{display, speaker, user};
+use abi::termios;
 
 const PIXEL: usize = 4;
 

@@ -3,10 +3,9 @@ use crate::journal::Journal;
 
 const FREE: u32 = 0;
 const LAST: u32 = END_OF_CHAIN;
-const IS_FILE: u8 = 0x20;
+pub(super) const IS_FILE: u8 = 0x20;
 const MOST_IN_ONE_CHANGE: usize = 24;
 
-/// When something was written, in the format of a directory entry.
 #[derive(Clone, Copy, Default)]
 pub struct Stamp {
     pub date: u16,
@@ -23,7 +22,7 @@ impl Stamp {
     }
 }
 
-fn new_entry(name: &RawName, attributes: u8, first_cluster: u32, size: u32, stamp: Stamp) -> [u8; ENTRY] {
+pub(super) fn new_entry(name: &RawName, attributes: u8, first_cluster: u32, size: u32, stamp: Stamp) -> [u8; ENTRY] {
     let mut entry = [0; ENTRY];
     entry[..NAME].copy_from_slice(name);
     entry[11] = attributes;

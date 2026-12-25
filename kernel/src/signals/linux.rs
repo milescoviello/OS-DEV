@@ -3,9 +3,9 @@ use alloc::vec::Vec;
 use super::deliver::USES_OTHER_STACK;
 use super::frame::{self, CONTEXT, CONTEXT_WORDS, Context, Details, Fault, Frame, INFO, Stack};
 use super::{DEFAULT, NEVER_BLOCKED, Signal, action_of, with};
-use crate::bindings::registers;
-use crate::bindings::{USER_CS, USER_DS};
+use crate::cpu::Registers;
 use crate::cpu::fpu;
+use crate::cpu::segments::{USER_CODE, USER_DATA};
 use crate::log;
 use crate::processes::Process;
 use crate::task::Task;
@@ -64,7 +64,7 @@ fn take_fault(task: &mut Task, signal: Signal) -> Option<Fault> {
     Some(Fault { error: task.lx_fault_err, vector: task.lx_fault_trapno, page_address: task.lx_fault_cr2 })
 }
 
-pub fn enter(process: Process, task: &mut Task, now: &mut registers, signal: Signal) -> Option<()> {
+pub fn enter(process: Process, task: &mut Task, now: &mut Registers, signal: Signal) -> Option<()> {
     let action = action_of(process, signal);
     let restorer = with(process, |signals| signals.restorer);
     if !action.is_handled() || restorer == 0 {
@@ -152,7 +152,7 @@ fn load_float_state(address: u64) -> Option<()> {
     Some(())
 }
 
-fn restore(task: &mut Task, now: &mut registers) -> Option<()> {
+fn restore(task: &mut Task, now: &mut Registers) -> Option<()> {
     let mut words = [0; CONTEXT_WORDS];
     if !user::read_words(now.rsp, &mut words) {
         return None;
@@ -163,13 +163,13 @@ fn restore(task: &mut Task, now: &mut registers) -> Option<()> {
     }
     load_float_state(context.float_state)?;
     context.put_into(now);
-    (now.cs, now.ss) = (USER_CS.into(), USER_DS.into());
+    (now.cs, now.ss) = (USER_CODE.into(), USER_DATA.into());
     task.sig_blocked = context.mask << 1 & !NEVER_BLOCKED;
     task.sig_in = 0;
     Some(())
 }
 
-pub fn leave(task: &mut Task, now: &mut registers) {
+pub fn leave(task: &mut Task, now: &mut Registers) {
     const ENDED_BY_BAD_ACCESS: i32 = 128 + 11;
     let frame = now.rsp;
     if restore(task, now).is_none() {

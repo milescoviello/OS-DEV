@@ -5,9 +5,9 @@ use core::ptr::with_exposed_provenance_mut;
 use core::slice::{from_raw_parts, from_raw_parts_mut};
 use core::sync::atomic::AtomicU32;
 
-use crate::bindings::*;
 use crate::calls::{ask, call};
 use crate::files::with_name;
+use abi::*;
 
 pub struct Mapping {
     start: u64,

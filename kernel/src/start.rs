@@ -13,7 +13,6 @@ use core::sync::atomic::Ordering::Relaxed;
 
 use alloc::vec::Vec;
 
-use crate::bindings::{vga_color_VGA_BLACK, vga_color_VGA_LIGHT_CYAN, vga_color_VGA_LIGHT_GREY};
 use crate::cpu::{self, fault, fpu, gdb, interrupt, io_apic, segments, start as other_cpus};
 use crate::display::{self, virtio_gpu, vmware};
 use crate::files;
@@ -30,6 +29,7 @@ use crate::{
 };
 use loader::{Framebuffer, Report};
 use options::Options;
+use text_screen::Colour;
 
 const SMALL_STACK: u64 = 64 * 1024;
 const LARGE_STACK: u64 = 512 * 1024;
@@ -46,9 +46,9 @@ unsafe extern "C" fn start_kernel(info: u32, magic: u32) -> ! {
     let report = unsafe { loader::read(magic, info) };
     let options = Options::parse(report.command_line);
     set_switches(&options);
-    text_screen::set_colour(vga_color_VGA_LIGHT_CYAN, vga_color_VGA_BLACK);
+    text_screen::set_colour(Colour::LightCyan, Colour::Black);
     log!("OS-DEV  -  x86_64 kernel");
-    text_screen::set_colour(vga_color_VGA_LIGHT_GREY, vga_color_VGA_BLACK);
+    text_screen::set_colour(Colour::LightGrey, Colour::Black);
     log!("========================\n");
     start_machine(&report);
     stop_for_debugging(&options);
@@ -167,7 +167,7 @@ fn start_screen(framebuffer: Option<Framebuffer>, wanted: [u16; 2]) {
     }
     if display::console::start(wanted).is_some() {
         console::use_framebuffer();
-        text_screen::set_colour(vga_color_VGA_LIGHT_CYAN, vga_color_VGA_BLACK);
+        text_screen::set_colour(Colour::LightCyan, Colour::Black);
     }
     log!("OS-DEV  -  x86_64 kernel  (graphical console)");
     log!("=============================================\n");

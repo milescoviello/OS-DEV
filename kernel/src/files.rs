@@ -11,11 +11,18 @@ mod system;
 
 use core::ffi::{c_int, c_long};
 
-use crate::bindings::{ext2_extent_t, statx};
 use crate::trace;
+use abi::statx;
 pub use directory::boot_cluster;
 pub use path::Path;
 pub use system::window::Window;
+
+#[derive(Clone, Copy, Debug)]
+pub struct Extent {
+    pub logical: u64,
+    pub physical: u64,
+    pub length: u64,
+}
 
 pub type Result<T> = core::result::Result<T, Error>;
 
@@ -337,13 +344,13 @@ pub fn shown_status(name: &[u8], follows: bool) -> Option<statx> {
     Some(status.shown(&path))
 }
 
-pub fn list_runs(name: &[u8], out: &mut [ext2_extent_t]) -> Option<usize> {
+pub fn list_runs(name: &[u8], out: &mut [Extent]) -> Option<usize> {
     let mut places = out.iter_mut();
     let mut count = 0;
     let listed = on(name, |system, path| {
         system.list_runs(path, &mut |run| {
             let Some(place) = places.next() else { return false };
-            *place = ext2_extent_t { logical: run.offset_in_file, physical: run.offset_on_disk, length: run.bytes };
+            *place = Extent { logical: run.offset_in_file, physical: run.offset_on_disk, length: run.bytes };
             count += 1;
             true
         })

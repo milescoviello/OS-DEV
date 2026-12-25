@@ -4,10 +4,10 @@ use std::mem;
 use terminal::Terminal;
 use testkit::{Fold, Rng};
 
-use crate::bindings::*;
 use crate::files::{Files, Found};
 use crate::memory;
 use crate::session::{Mouse, Session};
+use abi::*;
 
 const FAILED: i64 = -1;
 const TICK_MS: u64 = 10;

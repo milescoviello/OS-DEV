@@ -3,7 +3,7 @@ use core::fmt;
 use core::sync::atomic::{AtomicI32, AtomicU32, AtomicU64, Ordering::Relaxed};
 
 use super::{name, path_argument};
-use crate::bindings::registers;
+use crate::cpu::Registers;
 use crate::processes::{Name, Process};
 use crate::{log, task, timer, user};
 
@@ -108,7 +108,7 @@ impl Counts {
     }
 }
 
-pub fn start(process: Process, registers: &registers) -> u64 {
+pub fn start(process: Process, registers: &Registers) -> u64 {
     let order = MADE.fetch_add(1, Relaxed);
     let number = registers.rax as usize;
     TIMES.add(number, 1);

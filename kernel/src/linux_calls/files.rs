@@ -213,7 +213,7 @@ fn open_again(a: &Arguments, name: &[u8], flags: u64) -> Option<Result<c_int, Er
 }
 
 fn own_flags(flags: u64) -> c_int {
-    use crate::bindings::{O_APPEND, O_CREAT, O_TRUNC, O_WRONLY};
+    use abi::{O_APPEND, O_CREAT, O_TRUNC, O_WRONLY};
     let pairs = [(WRITE_ONLY | READ_AND_WRITE, O_WRONLY), (CREATE, O_CREAT), (TRUNCATE, O_TRUNC), (APPEND, O_APPEND)];
     pairs.iter().filter(|(linux, _)| flags & linux != 0).fold(0, |all, (_, own)| all | *own as c_int)
 }

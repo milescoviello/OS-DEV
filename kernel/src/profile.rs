@@ -1,7 +1,7 @@
 use core::ffi::c_ulong;
 use core::fmt::{self, Write};
 
-use crate::bindings::registers;
+use crate::cpu::Registers;
 use crate::cpu::is_from_ring_3;
 use crate::lock::Lock;
 use crate::processes::{Process, names};
@@ -102,7 +102,7 @@ fn running_program() -> Name {
     name
 }
 
-pub fn sample(registers: &registers) {
+pub fn sample(registers: &Registers) {
     let mut profile = PROFILE.lock();
     if !profile.is_on {
         return;

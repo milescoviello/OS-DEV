@@ -4,8 +4,9 @@ use core::sync::atomic::Ordering::Relaxed;
 
 use super::kernel::{Text, WaitsIn};
 use super::window::Window;
-use crate::bindings::{registers, vmm_wss_t};
+use crate::cpu::Registers;
 use crate::memory::space;
+use crate::memory::space::WorkingSet;
 use crate::processes::{self, activity, limits, memory_use, names, rights, trace as tracing};
 use crate::signals::{self, CONTINUE, STOP};
 use crate::task::{self, Task, account};
@@ -96,8 +97,8 @@ pub fn sizes(out: &mut impl Write, usage: &Usage) -> fmt::Result {
     writeln!(out, "{} {resident} 0 0 0 {heap} 0", resident + heap)
 }
 
-pub fn working_set(out: &mut impl Write, id: c_int, pages: &vmm_wss_t) -> fmt::Result {
-    let vmm_wss_t { resident, referenced, dirty, writable } = pages;
+pub fn working_set(out: &mut impl Write, id: c_int, pages: &WorkingSet) -> fmt::Result {
+    let WorkingSet { resident, referenced, dirty, writable } = pages;
     writeln!(out, "Pid:\t{id}\nResident:\t{resident} pages\nResidentKB:\t{}", resident * PAGE / 1024)?;
     writeln!(out, "Referenced:\t{referenced} pages (accessed since clearref)")?;
     writeln!(out, "Dirty:\t{dirty} pages (written)\nWritable:\t{writable} pages")
@@ -129,7 +130,7 @@ pub fn statistics(out: &mut impl Write, process: &Statistics) -> fmt::Result {
     writeln!(out, "0 0 20 {nice} 1 0 0 {} {}", usage.heap_bytes, usage.resident)
 }
 
-pub fn registers(out: &mut impl Write, registers: Option<&registers>) -> fmt::Result {
+pub fn registers(out: &mut impl Write, registers: Option<&Registers>) -> fmt::Result {
     let Some(r) = registers else {
         return writeln!(out, "  (no saved trap frame — the task has not entered ring 3)");
     };
@@ -199,7 +200,7 @@ impl Process {
         Some(self.process) == processes::Process::current()
     }
 
-    fn pages(&self) -> vmm_wss_t {
+    fn pages(&self) -> WorkingSet {
         space::working_set(self.process.root())
     }
 

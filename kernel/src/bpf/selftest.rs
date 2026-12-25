@@ -2,17 +2,18 @@ use super::{
     ADD, AND, COUNT, DROP, FILTER, JUMP_IF_EQUAL, JUMP_IF_NOT, LOAD_FIELD, LOAD_NUMBER, OR, PASS, RETURN, SUBTRACT,
     interpret,
 };
-use crate::bindings::{bpf_ctx, bpf_insn};
+use crate::bpf::Instruction;
+use crate::bpf::Packet;
 use crate::log;
 
 const ICMP: u32 = 1;
 const TCP: u32 = 6;
 
-const fn step(op: u8, a: u8, b: u8, imm: i32) -> bpf_insn {
-    bpf_insn { op, a, b, _pad: 0, imm }
+const fn step(op: u8, a: u8, b: u8, imm: i32) -> Instruction {
+    Instruction { op, a, b, _pad: 0, imm }
 }
 
-const DROP_ICMP: [bpf_insn; 6] = [
+const DROP_ICMP: [Instruction; 6] = [
     step(LOAD_FIELD, 0, 0, 1),
     step(JUMP_IF_NOT, 0, 2, 1),
     step(LOAD_NUMBER, 0, 0, 0),
@@ -21,7 +22,7 @@ const DROP_ICMP: [bpf_insn; 6] = [
     step(RETURN, 0, 0, 0),
 ];
 
-const EVERY_OPERATION: [bpf_insn; 12] = [
+const EVERY_OPERATION: [Instruction; 12] = [
     step(LOAD_NUMBER, 0, 0, 0x3C),
     step(LOAD_NUMBER, 1, 0, 0x05),
     step(ADD, 0, 1, 0),
@@ -36,8 +37,8 @@ const EVERY_OPERATION: [bpf_insn; 12] = [
     step(RETURN, 0, 0, 0),
 ];
 
-fn context(proto: u32) -> bpf_ctx {
-    bpf_ctx { dir: 0, proto, sport: 0, dport: 0, len: 64 }
+fn context(proto: u32) -> Packet {
+    Packet { dir: 0, proto, sport: 0, dport: 0, len: 64 }
 }
 
 pub fn run() {

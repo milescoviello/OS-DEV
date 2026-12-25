@@ -2,12 +2,12 @@ use core::ffi::c_int;
 
 use super::errors::*;
 use super::{Arguments, calls};
-use crate::bindings::{ECHO, ICANON, ISIG};
 use crate::descriptors::programs::{self as open_files, NoCount, Sort, set_ends_at_exec, set_waits, sort};
 use crate::ipc::terminal;
 use crate::render_node;
 use crate::window::console::{shown_size, waiting_keys};
 use crate::window::settings::{self, SETTINGS_SIZE};
+use abi::{ECHO, ICANON, ISIG};
 
 const GET_SETTINGS: u64 = 0x5401;
 const SET_SETTINGS: core::ops::RangeInclusive<u64> = 0x5402..=0x5404;

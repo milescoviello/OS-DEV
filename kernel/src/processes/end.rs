@@ -2,7 +2,7 @@ use core::ffi::c_int;
 use core::sync::atomic::Ordering::*;
 
 use super::{MOST, Process, Stage, core_dump, ended_at, exec, screen, threads, wait};
-use crate::bindings::registers;
+use crate::cpu::Registers;
 use crate::ipc::{file_lock, terminal};
 use crate::signals::{self, Signal};
 use crate::{descriptors, futex, mappings, task, window};
@@ -37,7 +37,7 @@ pub fn end_if_killed() {
     }
 }
 
-pub fn end_by_fault(registers: &registers) -> ! {
+pub fn end_by_fault(registers: &Registers) -> ! {
     const BAD_ACCESS: c_int = 11;
     const CODE_OF_NATIVE_PROGRAMS: c_int = 139;
     let Some(process) = Process::current() else { task::exit() };

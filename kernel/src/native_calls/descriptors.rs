@@ -1,7 +1,6 @@
 use core::ffi::c_int;
 
 use super::{Arguments, calls};
-use crate::bindings::{O_CLOEXEC, epoll_event, flock};
 use crate::descriptors::programs as own;
 use crate::descriptors::{code, transfer};
 use crate::ipc::{file_lock, named_pipe, terminal};
@@ -10,6 +9,7 @@ use crate::processes::end_if_killed;
 use crate::signals::{self, settings::change_mask};
 use crate::task;
 use crate::{timer, user, window};
+use abi::{O_CLOEXEC, epoll_event, flock};
 
 const POLL_ENTRY: u64 = 8;
 const MOST_POLLED: c_int = 64;

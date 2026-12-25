@@ -2,7 +2,7 @@ use core::cell::UnsafeCell;
 use core::sync::atomic::{AtomicBool, Ordering::Relaxed};
 
 use super::{MOST_CPUS, fpu, this};
-use crate::bindings::registers;
+use crate::cpu::Registers;
 use crate::lock::NoInterrupts;
 use crate::{log, user};
 
@@ -76,7 +76,7 @@ struct Instruction {
     len: u64,
 }
 
-fn general(registers: &registers, number: u8) -> u64 {
+fn general(registers: &Registers, number: u8) -> u64 {
     let r = registers;
     let in_order =
         [r.rax, r.rcx, r.rdx, r.rbx, r.rsp, r.rbp, r.rsi, r.rdi, r.r8, r.r9, r.r10, r.r11, r.r12, r.r13, r.r14, r.r15];
@@ -84,7 +84,7 @@ fn general(registers: &registers, number: u8) -> u64 {
 }
 
 struct Code<'a, Read> {
-    registers: &'a registers,
+    registers: &'a Registers,
     len: u64,
     read: Read,
 }
@@ -199,7 +199,7 @@ impl Instruction {
 }
 
 /// The Linux programs on the disk image are built for a CPU with GFNI, and older CPUs refuse its instructions.
-pub fn emulate(registers: &mut registers) -> bool {
+pub fn emulate(registers: &mut Registers) -> bool {
     let size = fpu::state_size().max(LEAST_STATE);
     if fpu::enabled_state() & AVX == 0 || size > MOST_STATE {
         return false;
@@ -236,9 +236,9 @@ mod tests {
     const HIGH_HALVES: usize = 576;
     const CODE_AT: u64 = 0x1000;
 
-    fn random_registers(rng: &mut Rng) -> registers {
+    fn random_registers(rng: &mut Rng) -> Registers {
         // SAFETY: the structure is plain numbers.
-        let mut registers: registers = unsafe { core::mem::zeroed() };
+        let mut registers: Registers = unsafe { core::mem::zeroed() };
         let r = &mut registers;
         for field in [
             &mut r.rax, &mut r.rcx, &mut r.rdx, &mut r.rbx, &mut r.rsp, &mut r.rbp, &mut r.rsi, &mut r.rdi, &mut r.r8,
@@ -288,7 +288,7 @@ mod tests {
     #[test]
     fn a_matrix_in_memory_is_read_from_the_address_after_the_instruction() {
         // SAFETY: the structure is plain numbers.
-        let registers = registers { rip: CODE_AT, ..unsafe { core::mem::zeroed() } };
+        let registers = Registers { rip: CODE_AT, ..unsafe { core::mem::zeroed() } };
         let code = [VEX, 0xE3, 0xF9, AFFINE, 0x05, 0x10, 0, 0, 0, 0x5A];
         let mut asked = 0;
         let read = |address: u64, out: &mut [u8]| {
@@ -311,7 +311,7 @@ mod tests {
             assert_eq!((multiply(a, b), multiply(b, a)), (product, product));
         }
         // SAFETY: the structure is plain numbers.
-        let registers = registers { rip: CODE_AT, ..unsafe { core::mem::zeroed() } };
+        let registers = Registers { rip: CODE_AT, ..unsafe { core::mem::zeroed() } };
         for (options, width) in [(0x75, 2 * HALF), (0x71, HALF)] {
             let code = [VEX, 0x62, options, MULTIPLY, 0xCA];
             let read = |address: u64, out: &mut [u8]| {

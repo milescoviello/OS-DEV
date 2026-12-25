@@ -3,8 +3,8 @@ use alloc::vec::Vec;
 
 use core::sync::atomic::{AtomicU32, AtomicU64, Ordering::*};
 
-use crate::bindings::{SYS_clone, SYS_join, SYS_set_robust_list, SYS_set_tls, SYS_thread_exit};
 use crate::calls::{ask, call};
+use abi::{SYS_clone, SYS_join, SYS_set_robust_list, SYS_set_tls, SYS_thread_exit};
 
 type Work = Box<dyn FnOnce() + Send>;
 

@@ -1,10 +1,10 @@
 use core::ffi::c_int;
 
 use super::{own_window, window_of};
-use crate::bindings::{ECHO, ICANON, ISIG, TCIFLUSH, TCIOFLUSH, TCOFLUSH, termios};
 use crate::lock::Lock;
 use crate::log;
 use crate::processes::Process;
+use abi::{ECHO, ICANON, ISIG, TCIFLUSH, TCIOFLUSH, TCOFLUSH, termios};
 
 const TURNS_RETURN_INTO_NEW_LINE: u32 = 0x100;
 const SIGNALS: u32 = 0x1;

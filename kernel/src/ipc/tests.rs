@@ -13,12 +13,12 @@ use super::socket::*;
 use super::system_v::*;
 use super::terminal::*;
 use super::{board, file_lock, named_pipe, pipe, queue, semaphore, socket, system_v, terminal, watch};
-use crate::bindings::sembuf;
 use crate::descriptors::{Step, programs::read_terminal, wait_until_done};
 use crate::processes::{self, Process};
 use crate::signals::Signal;
 use crate::task::{self, WouldWait};
 use crate::wait::Wait;
+use abi::sembuf;
 
 fn index(number: c_int) -> usize {
     usize::try_from(number).unwrap_or(usize::MAX)

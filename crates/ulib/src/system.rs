@@ -1,10 +1,10 @@
 use alloc::vec::Vec;
 use core::ptr;
 
-use crate::bindings::*;
 use crate::calls::call;
+use abi::*;
 
-pub use crate::bindings::{
+pub use abi::{
     AT_FDCWD, CLD_EXITED, CLOCK_MONOTONIC, CLOCK_REALTIME, DT_DIR, DT_REG, ECONNREFUSED, EFD_NONBLOCK, EFD_SEMAPHORE,
     EPOLL_CTL_ADD, EPOLL_CTL_DEL, EPOLL_CTL_MOD, EPOLLET, ETIMEDOUT, F_DUPFD, F_GETFD, F_GETLK, F_OK, F_SEAL_GROW,
     F_SEAL_SEAL, F_SEAL_SHRINK, F_SEAL_WRITE, F_SETFD, F_SETLK, F_SETLKW, F_UNLCK, F_WRLCK, FALLOC_FL_KEEP_SIZE,

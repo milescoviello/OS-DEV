@@ -8,6 +8,7 @@ pub mod io_apic;
 pub mod local_apic;
 pub mod msi;
 mod pic;
+mod registers;
 mod ring3;
 pub mod segments;
 pub mod start;
@@ -22,6 +23,7 @@ pub use interrupt::{
     move_pci_line_to_io_apic,
 };
 pub use pic::{mask as mask_line, unmask as unmask_line};
+pub use registers::Registers;
 
 pub const MOST_CPUS: usize = 16;
 

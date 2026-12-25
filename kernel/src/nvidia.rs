@@ -122,7 +122,7 @@ unsafe extern "C" fn start_graphics(driver: *mut c_void) {
 
 pub fn start(may_write: bool) -> Option<()> {
     let is_card = |found: &&_| {
-        let found: &crate::bindings::pci_device_t = found;
+        let found: &crate::pci::Found = found;
         (found.vendor_id, found.class_id) == (VENDOR, DISPLAY)
     };
     let device = pci::of(pci::found().iter().find(is_card)?);

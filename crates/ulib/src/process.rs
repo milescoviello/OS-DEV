@@ -1,8 +1,6 @@
-use crate::bindings::{
-    SYS_exec, SYS_fork, SYS_getrandom, SYS_kill, SYS_pledge, SYS_ps, SYS_setwall, SYS_sysinfo, SYS_waitpid,
-};
 use crate::calls::{ask, call};
 use crate::files::with_name;
+use abi::{SYS_exec, SYS_fork, SYS_getrandom, SYS_kill, SYS_pledge, SYS_ps, SYS_setwall, SYS_sysinfo, SYS_waitpid};
 
 /// From now on the kernel refuses every call outside these groups.
 pub fn promise_only(groups: &str) {

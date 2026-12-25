@@ -8,7 +8,7 @@ prints `SKIP`, and the run repeats every skip at the end: a skipped suite was no
 
 | Group | What it proves |
 |---|---|
-| Host suites | One kernel source file, built for the host with ASan and UBSan, against fixed cases and a seeded fuzz loop. Parsers, crypto, codecs and filesystems |
+| Host suites | Programs played on the host (see below), ext2 images checked with `e2fsck`, and the keyboard layout with `libxkbcommon` |
 | Boot suites | The real kernel in QEMU: start-up markers, guard pages, no-execute, scheduling on four CPUs, crash recovery |
 | Device suites | One QEMU device each: the driver starts, data goes out and comes back |
 | Screen suites | The desktop, browser and page layout, checked from screenshots |
@@ -27,18 +27,14 @@ These take long or need more than the repository:
 - `make lanreachabletest`, `make udpporttest`, `make fkeytest`, `make firefoxconsistencytest`: need a Proxmox host in
   `PVE_HOST`.
 
-## Comparing Rust with the C it replaces
+## Recordings
 
-A program in `tests/record/` runs the C on fixed and seeded random inputs and writes what it does to
-`tests/recorded/`. The Rust test makes the same inputs and compares.
+The system was written in C first. `tests/recorded/` holds what the C did on fixed and seeded random inputs, and the
+Rust tests make the same inputs and compare. The last C version has the tag `last-c`. The programs that made the
+recordings are in the history of `tests/record/`.
 
-- `tests/record.sh url` makes the recording again. It takes the C from the tag `last-c`, so it still works after the
-  C is deleted. It runs with ASan and UBSan.
-- A line holds a name and bytes, or the running hash of a batch of random cases. When a batch differs, record its
-  cases one by one to find the input.
-- A recording changes only when the behaviour is meant to change. `// fixed: task.c s/old/new/` in the recorder then
-  makes the same change to the C.
-- `// newer: 1908ac75 wayland.c` takes a file from a later commit, for C that still changed after `last-c`.
+- A line holds a name and bytes, or the running hash of a batch of random cases.
+- A recording changes only when the behaviour is meant to change. The test prints the new bytes.
 
 ## Playing the programs
 

@@ -1,8 +1,8 @@
 use alloc::boxed::Box;
 use core::ffi::CStr;
 
-use crate::bindings::*;
 use crate::calls::call;
+use abi::*;
 
 pub enum Step<'a> {
     Nothing,

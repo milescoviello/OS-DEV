@@ -1,8 +1,8 @@
 use core::fmt::{self, Write};
 
 use super::{BARS, CLASS, Device, IDS, INTERRUPT_LINE, NO_DEVICE, found};
-use crate::bindings::pci_device_t;
 use crate::files::Window;
+use crate::pci::Found;
 
 const MOST_LISTED: usize = 64;
 
@@ -19,7 +19,7 @@ fn device_and_field(name: &[u8]) -> Option<(Device, &[u8])> {
     }
 }
 
-fn print_list(devices: &[pci_device_t], out: &mut impl Write) -> fmt::Result {
+fn print_list(devices: &[Found], out: &mut impl Write) -> fmt::Result {
     writeln!(out, "  BDF       VEND:DEV   CLASS")?;
     devices.iter().take(MOST_LISTED).try_for_each(|device| {
         writeln!(
@@ -118,7 +118,7 @@ mod tests {
             assert!(device_and_field(name.as_bytes()).and_then(|(_, field)| Field::of(field)).is_none(), "{name}");
         }
         let devices: Vec<_> = (0..70)
-            .map(|i| pci_device_t {
+            .map(|i| Found {
                 bus: i / 32,
                 slot: i % 32,
                 func: i % 8,
@@ -127,7 +127,6 @@ mod tests {
                 class_id: i,
                 subclass: i + 1,
                 prog_if: i + 2,
-                valid: 1,
             })
             .collect();
         let mut out = String::new();

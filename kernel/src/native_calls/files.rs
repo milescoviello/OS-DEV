@@ -4,15 +4,16 @@ use crypto::sha1::sha1;
 use crypto::sha2::{sha256, sha512};
 
 use super::{Arguments, calls};
-use crate::bindings::{ext2_extent_t, fiemap_extent, statvfs, statx};
 use crate::descriptors::programs::path_of;
 use crate::descriptors::set_times;
+use crate::files::Extent;
 use crate::files::{self, Path, binds, directory, overlay, records};
 use crate::ipc::file_lock;
 use crate::processes::rights::{READ, WRITE};
 use crate::storage::{boot_volume, list, mount};
 use crate::text::Hex;
 use crate::user_files;
+use abi::{fiemap_extent, statvfs, statx};
 
 const FROM_CURRENT_DIRECTORY: i64 = -100;
 const EXISTS: i64 = -2;
@@ -126,7 +127,7 @@ fn print_runs(a: &Arguments) -> Option<usize> {
     const LAST: u32 = 1;
     let most = a.small_len(2).filter(|&most| most > 0)?;
     let path = a.path(0)?;
-    let mut runs = [ext2_extent_t { logical: 0, physical: 0, length: 0 }; MOST];
+    let mut runs = [Extent { logical: 0, physical: 0, length: 0 }; MOST];
     let count = files::list_runs(path.bytes(), &mut runs[..most.min(MOST)])?;
     for (index, run) in runs[..count].iter().enumerate() {
         let fe_flags = if index + 1 == count { LAST } else { 0 };

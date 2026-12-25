@@ -3,12 +3,13 @@ use core::ffi::c_int;
 use core::fmt::Write;
 
 use super::{Arguments, calls};
-use crate::bindings::{pci_device_t, utsname};
 use crate::lock::Lock;
 use crate::memory::frames;
+use crate::pci::Found;
 use crate::processes::{Process, names};
 use crate::task::account;
 use crate::{acpi, blobs, bpf, call_ring, cpu, module, pci, random, timer, user};
+use abi::utsname;
 
 const LONGEST_NAME: usize = 63;
 
@@ -127,7 +128,7 @@ fn vendor_name(vendor: u16) -> Option<&'static str> {
     })
 }
 
-pub fn print_devices(out: &mut dyn Write, devices: &[pci_device_t]) -> core::fmt::Result {
+pub fn print_devices(out: &mut dyn Write, devices: &[Found]) -> core::fmt::Result {
     for device in devices {
         let (class, vendor) = (class_name(device.class_id, device.subclass), vendor_name(device.vendor_id));
         write!(out, "{:02x}:{:02x}.{} ", device.bus, device.slot, device.func & 7)?;

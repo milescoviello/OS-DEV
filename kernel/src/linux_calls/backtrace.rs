@@ -1,12 +1,12 @@
-use crate::bindings::registers;
+use crate::cpu::Registers;
 use crate::processes::Process;
 use crate::{log, mappings, user};
 
-pub fn print(registers: &registers) {
+pub fn print(registers: &Registers) {
     const MOST_FRAMES: usize = 16;
     const MOST_WORDS: usize = 24;
     const STACK: u64 = 1024;
-    let registers { rip, rsp, rbp, .. } = *registers;
+    let Registers { rip, rsp, rbp, .. } = *registers;
     log!("[linux] backtrace: rip={rip:#x} rsp={rsp:#x} rbp={rbp:#x}");
     let mut frame = rbp;
     for index in 0..MOST_FRAMES {

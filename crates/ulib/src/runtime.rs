@@ -4,11 +4,11 @@ use core::ffi::{c_int, c_void};
 use core::panic::PanicInfo;
 use core::ptr::NonNull;
 
-use crate::bindings::SYS_sbrk;
 use crate::calls::ask;
 use crate::heap::{ALIGNMENT, Heap, Source};
 use crate::lock::Lock;
 use crate::{println, program};
+use abi::SYS_sbrk;
 
 const EXIT_PANIC: i32 = 101;
 

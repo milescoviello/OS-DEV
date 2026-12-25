@@ -1,5 +1,5 @@
-use crate::bindings::{SYS_getkbevent, SYS_mouse, SYS_mouse_rel, SYS_pollkey, SYS_setkbmode};
 use crate::calls::ask;
+use abi::{SYS_getkbevent, SYS_mouse, SYS_mouse_rel, SYS_pollkey, SYS_setkbmode};
 
 pub const UP: u8 = 0x11;
 pub const DOWN: u8 = 0x12;

@@ -1,8 +1,8 @@
 use core::arch::naked_asm;
 use core::sync::atomic::{AtomicU32, Ordering::Relaxed};
 
-use crate::bindings::{SA_ONSTACK, SA_SIGINFO, SYS_sigaction, SYS_signal, SYS_sigreturn};
 use crate::calls::ask;
+use abi::{SA_ONSTACK, SA_SIGINFO, SYS_sigaction, SYS_signal, SYS_sigreturn};
 
 const COUNT: usize = 64;
 static SEEN: [AtomicU32; COUNT] = [const { AtomicU32::new(0) }; COUNT];

@@ -7,7 +7,7 @@
 | `kernel/` | The kernel: memory, tasks, drivers, filesystems, network, window manager, both system call layers |
 | `user/`, `programs/` | Programs written for this system. Their library is `crates/ulib`; `crates/program-c` offers it to C programs as `user/ulib.h` |
 | `user/doom`, `user/quake`, `user/nes`, `user/gb`, `user/cc.c` | Third-party programs |
-| `tools/` | Disk image builder, test drivers, and Linux programs that probe the Linux layer (`tools/lx`) |
+| `tools/` | Test drivers, and Linux programs that probe the Linux layer (`tools/lx`) |
 | `disk/` | The files on the demo disk: pages, scripts, pictures, text |
 | `tests/` | Host suites and guest suites |
 
@@ -15,7 +15,8 @@ The browser program is `programs/src/bin/webview.rs`; the page renderer is `crat
 
 Rust code that does not depend on the kernel is in `crates/`: `acpi`, `browser`, `codec`, `crypto`, `desktop`, `disk`,
 `documents`, `draw`, `elf`, `font`, `formula`, `image`, `js`, `net`, `number`, `terminal`, `tls`, `usb`, `wayland` and
-`web`. `capi` gives the remaining C the same functions as before, and `testkit` replays what the C did.
+`web`. `abi` has the numbers and structures of the native system calls, `mkfatfs` builds the disk image, and
+`testkit` replays what the C did.
 
 ## Boot
 

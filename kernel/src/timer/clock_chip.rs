@@ -1,10 +1,20 @@
 use core::sync::atomic::{AtomicBool, AtomicU32, Ordering::*};
 
-use crate::bindings::rtc_time;
 use crate::lock::TaskLock;
 use crate::log;
 use crate::port::Port;
 use crate::task::{self, new::Plan};
+use core::ffi::c_int;
+
+#[derive(Clone, Copy, Debug)]
+struct Time {
+    year: c_int,
+    month: c_int,
+    day: c_int,
+    hour: c_int,
+    min: c_int,
+    sec: c_int,
+}
 
 const SECONDS: u8 = 0x00;
 const FIELDS: [u8; 6] = [SECONDS, 0x02, 0x04, 0x07, 0x08, 0x09];
@@ -55,7 +65,7 @@ impl Chip {
         (time, self.read(STATUS_B))
     }
 
-    fn write_time(&self, time: &rtc_time) {
+    fn write_time(&self, time: &Time) {
         let status = self.read(STATUS_B);
         self.write(STATUS_B, status | STOP_UPDATES);
         for (field, value) in FIELDS.into_iter().zip(encode(time, status)) {
@@ -65,7 +75,7 @@ impl Chip {
     }
 }
 
-fn decode([second, minute, hour, day, month, year]: [u8; 6], status: u8) -> rtc_time {
+fn decode([second, minute, hour, day, month, year]: [u8; 6], status: u8) -> Time {
     let number = |value: u8| {
         i32::from(if status & IS_BINARY == 0 { (value & 0x0F).wrapping_add((value >> 4) * 10) } else { value })
     };
@@ -75,7 +85,7 @@ fn decode([second, minute, hour, day, month, year]: [u8; 6], status: u8) -> rtc_
         (false, true) => clock_hour % 12 + 12,
         (false, false) => clock_hour % 12,
     };
-    rtc_time {
+    Time {
         year: 2000 + number(year),
         month: number(month),
         day: number(day),
@@ -85,14 +95,14 @@ fn decode([second, minute, hour, day, month, year]: [u8; 6], status: u8) -> rtc_
     }
 }
 
-fn encode(time: &rtc_time, status: u8) -> [u8; 6] {
+fn encode(time: &Time, status: u8) -> [u8; 6] {
     [time.sec, time.min, time.hour, time.day, time.month, time.year % 100].map(|value| {
         let value = if status & IS_BINARY == 0 { (value / 10) << 4 | (value % 10) } else { value };
         value as u8
     })
 }
 
-fn seconds_since_1970(time: &rtc_time) -> u32 {
+fn seconds_since_1970(time: &Time) -> u32 {
     let (month, year) = if time.month <= 2 { (time.month + 9, time.year - 1) } else { (time.month - 3, time.year) };
     let era = year.div_euclid(400);
     let year_of_era = year.rem_euclid(400);
@@ -102,14 +112,14 @@ fn seconds_since_1970(time: &rtc_time) -> u32 {
     (days * 86_400 + i64::from(time.hour * 3600 + time.min * 60 + time.sec)) as u32
 }
 
-fn from_seconds_since_1970(seconds: u32) -> rtc_time {
+fn from_seconds_since_1970(seconds: u32) -> Time {
     let (days, second) = ((seconds / 86_400) as i32 + 719_468, (seconds % 86_400) as i32);
     let (era, day_of_era) = (days / 146_097, days % 146_097);
     let year_of_era = (day_of_era - day_of_era / 1460 + day_of_era / 36_524 - day_of_era / 146_096) / 365;
     let day_of_year = day_of_era - (365 * year_of_era + year_of_era / 4 - year_of_era / 100);
     let month_from_march = (5 * day_of_year + 2) / 153;
     let month = if month_from_march < 10 { month_from_march + 3 } else { month_from_march - 9 };
-    rtc_time {
+    Time {
         year: year_of_era + era * 400 + i32::from(month <= 2),
         month,
         day: day_of_year - (153 * month_from_march + 2) / 5 + 1,
@@ -119,7 +129,7 @@ fn from_seconds_since_1970(seconds: u32) -> rtc_time {
     }
 }
 
-fn now() -> rtc_time {
+fn now() -> Time {
     let (time, status) = CHIP.lock().read_time();
     decode(time, status)
 }
@@ -207,7 +217,7 @@ mod tests {
     use super::*;
     use testkit::{Fold, Recording, Rng};
 
-    fn numbers(time: &rtc_time) -> [i32; 6] {
+    fn numbers(time: &Time) -> [i32; 6] {
         [time.year, time.month, time.day, time.hour, time.min, time.sec]
     }
 
@@ -229,7 +239,7 @@ mod tests {
                 let time = decode(core::array::from_fn(|_| rng.byte()), status);
                 numbers(&time).into_iter().for_each(|number| fold.number(number));
                 fold.number(seconds_since_1970(&time));
-                let set = rtc_time {
+                let set = Time {
                     year: 2000 + rng.below(100) as i32,
                     month: 1 + rng.below(12) as i32,
                     day: 1 + rng.below(31) as i32,

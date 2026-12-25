@@ -3,13 +3,13 @@ use core::ffi::c_int;
 use super::errors::*;
 use super::files::{CLOSE_AT_EXEC, DO_NOT_WAIT};
 use super::{Arguments, calls};
-use crate::bindings::{EFD_CLOEXEC, EFD_NONBLOCK, EFD_SEMAPHORE, flock};
 use crate::descriptors::handles;
 use crate::descriptors::programs::{self as open_files, Sort, State, set_ends_at_exec, set_waits, sort};
 use crate::descriptors::{Refusal, transfer};
 use crate::ipc::file_lock::{self, Range};
 use crate::lock::with_interrupts;
 use crate::user;
+use abi::{EFD_CLOEXEC, EFD_NONBLOCK, EFD_SEMAPHORE, flock};
 
 const DUPLICATE: c_int = 0;
 const FROM_HERE: c_int = 1;

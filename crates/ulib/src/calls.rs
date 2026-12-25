@@ -1,8 +1,8 @@
 use core::arch::asm;
 
-use crate::bindings::*;
+use abi::*;
 
-pub use crate::bindings::{
+pub use abi::{
     SYS_clear, SYS_getarg, SYS_getkbevent, SYS_gfx_blit, SYS_gfx_init, SYS_list, SYS_pcm_avail, SYS_pcm_stream,
     SYS_pollkey, SYS_readfile, SYS_setcolor, SYS_setkbmode, SYS_sleep, SYS_uptime_ms, SYS_write, SYS_writefile,
 };

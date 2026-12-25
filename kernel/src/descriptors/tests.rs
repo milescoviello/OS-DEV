@@ -7,11 +7,11 @@ use super::file::{RegularFile, Seek};
 use super::kinds::Kind;
 use super::sockets::{Socket, State};
 use super::*;
-use crate::bindings::{EPOLL_CTL_ADD, EPOLL_CTL_DEL, EPOLL_CTL_MOD, epoll_event};
 use crate::files::Path;
 use crate::ipc::socket;
 use crate::processes::limits::{self, Limit};
 use crate::processes::{self, tests::Running};
+use abi::{EPOLL_CTL_ADD, EPOLL_CTL_DEL, EPOLL_CTL_MOD, epoll_event};
 
 const TO_READ: u32 = 1;
 const ONCE_PER_CHANGE: u32 = 1 << 31;

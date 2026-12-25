@@ -6,7 +6,14 @@ use super::tables::{
     forget_all, map, map_window, root, table, translate,
 };
 use super::{PAGE, window};
-use crate::bindings::vmm_wss_t;
+
+#[derive(Clone, Copy, Debug)]
+pub struct WorkingSet {
+    pub resident: u64,
+    pub referenced: u64,
+    pub dirty: u64,
+    pub writable: u64,
+}
 
 const USER_HALF: usize = ENTRIES / 2;
 
@@ -149,8 +156,8 @@ pub fn clear_accessed(space: u64) {
     }
 }
 
-pub fn working_set(space: u64) -> vmm_wss_t {
-    let mut pages = vmm_wss_t { resident: 0, referenced: 0, dirty: 0, writable: 0 };
+pub fn working_set(space: u64) -> WorkingSet {
+    let mut pages = WorkingSet { resident: 0, referenced: 0, dirty: 0, writable: 0 };
     for (_, entry) in user_pages(space & ADDRESS) {
         let value = entry.load(Relaxed);
         pages.resident += 1;
