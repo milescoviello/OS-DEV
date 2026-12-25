@@ -100,6 +100,14 @@ for outer in 1 2 3; do
     echo "  (outer retry $outer: one or more requests didn't get the expected response yet)"
 done
 
+missing=0
+for path in disk/*.*; do
+    name=$(basename "$path" | tr a-z A-Z)
+    printf '%s\n' "$out" | grep -qF "href=\"/$name\"" || { echo "  the page does not list $name"; missing=$((missing+1)); }
+done
+[ "$missing" -eq 0 ] || ok=0
+curl -s --max-time 20 "http://127.0.0.1:$HPORT/BIG.PNG" -o "$TMP/big" && cmp "$TMP/big" disk/BIG.PNG || { echo "  BIG.PNG arrives changed"; ok=0; }
+
 if [ "$ok" -eq 1 ]; then
     echo "PASS: in-guest httpd served a LIVE dashboard, an individual FILE by path, and a 404 over the from-scratch TCP stack"
     echo "  GET /            -> $(echo "$out" | grep -o '<h1>[^<]*</h1>' | head -1) + live system status + a file listing"

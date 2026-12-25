@@ -113,3 +113,12 @@ fn a_margin_does_not_change_the_box_around_it() {
     let (mut alone, _) = open("A.HTM", "<div style='width:300px'><p>some words here</p></div>");
     assert!(draw(&mut inside) == draw(&mut alone));
 }
+
+#[test]
+fn a_relative_link_on_a_page_from_the_disk_leads_to_the_disk() {
+    let (mut browser, files) = open("/docs/A.HTM", "<a href='../B.HTM?q#part'>next</a>");
+    files.0.borrow_mut().push(("/B.HTM".to_owned(), b"<p>the other page</p>".to_vec()));
+    draw(&mut browser);
+    keys(&mut browser, "\t\n");
+    assert_eq!(text(&mut browser, &files), "the other page");
+}

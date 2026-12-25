@@ -27,59 +27,14 @@ pub fn from_typed(text: &[u8]) -> Vec<u8> {
     [b"https://", text].concat()
 }
 
-fn before_query(path: &[u8]) -> &[u8] {
-    path.split(|byte| matches!(byte, b'?' | b'#')).next().unwrap_or(path)
-}
-
-fn without_dots(path: &[u8]) -> Vec<u8> {
-    let plain = before_query(path);
-    let mut parts: Vec<&[u8]> = Vec::new();
-    for part in plain.split(|&byte| byte == b'/') {
-        match part {
-            b"" | b"." => {}
-            b".." => {
-                parts.pop();
-            }
-            _ => parts.push(part),
-        }
-    }
-    let mut clean = Vec::new();
-    for part in &parts {
-        clean.push(b'/');
-        clean.extend_from_slice(part);
-    }
-    if parts.is_empty() || plain.ends_with(b"/") {
-        clean.push(b'/');
-    }
-    clean.extend_from_slice(&path[plain.len()..]);
-    clean
-}
-
 pub fn follow(base: &[u8], reference: &[u8]) -> Vec<u8> {
     if is_absolute(reference) {
         return reference[..reference.len().min(MAX_URL)].to_vec();
     }
-    let (scheme, rest): (&[u8], &[u8]) = match base.strip_prefix(b"https://") {
-        Some(rest) => (b"https://", rest),
-        None => (b"http://", base.strip_prefix(b"http://").unwrap_or(base)),
-    };
-    if let Some(rest) = reference.strip_prefix(b"//") {
-        return [scheme, rest].concat();
+    if reference.is_empty() {
+        return base.split(|&byte| byte == b'#').next().unwrap_or(base).to_vec();
     }
-    let host = rest.split(|&byte| byte == b'/').next().unwrap_or(rest);
-    let known = before_query(&rest[host.len()..]);
-    let path = match reference.first() {
-        Some(b'/') => reference.to_vec(),
-        Some(b'?') if known.is_empty() => [b"/", reference].concat(),
-        Some(b'?') => [known, reference].concat(),
-        _ => {
-            let folder = known.iter().rposition(|&byte| byte == b'/').map_or(&b"/"[..], |last| &known[..=last]);
-            [folder, reference].concat()
-        }
-    };
-    let mut url = [scheme, host, &without_dots(&path)].concat();
-    url.truncate(MAX_URL);
-    url
+    crate::network::resolve(base, reference)
 }
 
 pub fn script(reference: &[u8]) -> Option<&[u8]> {
