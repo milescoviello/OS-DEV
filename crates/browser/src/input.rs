@@ -377,13 +377,7 @@ impl<P: Platform> Browser<P> {
     fn show_certificate(&mut self) {
         let Some(certificate) = &self.certificate else { return self.say(b"not HTTPS") };
         let name: &[u8] = if certificate.name.is_empty() { b"?" } else { &certificate.name };
-        let trust: &[u8] = if certificate.is_anchored {
-            b" anchored"
-        } else if certificate.fits_host {
-            b" verified"
-        } else {
-            b" ?"
-        };
+        let trust: &[u8] = if certificate.is_trusted { b" trusted" } else { b" NOT TRUSTED" };
         let expiry = &certificate.expiry[..certificate.expiry.len().min(6)];
         let status = [&name[..name.len().min(18)], b" exp", expiry, trust].concat();
         self.say(&status);

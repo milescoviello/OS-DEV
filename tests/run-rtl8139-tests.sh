@@ -49,7 +49,7 @@ softrequire() {
 require "rtl8139 up"                          "RTL8139 driver bound + MAC read from the chip"
 require "Networking works!"                   "RTL8139 + ARP + ICMP echo (SLIRP gateway)"
 softrequire "200 OK"                          "TCP/HTTP GET to real example.com over RTL8139 (needs internet)"
-softrequire "certverify=ok"                   "TLS 1.3 HTTPS to example.com over RTL8139 (needs internet)"
+softrequire "certificate and proof ok"                   "TLS 1.3 HTTPS to example.com over RTL8139 (needs internet)"
 require "launching the desktop environment"   "reached desktop launch (no fault on the RTL8139 path)"
 
 forbid() {

@@ -42,9 +42,13 @@ const HELP: [&[u8]; 7] = [
 pub struct Certificate {
     pub name: Vec<u8>,
     pub expiry: Vec<u8>,
-    pub is_anchored: bool,
-    pub is_checked: bool,
-    pub fits_host: bool,
+    pub is_trusted: bool,
+}
+
+#[derive(Clone, PartialEq, Eq, Debug)]
+pub struct Wanted {
+    pub url: Vec<u8>,
+    pub accepts_unknown_root: bool,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -70,7 +74,9 @@ pub struct Browser<P: Platform> {
     forward: Vec<Vec<u8>>,
     redirects: usize,
     is_queued: bool,
-    wanted: Option<Vec<u8>>,
+    wanted: Option<Wanted>,
+    refused: Option<Vec<u8>>,
+    accepts_unknown_root: bool,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -108,6 +114,8 @@ impl<P: Platform> Browser<P> {
             redirects: 0,
             is_queued: false,
             wanted: None,
+            refused: None,
+            accepts_unknown_root: false,
         };
         browser.go(if url.is_empty() { b"home" } else { url });
         browser
@@ -129,7 +137,7 @@ impl<P: Platform> Browser<P> {
         self.status = status[..status.len().min(MAX_STATUS)].to_vec();
     }
 
-    pub fn take_wanted(&mut self) -> Option<Vec<u8>> {
+    pub fn take_wanted(&mut self) -> Option<Wanted> {
         self.wanted.take()
     }
 
@@ -150,6 +158,7 @@ impl<P: Platform> Browser<P> {
         }
         self.scroll = 0;
         self.is_queued = false;
+        self.refused = None;
     }
 
     fn navigate(&mut self, visit: Visit) {
@@ -185,7 +194,8 @@ impl<P: Platform> Browser<P> {
         self.document().is_loading = true;
         self.document().clear();
         self.scroll = 0;
-        self.wanted = Some(url);
+        let accepts_unknown_root = core::mem::take(&mut self.accepts_unknown_root);
+        self.wanted = Some(Wanted { url, accepts_unknown_root });
         self.say(b"loading...");
     }
 
@@ -323,6 +333,10 @@ impl<P: Platform> Browser<P> {
         if let Some(code) = address::script(reference) {
             return self.run_code(code);
         }
+        if reference == b"continue:" && self.refused.is_some() {
+            self.accepts_unknown_root = true;
+            return self.navigate(Visit::Known);
+        }
         if let Some(anchor) = reference.strip_prefix(b"#") {
             let document = self.document();
             let token = document.page.anchors.iter().find(|(id, _)| id == anchor).map(|(_, token)| *token);
@@ -347,14 +361,22 @@ impl<P: Platform> Browser<P> {
         let Some(response) = loaded.response else {
             self.redirects = 0;
             let url = self.document().url.clone();
-            let parts: [&[u8]; 5] = [
+            let advice: &[u8] = if loaded.has_unknown_root {
+                b"<p>Someone between this computer and the site could have made the certificate.</p>\
+                  <p><a href='continue:'>Open this page anyway</a></p>"
+            } else {
+                b"<p>Check the address and your connection, then try again.</p>"
+            };
+            let parts: [&[u8]; 6] = [
                 b"<h2>Could not load page</h2><p>Could not reach <b>",
                 &url,
                 b"</b>.</p><p>Failed at: <b>",
                 &loaded.failure,
-                b"</b></p><p>Check the address and your connection, then try again.</p>",
+                b"</b></p>",
+                advice,
             ];
             self.document().show_html(parts.concat());
+            self.refused = loaded.has_unknown_root.then_some(url);
             return self.say(b"failed");
         };
         if (300..400).contains(&network::status(&response))
@@ -382,12 +404,10 @@ impl<P: Platform> Browser<P> {
         document.body = start.min(document.html.len())..document.html.len();
         document.parse();
         self.run_scripts();
-        let security: &[u8] = match &self.certificate {
-            None => b"",
-            Some(certificate) if certificate.is_anchored => b" TLS*",
-            Some(certificate) if certificate.is_checked => b" TLS+",
-            Some(_) => b" TLS?",
-        };
+        if self.certificate.as_ref().is_some_and(|certificate| !certificate.is_trusted) {
+            return self.say(b"NOT SECURE");
+        }
+        let security: &[u8] = if self.certificate.is_some() { b" TLS" } else { b"" };
         let status = [alloc::format!("{received}b").as_bytes(), security].concat();
         self.say(&status);
     }

@@ -109,7 +109,7 @@ else
 fi
 require "Networking works!"                  "e1000 + ARP + ICMP echo (SLIRP gateway)"
 softrequire "200 OK"                         "TCP/HTTP GET to real example.com (needs internet)"
-softrequire "certverify=ok"                  "TLS 1.3 HTTPS to example.com: chain validated + certverify (needs internet)"
+softrequire "certificate and proof ok"                  "TLS 1.3 HTTPS to example.com: chain validated + certverify (needs internet)"
 require_either "boot network self-test finished" \
                "'[net] boot network self-test finished' (printed on EVERY path)" \
                "the boot network self-test RETURNED (it did not hang mid-handshake)"

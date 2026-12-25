@@ -50,7 +50,7 @@ require "virtio-net up"                       "virtio-net driver up + MAC read f
 require "virtio-net up. our MAC"              "net.c bound virtio-net as the active NIC"
 require "Networking works!"                   "virtio-net + ARP + ICMP echo (SLIRP gateway)"
 softrequire "200 OK"                          "TCP/HTTP GET to real example.com over virtio-net (needs internet)"
-softrequire "certverify=ok"                   "TLS 1.3 HTTPS to example.com over virtio-net (needs internet)"
+softrequire "certificate and proof ok"                   "TLS 1.3 HTTPS to example.com over virtio-net (needs internet)"
 require "launching the desktop environment"   "reached desktop launch (no fault on the virtio-net path)"
 
 forbid() {

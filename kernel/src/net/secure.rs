@@ -3,7 +3,7 @@ use core::fmt;
 use net::tcp::Read;
 use tls::certificate::DateTime;
 use tls::https::Request;
-use tls::{Error, Peer, Session, Transport, connect};
+use tls::{Error, Peer, Session, Transport, Trust, connect};
 use web::url;
 
 use super::names;
@@ -67,7 +67,7 @@ fn open(host: &[u8], port: i32, peer: &mut Peer) -> Option<Link> {
     let stream = Stream::connect(names::find(host)?, port as u16).ok()?;
     let mut entropy = [0; 96];
     random::fill(&mut entropy);
-    connect(Tcp { stream, is_up: true }, host, &entropy, now(), peer).ok().map(Link)
+    connect(Tcp { stream, is_up: true }, host, &entropy, &Trust::usual(now()), peer).ok().map(Link)
 }
 
 impl Link {

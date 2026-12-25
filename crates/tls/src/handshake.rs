@@ -1,25 +1,30 @@
+use alloc::vec::Vec;
 use core::fmt;
 
 use crypto::der::Reader;
 use crypto::rsa;
-use crypto::sha2::{Sha256, sha256};
+use crypto::sha2::{Sha256, sha256, sha384};
 use crypto::{Invalid, ecdsa, hkdf, x25519};
 
-use crate::certificate::{Certificate, DateTime, HostMatch, KeyKind, PublicKey};
+use crate::certificate::{Certificate, DateTime, KeyKind, PublicKey, common_name};
 use crate::message::Message;
+use crate::path::{self, Problem};
 use crate::record::{CHANGE_CIPHER_SPEC, HANDSHAKE, Keys, Records, Session, Suite, zeroed};
-use crate::roots::ROOTS;
+use crate::roots;
 use crate::{Error, Transport};
 
 const CLIENT_HELLO: u8 = 1;
 const SERVER_HELLO: u8 = 2;
+const ENCRYPTED_EXTENSIONS: u8 = 8;
 const CERTIFICATE: u8 = 11;
+const CERTIFICATE_REQUEST: u8 = 13;
 const CERTIFICATE_VERIFY: u8 = 15;
 const FINISHED: u8 = 20;
 
 const KEY_SHARE: u16 = 0x0033;
 const X25519: u16 = 0x001D;
 const ECDSA_P256_SHA256: u16 = 0x0403;
+const ECDSA_P384_SHA384: u16 = 0x0503;
 const RSA_PKCS1_SHA256: u16 = 0x0401;
 const RSA_PSS: core::ops::RangeInclusive<u16> = 0x0804..=0x0806;
 
@@ -44,16 +49,32 @@ impl<const SIZE: usize> Text<SIZE> {
 }
 
 pub struct Peer {
-    pub signature: Option<Result<(), Invalid>>,
-    pub host: Option<HostMatch>,
-    pub anchored: bool,
+    pub problem: Option<Problem>,
     pub common_name: Text<63>,
     pub not_after: Text<23>,
 }
 
 impl Default for Peer {
     fn default() -> Self {
-        Self { signature: None, host: None, anchored: false, common_name: Text::new(b""), not_after: Text::new(b"") }
+        Self { problem: Some(Problem::NoCertificate), common_name: Text::new(b""), not_after: Text::new(b"") }
+    }
+}
+
+#[derive(Clone, Copy)]
+pub struct Trust<'a> {
+    /// Without a clock, no certificate counts as out of date.
+    pub now: Option<DateTime>,
+    pub roots: &'a [u8],
+    pub accepts_unknown_root: bool,
+}
+
+impl Trust<'_> {
+    pub fn usual(now: Option<DateTime>) -> Self {
+        Self { now, roots: roots::MOZILLA, accepts_unknown_root: false }
+    }
+
+    fn accepts(&self, problem: Option<Problem>) -> bool {
+        problem.is_none() || self.accepts_unknown_root && problem == Some(Problem::UnknownRoot)
     }
 }
 
@@ -71,14 +92,24 @@ struct LeafKey {
     bytes: Text<MAX_LEAF_KEY>,
 }
 
+/// Every message has its place, so that a proof with one certificate never counts for another.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Stage {
+    Extensions,
+    Certificate,
+    Proof,
+    Finished,
+    Done,
+}
+
 struct Handshake<'a, T> {
     records: Records<T>,
     host: &'a [u8],
-    now: Option<DateTime>,
+    trust: &'a Trust<'a>,
     peer: &'a mut Peer,
     transcript: Sha256,
     leaf: Option<LeafKey>,
-    in_date: bool,
+    stage: Stage,
 }
 
 fn number<const N: usize>(reader: &mut Reader) -> Option<usize> {
@@ -93,7 +124,7 @@ fn client_hello(host: &[u8], random: &[u8], session_id: &[u8], share: &[u8; 32])
         hello.put(&[1, 0]).sized::<2>(|extensions| {
             extensions.put(&[0x00, 0x2B, 0, 3, 2, 0x03, 0x04]);
             extensions.put(&[0x00, 0x0A, 0, 4, 0, 2, 0x00, 0x1D]);
-            extensions.put(&[0x00, 0x0D, 0, 8, 0, 6, 0x04, 0x03, 0x08, 0x04, 0x04, 0x01]);
+            extensions.put(&[0x00, 0x0D, 0, 10, 0, 8, 0x04, 0x03, 0x05, 0x03, 0x08, 0x04, 0x04, 0x01]);
             extensions.put(&[0x00, 0x33, 0, 38, 0, 36, 0x00, 0x1D, 0, 32]).put(share);
             extensions
                 .put(&[0x00, 0x00])
@@ -145,34 +176,39 @@ fn split_message(flight: &[u8]) -> Option<&[u8]> {
     flight.get(..4 + len)
 }
 
-fn parse_chain(message: &[u8]) -> Option<([Option<Certificate<'_>>; MAX_CHAIN], usize)> {
+/// Only the first certificate has to be one that this parser knows.
+fn parse_chain(message: &[u8]) -> Option<Vec<Certificate<'_>>> {
     let mut list = Reader(message);
     let context = number::<1>(&mut list)?;
     list.take(context)?;
     if number::<3>(&mut list)? > list.0.len() {
         return None;
     }
-    let (mut chain, mut count) = ([None; MAX_CHAIN], 0);
-    while count < MAX_CHAIN {
+    let mut chain = Vec::new();
+    chain.try_reserve_exact(MAX_CHAIN).ok()?;
+    while chain.len() < MAX_CHAIN {
         let Some(der) = number::<3>(&mut list).filter(|&len| len > 0).and_then(|len| list.take(len)) else { break };
-        if let Some(certificate) = Certificate::parse(der) {
-            chain[count] = Some(certificate);
-            count += 1;
+        match Certificate::parse(der) {
+            Some(certificate) => chain.push(certificate),
+            None if chain.is_empty() => return None,
+            None => {}
         }
         let Some(_extensions) = number::<2>(&mut list).and_then(|len| list.take(len)) else { break };
     }
-    (count > 0).then_some((chain, count))
+    Some(chain)
 }
 
 fn verify_signature(leaf: &LeafKey, message: &[u8], transcript: &[u8; 32]) -> Result<(), Invalid> {
     let mut message = Reader(message);
     let scheme = number::<2>(&mut message).ok_or(Invalid)? as u16;
     let signature = number::<2>(&mut message).and_then(|len| message.take(len)).ok_or(Invalid)?;
-    let signed = Sha256::default().chain(&[b' '; 64]).chain(b"TLS 1.3, server CertificateVerify\0").chain(transcript);
-    let hash = signed.finish();
-    let key = leaf.bytes.bytes();
+    let mut signed = Message::<130>::new();
+    signed.put(&[b' '; 64]).put(b"TLS 1.3, server CertificateVerify\0").put(transcript);
+    let signed = signed.finish().map_err(|_| Invalid)?;
+    let (hash, key) = (sha256(signed), leaf.bytes.bytes());
     match (leaf.kind, scheme) {
         (KeyKind::Ec, ECDSA_P256_SHA256) => ecdsa::verify_p256_der(key, &hash, signature),
+        (KeyKind::Ec, ECDSA_P384_SHA384) => ecdsa::verify_p384_der(key, &sha384(signed), signature),
         (KeyKind::Rsa, RSA_PKCS1_SHA256) => rsa::PublicKey::from_der(key)?.verify_pkcs1_sha256(signature, &hash),
         (KeyKind::Rsa, scheme) if RSA_PSS.contains(&scheme) => {
             rsa::PublicKey::from_der(key)?.verify_pss_sha256(signature, &hash)
@@ -186,65 +222,59 @@ impl<T: Transport> Handshake<'_, T> {
         self.records.transport.log(line);
     }
 
-    fn check_chain(&mut self, message: &[u8]) {
-        self.leaf = None;
-        let Some((chain, count)) = parse_chain(message) else { return };
-        for (i, certificate) in chain.iter().flatten().enumerate() {
-            let kind = match certificate.key.kind {
-                KeyKind::Ec => "EC",
-                KeyKind::Rsa => "RSA",
-                KeyKind::Other => "?",
-            };
-            let (name, end) = (Printable(certificate.common_name), Printable(certificate.not_after));
-            self.log(format_args!("cert[{i}]: CN={name}  expires {end}  ({kind})"));
-        }
-        let (Some(leaf), Some(top)) = (chain[0], chain[count - 1]) else { return };
-        self.check_leaf(&leaf);
-
-        let links = count - 1;
-        let pairs = chain[..count].windows(2);
-        let valid = pairs.filter(|pair| matches!(pair, [Some(a), Some(b)] if a.verify(&b.key).is_ok())).count();
-        if links > 0 {
-            let note = if valid == links { "" } else { " (rest: unsupported sig alg)" };
-            self.log(format_args!("chain: {valid}/{links} issuer link(s) verified{note}"));
-        }
-        if let Some(root) = ROOTS.iter().find(|root| top.key == root.key || top.verify(&root.key).is_ok()) {
-            let note = if valid == links { "" } else { " (but a chain link failed!)" };
-            self.log(format_args!("chain ANCHORED to trusted root: {}{note}", root.name));
-            self.peer.anchored |= valid == links;
-        }
-    }
-
-    fn check_leaf(&mut self, leaf: &Certificate) {
+    fn check_chain(&mut self, message: &[u8]) -> Option<Problem> {
+        let chain = parse_chain(message).unwrap_or_default();
+        let Some(leaf) = chain.first() else { return Some(Problem::NoCertificate) };
         let PublicKey { kind, bytes } = leaf.key;
         if kind != KeyKind::Other && (1..=MAX_LEAF_KEY).contains(&bytes.len()) {
             self.leaf = Some(LeafKey { kind, bytes: Text::new(bytes) });
         }
         self.peer.common_name = Text::new(leaf.common_name);
         self.peer.not_after = Text::new(leaf.not_after);
-        let host = leaf.matches_host(self.host);
-        self.peer.host = Some(host);
-        let result = match host {
-            HostMatch::Yes => "MATCH",
-            HostMatch::No => "MISMATCH",
-            HostMatch::Unknown => "uncertain",
-        };
-        let (name, names) = (Printable(leaf.common_name), leaf.names().0.count());
-        self.log(format_args!("hostname {} vs leaf cert (CN={name}, {names} SAN): {result}", Printable(self.host)));
-        if let Some(now) = self.now {
-            self.in_date = leaf.has_started(&now) && !leaf.has_ended(&now);
-            if !self.in_date {
-                let state = if leaf.has_started(&now) { "EXPIRED" } else { "NOT YET VALID" };
-                let (start, end) = (Printable(leaf.not_before), Printable(leaf.not_after));
-                self.log(format_args!("cert validity: {state} (notBefore {start} notAfter {end})"));
+        match path::check(&chain, self.host, self.trust.now.as_ref(), self.trust.roots) {
+            Ok(root) => {
+                let (name, root) =
+                    (Printable(leaf.common_name), Printable(common_name(root.subject).unwrap_or_default()));
+                self.log(format_args!("{name} is signed by the root {root}"));
+                None
             }
+            Err(problem) => Some(problem),
         }
+    }
+
+    fn take_message(&mut self, message: &[u8], server_secret: &[u8; 32]) -> Result<(), Error> {
+        let (kind, body) = (message[0], &message[4..]);
+        let before = self.transcript.clone().finish();
+        self.transcript.update(message);
+        self.stage = match (self.stage, kind) {
+            (Stage::Extensions, ENCRYPTED_EXTENSIONS) => Stage::Certificate,
+            (Stage::Certificate, CERTIFICATE_REQUEST) => Stage::Certificate,
+            (Stage::Certificate, CERTIFICATE) => {
+                self.peer.problem = self.check_chain(body);
+                Stage::Proof
+            }
+            (Stage::Proof, CERTIFICATE_VERIFY) => {
+                let leaf = self.leaf.as_ref().ok_or(Invalid);
+                if leaf.and_then(|leaf| verify_signature(leaf, body, &before)).is_err() {
+                    self.peer.problem = Some(Problem::NoProof);
+                }
+                Stage::Finished
+            }
+            (Stage::Finished, FINISHED) if body == finished(server_secret, &before)? => Stage::Done,
+            _ => return Err(Error::Failed),
+        };
+        if self.stage == Stage::Finished && !self.trust.accepts(self.peer.problem) {
+            let reason = self.peer.problem.map_or("", Problem::text);
+            self.log(format_args!("{} is refused: {reason}", Printable(self.host)));
+            return Err(Error::Refused);
+        }
+        Ok(())
     }
 
     fn read_server_flight(&mut self, receiving: &mut Keys, server_secret: &[u8; 32]) -> Result<(), Error> {
         let mut flight = zeroed(MAX_FLIGHT)?;
-        let (mut filled, mut done) = (0, false);
-        while !done {
+        let mut filled = 0;
+        while self.stage != Stage::Done {
             let (kind, range) = self.records.read(receiving, usize::MAX)?;
             if kind != HANDSHAKE {
                 continue;
@@ -253,19 +283,7 @@ impl<T: Transport> Handshake<'_, T> {
             flight.get_mut(filled..end).ok_or(Error::Failed)?.copy_from_slice(self.records.bytes(range));
             let mut used = 0;
             while let Some(message) = split_message(&flight[used..end]) {
-                let (kind, body) = (message[0], &message[4..]);
-                let before = self.transcript.clone().finish();
-                self.transcript.update(message);
-                match kind {
-                    CERTIFICATE => self.check_chain(body),
-                    CERTIFICATE_VERIFY => {
-                        let result = self.leaf.as_ref().ok_or(Invalid);
-                        self.peer.signature = Some(result.and_then(|leaf| verify_signature(leaf, body, &before)));
-                    }
-                    FINISHED if body == finished(server_secret, &before)? => done = true,
-                    FINISHED => return Err(Error::Failed),
-                    _ => {}
-                }
+                self.take_message(message, server_secret)?;
                 used += message.len();
             }
             flight.copy_within(used..end, 0);
@@ -304,13 +322,6 @@ impl<T: Transport> Handshake<'_, T> {
         let server_secret = secret(&handshake, b"s hs traffic", &hellos)?;
         let mut sending = Keys::new(suite, &client_secret)?;
         self.read_server_flight(&mut Keys::new(suite, &server_secret)?, &server_secret)?;
-        let signature = match self.peer.signature {
-            Some(Ok(())) => "signature OK (leaf key proven)",
-            Some(Err(_)) => "FAILED/unsupported",
-            None => "absent",
-        };
-        self.log(format_args!("CertificateVerify: {signature}"));
-
         let master = hkdf::extract(&secret(&handshake, b"derived", &nothing)?, &[0; 32]);
         let transcript = self.transcript.clone().finish();
         let mut reply = Message::<36>::new();
@@ -319,11 +330,6 @@ impl<T: Transport> Handshake<'_, T> {
         self.records.write_plain(CHANGE_CIPHER_SPEC, &[1])?;
         self.records.write(&mut sending, HANDSHAKE, reply.finish()?)?;
 
-        if self.peer.host == Some(HostMatch::No) || !self.in_date {
-            let reason = if self.in_date { "does not match" } else { "is expired/not-yet-valid" };
-            self.log(format_args!("ABORT: leaf certificate {reason} for host {}, refusing", Printable(self.host)));
-            return Err(Error::Refused);
-        }
         Ok(Session {
             records: self.records,
             sending: Keys::new(suite, &secret(&master, b"c ap traffic", &transcript)?)?,
@@ -332,15 +338,14 @@ impl<T: Transport> Handshake<'_, T> {
     }
 }
 
-/// Without a clock (`now`), no certificate counts as out of date.
 pub fn connect<T: Transport>(
     transport: T,
     host: &[u8],
     entropy: &[u8; 96],
-    now: Option<DateTime>,
+    trust: &Trust,
     peer: &mut Peer,
 ) -> Result<Session<T>, Error> {
     let records = Records::new(transport)?;
     let transcript = Sha256::default();
-    Handshake { records, host, now, peer, transcript, leaf: None, in_date: true }.run(entropy)
+    Handshake { records, host, trust, peer, transcript, leaf: None, stage: Stage::Extensions }.run(entropy)
 }

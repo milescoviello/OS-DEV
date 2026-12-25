@@ -2,7 +2,7 @@ use alloc::vec::Vec;
 
 use tls::certificate::DateTime;
 use tls::https::{Body, Request};
-use tls::{Error, Peer, Session, Transport, connect};
+use tls::{Error, Peer, Problem, Session, Transport, Trust, connect};
 use ulib::network::{Socket, resolve};
 use ulib::process::fill_with_random;
 use ulib::time::{self, Date, Time};
@@ -25,6 +25,13 @@ impl Transport for Connection {
     fn log(&mut self, _: core::fmt::Arguments) {}
 }
 
+#[derive(Clone, Copy)]
+pub struct How {
+    pub is_stream: bool,
+    pub most: usize,
+    pub accepts_unknown_root: bool,
+}
+
 pub struct Answer {
     pub response: Result<Vec<u8>, &'static str>,
     pub peer: Peer,
@@ -43,27 +50,29 @@ fn now() -> Option<DateTime> {
     })
 }
 
-fn open(host: &[u8], port: u16, peer: &mut Peer) -> Result<Session<Connection>, &'static str> {
+fn open(host: &[u8], port: u16, trust: &Trust, peer: &mut Peer) -> Result<Session<Connection>, &'static str> {
     let address = resolve(host).ok_or("DNS lookup failed")?;
     let socket = Socket::connect(address, port).ok_or("TCP connect refused or timed out")?;
     let mut entropy = [0; 96];
     if !fill_with_random(&mut entropy) {
         return Err("no random numbers for the TLS keys");
     }
-    connect(Connection(socket), host, &entropy, now(), peer).map_err(|error| match error {
+    connect(Connection(socket), host, &entropy, trust, peer).map_err(|error| match error {
         Error::HelloNotSent => "could not send the TLS ClientHello",
         Error::NoServerHello => "no TLS ServerHello (server rejected our handshake)",
         Error::BadServerHello => "malformed TLS ServerHello",
-        Error::Refused => "the certificate is not valid for this site",
+        Error::Refused => peer.problem.map_or("unknown", Problem::text),
         Error::OutOfMemory => "out of memory",
         Error::Failed => "unknown",
     })
 }
 
-pub fn fetch(authority: &[u8], path: &[u8], body: Option<Body>, is_stream: bool, most: usize) -> Answer {
+pub fn fetch(authority: &[u8], path: &[u8], body: Option<Body>, how: How) -> Answer {
+    let How { is_stream, most, accepts_unknown_root } = how;
+    let trust = Trust { accepts_unknown_root, ..Trust::usual(now()) };
     let mut peer = Peer::default();
     let (host, port) = url::host_port(authority, LONGEST_HOST, PORT);
-    let response = open(host, port as u16, &mut peer).and_then(|mut session| {
+    let response = open(host, port as u16, &trust, &mut peer).and_then(|mut session| {
         let mut response = Vec::new();
         response.try_reserve_exact(most).map_err(|_| "out of memory")?;
         response.resize(most, 0);

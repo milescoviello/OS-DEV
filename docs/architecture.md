@@ -80,4 +80,7 @@ Protections in place: kernel code is read-only and data is not executable; kerne
 pages; the CPU refuses to run program pages in ring 0 (SMEP); native programs can give up rights with `pledge` and
 `unveil`. Suites break each of the first three on purpose and expect a fault.
 
-Known gaps: ring 0 can write to read-only pages (#34), and TLS accepts unknown root certificates (#82).
+TLS trusts the root certificates that Mozilla trusts for web servers. `tools/update-roots.py` makes
+`crates/tls/src/roots.der` from that list; the version in use stands in `crates/tls/src/roots.rs`.
+
+Known gap: a program that unmaps memory while a system call uses it can stop the kernel (#187).

@@ -17,7 +17,7 @@ QPID=""; SERVER=""; HOST=192.0.2.2
 cleanup() { rc=$?; [ -n "$SERVER" ] && kill "$SERVER" 2>/dev/null; [ -n "$QPID" ] && { pkill -KILL -P "$QPID" 2>/dev/null || true; kill -9 "$QPID" 2>/dev/null || true; wait "$QPID" 2>/dev/null || true; }; rm -rf "$TMP" 2>/dev/null || true; exit "$rc"; }
 trap cleanup EXIT
 
-openssl req -x509 -newkey ec -pkeyopt ec_paramgen_curve:prime256v1 -nodes -days 2 -subj /CN=$HOST \
+openssl req -x509 -newkey ec -pkeyopt ec_paramgen_curve:prime256v1 -nodes -days 2 -subj /CN=$HOST -addext subjectAltName=IP:$HOST \
     -keyout "$TMP/server.pem" -out "$TMP/cert.pem" 2>/dev/null
 cat "$TMP/cert.pem" >> "$TMP/server.pem"
 python3 tests/serve_page.py "$TMP/server.pem" > "$TMP/port" 2>"$TMP/server.err" &
@@ -69,7 +69,19 @@ for char in $(echo "https://$HOST:$(cat "$TMP/port")/" | sed 's/./& /g'); do
     case $char in :) key shift-semicolon ;; /) key slash ;; .) key dot ;; *) key "$char" ;; esac
 done
 key ret
-if ! shot_until python3 -c 'import sys; sys.exit(open(sys.argv[1], "rb").read().count(b"\x00\xc8\x00") < 50000)'; then
+i=0; while ! grep -q "refused by the client" "$TMP/server.err" && [ $i -lt 120 ]; do sleep 0.5; i=$((i+1)); done
+sleep 2
+shows_page() { python3 -c 'import sys; sys.exit(open(sys.argv[1], "rb").read().count(b"\x00\xc8\x00") < 50000)' "$1"; }
+printf 'screendump %s\n' "$PPM" | socat - UNIX-CONNECT:"$SOCK" >/dev/null 2>&1; sleep 0.4
+if ! grep -q "refused by the client" "$TMP/server.err" || shows_page "$PPM"; then
+    echo "FAIL: browser did not refuse a certificate that no known authority signed"; exit 1
+fi
+echo "PASS: in-guest browser (a self-made certificate is refused first)"
+
+key tab
+sleep 0.3
+key ret
+if ! shot_until shows_page; then
     echo "FAIL: browser did not show a page served over TLS"
     grep -a "fault\]" "$SLOG" | head -3; tail -3 "$TMP/server.err"; exit 1
 fi
