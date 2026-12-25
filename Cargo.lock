@@ -149,6 +149,15 @@ dependencies = [
 ]
 
 [[package]]
+name = "playback"
+version = "0.0.0"
+dependencies = [
+ "font",
+ "terminal",
+ "testkit",
+]
+
+[[package]]
 name = "program-c"
 version = "0.0.0"
 dependencies = [
@@ -190,6 +199,10 @@ dependencies = [
 [[package]]
 name = "ulib"
 version = "0.0.0"
+dependencies = [
+ "draw",
+ "testkit",
+]
 
 [[package]]
 name = "usb"

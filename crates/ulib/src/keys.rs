@@ -1,0 +1,91 @@
+use crate::bindings::{SYS_getkbevent, SYS_mouse, SYS_mouse_rel, SYS_pollkey, SYS_setkbmode};
+use crate::calls::ask;
+
+pub const UP: u8 = 0x11;
+pub const DOWN: u8 = 0x12;
+pub const LEFT: u8 = 0x13;
+pub const RIGHT: u8 = 0x14;
+pub const PAGE_UP: u8 = 0x15;
+pub const PAGE_DOWN: u8 = 0x16;
+pub const BACK: u8 = 8;
+pub const TAB: u8 = b'\t';
+pub const ENTER: u8 = b'\n';
+pub const ESCAPE: u8 = 27;
+pub const DELETE: u8 = 127;
+
+pub fn poll_key() -> Option<u8> {
+    u8::try_from(ask(SYS_pollkey, [])).ok()
+}
+
+pub fn pressed() -> impl Iterator<Item = u8> {
+    core::iter::from_fn(poll_key)
+}
+
+/// The keys as the keyboard numbers them. Letters are where a US keyboard has them.
+pub mod place {
+    pub const ESCAPE: u8 = 0x01;
+    pub const W: u8 = 0x11;
+    pub const R: u8 = 0x13;
+    pub const A: u8 = 0x1E;
+    pub const S: u8 = 0x1F;
+    pub const D: u8 = 0x20;
+    pub const SPACE: u8 = 0x39;
+    pub const UP: u8 = 0x48;
+    pub const LEFT: u8 = 0x4B;
+    pub const RIGHT: u8 = 0x4D;
+    pub const DOWN: u8 = 0x50;
+}
+
+#[derive(Clone, Copy, Debug)]
+pub struct KeyEvent {
+    pub place: u8,
+    pub is_down: bool,
+}
+
+/// While it exists, the window's keys arrive as presses and releases.
+pub struct RawKeys(());
+
+impl RawKeys {
+    pub fn take() -> Self {
+        ask(SYS_setkbmode, [1]);
+        Self(())
+    }
+
+    pub fn events(&self) -> impl Iterator<Item = KeyEvent> {
+        const IS_RELEASED: i64 = 0x100;
+        core::iter::from_fn(|| {
+            let event = Some(ask(SYS_getkbevent, [])).filter(|&event| event >= 0)?;
+            Some(KeyEvent { place: event as u8 & 0x7F, is_down: event & IS_RELEASED == 0 })
+        })
+    }
+}
+
+impl Drop for RawKeys {
+    fn drop(&mut self) {
+        ask(SYS_setkbmode, [0]);
+    }
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct Mouse {
+    pub x: i32,
+    pub y: i32,
+    pub is_left_down: bool,
+    pub is_right_down: bool,
+}
+
+pub fn mouse() -> Mouse {
+    let state = ask(SYS_mouse, []);
+    let buttons = state >> 32;
+    Mouse {
+        x: (state as i16).into(),
+        y: ((state >> 16) as i16).into(),
+        is_left_down: buttons & 1 != 0,
+        is_right_down: buttons & 2 != 0,
+    }
+}
+
+pub fn mouse_moves() -> [i32; 2] {
+    let moves = ask(SYS_mouse_rel, []);
+    [moves as i32, (moves >> 32) as i32]
+}

@@ -1,4 +1,5 @@
-CC      := gcc
+# Some distributions let GCC build for newer CPUs by default. Floating-point results would differ, too.
+CC      := gcc -march=x86-64
 AS      := nasm
 LD      := ld
 OBJCOPY := objcopy
@@ -85,8 +86,8 @@ $(HOST_RS): FORCE
 	@$(CARGO_BUILD) rustc -p host-c --lib --crate-type staticlib --target-dir $(CARGO_OUT)
 
 PROGRAM_LINK := -Crelocation-model=static -Clinker=$(LD) -Clinker-flavor=ld -Cdefault-linker-libraries=no \
-	-Clink-arg=-T$(abspath user/user.ld) -Clink-arg=$(abspath $(BUILD)/user_ulib.o) -Clink-arg=$(abspath $(BUILD)/user_umalloc.o)
-$(PROGRAMS_OUT)/.built: $(BUILD)/user_ulib.o $(BUILD)/user_umalloc.o user/user.ld FORCE
+	-Clink-arg=-T$(abspath user/user.ld)
+$(PROGRAMS_OUT)/.built: user/user.ld FORCE
 	@CARGO_TARGET_X86_64_UNKNOWN_LINUX_GNU_RUSTFLAGS="$(PROGRAM_LINK)" \
 	    $(CARGO_BUILD) build -p programs --release --target x86_64-unknown-linux-gnu --target-dir $(CARGO_OUT)
 	@touch $@
@@ -672,8 +673,8 @@ $(BUILD)/user_crash.o: user/crash.c Makefile
 	@mkdir -p $(BUILD)
 	$(CC) $(USER_CFLAGS) -fno-omit-frame-pointer -c user/crash.c -o $@
 
-$(BUILD)/%.elf: $(BUILD)/user_%.o $(BUILD)/user_ulib.o $(BUILD)/user_umalloc.o user/user.ld
-	$(LD) -T user/user.ld -o $@ $(BUILD)/user_$*.o $(BUILD)/user_ulib.o $(BUILD)/user_umalloc.o
+$(BUILD)/%.elf: $(BUILD)/user_%.o $(BUILD)/user_ulib.o $(PROGRAM_RS) user/user.ld
+	$(LD) --gc-sections --strip-debug -T user/user.ld -o $@ $(BUILD)/user_$*.o $(BUILD)/user_ulib.o $(PROGRAM_RS)
 	@echo "Built $@ (userspace program)"
 
 $(BUILD)/pietest.elf: user/pietest.c Makefile
@@ -693,8 +694,8 @@ $(BUILD)/doom/%.o: user/doom/%.c Makefile
 	@mkdir -p $(BUILD)/doom
 	$(CC) $(DOOM_CFLAGS) -c $< -o $@
 
-$(BUILD)/doom.elf: $(DOOM_OBJS) $(BUILD)/user_ulib.o $(BUILD)/user_umalloc.o user/user.ld
-	$(LD) -T user/user.ld -o $@ $(DOOM_OBJS) $(BUILD)/user_ulib.o $(BUILD)/user_umalloc.o
+$(BUILD)/doom.elf: $(DOOM_OBJS) $(BUILD)/user_ulib.o $(PROGRAM_RS) user/user.ld
+	$(LD) --gc-sections --strip-debug -T user/user.ld -o $@ $(DOOM_OBJS) $(BUILD)/user_ulib.o $(PROGRAM_RS)
 	@echo "Built $@ (DOOM)"
 
 QUAKE_CFLAGS := -ffreestanding -nostdlib -fno-pic -fno-pie -mno-red-zone \
@@ -709,8 +710,8 @@ $(BUILD)/quake/%.o: user/quake/%.c Makefile
 	@mkdir -p $(BUILD)/quake
 	$(CC) $(QUAKE_CFLAGS) -c $< -o $@
 
-$(BUILD)/quake.elf: $(QUAKE_OBJS) $(BUILD)/user_ulib.o $(BUILD)/user_umalloc.o user/user.ld
-	$(LD) -T user/user.ld -o $@ $(QUAKE_OBJS) $(BUILD)/user_ulib.o $(BUILD)/user_umalloc.o
+$(BUILD)/quake.elf: $(QUAKE_OBJS) $(BUILD)/user_ulib.o $(PROGRAM_RS) user/user.ld
+	$(LD) --gc-sections --strip-debug -T user/user.ld -o $@ $(QUAKE_OBJS) $(BUILD)/user_ulib.o $(PROGRAM_RS)
 	@echo "Built $@ (Quake)"
 
 NES_CFLAGS := -ffreestanding -nostdlib -fno-pic -fno-pie -mno-red-zone \
@@ -724,8 +725,8 @@ $(BUILD)/nes/%.o: user/nes/%.c Makefile
 	@mkdir -p $(BUILD)/nes
 	$(CC) $(NES_CFLAGS) -c $< -o $@
 
-$(BUILD)/nes.elf: $(NES_OBJS) $(BUILD)/user_ulib.o $(BUILD)/user_umalloc.o user/user.ld
-	$(LD) -T user/user.ld -o $@ $(NES_OBJS) $(BUILD)/user_ulib.o $(BUILD)/user_umalloc.o
+$(BUILD)/nes.elf: $(NES_OBJS) $(BUILD)/user_ulib.o $(PROGRAM_RS) user/user.ld
+	$(LD) --gc-sections --strip-debug -T user/user.ld -o $@ $(NES_OBJS) $(BUILD)/user_ulib.o $(PROGRAM_RS)
 	@echo "Built $@ (NES)"
 
 GB_CFLAGS := -ffreestanding -nostdlib -fno-pic -fno-pie -mno-red-zone \
@@ -739,119 +740,119 @@ $(BUILD)/gb/%.o: user/gb/%.c Makefile
 	@mkdir -p $(BUILD)/gb
 	$(CC) $(GB_CFLAGS) -c $< -o $@
 
-$(BUILD)/gb.elf: $(GB_OBJS) $(BUILD)/user_ulib.o $(BUILD)/user_umalloc.o user/user.ld
-	$(LD) -T user/user.ld -o $@ $(GB_OBJS) $(BUILD)/user_ulib.o $(BUILD)/user_umalloc.o
+$(BUILD)/gb.elf: $(GB_OBJS) $(BUILD)/user_ulib.o $(PROGRAM_RS) user/user.ld
+	$(LD) --gc-sections --strip-debug -T user/user.ld -o $@ $(GB_OBJS) $(BUILD)/user_ulib.o $(PROGRAM_RS)
 	@echo "Built $@ (Game Boy)"
 
-$(BUILD)/raycast.elf: user/raycast.c $(BUILD)/user_ulib.o $(BUILD)/user_umalloc.o user/user.ld Makefile
+$(BUILD)/raycast.elf: user/raycast.c $(BUILD)/user_ulib.o $(PROGRAM_RS) user/user.ld Makefile
 	@mkdir -p $(BUILD)
 	$(CC) -ffreestanding -nostdlib -fno-pic -fno-pie -mno-red-zone -std=gnu11 -O2 -w \
 	      -msse2 -mfpmath=sse -Ikernel/include -c user/raycast.c -o $(BUILD)/raycast_app.o
-	$(LD) -T user/user.ld -o $@ $(BUILD)/raycast_app.o $(BUILD)/user_ulib.o $(BUILD)/user_umalloc.o
+	$(LD) --gc-sections --strip-debug -T user/user.ld -o $@ $(BUILD)/raycast_app.o $(BUILD)/user_ulib.o $(PROGRAM_RS)
 	@echo "Built $@ (Raycaster)"
 
-$(BUILD)/jsrun.elf: user/jsrun.c $(PROGRAM_RS) $(BUILD)/user_ulib.o $(BUILD)/user_umalloc.o user/user.ld Makefile
+$(BUILD)/jsrun.elf: user/jsrun.c $(PROGRAM_RS) $(BUILD)/user_ulib.o user/user.ld Makefile
 	@mkdir -p $(BUILD)
 	$(IMGDEC_CC) -Wall -c user/jsrun.c -o $(BUILD)/jsrun_app.o
-	$(LD) --gc-sections -T user/user.ld -o $@ $(BUILD)/jsrun_app.o $(BUILD)/user_ulib.o $(BUILD)/user_umalloc.o $(PROGRAM_RS)
+	$(LD) --gc-sections --strip-debug -T user/user.ld -o $@ $(BUILD)/jsrun_app.o $(BUILD)/user_ulib.o $(PROGRAM_RS)
 	@echo "Built $@ (ring-3 JavaScript engine)"
 
-$(BUILD)/gregex.elf: user/gregex.c $(PROGRAM_RS) $(BUILD)/user_ulib.o $(BUILD)/user_umalloc.o user/user.ld Makefile
+$(BUILD)/gregex.elf: user/gregex.c $(PROGRAM_RS) $(BUILD)/user_ulib.o user/user.ld Makefile
 	@mkdir -p $(BUILD)
 	$(IMGDEC_CC) -Wall -c user/gregex.c -o $(BUILD)/gregex_app.o
-	$(LD) --gc-sections -T user/user.ld -o $@ $(BUILD)/gregex_app.o $(BUILD)/user_ulib.o $(BUILD)/user_umalloc.o $(PROGRAM_RS)
+	$(LD) --gc-sections --strip-debug -T user/user.ld -o $@ $(BUILD)/gregex_app.o $(BUILD)/user_ulib.o $(PROGRAM_RS)
 	@echo "Built $@ (regex tester)"
 
 IMGDEC_CC = $(CC) -ffreestanding -nostdlib -fno-pic -fno-pie -mno-red-zone -std=gnu11 -O2 -msse2 -mfpmath=sse -Ikernel/include -Iuser
-$(BUILD)/imgdec.elf: user/imgdec.c $(PROGRAM_RS) $(BUILD)/user_ulib.o $(BUILD)/user_umalloc.o user/user.ld Makefile
+$(BUILD)/imgdec.elf: user/imgdec.c $(PROGRAM_RS) $(BUILD)/user_ulib.o user/user.ld Makefile
 	@mkdir -p $(BUILD)
 	$(IMGDEC_CC) -Wall -c user/imgdec.c -o $(BUILD)/imgdec_app.o
-	$(LD) --gc-sections -T user/user.ld -o $@ $(BUILD)/imgdec_app.o $(BUILD)/user_ulib.o $(BUILD)/user_umalloc.o $(PROGRAM_RS)
+	$(LD) --gc-sections --strip-debug -T user/user.ld -o $@ $(BUILD)/imgdec_app.o $(BUILD)/user_ulib.o $(PROGRAM_RS)
 	@echo "Built $@ (ring-3 image decoders)"
 
-$(BUILD)/gpaint.elf: user/gpaint.c $(PROGRAM_RS) $(BUILD)/user_ulib.o $(BUILD)/user_umalloc.o user/user.ld Makefile
+$(BUILD)/gpaint.elf: user/gpaint.c $(PROGRAM_RS) $(BUILD)/user_ulib.o user/user.ld Makefile
 	@mkdir -p $(BUILD)
 	$(IMGDEC_CC) -Wall -c user/gpaint.c    -o $(BUILD)/gpaint_app.o
-	$(LD) --gc-sections -T user/user.ld -o $@ $(BUILD)/gpaint_app.o $(BUILD)/user_ulib.o $(BUILD)/user_umalloc.o $(PROGRAM_RS)
+	$(LD) --gc-sections --strip-debug -T user/user.ld -o $@ $(BUILD)/gpaint_app.o $(BUILD)/user_ulib.o $(PROGRAM_RS)
 	@echo "Built $@ (paint, with PNG export)"
 
-$(BUILD)/imgview.elf: user/imgview.c $(PROGRAM_RS) $(BUILD)/user_ulib.o $(BUILD)/user_umalloc.o user/user.ld Makefile
+$(BUILD)/imgview.elf: user/imgview.c $(PROGRAM_RS) $(BUILD)/user_ulib.o user/user.ld Makefile
 	@mkdir -p $(BUILD)
 	$(IMGDEC_CC) -Wall -c user/imgview.c -o $(BUILD)/imgview_app.o
-	$(LD) --gc-sections -T user/user.ld -o $@ $(BUILD)/imgview_app.o $(BUILD)/user_ulib.o $(BUILD)/user_umalloc.o $(PROGRAM_RS)
+	$(LD) --gc-sections --strip-debug -T user/user.ld -o $@ $(BUILD)/imgview_app.o $(BUILD)/user_ulib.o $(PROGRAM_RS)
 	@echo "Built $@ (ring-3 image viewer)"
 
 WEBVIEW_CC = $(CC) -ffreestanding -nostdlib -fno-pic -fno-pie -mno-red-zone -std=gnu11 -O2 -msse2 -mfpmath=sse -Ikernel/include -Iuser -w
-$(BUILD)/webview.elf: user/webview.c $(PROGRAM_RS) $(BUILD)/user_ulib.o $(BUILD)/user_umalloc.o user/user.ld Makefile
+$(BUILD)/webview.elf: user/webview.c $(PROGRAM_RS) $(BUILD)/user_ulib.o user/user.ld Makefile
 	@mkdir -p $(BUILD)
 	$(WEBVIEW_CC) -c user/webview.c -o $(BUILD)/webview_app.o
-	$(LD) --gc-sections -T user/user.ld -o $@ $(BUILD)/webview_app.o $(BUILD)/user_ulib.o $(BUILD)/user_umalloc.o $(PROGRAM_RS)
+	$(LD) --gc-sections --strip-debug -T user/user.ld -o $@ $(BUILD)/webview_app.o $(BUILD)/user_ulib.o $(PROGRAM_RS)
 	@echo "Built $@ (ring-3 web browser + ring-3 TLS)"
 
 HTTPGET_CC = $(CC) -ffreestanding -nostdlib -fno-pic -fno-pie -mno-red-zone -mgeneral-regs-only -std=gnu11 -O2 -Ikernel/include
-$(BUILD)/httpget.elf: user/httpget.c $(PROGRAM_RS) $(BUILD)/user_ulib.o $(BUILD)/user_umalloc.o user/user.ld Makefile
+$(BUILD)/httpget.elf: user/httpget.c $(PROGRAM_RS) $(BUILD)/user_ulib.o user/user.ld Makefile
 	@mkdir -p $(BUILD)
 	$(HTTPGET_CC) -Wall -c user/httpget.c -o $(BUILD)/httpget_app.o
-	$(LD) --gc-sections -T user/user.ld -o $@ $(BUILD)/httpget_app.o $(BUILD)/user_ulib.o $(BUILD)/user_umalloc.o $(PROGRAM_RS)
+	$(LD) --gc-sections --strip-debug -T user/user.ld -o $@ $(BUILD)/httpget_app.o $(BUILD)/user_ulib.o $(PROGRAM_RS)
 	@echo "Built $@ (ring-3 TLS 1.3 client)"
 
-$(BUILD)/scene3d.elf: user/scene3d.c $(BUILD)/user_ulib.o $(BUILD)/user_umalloc.o user/user.ld Makefile
+$(BUILD)/scene3d.elf: user/scene3d.c $(BUILD)/user_ulib.o $(PROGRAM_RS) user/user.ld Makefile
 	@mkdir -p $(BUILD)
 	$(CC) -ffreestanding -nostdlib -fno-pic -fno-pie -mno-red-zone -std=gnu11 -O2 -w \
 	      -msse2 -mfpmath=sse -Ikernel/include -c user/scene3d.c -o $(BUILD)/scene3d_app.o
-	$(LD) -T user/user.ld -o $@ $(BUILD)/scene3d_app.o $(BUILD)/user_ulib.o $(BUILD)/user_umalloc.o
+	$(LD) --gc-sections --strip-debug -T user/user.ld -o $@ $(BUILD)/scene3d_app.o $(BUILD)/user_ulib.o $(PROGRAM_RS)
 	@echo "Built $@ (3D Engine)"
 
-$(BUILD)/terrain.elf: user/terrain.c $(BUILD)/user_ulib.o $(BUILD)/user_umalloc.o user/user.ld Makefile
+$(BUILD)/terrain.elf: user/terrain.c $(BUILD)/user_ulib.o $(PROGRAM_RS) user/user.ld Makefile
 	@mkdir -p $(BUILD)
 	$(CC) -ffreestanding -nostdlib -fno-pic -fno-pie -mno-red-zone -std=gnu11 -O2 -w \
 	      -msse2 -mfpmath=sse -Ikernel/include -c user/terrain.c -o $(BUILD)/terrain_app.o
-	$(LD) -T user/user.ld -o $@ $(BUILD)/terrain_app.o $(BUILD)/user_ulib.o $(BUILD)/user_umalloc.o
+	$(LD) --gc-sections --strip-debug -T user/user.ld -o $@ $(BUILD)/terrain_app.o $(BUILD)/user_ulib.o $(PROGRAM_RS)
 	@echo "Built $@ (Terrain)"
 
-$(BUILD)/asteroids.elf: user/asteroids.c $(BUILD)/user_ulib.o $(BUILD)/user_umalloc.o user/user.ld Makefile
+$(BUILD)/asteroids.elf: user/asteroids.c $(BUILD)/user_ulib.o $(PROGRAM_RS) user/user.ld Makefile
 	@mkdir -p $(BUILD)
 	$(CC) -ffreestanding -nostdlib -fno-pic -fno-pie -mno-red-zone -std=gnu11 -O2 -w \
 	      -msse2 -mfpmath=sse -Ikernel/include -c user/asteroids.c -o $(BUILD)/asteroids_app.o
-	$(LD) -T user/user.ld -o $@ $(BUILD)/asteroids_app.o $(BUILD)/user_ulib.o $(BUILD)/user_umalloc.o
+	$(LD) --gc-sections --strip-debug -T user/user.ld -o $@ $(BUILD)/asteroids_app.o $(BUILD)/user_ulib.o $(PROGRAM_RS)
 	@echo "Built $@ (Asteroids)"
 
-$(BUILD)/lander.elf: user/lander.c $(BUILD)/user_ulib.o $(BUILD)/user_umalloc.o user/user.ld Makefile
+$(BUILD)/lander.elf: user/lander.c $(BUILD)/user_ulib.o $(PROGRAM_RS) user/user.ld Makefile
 	@mkdir -p $(BUILD)
 	$(CC) -ffreestanding -nostdlib -fno-pic -fno-pie -mno-red-zone -std=gnu11 -O2 -w \
 	      -msse2 -mfpmath=sse -Ikernel/include -c user/lander.c -o $(BUILD)/lander_app.o
-	$(LD) -T user/user.ld -o $@ $(BUILD)/lander_app.o $(BUILD)/user_ulib.o $(BUILD)/user_umalloc.o
+	$(LD) --gc-sections --strip-debug -T user/user.ld -o $@ $(BUILD)/lander_app.o $(BUILD)/user_ulib.o $(PROGRAM_RS)
 	@echo "Built $@ (Lunar Lander)"
 
-$(BUILD)/missile.elf: user/missile.c $(BUILD)/user_ulib.o $(BUILD)/user_umalloc.o user/user.ld Makefile
+$(BUILD)/missile.elf: user/missile.c $(BUILD)/user_ulib.o $(PROGRAM_RS) user/user.ld Makefile
 	@mkdir -p $(BUILD)
 	$(CC) -ffreestanding -nostdlib -fno-pic -fno-pie -mno-red-zone -std=gnu11 -O2 -w \
 	      -msse2 -mfpmath=sse -Ikernel/include -c user/missile.c -o $(BUILD)/missile_app.o
-	$(LD) -T user/user.ld -o $@ $(BUILD)/missile_app.o $(BUILD)/user_ulib.o $(BUILD)/user_umalloc.o
+	$(LD) --gc-sections --strip-debug -T user/user.ld -o $@ $(BUILD)/missile_app.o $(BUILD)/user_ulib.o $(PROGRAM_RS)
 	@echo "Built $@ (Missile Command)"
 
-$(BUILD)/calc.elf: user/calc.c user/calceval.h user/dmath.h $(BUILD)/user_ulib.o $(BUILD)/user_umalloc.o user/user.ld Makefile
+$(BUILD)/calc.elf: user/calc.c user/calceval.h user/dmath.h $(BUILD)/user_ulib.o $(PROGRAM_RS) user/user.ld Makefile
 	@mkdir -p $(BUILD)
 	$(CC) -ffreestanding -nostdlib -fno-pic -fno-pie -mno-red-zone -std=gnu11 -O2 -fwrapv -Wall \
 	      -Wno-misleading-indentation -Wno-stringop-overflow \
 	      -msse2 -mfpmath=sse -Ikernel/include -c user/calc.c -o $(BUILD)/user_calc.o
-	$(LD) -T user/user.ld -o $@ $(BUILD)/user_calc.o $(BUILD)/user_ulib.o $(BUILD)/user_umalloc.o
+	$(LD) --gc-sections --strip-debug -T user/user.ld -o $@ $(BUILD)/user_calc.o $(BUILD)/user_ulib.o $(PROGRAM_RS)
 	@echo "Built $@ (scientific calculator)"
 
-$(BUILD)/sheet.elf: user/sheet.c user/sheeteval.h user/dmath.h $(BUILD)/user_ulib.o $(BUILD)/user_umalloc.o user/user.ld Makefile
+$(BUILD)/sheet.elf: user/sheet.c user/sheeteval.h user/dmath.h $(BUILD)/user_ulib.o $(PROGRAM_RS) user/user.ld Makefile
 	@mkdir -p $(BUILD)
 	$(CC) -ffreestanding -nostdlib -fno-pic -fno-pie -mno-red-zone -std=gnu11 -O2 -fwrapv -Wall \
 	      -Wno-misleading-indentation -Wno-stringop-overflow -Wno-unused-function \
 	      -msse2 -mfpmath=sse -Ikernel/include -c user/sheet.c -o $(BUILD)/user_sheet.o
-	$(LD) -T user/user.ld -o $@ $(BUILD)/user_sheet.o $(BUILD)/user_ulib.o $(BUILD)/user_umalloc.o
+	$(LD) --gc-sections --strip-debug -T user/user.ld -o $@ $(BUILD)/user_sheet.o $(BUILD)/user_ulib.o $(PROGRAM_RS)
 	@echo "Built $@ (spreadsheet)"
 
-$(BUILD)/plot.elf: user/plot.c user/ploteval.h user/dmath.h $(BUILD)/user_ulib.o $(BUILD)/user_umalloc.o user/user.ld Makefile
+$(BUILD)/plot.elf: user/plot.c user/ploteval.h user/dmath.h $(BUILD)/user_ulib.o $(PROGRAM_RS) user/user.ld Makefile
 	@mkdir -p $(BUILD)
 	$(CC) -ffreestanding -nostdlib -fno-pic -fno-pie -mno-red-zone -std=gnu11 -O2 -fwrapv -Wall \
 	      -Wno-misleading-indentation -Wno-stringop-overflow -Wno-unused-function \
 	      -msse2 -mfpmath=sse -Ikernel/include -c user/plot.c -o $(BUILD)/user_plot.o
-	$(LD) -T user/user.ld -o $@ $(BUILD)/user_plot.o $(BUILD)/user_ulib.o $(BUILD)/user_umalloc.o
+	$(LD) --gc-sections --strip-debug -T user/user.ld -o $@ $(BUILD)/user_plot.o $(BUILD)/user_ulib.o $(PROGRAM_RS)
 	@echo "Built $@ (graphing calculator)"
 
 $(BUILD)/kernel/asm/user_blob.o: $(USER_ELFS)
@@ -1039,9 +1040,6 @@ ziptest: $(HOST_RS)
 tartest: $(HOST_RS)
 	@tests/run-tar-tests.sh
 
-heaptest:
-	@tests/run-heap-tests.sh
-
 
 elftest: $(USER_ELFS)
 	@cargo test --offline -q -p elf
@@ -1226,7 +1224,7 @@ firefoxconsistencytest:
 
 HOST_SUITES := xkbtest x509test tlsfuzztest nettest ext2test \
 	kattest bignumfuzztest barrettfuzztest deflatetest ziptest \
-	tartest heaptest elftest \
+	tartest programtest elftest \
 	urltest shgreptest shsedtest \
 	shmathtest shsplittest shbracetest shexpandtest shquotetest shtesttest lsfmttest shsorttest shtxttest \
 	sha1test calctest sheettest plottest jsoncoretest difftest editortest \
@@ -1235,6 +1233,9 @@ GUEST_SUITES := stackusagetest guestlogintest waylandtest lxinettest boottest ks
 	journalguesttest fatjournaltest netcontest gdbstubtest rtl8139test virtionettest virtioblktest virtiorngtest \
 	virtioconsoletest nvmetest floppytest parttest blockdevtest raidtest nodisktest ahcitest atapitest atalba48test idedmatest \
 	virtiogputest rendernodetest svgatest firstkeystest usbstoragetest ehcitest xhcitest hdatest ipctest faultvaddrtest readerstest linuxabitest
+
+programtest: $(USER_ELFS)
+	@$(CARGO_BUILD) run -p playback --release --target-dir $(CARGO_OUT) -- check tests/programs.txt $(BUILD) tests/recorded/programs.txt
 
 .PHONY: check-host
 check-host: $(HOST_SUITES)

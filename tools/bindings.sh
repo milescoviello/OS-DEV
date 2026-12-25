@@ -29,7 +29,7 @@ check) dir=$(mktemp -d) ;;
 *) echo "usage: tools/bindings.sh [write|check]" >&2; exit 2 ;;
 esac
 status=0
-for crate in kernel crates/capi crates/ulib; do
+for crate in kernel crates/capi crates/playback crates/ulib; do
     out=${dir:+$dir/$(basename "$crate")}
     generate "$crate" "${out:-$crate/src}" -Ikernel/include -Iuser
     [ -z "$dir" ] || for file in bindings.rs bindings/types.rs; do

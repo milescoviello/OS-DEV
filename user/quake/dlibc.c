@@ -185,13 +185,6 @@ char *strndup(const char *s, size_t n)
     return p;
 }
 
-int memcmp(const void *a, const void *b, size_t n)
-{
-    const unsigned char *x = a, *y = b;
-    for (; n; n--, x++, y++) if (*x != *y) return (int)*x - (int)*y;
-    return 0;
-}
-
 void *memchr(const void *s, int c, size_t n)
 {
     const unsigned char *p = s;
