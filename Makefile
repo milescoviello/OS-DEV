@@ -61,7 +61,7 @@ ASM_SRCS:= $(shell find boot kernel -name '*.asm')
 OBJS    := $(patsubst %.c,$(BUILD)/%.o,$(C_SRCS)) \
            $(patsubst %.asm,$(BUILD)/%.o,$(ASM_SRCS))
 
-.PHONY: all stackusagetest guestlogintest nodetest selfhosttest linuxabitest run run-rtl8139 run-virtio-net run-hda test rtl8139test virtionettest virtioblktest virtiorngtest virtioconsoletest nvmetest floppytest parttest blockdevtest raidtest nodisktest ahcitest atapitest atalba48test idedmatest virtiogputest rendernodetest svgatest usbstoragetest usbkbdtest ehcitest xhcitest desktoptest ipctest hdatest httpdtest lxinettest claudetest waylandtest firefoxtest firefoxpagetest lanreachabletest claudebashtest firefoxonscreentest faultvaddrtest readerstest check check-all clean
+.PHONY: all stackusagetest guestlogintest nodetest selfhosttest linuxabitest run run-rtl8139 run-virtio-net run-hda test rtl8139test virtionettest virtioblktest virtiorngtest virtioconsoletest nvmetest floppytest parttest blockdevtest raidtest nodisktest ahcitest atapitest atalba48test idedmatest virtiogputest rendernodetest svgatest firstkeystest usbstoragetest usbkbdtest ehcitest xhcitest desktoptest ipctest hdatest httpdtest lxinettest claudetest waylandtest firefoxtest firefoxpagetest lanreachabletest claudebashtest firefoxonscreentest faultvaddrtest readerstest check check-all clean
 
 all: $(KERNEL) $(DISK)
 
@@ -963,6 +963,9 @@ idedmatest: $(KERNEL) $(DISK)
 rendernodetest: $(KERNEL) $(DISK) $(EXT2IMG)
 	@tests/run-render-node-tests.sh
 
+firstkeystest: $(KERNEL) $(DISK)
+	@tests/run-first-keys-tests.sh
+
 virtiogputest: $(KERNEL) $(DISK)
 	@tests/run-virtio-gpu-tests.sh
 
@@ -1231,7 +1234,7 @@ HOST_SUITES := xkbtest x509test tlsfuzztest nettest ext2test \
 GUEST_SUITES := stackusagetest guestlogintest waylandtest lxinettest boottest kstacktest ustacktest wxtest smeptest smpthreadtest smpschedtest \
 	journalguesttest fatjournaltest netcontest gdbstubtest rtl8139test virtionettest virtioblktest virtiorngtest \
 	virtioconsoletest nvmetest floppytest parttest blockdevtest raidtest nodisktest ahcitest atapitest atalba48test idedmatest \
-	virtiogputest rendernodetest svgatest usbstoragetest ehcitest xhcitest hdatest ipctest faultvaddrtest readerstest linuxabitest
+	virtiogputest rendernodetest svgatest firstkeystest usbstoragetest ehcitest xhcitest hdatest ipctest faultvaddrtest readerstest linuxabitest
 
 .PHONY: check-host
 check-host: $(HOST_SUITES)
