@@ -12,7 +12,7 @@
 | `disk/` | The files on the demo disk: pages, scripts, pictures, text |
 | `tests/` | Host suites and guest suites |
 
-The browser program is `user/webview.c`; the page renderer is `crates/browser` and scripts run in `crates/js`.
+The browser program is `programs/src/bin/webview.rs`; the page renderer is `crates/browser` and scripts run in `crates/js`.
 
 Rust code that does not depend on the kernel is in `crates/`: `acpi`, `browser`, `codec`, `crypto`, `desktop`, `disk`,
 `documents`, `draw`, `elf`, `font`, `formula`, `image`, `js`, `net`, `number`, `terminal`, `tls`, `usb`, `wayland` and

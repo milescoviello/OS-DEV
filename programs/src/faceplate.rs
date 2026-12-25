@@ -19,15 +19,9 @@ fn mix(from: u32, to: u32, part: i32, whole: i32) -> u32 {
     })
 }
 
-fn draw_edges(surface: &mut Surface, [x, y, width, height]: [i32; 4], [top_left, bottom_right]: [u32; 2]) {
-    surface.fill(Rect::new(x, y, width, 1), top_left);
-    surface.fill(Rect::new(x, y, 1, height), top_left);
-    surface.fill(Rect::new(x, y + height - 1, width, 1), bottom_right);
-    surface.fill(Rect::new(x + width - 1, y, 1, height), bottom_right);
-}
-
 pub trait Faceplate {
     fn faceplate(&mut self, size: [i32; 2]);
+    fn edges(&mut self, area: [i32; 4], colors: [u32; 2]);
     fn raised(&mut self, area: [i32; 4]);
     fn sunken(&mut self, area: [i32; 4]);
     fn screen(&mut self, area: [i32; 4]);
@@ -46,12 +40,19 @@ impl Faceplate for Surface<'_> {
         self.raised([0, 0, width, height]);
     }
 
+    fn edges(&mut self, [x, y, width, height]: [i32; 4], [top_left, bottom_right]: [u32; 2]) {
+        self.fill(Rect::new(x, y, width, 1), top_left);
+        self.fill(Rect::new(x, y, 1, height), top_left);
+        self.fill(Rect::new(x, y + height - 1, width, 1), bottom_right);
+        self.fill(Rect::new(x + width - 1, y, 1, height), bottom_right);
+    }
+
     fn raised(&mut self, area: [i32; 4]) {
-        draw_edges(self, area, [BRIGHT_EDGE, DARK_EDGE]);
+        self.edges(area, [BRIGHT_EDGE, DARK_EDGE]);
     }
 
     fn sunken(&mut self, area: [i32; 4]) {
-        draw_edges(self, area, [DARK_EDGE, BRIGHT_EDGE]);
+        self.edges(area, [DARK_EDGE, BRIGHT_EDGE]);
     }
 
     fn screen(&mut self, [x, y, width, height]: [i32; 4]) {

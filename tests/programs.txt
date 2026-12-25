@@ -25,8 +25,8 @@ g2048 keys=<up><down><left><right> slowest=150
 garc keys=<up><down><left><right>x arg=archive.zip file=archive.zip:tests/play/archive.zip sessions=2
 gauges seconds=20 sessions=2
 gbase keys=0-90-9a-f<back>i slowest=300
-gcalc keys=0-90-9+-*/.%=<enter><back>csxniy mouse
 gcal keys=pnt<left><right>
+gcalc keys=0-90-9+-*/.%=<enter><back>csxniy mouse
 gclip keys=c<tab><enter> sessions=2
 gcolor keys=<up><down><left><right>0-9a-fcrgbsd mouse
 gconv keys=0-90-9.<back>cu mouse
@@ -49,7 +49,11 @@ gtodo keys=a-e<enter><enter><up><down><space>dvw<back> slowest=250
 halflife keys=<up><up><down><left><right><space><space>r slowest=200
 hangman keys=a-zn slowest=600
 hexedit keys=<up><down><left><right>0-9a-fnpgs/<enter><enter><enter><enter><enter><enter><back> arg=picture.bmp file=picture.bmp:tests/play/picture.bmp slowest=250 typed=g1a<enter>4f<left>a<right><right>nnpg123456789abcdef01<enter>gfffffffffffffff0<enter>g0<enter>/42 4d<enter>/ff<back><back>ffff<enter>N/zz<enter>/zz<esc><up><down>g10<back><back>5<enter>g<esc>s/<enter>7
+httpd sessions=1 seconds=5 file=README.TXT:tests/play/words.txt
+httpget sessions=1 seconds=5
+imgdec sessions=1 seconds=5 file=TEST.PNG:disk/TEST.PNG file=ICON.PNG:disk/ICON.PNG file=PHOTO.JPG:disk/PHOTO.JPG file=ANIM.GIF:disk/ANIM.GIF file=LOGO.SVG:disk/LOGO.SVG file=ICON.SVG:disk/ICON.SVG file=GRAD.SVG:disk/GRAD.SVG
 imgview keys=<up><down><left><right>+-=npsw<space> mouse arg=picture.png file=picture.png:tests/play/picture.png file=picture.bmp:tests/play/picture.bmp seconds=20
+jsrun sessions=1 seconds=5
 jukebox keys=s1-9 sessions=2
 lander codes=484b4d1e201148481113 slowest=300
 life keys=<space>crs seconds=20
@@ -90,3 +94,4 @@ typing keys=a-z<space> slowest=200
 vpoker keys=1-5<space><space><space> slowest=300
 wordle keys=a-zeeaarsto<enter><enter><back> slowest=60 seconds=120
 yahtzee keys=1-5r<enter><up><down> slowest=250 seconds=120
+webview keys=<tab><enter><down><up><pagedown><pageup>a-z./<back> mouse arg=FORM.HTM file=FORM.HTM:disk/FORM.HTM file=INDEX.HTM:disk/INDEX.HTM sessions=2 seconds=10

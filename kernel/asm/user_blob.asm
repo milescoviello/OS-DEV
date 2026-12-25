@@ -142,6 +142,7 @@ program "robustfutex", "robust futex demo", "build/robustfutex.elf"
 program "overlay", "overlayfs demo", "build/overlay.elf"
 program "pcwd", "per-process cwd demo", "build/pcwd.elf"
 program "badcalls", "Bad pointers", "build/badcalls.elf"
+program "sharedheap", "Shared heap", "build/sharedheap.elf"
 
 section .rodata.programs
 embedded_programs_end:

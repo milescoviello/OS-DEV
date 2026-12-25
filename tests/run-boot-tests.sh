@@ -126,6 +126,7 @@ require "window for 'Shell'"                 "the SHELL GOT A WINDOW (M2076)"
 require "CONLOCKSELFTEST PASSED"             "a fault-report print refuses the console lock instead of spinning for it (M2080, 2 checks)"
 require "[ ok ] modules:"                   "a Rust module loaded from the disk, ran and was unloaded"
 require "[ ok ] native calls:"              "188 native calls refuse three kinds of bad pointers"
+require "[ ok ] threads:"                   "four threads share a heap under a narrow promise"
 
 forbid() {
     if grep -qiE "$1" "$LOG"; then
