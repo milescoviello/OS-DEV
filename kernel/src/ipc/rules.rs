@@ -4,8 +4,9 @@ use std::sync::{MutexGuard, PoisonError};
 use super::board::{self, Board, Counter};
 use super::file_lock::*;
 use super::semaphore::*;
-use super::socket::{unix_close, unix_recv, unix_send_ex, unix_shutdown};
+use super::socket::unix_shutdown;
 use super::system_v::*;
+use super::tests::{read_from_socket, send_to_socket};
 use super::{queue, semaphore, socket, system_v, terminal, watch};
 use crate::bindings::sembuf;
 use crate::descriptors::programs::read_terminal;
@@ -99,13 +100,13 @@ fn a_terminal_passes_what_the_master_writes() {
 }
 
 fn send(end: c_int, bytes: &[u8]) -> i64 {
-    // SAFETY: the pointer and the length are those of the bytes.
-    unsafe { unix_send_ex(end, bytes.as_ptr().cast(), bytes.len() as u64, 0) }
+    send_to_socket(end, bytes, false)
 }
 
 fn receive_from(end: c_int) -> Vec<u8> {
-    // SAFETY: the buffer has the size passed with it.
-    received(|out, room| unsafe { unix_recv(end, out.cast(), room) })
+    let mut out = [0; 64];
+    let len = read_from_socket(end, &mut out);
+    out[..usize::try_from(len).unwrap()].to_vec()
 }
 
 fn pair() -> [c_int; 2] {
@@ -118,9 +119,9 @@ fn a_closed_socket_ends_the_data_of_its_peer() {
     let [a, b] = pair();
     assert_eq!([send(a, b"ping"), send(b, b"pong")], [4, 4]);
     assert_eq!([receive_from(b), receive_from(a)], [b"ping", b"pong"]);
-    assert_eq!(unix_close(b), 0);
+    assert_eq!(socket::close(b), Some(()));
     assert_eq!(receive_from(a), b"");
-    unix_close(a);
+    socket::close(a);
 }
 
 #[test]
@@ -132,8 +133,8 @@ fn a_half_closed_socket_still_receives() {
     assert_eq!([receive_from(b), receive_from(b)], [&b"hi"[..], b""]);
     assert_eq!([send(a, b"x"), send(b, b"yo")], [-1, 2]);
     assert_eq!(receive_from(a), b"yo");
-    unix_close(a);
-    unix_close(b);
+    socket::close(a);
+    socket::close(b);
 }
 
 #[test]

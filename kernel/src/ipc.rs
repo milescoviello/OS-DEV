@@ -15,8 +15,6 @@ pub mod terminal;
 mod tests;
 pub mod watch;
 
-use core::ffi::{CStr, c_char};
-
 use crate::task::Task;
 
 const NAME: usize = 31;
@@ -51,13 +49,6 @@ impl<const MOST: usize> core::fmt::Display for Name<MOST> {
     fn fmt(&self, out: &mut core::fmt::Formatter) -> core::fmt::Result {
         self.as_bytes().utf8_chunks().try_for_each(|part| out.write_str(part.valid()))
     }
-}
-
-/// # Safety
-/// `text` is null or a C string.
-unsafe fn bytes<'a>(text: *const c_char) -> &'a [u8] {
-    // SAFETY: passed on to the caller.
-    if text.is_null() { &[] } else { unsafe { CStr::from_ptr(text) }.to_bytes() }
 }
 
 pub fn forget(task: *mut Task) {

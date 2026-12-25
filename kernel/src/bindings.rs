@@ -24,31 +24,14 @@ unsafe extern "C" {
         path: *const core::ffi::c_char, args: *const *const core::ffi::c_char, n: core::ffi::c_int,
         timeout_ms: core::ffi::c_int,
     ) -> core::ffi::c_int;
-    pub fn app_scm_take_memfd_idx(
-        ep: core::ffi::c_int, base: *mut *mut core::ffi::c_void, size: *mut core::ffi::c_ulong,
-        idx: *mut core::ffi::c_int,
-    ) -> core::ffi::c_int;
-    pub fn memory_files_grown() -> core::ffi::c_ulong;
     pub fn memory_files_start();
     pub fn memory_files_selftest();
-    pub fn app_memfd_obj_info(
-        idx: core::ffi::c_int, base: *mut *mut core::ffi::c_void, size: *mut core::ffi::c_ulong,
-        cap: *mut core::ffi::c_ulong,
-    ) -> core::ffi::c_int;
-    pub fn app_memfd_obj_ref(idx: core::ffi::c_int);
-    pub fn app_memfd_obj_unref(idx: core::ffi::c_int);
     pub fn app_live_pids(out: *mut core::ffi::c_int, max: core::ffi::c_int) -> core::ffi::c_int;
     pub fn app_thread_count(pid: core::ffi::c_int) -> core::ffi::c_int;
     pub fn app_biggest_pid() -> core::ffi::c_int;
     pub fn app_wait_summary(pid: core::ffi::c_int);
     pub fn app_fault_kinds(maj: *mut u64, min: *mut u64, cow: *mut u64, spur: *mut u64, repairs: *mut u64);
     pub fn mappings_test_library_address();
-    pub fn app_memfd_mapper_at(
-        mfd: core::ffi::c_int, off: core::ffi::c_ulong, out_va: *mut u64, out_phys: *mut u64,
-    ) -> core::ffi::c_int;
-    pub fn app_scm_give_kernel_memfd(
-        ep: core::ffi::c_int, name: *const core::ffi::c_char, data: *const core::ffi::c_void, len: core::ffi::c_ulong,
-    ) -> core::ffi::c_int;
     pub fn app_futex_dump();
     pub static mut g_net_trace: core::ffi::c_int;
     pub fn app_fd_obj(fd: core::ffi::c_int) -> core::ffi::c_int;
@@ -90,8 +73,6 @@ unsafe extern "C" {
     pub fn fb_init_mb(
         base: u64, w: core::ffi::c_int, h: core::ffi::c_int, pitch: core::ffi::c_int, bpp: core::ffi::c_int,
     ) -> core::ffi::c_int;
-    pub fn fb_width() -> core::ffi::c_int;
-    pub fn fb_height() -> core::ffi::c_int;
     pub fn svga_init();
     pub fn svga_selftest();
     pub fn virtio_gpu_init();
@@ -114,22 +95,14 @@ unsafe extern "C" {
     ) -> core::ffi::c_int;
     pub fn virtio_gpu_submit_3d(ctx_id: u32, data: *const core::ffi::c_void, size: u32) -> core::ffi::c_int;
     pub fn virtio_gpu_attach_backing_sg(res_id: u32, phys: *const u64, len: *const u32, n: u32) -> core::ffi::c_int;
-    pub fn wl_content_dirty() -> core::ffi::c_int;
-    pub fn wl_client_used(ci: core::ffi::c_int) -> core::ffi::c_int;
-    pub fn wl_client_window_ready(ci: core::ffi::c_int) -> core::ffi::c_int;
-    pub fn wl_client_pid(ci: core::ffi::c_int) -> core::ffi::c_int;
-    pub fn wl_client_layers(ci: core::ffi::c_int, out: *mut wl_layer, max: core::ffi::c_int) -> core::ffi::c_int;
-    pub fn wl_client_extent(ci: core::ffi::c_int, w: *mut u32, h: *mut u32);
-    pub fn wl_client_title_of(ci: core::ffi::c_int) -> *const core::ffi::c_char;
-    pub fn wl_post_pointer_leave();
-    pub fn wl_post_motion(x: core::ffi::c_int, y: core::ffi::c_int);
-    pub fn wl_post_button(
-        x: core::ffi::c_int, y: core::ffi::c_int, button: core::ffi::c_uint, pressed: core::ffi::c_int,
-    );
-    pub fn wl_set_focus_client(ci: core::ffi::c_int);
-    pub fn wl_set_pointer_client(ci: core::ffi::c_int);
-    pub fn wl_post_axis(x: core::ffi::c_int, y: core::ffi::c_int, ticks_down: core::ffi::c_int);
-    pub fn wl_post_key(keycode: core::ffi::c_uint, pressed: core::ffi::c_int);
+    pub static mut g_wl_drm_enable: core::ffi::c_int;
+    pub fn wayland_start() -> core::ffi::c_int;
+    pub fn wayland_clients() -> core::ffi::c_uint;
+    pub fn wayland_messages() -> core::ffi::c_uint;
+    pub fn wayland_commits() -> core::ffi::c_uint;
+    pub fn wayland_largest_window(width: *mut u32, height: *mut u32);
+    pub fn wayland_shows_page(color: u32) -> core::ffi::c_int;
+    pub fn wayland_poke_center();
     pub fn floppy_init() -> core::ffi::c_int;
     pub fn floppy_selftest();
     pub fn fpu_init();
@@ -257,16 +230,6 @@ unsafe extern "C" {
     pub fn timer_cycles_per_ms() -> u64;
     pub fn timer_wait(ticks: u64);
     pub static mut g_unix_verbose: core::ffi::c_int;
-    pub fn unix_listen(path: *const core::ffi::c_char) -> core::ffi::c_int;
-    pub fn unix_recv(ep: core::ffi::c_int, buf: *mut core::ffi::c_void, max: core::ffi::c_ulong) -> core::ffi::c_long;
-    pub fn unix_close(ep: core::ffi::c_int) -> core::ffi::c_int;
-    pub fn unix_readable(ep: core::ffi::c_int) -> core::ffi::c_int;
-    pub fn unix_peer_pid(ep: core::ffi::c_int) -> core::ffi::c_int;
-    pub fn unix_send_ex(
-        ep: core::ffi::c_int, buf: *const core::ffi::c_void, len: core::ffi::c_ulong, nb: core::ffi::c_int,
-    ) -> core::ffi::c_long;
-    pub fn unix_pending(lid: core::ffi::c_int) -> core::ffi::c_int;
-    pub fn unix_accept_nb(lid: core::ffi::c_int) -> core::ffi::c_int;
     pub fn usb_tablet_init() -> core::ffi::c_int;
     pub fn usb_kbd_init() -> core::ffi::c_int;
     pub fn usb_kbd_selftest();
@@ -302,7 +265,6 @@ unsafe extern "C" {
     pub fn vmm_create_address_space() -> u64;
     pub fn vmm_map_to(pml4_phys: u64, virt: u64, phys: u64, flags: u64) -> core::ffi::c_int;
     pub fn vmm_unmap(virt: u64);
-    pub fn vmm_translate(virt: u64) -> u64;
     pub fn vmm_harden_kernel();
     pub fn kstack_selftest();
     pub fn vmm_hhdm_selftest();

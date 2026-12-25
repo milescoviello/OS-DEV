@@ -32,10 +32,6 @@ pub fn code(outcome: Outcome) -> c_long {
     outcome.map_or_else(Refusal::code, |len| len as c_long)
 }
 
-pub fn status(done: Option<()>) -> c_int {
-    if done.is_some() { 0 } else { -1 }
-}
-
 pub fn number(number: Option<c_int>) -> c_int {
     number.unwrap_or(-1)
 }

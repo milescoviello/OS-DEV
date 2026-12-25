@@ -21,6 +21,7 @@ net = { path = "../crates/net" }
 terminal = { path = "../crates/terminal" }
 tls = { path = "../crates/tls" }
 usb = { path = "../crates/usb" }
+wayland = { path = "../crates/wayland" }
 web = { path = "../crates/web" }
 
 [dev-dependencies]

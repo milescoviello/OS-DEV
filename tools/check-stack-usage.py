@@ -200,6 +200,13 @@ def main():
         for address in found:
             stacks[address] = min(size, stacks.get(address, size))
 
+    for path, source, _, arguments in calls_in_sources('create'):
+        name = function_name(arguments[0])
+        plan = re.search(r'stack_size: (\w+)', arguments[-1])
+        found = find(name, path, functions) if name and 'Plan' in arguments[-1] else []
+        for address in found:
+            stacks[address] = value(plan.group(1), source) if plan else DEFAULT_STACK
+
     handlers = set()
     for path, _, _, arguments in calls_in_sources('irq_install_handler', 'install_line', 'connect', 'msi_alloc_vector'):
         name = function_name(arguments[-1])

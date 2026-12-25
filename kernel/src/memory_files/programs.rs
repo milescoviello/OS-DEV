@@ -1,9 +1,8 @@
-use core::ffi::{c_int, c_ulong, c_void};
-use core::sync::atomic::Ordering::Relaxed;
+use core::ffi::{c_int, c_void};
 
 use capi::export;
 
-use super::{File, LONGEST_NAME, PAGES_ADDED, end_all};
+use super::{File, LONGEST_NAME, end_all};
 use crate::task;
 
 const NO_SUCH_FILE: c_int = -2;
@@ -30,10 +29,6 @@ pub fn open(name: &[u8], creates: bool, is_new: bool) -> Result<File, c_int> {
     }
 }
 
-fn on<T>(index: c_int, or: T, run: impl FnOnce(File) -> T) -> T {
-    File::get(index).map_or(or, run)
-}
-
 unsafe extern "C" fn end_files(_: *mut c_void) {
     const LOOK_AGAIN_MS: u64 = 200;
     loop {
@@ -51,29 +46,8 @@ pub fn remove(name: &[u8]) -> c_int {
 }
 
 export! {
-    fn app_memfd_obj_ref(index: c_int) { on(index, (), File::share); }
-    fn app_memfd_obj_unref(index: c_int) { on(index, (), File::release); }
-    fn memory_files_grown() -> c_ulong { PAGES_ADDED.load(Relaxed) }
     fn memory_files_start() {
         // SAFETY: the task takes no argument.
         unsafe { task::new::create(end_files, core::ptr::null_mut(), task::new::Plan::KERNEL) };
-    }
-}
-
-export! {
-    unsafe fn app_memfd_obj_info(
-        index: c_int, start: *mut *mut c_void, size: *mut c_ulong, room: *mut c_ulong,
-    ) -> c_int {
-        let Some(info) = File::get(index).map(File::info).filter(|info| info.room > 0) else { return -1 };
-        if let Some(start) = start.as_mut() {
-            *start = info.start.cast();
-        }
-        if let Some(size) = size.as_mut() {
-            *size = info.size;
-        }
-        if let Some(room) = room.as_mut() {
-            *room = info.room;
-        }
-        0
     }
 }

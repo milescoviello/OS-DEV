@@ -286,5 +286,4 @@ export! {
         result(map(root & ADDRESS, address, frame, flags))
     }
     fn vmm_unmap(address: u64) { unmap(address) }
-    fn vmm_translate(address: u64) -> u64 { translate(root(), address).unwrap_or(0) }
 }

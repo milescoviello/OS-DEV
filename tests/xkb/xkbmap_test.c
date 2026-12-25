@@ -1,4 +1,4 @@
-/* Host regression for OS-DEV's own XKB keymap (kernel/include/xkbmap.h).
+/* Host regression for OS-DEV's own XKB keymap (crates/wayland/src/keymap.xkb).
  *
  * The keymap is a string the kernel hands to a Wayland client, which compiles
  * it with libxkbcommon. Nothing in the kernel can tell whether it is valid --
@@ -15,7 +15,6 @@
 #include <stdio.h>
 #include <string.h>
 #include <xkbcommon/xkbcommon.h>
-#include "xkbmap.h"
 
 static int fails;
 static void ok(int cond, const char *what) {
@@ -35,14 +34,16 @@ static const char *text_for(int evdev, int shift_evdev) {
     return buf;
 }
 
-int main(void) {
-    printf("OS-DEV xkb keymap (%u bytes) vs the real libxkbcommon:\n",
-           (unsigned)(sizeof osdev_xkb_keymap - 1));
+int main(int argc, char **argv) {
+    static char keymap[65536];
+    FILE *file = argc > 1 ? fopen(argv[1], "rb") : NULL;
+    size_t size = file ? fread(keymap, 1, sizeof keymap - 1, file) : 0;
+    printf("OS-DEV xkb keymap (%zu bytes) vs the real libxkbcommon:\n", size);
 
     struct xkb_context *ctx = xkb_context_new(XKB_CONTEXT_NO_DEFAULT_INCLUDES);
     if (!ctx) { printf("  FAIL: no xkb context\n"); return 1; }
     xkb_context_set_log_level(ctx, XKB_LOG_LEVEL_ERROR);
-    struct xkb_keymap *km = xkb_keymap_new_from_string(ctx, osdev_xkb_keymap,
+    struct xkb_keymap *km = xkb_keymap_new_from_string(ctx, keymap,
                                                        XKB_KEYMAP_FORMAT_TEXT_V1, 0);
     ok(km != NULL, "the keymap compiles with NO default includes -- it is self-contained");
     if (!km) { printf("%d failures\n", fails + 1); return 1; }

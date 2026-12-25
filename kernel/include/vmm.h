@@ -23,7 +23,6 @@ int      vmm_map(uint64_t virt, uint64_t phys, uint64_t flags);
 uint64_t vmm_create_address_space(void);
 int      vmm_map_to(uint64_t pml4_phys, uint64_t virt, uint64_t phys, uint64_t flags);
 void     vmm_unmap(uint64_t virt);
-uint64_t vmm_translate(uint64_t virt);
 void     vmm_harden_kernel(void);
 
 void     kstack_selftest(void);

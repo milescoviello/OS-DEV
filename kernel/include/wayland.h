@@ -1,48 +1,11 @@
 #pragma once
 #include <stdint.h>
-#define WL_MAXCLIENT 8
-extern int g_wl_verbose;
-int wl_compositor_init(void);
-int wl_compositor_poll(void);
-void wl_server_task(void);
-void wl_frame_tick(void);
-unsigned wl_frame_ticks(void);
-unsigned wl_frame_callbacks_sent(void);
-unsigned wl_frame_requests(void);
-unsigned wl_frame_by_commit(void);
-unsigned wl_clients_connected(void);
-unsigned wl_messages_handled(void);
-unsigned wl_globals_sent(void);
-unsigned wl_unhandled_count(void);
-unsigned wl_commits(void);
-int wl_content_dirty(void);
-unsigned wl_surfaces(void);
-unsigned wl_roles(void);
-unsigned wl_destroys(void);
-unsigned wl_proto_errors(void);
-uint32_t wl_last_pixel(void);
-uint32_t wl_last_width(void);
-uint32_t wl_last_height(void);
-const uint32_t *wl_surface_pixels(uint32_t *w, uint32_t *h, uint32_t *stride);
-struct wl_layer { int x, y; uint32_t w, h, stride, format; const uint32_t *px; };
-int wl_layers(struct wl_layer *out, int max);
-void wl_window_extent(uint32_t *w, uint32_t *h);
-int wl_client_used(int ci);
-int wl_client_window_ready(int ci);
-int wl_client_pid(int ci);
-int wl_client_count(void);
-int wl_client_layers(int ci, struct wl_layer *out, int max);
-void wl_client_extent(int ci, uint32_t *w, uint32_t *h);
-const char *wl_client_title_of(int ci);
-void wl_largest_window(uint32_t *w, uint32_t *h);
-int wl_page_probe(uint32_t want_rgb);
-void wl_page_dump(void);
-const char *wl_surface_title(void);
-void wl_selftest(void);
-void wl_post_pointer_leave(void);
-void wl_post_motion(int x, int y);
-void wl_post_button(int x, int y, unsigned button, int pressed);
-void wl_set_focus_client(int ci);
-void wl_set_pointer_client(int ci);
-void wl_post_axis(int x, int y, int ticks_down);
-void wl_post_key(unsigned keycode, int pressed);
+
+extern int g_wl_drm_enable;
+int wayland_start(void);
+unsigned wayland_clients(void);
+unsigned wayland_messages(void);
+unsigned wayland_commits(void);
+void wayland_largest_window(uint32_t *width, uint32_t *height);
+int wayland_shows_page(uint32_t color);
+void wayland_poke_center(void);

@@ -90,7 +90,6 @@ impl Drop for Shared {
 static ENTRIES: Lock<[Entry; MOST]> = Lock::new([const { Entry::FREE }; MOST]);
 /// Growing takes memory page by page, which can take long.
 static GROWING: [TaskLock<()>; MOST] = [const { TaskLock::new(()) }; MOST];
-static PAGES_ADDED: AtomicU64 = AtomicU64::new(0);
 
 impl Name {
     const NONE: Self = Self { bytes: [0; LONGEST_NAME], len: 0 };
@@ -279,7 +278,6 @@ impl File {
             tables::map(tables::root(), self.address() + pages * PAGE, frame.address(), WRITABLE | NO_EXECUTE)?;
             frame.into_address();
             ENTRIES.lock()[self.0].pages += 1;
-            PAGES_ADDED.fetch_add(1, Relaxed);
         }
     }
 

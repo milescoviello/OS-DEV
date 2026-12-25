@@ -17,21 +17,14 @@ int         app_run_linux_sync(const char *path, const char *const *args, int n,
 struct siginfo;
 
 struct termios;
-int    app_scm_take_memfd_idx(int ep, void **base, unsigned long *size, int *idx);
-unsigned long memory_files_grown(void);
 void     memory_files_start(void);
 void     memory_files_selftest(void);
-int    app_memfd_obj_info(int idx, void **base, unsigned long *size, unsigned long *cap);
-void   app_memfd_obj_ref(int idx);
-void   app_memfd_obj_unref(int idx);
 int  app_live_pids(int *out, int max);
 int  app_thread_count(int pid);
 int  app_biggest_pid(void);
 void app_wait_summary(int pid);
 void app_fault_kinds(uint64_t *maj, uint64_t *min, uint64_t *cow, uint64_t *spur, uint64_t *repairs);
 void mappings_test_library_address(void);
-int  app_memfd_mapper_at(int mfd, unsigned long off, uint64_t *out_va, uint64_t *out_phys);
-int    app_scm_give_kernel_memfd(int ep, const char *name, const void *data, unsigned long len);
 struct registers;
 void     app_futex_dump(void);
 #define APP_FD_EAGAIN (-11)

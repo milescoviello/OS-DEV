@@ -101,8 +101,6 @@ pub fn show_part(picture: &[u32], part: Rect) {
 }
 
 export! {
-    fn fb_width() -> c_int { size()[0] as c_int }
-    fn fb_height() -> c_int { size()[1] as c_int }
     fn fb_init_mb(address: u64, width: c_int, height: c_int, row_bytes: c_int, bits: c_int) -> c_int {
         let numbers = [width, height, row_bytes].map(|number| u32::try_from(number).unwrap_or(0));
         let [width, height, row_bytes] = numbers;

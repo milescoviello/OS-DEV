@@ -14,11 +14,30 @@ use super::system_v::*;
 use super::terminal::*;
 use super::{board, file_lock, named_pipe, pipe, queue, semaphore, socket, system_v, terminal, watch};
 use crate::bindings::sembuf;
-use crate::descriptors::{Step, programs::read_terminal};
+use crate::descriptors::{Step, programs::read_terminal, wait_until_done};
 use crate::processes::{self, Process};
 use crate::signals::Signal;
 use crate::task::{self, WouldWait};
 use crate::wait::Wait;
+
+fn index(number: c_int) -> usize {
+    usize::try_from(number).unwrap_or(usize::MAX)
+}
+
+pub fn send_to_socket(end: c_int, bytes: &[u8], does_not_wait: bool) -> c_long {
+    const TRY_AGAIN: c_long = -11;
+    if !does_not_wait {
+        return wait_until_done(|| socket::send(end, bytes, Wait::Join)).map_or(-1, |len| len as c_long);
+    }
+    match socket::send(end, bytes, Wait::GiveUp) {
+        Step::Done(outcome) => outcome.map_or(-1, |len| len as c_long),
+        _ => TRY_AGAIN,
+    }
+}
+
+pub fn read_from_socket(end: c_int, out: &mut [u8]) -> c_long {
+    wait_until_done(|| socket::receive(end, out, Wait::Join)).map_or(-1, |len| len as c_long)
+}
 
 static CALLS: Mutex<Vec<c_int>> = Mutex::new(Vec::new());
 
@@ -73,10 +92,8 @@ impl Machine {
         self.read(code(step, wait));
     }
 
-    /// # Safety
-    /// Each buffer passed on is as large as the size passed with it.
-    unsafe fn step(&mut self) {
-        const NAMES: [&core::ffi::CStr; 4] = [c"", c"/run/a", c"/run/b", c"/long/er/name"];
+    fn step(&mut self) {
+        const NAMES: [&[u8]; 4] = [b"", b"/run/a", b"/run/b", b"/long/er/name"];
         let process = self.programs[self.rng.below(3)];
         self.running.run_as(process);
         let kind = self.rng.below(40);
@@ -87,234 +104,233 @@ impl Machine {
             let at = self.rng.below(self.data.len() as u32);
             self.data[at] = self.rng.byte();
         }
-        let path = NAMES[self.rng.below(4)];
-        let (name, path) = (path.to_bytes(), path.as_ptr());
+        let name = NAMES[self.rng.below(4)];
         let program = process.id();
-        let (data, out) = (self.data.as_mut_ptr(), self.out.as_mut_ptr());
+        let (_data, _out) = (self.data.as_mut_ptr(), self.out.as_mut_ptr());
         let (size, count) = (len as u64, len as c_int);
         let (index, other) = (a as usize, b as usize);
         let wait = if nb != 0 { Wait::GiveUp } else { Wait::Join };
-        // SAFETY: passed on to the caller. The names are C strings.
-        unsafe {
-            match kind {
-                0 => self.result(or_failed(pipe::new(false))),
-                1 => pipe::open_end(index, nb != 0),
-                2 => pipe::close_end(index, nb != 0),
-                3 | 4 => {
-                    let step = pipe::write(index, &self.data[..len], wait);
-                    self.result(code(step, wait));
+        match kind {
+            0 => self.result(or_failed(pipe::new(false))),
+            1 => pipe::open_end(index, nb != 0),
+            2 => pipe::close_end(index, nb != 0),
+            3 | 4 => {
+                let step = pipe::write(index, &self.data[..len], wait);
+                self.result(code(step, wait));
+            }
+            5 | 6 => self.read_step(len, Wait::Join, |out| pipe::read(index, out, Wait::Join)),
+            7 => self.result(or_failed(pipe::move_bytes(index, other, len, nb != 0))),
+            8 => {
+                self.result(or_failed(pipe::unread(index)));
+                self.result(pipe::can_read(index));
+                self.result(pipe::can_write(index));
+            }
+            9 if nb != 0 => self.result(status(named_pipe::make(name))),
+            9 => self.result(or_failed(named_pipe::find(name))),
+            10 => self.result(socket::listen(name).map_or(-1, |index| index as c_int)),
+            11 => self.result(socket::connect(name).unwrap_or(-1)),
+            12 => self.result(if nb != 0 { unix_accept(b) } else { socket::accept_pending(other).unwrap_or(-1) }),
+            13 => {
+                let ends = socket::pair();
+                self.result(status(ends.map(|_| ())));
+                self.numbers(&ends.unwrap_or_default(), 4);
+            }
+            14 | 15 => self.result(send_to_socket(a, &self.data[..len], nb != 0)),
+            16 | 17 => {
+                let len = read_from_socket(a, &mut self.out[..len]);
+                self.read(len);
+            }
+            18 if which != 0 => self.result(status(socket::close(a))),
+            19 => self.result(unix_shutdown(a, which)),
+            20 => {
+                self.result(socket::can_read(a));
+                self.result(socket::can_write(a));
+                self.result(or_failed(socket::unread(a)));
+                self.result(or_failed(socket::room_to_write(a)));
+                self.result(socket::program_of_peer(a).unwrap_or(-1));
+                self.result(socket::has_pending(other));
+            }
+            21 if which == 0 => self.result(unix_unlisten(b)),
+            22 => self.result(or_failed(socket::wait_for_any(&[a, b, which]))),
+            23 => self.result(terminal::open().unwrap_or(-1)),
+            24 | 25 => {
+                for _ in 0..40 {
+                    let at = self.rng.below(300);
+                    self.data[at] = b"\x03\x04\x08\x15\x7F\nab"[self.rng.below(8)];
                 }
-                5 | 6 => self.read_step(len, Wait::Join, |out| pipe::read(index, out, Wait::Join)),
-                7 => self.result(or_failed(pipe::move_bytes(index, other, len, nb != 0))),
-                8 => {
-                    self.result(or_failed(pipe::unread(index)));
-                    self.result(pipe::can_read(index));
-                    self.result(pipe::can_write(index));
-                }
-                9 if nb != 0 => self.result(status(named_pipe::make(name))),
-                9 => self.result(or_failed(named_pipe::find(name))),
-                10 => self.result(unix_listen(path)),
-                11 => self.result(socket::connect(name).unwrap_or(-1)),
-                12 => self.result(if nb != 0 { unix_accept(b) } else { unix_accept_nb(b) }),
-                13 => {
-                    let ends = socket::pair();
-                    self.result(status(ends.map(|_| ())));
-                    self.numbers(&ends.unwrap_or_default(), 4);
-                }
-                14 | 15 => self.result(unix_send_ex(a, data.cast(), size, nb)),
-                16 | 17 => self.read(unix_recv(a, out.cast(), size)),
-                18 if which != 0 => self.result(unix_close(a)),
-                19 => self.result(unix_shutdown(a, which)),
-                20 => {
-                    self.result(socket::can_read(a));
-                    self.result(socket::can_write(a));
-                    self.result(or_failed(socket::unread(a)));
-                    self.result(or_failed(socket::room_to_write(a)));
-                    self.result(unix_peer_pid(a));
-                    self.result(unix_pending(b));
-                }
-                21 if which == 0 => self.result(unix_unlisten(b)),
-                22 => self.result(or_failed(socket::wait_for_any(&[a, b, which]))),
-                23 => self.result(terminal::open().unwrap_or(-1)),
-                24 | 25 => {
-                    for _ in 0..40 {
-                        let at = self.rng.below(300);
-                        self.data[at] = b"\x03\x04\x08\x15\x7F\nab"[self.rng.below(8)];
-                    }
-                    self.result(or_failed(terminal::write(a, &self.data[..len])));
-                }
-                26 => {
-                    let read = or_failed(read_terminal(a, &mut self.out[..len]));
+                self.result(or_failed(terminal::write(a, &self.data[..len])));
+            }
+            26 => {
+                let read = or_failed(read_terminal(a, &mut self.out[..len]));
+                self.read(read);
+            }
+            27 => {
+                let command = self.number(7);
+                let value = self.rng.below(12) as c_int;
+                self.result(terminal::control(a, command, value));
+            }
+            28 => match (which, nb) {
+                (0, _) => terminal::give_away(a),
+                (1, _) => self.result(status(terminal::open_program_side(other).map(|_| ()))),
+                (_, 0) => release_of(program),
+                _ => self.result(status(terminal::close(a).then_some(()))),
+            },
+            29 => {
+                self.result(terminal::can_read(a));
+                self.result(terminal::can_write(a));
+                self.result(or_failed(terminal::unread(a)));
+            }
+            30 => {
+                if nb != 0 {
+                    self.result(or_failed(board::write(&MAILBOXES, name, &self.data[..len])));
+                } else {
+                    let read = or_failed(board::read(&MAILBOXES, name, &mut self.out[..len]));
                     self.read(read);
                 }
-                27 => {
-                    let command = self.number(7);
-                    let value = self.rng.below(12) as c_int;
-                    self.result(terminal::control(a, command, value));
-                }
-                28 => match (which, nb) {
-                    (0, _) => terminal::give_away(a),
-                    (1, _) => self.result(status(terminal::open_program_side(other).map(|_| ()))),
-                    (_, 0) => release_of(program),
-                    _ => self.result(status(terminal::close(a).then_some(()))),
-                },
-                29 => {
-                    self.result(terminal::can_read(a));
-                    self.result(terminal::can_write(a));
-                    self.result(or_failed(terminal::unread(a)));
-                }
-                30 => {
-                    if nb != 0 {
-                        self.result(or_failed(board::write(&MAILBOXES, name, &self.data[..len])));
-                    } else {
-                        let read = or_failed(board::read(&MAILBOXES, name, &mut self.out[..len]));
-                        self.read(read);
-                    }
-                    self.result(board::is_ready(&MAILBOXES, name));
-                }
-                31 => {
-                    if nb != 0 {
-                        self.result(or_failed(board::write(&COUNTERS, name, &b"12345678"[..which as usize])));
-                    } else {
-                        let read = if len < 2 { None } else { board::read(&COUNTERS, name, &mut self.out[..len]) };
-                        self.read(or_failed(read));
-                    }
-                    self.result(board::is_ready(&COUNTERS, name));
-                }
-                32 => {
-                    if nb != 0 {
-                        self.result(or_failed(board::write(&FLAGS, name, &b"87654321"[..which as usize])));
-                    } else {
-                        let read = if len < 2 { None } else { board::read(&FLAGS, name, &mut self.out[..len]) };
-                        self.read(or_failed(read));
-                    }
-                    self.result(board::is_ready(&FLAGS, name));
-                }
-                33 => match which {
-                    0 => self.result(status(queue::unlink(name))),
-                    1 => {
-                        let before = queue::settings(a).map(|[does_not_wait, ..]| does_not_wait);
-                        self.result(status(queue::set_waiting(a, nb == 0)));
-                        self.result(before.unwrap_or(0));
-                    }
-                    _ => {
-                        let most = self.number(20);
-                        let longest = self.number(200);
-                        self.result(or_failed(queue::open(name, most, longest)));
-                    }
-                },
-                34 => {
-                    let mut priority = 0;
-                    if nb != 0 {
-                        self.result(queue::send(a, &self.data[..len], which as u32));
-                    } else {
-                        let received = queue::receive(a, &mut self.out[..len]);
-                        priority = received.map_or(0, |(_, priority)| priority);
-                        self.read(or_failed(received.map(|(len, _)| len)));
-                    }
-                    self.result(priority);
-                    let settings = queue::settings(a);
-                    self.result(status(settings.map(|_| ())));
-                    self.numbers(&settings.unwrap_or_default(), 8);
-                }
-                35 => {
-                    let mut value = 0;
-                    let result = match (which, nb) {
-                        (0, 0) => status(semaphore::unlink(name)) as c_int,
-                        (0, _) => or_failed(semaphore::open(name, 8 | (count & 128), (a + 1) as u32)) as c_int,
-                        (1, 0) => semaphore::close(a),
-                        (1, _) => post(a),
-                        (2, _) => try_wait(a),
-                        _ => {
-                            let found = semaphore::value(a);
-                            value = found.unwrap_or(0) as c_int;
-                            status(found.map(|_| ())) as c_int
-                        }
-                    };
-                    self.result(result);
-                    self.result(value);
-                }
-                36 => {
-                    let first = self.number(4) as i16;
-                    let second = self.number(3) as i16;
-                    let changes = [
-                        sembuf { sem_num: which as i16, sem_op: first, sem_flg: 0x800 },
-                        sembuf { sem_num: b as i16, sem_op: second, sem_flg: 0x800 },
-                    ];
-                    let result = match which {
-                        0 => semget(a + 1, b + 3, if nb != 0 { 0x200 } else { 0 }),
-                        1 | 2 => system_v::change_set(a, &changes[..1 + nb as usize]),
-                        _ => {
-                            let command = if nb != 0 { 12 } else { self.rng.below(5) as c_int * 4 };
-                            semctl(a, b, command, count)
-                        }
-                    };
-                    self.result(result);
-                }
-                37 => {
-                    let mut kind = 0;
-                    match which {
-                        0 if nb != 0 => self.result(msgget(a + 1, 0x200)),
-                        0 => self.result(if len < 20 { msgctl(a, 0) } else { 0 }),
-                        1 => self.result(system_v::send(a, (1 + b).into(), &self.data[..len], 0x800)),
-                        _ => {
-                            let message = system_v::receive(a, (b - 1).into(), 0x800);
-                            let read = message.map(|message| {
-                                let len = message.bytes.len().min(len);
-                                self.out[..len].copy_from_slice(&message.bytes[..len]);
-                                kind = message.kind;
-                                len
-                            });
-                            self.read(or_failed(read));
-                        }
-                    }
-                    self.result(kind);
-                    let create = if which != 0 { 0x200 } else { 0 };
-                    self.result(if nb != 0 { shmget(a + 1, size, create) } else { shmctl(a, which) });
-                }
-                38 => {
-                    match (which, nb) {
-                        (0, 0) => {
-                            let id = watch::add(index, name, len as u32);
-                            self.result(id.unwrap_or(-1));
-                        }
-                        (0, _) => self.result(or_failed(watch::new())),
-                        (1, _) => self.result(status(watch::remove(index, b))),
-                        (2, _) => watch::note(b"wdmrlx"[(a + 1) as usize], b"/run/a/file"),
-                        (_, 0) if len % 3 == 0 => watch::end(index),
-                        (_, 0) => {}
-                        _ => {
-                            let read = watch::read(index, &mut self.out[..len]);
-                            self.read(or_failed(read));
-                        }
-                    }
-                    let waiting = watch::unread(index);
-                    self.result(waiting.is_some_and(|len| len > 0));
-                    self.result(or_failed(waiting));
-                }
-                39 => {
-                    let (mut s, mut at): ([c_int; 2], [c_long; 2]) = ([0; 2], [0; 2]);
-                    let (start, length) = (c_long::from(a * 10), c_long::from(b * 10));
-                    match which {
-                        0 => self.result(status(lock_file(name, program, 1 << (len % 4) | (count & 4)).then_some(()))),
-                        1 | 2 => {
-                            let range = Range { start, len: length };
-                            self.result(status(lock_range(name, program, count % 3, range, nb != 0).then_some(())));
-                        }
-                        _ if len % 4 == 0 => flock_release_pid(program),
-                        _ => {
-                            let found = find_conflict(name, program, count % 2, Range { start, len: length });
-                            if let Some((owner, kind, range)) = &found {
-                                (s, at) = ([*owner, *kind], [range.start, range.len]);
-                            }
-                            self.result(c_int::from(found.is_some()));
-                        }
-                    }
-                    self.numbers(&s, 4);
-                    self.numbers(&at, 8);
-                }
-                _ => {}
+                self.result(board::is_ready(&MAILBOXES, name));
             }
+            31 => {
+                if nb != 0 {
+                    self.result(or_failed(board::write(&COUNTERS, name, &b"12345678"[..which as usize])));
+                } else {
+                    let read = if len < 2 { None } else { board::read(&COUNTERS, name, &mut self.out[..len]) };
+                    self.read(or_failed(read));
+                }
+                self.result(board::is_ready(&COUNTERS, name));
+            }
+            32 => {
+                if nb != 0 {
+                    self.result(or_failed(board::write(&FLAGS, name, &b"87654321"[..which as usize])));
+                } else {
+                    let read = if len < 2 { None } else { board::read(&FLAGS, name, &mut self.out[..len]) };
+                    self.read(or_failed(read));
+                }
+                self.result(board::is_ready(&FLAGS, name));
+            }
+            33 => match which {
+                0 => self.result(status(queue::unlink(name))),
+                1 => {
+                    let before = queue::settings(a).map(|[does_not_wait, ..]| does_not_wait);
+                    self.result(status(queue::set_waiting(a, nb == 0)));
+                    self.result(before.unwrap_or(0));
+                }
+                _ => {
+                    let most = self.number(20);
+                    let longest = self.number(200);
+                    self.result(or_failed(queue::open(name, most, longest)));
+                }
+            },
+            34 => {
+                let mut priority = 0;
+                if nb != 0 {
+                    self.result(queue::send(a, &self.data[..len], which as u32));
+                } else {
+                    let received = queue::receive(a, &mut self.out[..len]);
+                    priority = received.map_or(0, |(_, priority)| priority);
+                    self.read(or_failed(received.map(|(len, _)| len)));
+                }
+                self.result(priority);
+                let settings = queue::settings(a);
+                self.result(status(settings.map(|_| ())));
+                self.numbers(&settings.unwrap_or_default(), 8);
+            }
+            35 => {
+                let mut value = 0;
+                let result = match (which, nb) {
+                    (0, 0) => status(semaphore::unlink(name)) as c_int,
+                    (0, _) => or_failed(semaphore::open(name, 8 | (count & 128), (a + 1) as u32)) as c_int,
+                    (1, 0) => semaphore::close(a),
+                    (1, _) => post(a),
+                    (2, _) => try_wait(a),
+                    _ => {
+                        let found = semaphore::value(a);
+                        value = found.unwrap_or(0) as c_int;
+                        status(found.map(|_| ())) as c_int
+                    }
+                };
+                self.result(result);
+                self.result(value);
+            }
+            36 => {
+                let first = self.number(4) as i16;
+                let second = self.number(3) as i16;
+                let changes = [
+                    sembuf { sem_num: which as i16, sem_op: first, sem_flg: 0x800 },
+                    sembuf { sem_num: b as i16, sem_op: second, sem_flg: 0x800 },
+                ];
+                let result = match which {
+                    0 => semget(a + 1, b + 3, if nb != 0 { 0x200 } else { 0 }),
+                    1 | 2 => system_v::change_set(a, &changes[..1 + nb as usize]),
+                    _ => {
+                        let command = if nb != 0 { 12 } else { self.rng.below(5) as c_int * 4 };
+                        semctl(a, b, command, count)
+                    }
+                };
+                self.result(result);
+            }
+            37 => {
+                let mut kind = 0;
+                match which {
+                    0 if nb != 0 => self.result(msgget(a + 1, 0x200)),
+                    0 => self.result(if len < 20 { msgctl(a, 0) } else { 0 }),
+                    1 => self.result(system_v::send(a, (1 + b).into(), &self.data[..len], 0x800)),
+                    _ => {
+                        let message = system_v::receive(a, (b - 1).into(), 0x800);
+                        let read = message.map(|message| {
+                            let len = message.bytes.len().min(len);
+                            self.out[..len].copy_from_slice(&message.bytes[..len]);
+                            kind = message.kind;
+                            len
+                        });
+                        self.read(or_failed(read));
+                    }
+                }
+                self.result(kind);
+                let create = if which != 0 { 0x200 } else { 0 };
+                self.result(if nb != 0 { shmget(a + 1, size, create) } else { shmctl(a, which) });
+            }
+            38 => {
+                match (which, nb) {
+                    (0, 0) => {
+                        let id = watch::add(index, name, len as u32);
+                        self.result(id.unwrap_or(-1));
+                    }
+                    (0, _) => self.result(or_failed(watch::new())),
+                    (1, _) => self.result(status(watch::remove(index, b))),
+                    (2, _) => watch::note(b"wdmrlx"[(a + 1) as usize], b"/run/a/file"),
+                    (_, 0) if len % 3 == 0 => watch::end(index),
+                    (_, 0) => {}
+                    _ => {
+                        let read = watch::read(index, &mut self.out[..len]);
+                        self.read(or_failed(read));
+                    }
+                }
+                let waiting = watch::unread(index);
+                self.result(waiting.is_some_and(|len| len > 0));
+                self.result(or_failed(waiting));
+            }
+            39 => {
+                let (mut s, mut at): ([c_int; 2], [c_long; 2]) = ([0; 2], [0; 2]);
+                let (start, length) = (c_long::from(a * 10), c_long::from(b * 10));
+                match which {
+                    0 => self.result(status(lock_file(name, program, 1 << (len % 4) | (count & 4)).then_some(()))),
+                    1 | 2 => {
+                        let range = Range { start, len: length };
+                        self.result(status(lock_range(name, program, count % 3, range, nb != 0).then_some(())));
+                    }
+                    _ if len % 4 == 0 => flock_release_pid(program),
+                    _ => {
+                        let found = find_conflict(name, program, count % 2, Range { start, len: length });
+                        if let Some((owner, kind, range)) = &found {
+                            (s, at) = ([*owner, *kind], [range.start, range.len]);
+                        }
+                        self.result(c_int::from(found.is_some()));
+                    }
+                }
+                self.numbers(&s, 4);
+                self.numbers(&at, 8);
+            }
+            _ => {}
         }
     }
 }
@@ -366,8 +382,7 @@ fn programs_exchange_data_as_they_did_through_the_c() {
     };
     for round in 0..40 {
         for _ in 0..1000 {
-            // SAFETY: both buffers hold 8,000 bytes, and no size is larger.
-            if let Err(stopped) = catch_unwind(AssertUnwindSafe(|| unsafe { machine.step() })) {
+            if let Err(stopped) = catch_unwind(AssertUnwindSafe(|| machine.step())) {
                 if !stopped.is::<WouldWait>() {
                     resume_unwind(stopped);
                 }
@@ -405,7 +420,7 @@ fn give_everything_back() {
     const REMOVE: c_int = 0;
     for number in 0..MOST {
         for _ in 0..MOST_REFERENCES {
-            unix_close(number);
+            socket::close(number);
             pipe::close_end(number as usize, false);
             pipe::close_end(number as usize, true);
         }
