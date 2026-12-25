@@ -1,0 +1,258 @@
+use crate::tcp::{Flags, Segment, Sequence};
+use crate::{Address, Mac, address_at, put, u16_at, u32_at};
+
+pub const LARGEST_FRAME: usize = 1514;
+pub const LARGEST_SEGMENT: u16 = 1460;
+const EVERYONE: Mac = [0xFF; 6];
+
+const LINK: usize = 14;
+const IP: usize = 20;
+const TCP: usize = 20;
+pub const UDP: usize = 8;
+const ECHO: usize = 8;
+const ARP: usize = 28;
+
+const IS_IP: u16 = 0x0800;
+const IS_ARP: u16 = 0x0806;
+const ETHERNET: u16 = 1;
+const ARP_REQUEST: u16 = 1;
+const ARP_REPLY: u16 = 2;
+pub const ICMP: u8 = 1;
+pub const IS_TCP: u8 = 6;
+pub const IS_UDP: u8 = 17;
+const TIME_TO_LIVE: u8 = 64;
+const DO_NOT_SPLIT: u16 = 0x4000;
+const MORE_PARTS: u16 = 0x3FFF;
+const SEGMENT_SIZE_OPTION: [u8; 2] = [2, 4];
+
+pub struct Frame {
+    bytes: [u8; LARGEST_FRAME],
+    len: usize,
+}
+
+impl Frame {
+    pub fn bytes(&self) -> &[u8] {
+        &self.bytes[..self.len]
+    }
+
+    fn new(from: Mac, to: Mac, kind: u16, len: usize) -> Self {
+        let mut frame = Self { bytes: [0; LARGEST_FRAME], len: LINK + len };
+        put(&mut frame.bytes, 0, &to);
+        put(&mut frame.bytes, 6, &from);
+        put(&mut frame.bytes, 12, &kind.to_be_bytes());
+        frame
+    }
+
+    fn content(&mut self) -> &mut [u8] {
+        &mut self.bytes[LINK..self.len]
+    }
+
+    pub fn ask_for(own_mac: Mac, own: Address, wanted: Address) -> Self {
+        Self::arp(ARP_REQUEST, own_mac, own, EVERYONE, [0; 6], wanted)
+    }
+
+    pub fn answer(own_mac: Mac, own: Address, request: &Arp) -> Self {
+        Self::arp(ARP_REPLY, own_mac, own, request.from_mac, request.from_mac, request.from)
+    }
+
+    fn arp(kind: u16, own_mac: Mac, own: Address, to: Mac, wanted_mac: Mac, wanted: Address) -> Self {
+        let mut frame = Self::new(own_mac, to, IS_ARP, ARP);
+        let content = frame.content();
+        put(content, 0, &ETHERNET.to_be_bytes());
+        put(content, 2, &IS_IP.to_be_bytes());
+        put(content, 4, &[6, 4]);
+        put(content, 6, &kind.to_be_bytes());
+        put(content, 8, &own_mac);
+        put(content, 14, &own.0);
+        put(content, 18, &wanted_mac);
+        put(content, 24, &wanted.0);
+        frame
+    }
+
+    fn ip(route: &Route, protocol: u8, number: u16, options: u16, len: usize) -> Self {
+        let mut frame = Self::new(route.own_mac, route.mac, IS_IP, IP + len);
+        let header = &mut frame.content()[..IP];
+        header[0] = 0x45;
+        put(header, 2, &((IP + len) as u16).to_be_bytes());
+        put(header, 4, &number.to_be_bytes());
+        put(header, 6, &options.to_be_bytes());
+        header[8] = TIME_TO_LIVE;
+        header[9] = protocol;
+        put(header, 12, &route.own.0);
+        put(header, 16, &route.to.0);
+        let sum = checksum(&[header]);
+        put(header, 10, &sum.to_be_bytes());
+        frame
+    }
+
+    pub fn echo(route: &Route, id: u16, sequence: u16) -> Self {
+        const REQUEST: u8 = 8;
+        let mut frame = Self::ip(route, ICMP, sequence, 0, ECHO);
+        let message = &mut frame.content()[IP..];
+        message[0] = REQUEST;
+        put(message, 4, &id.to_be_bytes());
+        put(message, 6, &sequence.to_be_bytes());
+        let sum = checksum(&[message]);
+        put(message, 2, &sum.to_be_bytes());
+        frame
+    }
+
+    pub fn udp(route: &Route, number: u16, from_port: u16, to_port: u16, data: &[u8]) -> Option<Self> {
+        let len = UDP + data.len();
+        if LINK + IP + len > LARGEST_FRAME {
+            return None;
+        }
+        let mut frame = Self::ip(route, IS_UDP, number, 0, len);
+        let message = &mut frame.content()[IP..];
+        put(message, 0, &from_port.to_be_bytes());
+        put(message, 2, &to_port.to_be_bytes());
+        put(message, 4, &(len as u16).to_be_bytes());
+        put(message, UDP, data);
+        Some(frame)
+    }
+
+    pub fn tcp(route: &Route, number: u16, segment: &Segment) -> Self {
+        let says_size = segment.flags.has(Flags::SYN) && segment.data.is_empty();
+        let options = if says_size { 4 } else { 0 };
+        let len = TCP + options + segment.data.len();
+        let mut frame = Self::ip(route, IS_TCP, number, DO_NOT_SPLIT, len);
+        let message = &mut frame.content()[IP..];
+        put(message, 0, &segment.from_port.to_be_bytes());
+        put(message, 2, &segment.to_port.to_be_bytes());
+        put(message, 4, &segment.sequence.0.to_be_bytes());
+        put(message, 8, &segment.acknowledged.0.to_be_bytes());
+        message[12] = (((TCP + options) / 4) << 4) as u8;
+        message[13] = segment.flags.0;
+        put(message, 14, &segment.window.to_be_bytes());
+        if says_size {
+            put(message, TCP, &SEGMENT_SIZE_OPTION);
+            put(message, TCP + 2, &LARGEST_SEGMENT.to_be_bytes());
+        }
+        put(message, TCP + options, segment.data);
+        let sum = checksum_with_ends(route.own, route.to, IS_TCP, message);
+        put(message, 16, &sum.to_be_bytes());
+        frame
+    }
+}
+
+#[derive(Clone, Copy)]
+pub struct Route {
+    pub own_mac: Mac,
+    pub own: Address,
+    pub mac: Mac,
+    pub to: Address,
+}
+
+fn checksum(parts: &[&[u8]]) -> u16 {
+    let mut sum = 0;
+    for part in parts {
+        let (pairs, last) = part.as_chunks::<2>();
+        sum += pairs.iter().map(|&pair| u32::from(u16::from_be_bytes(pair))).sum::<u32>();
+        sum += last.iter().map(|&byte| u32::from(byte) << 8).sum::<u32>();
+    }
+    while sum > 0xFFFF {
+        sum = (sum & 0xFFFF) + (sum >> 16);
+    }
+    !(sum as u16)
+}
+
+fn checksum_with_ends(from: Address, to: Address, protocol: u8, message: &[u8]) -> u16 {
+    let len = (message.len() as u16).to_be_bytes();
+    checksum(&[&from.0, &to.0, &[0, protocol], &len, message])
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Arp {
+    pub is_request: bool,
+    pub from_mac: Mac,
+    pub from: Address,
+    pub to: Address,
+}
+
+#[derive(Debug, PartialEq, Eq)]
+pub enum Content<'a> {
+    EchoReply { id: u16, sequence: u16 },
+    Udp { from_port: u16, to_port: u16, data: &'a [u8] },
+    Tcp(Segment<'a>),
+    Other,
+}
+
+#[derive(Debug, PartialEq, Eq)]
+pub struct Packet<'a> {
+    pub from_mac: Mac,
+    pub from: Address,
+    pub to: Address,
+    pub protocol: u8,
+    pub content: Content<'a>,
+}
+
+#[derive(Debug, PartialEq, Eq)]
+pub enum Received<'a> {
+    Arp(Arp),
+    Ip(Packet<'a>),
+}
+
+/// What is damaged is as good as lost: whoever sent it sends it again.
+pub fn parse(frame: &[u8]) -> Option<Received<'_>> {
+    let (link, content) = frame.split_at_checked(LINK)?;
+    let from_mac = [link[6], link[7], link[8], link[9], link[10], link[11]];
+    match u16_at(link, 12) {
+        IS_ARP => parse_arp(content).map(Received::Arp),
+        IS_IP => parse_ip(from_mac, content).map(Received::Ip),
+        _ => None,
+    }
+}
+
+fn parse_arp(content: &[u8]) -> Option<Arp> {
+    let content = content.get(..ARP)?;
+    let kind = u16_at(content, 6);
+    let from_mac = [content[8], content[9], content[10], content[11], content[12], content[13]];
+    let (from, to) = (address_at(content, 14), address_at(content, 24));
+    matches!(kind, ARP_REQUEST | ARP_REPLY).then_some(Arp { is_request: kind == ARP_REQUEST, from_mac, from, to })
+}
+
+fn parse_ip(from_mac: Mac, content: &[u8]) -> Option<Packet<'_>> {
+    let header_len = usize::from(content.first()? & 0x0F) * 4;
+    let header = content.get(..header_len).filter(|_| content[0] >> 4 == 4 && header_len >= IP)?;
+    let message = content.get(header_len..u16_at(header, 2).into())?;
+    if checksum(&[header]) != 0 || u16_at(header, 6) & MORE_PARTS != 0 {
+        return None;
+    }
+    let (from, to, protocol) = (address_at(header, 12), address_at(header, 16), header[9]);
+    let content = match protocol {
+        ICMP => parse_echo(message)?,
+        IS_UDP => parse_udp(from, to, message)?,
+        IS_TCP => Content::Tcp(parse_tcp(from, to, message)?),
+        _ => Content::Other,
+    };
+    Some(Packet { from_mac, from, to, protocol, content })
+}
+
+fn parse_echo(message: &[u8]) -> Option<Content<'_>> {
+    const REPLY: u8 = 0;
+    let header = message.get(..ECHO).filter(|_| checksum(&[message]) == 0)?;
+    let reply = Content::EchoReply { id: u16_at(header, 4), sequence: u16_at(header, 6) };
+    Some(if header[0] == REPLY { reply } else { Content::Other })
+}
+
+fn parse_udp(from: Address, to: Address, message: &[u8]) -> Option<Content<'_>> {
+    let header = message.get(..UDP)?;
+    let message = message.get(..u16_at(header, 4).into())?;
+    let is_right = u16_at(header, 6) == 0 || checksum_with_ends(from, to, IS_UDP, message) == 0;
+    let data = message.get(UDP..).filter(|_| is_right)?;
+    Some(Content::Udp { from_port: u16_at(header, 0), to_port: u16_at(header, 2), data })
+}
+
+fn parse_tcp(from: Address, to: Address, message: &[u8]) -> Option<Segment<'_>> {
+    let header = message.get(..TCP).filter(|_| checksum_with_ends(from, to, IS_TCP, message) == 0)?;
+    let header_len = usize::from(header[12] >> 4) * 4;
+    Some(Segment {
+        from_port: u16_at(header, 0),
+        to_port: u16_at(header, 2),
+        sequence: Sequence(u32_at(header, 4)),
+        acknowledged: Sequence(u32_at(header, 8)),
+        flags: Flags(header[13]),
+        window: u16_at(header, 14),
+        data: message.get(header_len..).filter(|_| header_len >= TCP)?,
+    })
+}
