@@ -24,12 +24,12 @@ pub use new::adopt_this_cpu;
 #[cfg(test)]
 pub use sleep::WouldWait;
 pub use sleep::{do_not_wait, forget_wake, sleep_ms, sleep_until_woken, wait as block, wake, wake_sleepers};
-pub use stop::{enter_kernel, leave_kernel, resume, stop};
-pub use switch::{exit, give_way, give_way_to_all, tick};
+pub use stop::{enter_kernel, free_gone, is_gone, leave_kernel, report, resume, stop};
+pub use switch::{change_tables, exit, give_way, give_way_to_all, tick};
 pub use thread_pointer::{REPAIRS, repair as repair_thread_pointer};
 
 use crate::bindings::{
-    registers, task_state_t, task_state_t_TASK_BLOCKED, task_state_t_TASK_DEAD, task_state_t_TASK_READY,
+    task_state_t, task_state_t_TASK_BLOCKED, task_state_t_TASK_DEAD, task_state_t_TASK_READY,
     task_state_t_TASK_RUNNING, task_state_t_TASK_STOPPED, task_t,
 };
 use crate::cpu::{self, MOST_CPUS};
@@ -211,8 +211,6 @@ export! {
     unsafe fn task_name_of(task: *mut Task) -> *const c_char {
         task.as_ref().map_or(c"".as_ptr(), |task| task.name.as_ptr())
     }
-    unsafe fn task_nswitch_of(task: *mut Task) -> u64 { task.as_ref().map_or(0, |task| task.nswitch) }
-    unsafe fn task_uframe(task: *mut Task) -> *mut registers { task.as_ref().map_or(null_mut(), |task| task.uframe) }
     unsafe fn task_set_name(name: *const c_char) {
         let name = if name.is_null() { return } else { CStr::from_ptr(name).to_bytes() };
         with_current((), |task| {

@@ -28,13 +28,14 @@ pub struct Timers {
     all: [Option<Timer>; MOST],
     alarm_at: Option<u64>,
     alarm_interval: u64,
+    next_reminder: u64,
 }
 
 /// One bit for each process that has a timer, so that a tick looks at no other.
 static HAVE_TIMERS: AtomicU32 = AtomicU32::new(0);
 
 impl Timers {
-    pub const NONE: Self = Self { all: [None; MOST], alarm_at: None, alarm_interval: 0 };
+    pub const NONE: Self = Self { all: [None; MOST], alarm_at: None, alarm_interval: 0, next_reminder: 0 };
 
     fn take_due(&mut self, now_ms: u64) -> impl Iterator<Item = Sent> {
         self.all.iter_mut().flatten().filter_map(move |timer| {
@@ -58,6 +59,50 @@ fn set_alarm(delay: u64, interval: u64) {
             signals.timers.alarm_at = (delay > 0).then(|| timer::ticks() + delay);
             signals.timers.alarm_interval = if delay > 0 { interval } else { 0 };
         });
+    }
+}
+
+pub fn tick() {
+    let have = HAVE_TIMERS.load(Relaxed);
+    if have == 0 {
+        return;
+    }
+    for process in Process::all().filter(|process| have >> process.slot() & 1 != 0) {
+        let now = timer::ms();
+        let mut due = [None; MOST];
+        with(process, |signals| {
+            due.iter_mut().zip(signals.timers.take_due(now)).for_each(|(to, sent)| *to = Some(sent))
+        });
+        for sent in due.into_iter().flatten() {
+            send_with_value(process, sent);
+        }
+    }
+}
+
+pub fn tick_alarm() {
+    let Some(process) = Process::current() else { return };
+    let now = timer::ticks();
+    let is_due = with(process, |signals| {
+        let timers = &mut signals.timers;
+        let due = timers.alarm_at.filter(|&at| now >= at)?;
+        timers.alarm_at = (timers.alarm_interval > 0).then(|| due + timers.alarm_interval);
+        Some(())
+    });
+    if is_due.is_some() {
+        send(process, ALARM);
+    }
+}
+
+pub fn tick_limit() {
+    const REMIND_AFTER_TICKS: u64 = 100;
+    let Some(process) = Process::current() else { return };
+    let limit = limits::get(process, Limit::ProcessorTime);
+    let next = with(process, |signals| signals.timers.next_reminder);
+    // SAFETY: the running task stays while it runs.
+    let used_ms = unsafe { task::current().as_ref() }.map_or(0, |task| task.utime_ms + task.stime_ms);
+    if used_ms >= limit.saturating_mul(MS_PER_SECOND) && timer::ticks() >= next {
+        with(process, |signals| signals.timers.next_reminder = timer::ticks() + REMIND_AFTER_TICKS);
+        send(process, OUT_OF_TIME);
     }
 }
 
@@ -87,47 +132,8 @@ export! {
         next.map_or(-1, |next| next.unwrap_or(0).saturating_sub(timer::ms()) as c_long)
     }
     fn app_timer_delete(id: c_int) -> c_long { if on_timer(id, |timer| *timer = None).is_some() { 0 } else { -1 } }
-    fn app_timer_tick() {
-        let have = HAVE_TIMERS.load(Relaxed);
-        if have == 0 {
-            return;
-        }
-        for process in Process::all().filter(|process| have >> process.slot() & 1 != 0) {
-            let now = timer::ms();
-            let mut due = [None; MOST];
-            with(process, |signals| due.iter_mut().zip(signals.timers.take_due(now)).for_each(|(to, sent)| *to = Some(sent)));
-            for sent in due.into_iter().flatten() {
-                send_with_value(process, sent);
-            }
-        }
-    }
     fn app_set_alarm(ticks: u64) { set_alarm(ticks, ticks) }
     fn app_setitimer(delay: u64, interval: u64) { set_alarm(delay, interval) }
-    fn app_alarm_tick() {
-        let Some(process) = Process::current() else { return };
-        let now = timer::ticks();
-        let is_due = with(process, |signals| {
-            let timers = &mut signals.timers;
-            let due = timers.alarm_at.filter(|&at| now >= at)?;
-            timers.alarm_at = (timers.alarm_interval > 0).then(|| due + timers.alarm_interval);
-            Some(())
-        });
-        if is_due.is_some() {
-            send(process, ALARM);
-        }
-    }
-    fn app_cpulimit_tick() {
-        const REMIND_AFTER_TICKS: u64 = 100;
-        let Some(process) = Process::current() else { return };
-        let limit = limits::get(process, Limit::ProcessorTime);
-        let next = process.get(|program| program.cpulimit_next);
-        // SAFETY: the running task stays while it runs.
-        let used_ms = unsafe { task::current().as_ref() }.map_or(0, |task| task.utime_ms + task.stime_ms);
-        if used_ms >= limit.saturating_mul(MS_PER_SECOND) && timer::ticks() >= next {
-            process.set(|program| program.cpulimit_next = timer::ticks() + REMIND_AFTER_TICKS);
-            send(process, OUT_OF_TIME);
-        }
-    }
 }
 
 export! {

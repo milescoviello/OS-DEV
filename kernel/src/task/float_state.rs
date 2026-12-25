@@ -138,13 +138,10 @@ pub fn install_own(state: Option<&[u8]>, is_small: bool) {
     with_current((), |task| install(task, state, is_small));
 }
 
-export! {
-    unsafe fn task_copy_fpu(to: *mut Task, from: *mut Task) {
-        if let (Some(to), Some(from)) = (to.as_ref(), from.as_ref())
-            && let (Some(to), Some(source)) = (area(to), area(from))
-        {
-            save(from);
-            to.cast::<u8>().copy_from_nonoverlapping(source.cast(), SIZE.load(Relaxed));
-        }
+/// `to` does not run yet.
+pub fn copy_own(to: &mut Task) {
+    if let (Some(state), Some(to)) = (snapshot(), area(to)) {
+        // SAFETY: both areas have this size, and are not the same.
+        unsafe { to.cast::<u8>().copy_from_nonoverlapping(state.as_ptr(), state.len()) };
     }
 }

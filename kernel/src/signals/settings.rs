@@ -2,8 +2,7 @@ use core::ffi::{c_int, c_long};
 
 use capi::export;
 
-use super::{DEFAULT, NEVER_BLOCKED, Signal, Signals, own_task, pending, with};
-use crate::bindings::{app, task_t};
+use super::{DEFAULT, NEVER_BLOCKED, Signal, Signals, action_of, own_task, pending, with};
 use crate::processes::Process;
 use crate::user;
 
@@ -41,14 +40,25 @@ pub fn change_mask(how: c_int, set: u64) -> u64 {
     before
 }
 
-fn reset(process: Process) {
+pub fn start(process: Process) {
     with(process, |signals| *signals = Signals::NONE);
     pending(process).store(0, super::Release);
 }
 
-fn reset_task(task: &mut task_t) {
-    (task.sig_in, task.sig_uctx, task.sig_pending, task.sig_blocked) = (0, 0, 0, 0);
-    (task.sig_alt_base, task.sig_alt_size) = (0, 0);
+pub fn start_task() {
+    if let Some(task) = own_task() {
+        (task.sig_in, task.sig_uctx, task.sig_pending, task.sig_blocked) = (0, 0, 0, 0);
+        (task.sig_alt_base, task.sig_alt_size) = (0, 0);
+    }
+}
+
+pub fn fork(child: Process, parent: Process) {
+    let (actions, restorer) = with(parent, |signals| (signals.actions, signals.restorer));
+    with(child, |signals| (signals.actions, signals.restorer) = (actions, restorer));
+}
+
+pub fn has_action(process: Process, signal: Signal) -> bool {
+    action_of(process, signal).handler != 0
 }
 
 export! {
@@ -76,23 +86,5 @@ export! {
         }
         (task.sig_alt_base, task.sig_alt_size) = if size == 0 { (0, 0) } else { (start, size) };
         0
-    }
-    fn signals_handler(program: *mut app, number: c_int) -> u64 {
-        match (Process::of(program), Signal::new(number)) {
-            (Some(process), Some(signal)) => super::action_of(process, signal).handler,
-            _ => 0,
-        }
-    }
-    fn signals_reset(program: *mut app) {
-        if let Some(process) = Process::of(program) { reset(process); }
-    }
-    fn signals_reset_task() {
-        if let Some(task) = own_task() { reset_task(task); }
-    }
-    fn signals_fork(child: *mut app, parent: *mut app) {
-        let (Some(child), Some(parent)) = (Process::of(child), Process::of(parent)) else { return };
-        let (actions, restorer) = with(parent, |signals| (signals.actions, signals.restorer));
-        reset(child);
-        with(child, |signals| (signals.actions, signals.restorer) = (actions, restorer));
     }
 }

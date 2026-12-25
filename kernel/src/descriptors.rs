@@ -11,7 +11,7 @@ mod socket_programs;
 mod sockets;
 #[cfg(test)]
 mod tests;
-mod transfer;
+pub mod transfer;
 
 use alloc::sync::Arc;
 use alloc::vec::Vec;
@@ -26,6 +26,8 @@ use crate::{log, memory_files};
 pub use event::forget;
 use kinds::Kind;
 pub use kinds::{FAILED, Outcome, Refusal, Step};
+pub use listing::{count_streams, print_all, report};
+pub use programs::{end, end_at_exec, fork, process_of, start};
 pub use sockets::note_local_ready;
 pub use transfer::wait_until_done;
 

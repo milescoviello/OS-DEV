@@ -10,7 +10,7 @@ use super::file::{MemoryFile, RegularFile, Seek, set_times};
 use super::handles::{Buffer, Console, Node, Program};
 use super::kinds::{Kind, NoCount, Outcome};
 use super::*;
-use crate::bindings::{app, app_t, drm_is_node_path, epoll_event};
+use crate::bindings::{app_t, drm_is_node_path, epoll_event};
 use crate::files::{self, Path};
 use crate::ipc::named_pipe;
 use crate::signals::Signal;
@@ -217,23 +217,33 @@ fn open_shared(name: &[u8], creates: bool, is_new: bool) -> c_int {
     }
 }
 
+pub fn process_of(number: c_int) -> Option<c_int> {
+    match own(number)?.kind {
+        Kind::Program(Program(id)) => Some(id),
+        _ => None,
+    }
+}
+
+pub fn start(process: Process, is_linux: bool) {
+    end(process);
+    for number in 0..if is_linux { FIRST_NEW } else { 0 } {
+        add_from(process, number, Open::new(Kind::Console(Console), true), false);
+    }
+}
+
+pub fn fork(child: Process, parent: Process) -> Option<()> {
+    copy_all(child, parent)
+}
+
+pub fn end_at_exec(process: Process) {
+    close_all(process, |descriptor| descriptor.ends_at_exec);
+}
+
+pub fn end(process: Process) {
+    close_all(process, |_| true);
+}
+
 export! {
-    fn descriptors_start(program: *mut app, is_linux: c_int) {
-        let Some(process) = Process::of(program) else { return };
-        close_all(process, |_| true);
-        for number in 0..FIRST_NEW * usize::from(is_linux != 0) {
-            add_from(process, number, Open::new(Kind::Console(Console), true), false);
-        }
-    }
-    fn descriptors_fork(child: *mut app, parent: *mut app) -> c_int {
-        status(Process::of(child).zip(Process::of(parent)).and_then(|(child, parent)| copy_all(child, parent)))
-    }
-    fn descriptors_exec(program: *mut app) {
-        if let Some(process) = Process::of(program) { close_all(process, |descriptor| descriptor.ends_at_exec); }
-    }
-    fn descriptors_end(program: *mut app) {
-        if let Some(process) = Process::of(program) { close_all(process, |_| true); }
-    }
     fn app_nfd_max() -> c_int { MOST as c_int }
     fn app_fd_is_open(number: c_int) -> c_int { own(number).is_some().into() }
     fn app_fd_type(number: c_int) -> c_int { own(number).map_or(-1, |open| open.kind.number()) }
@@ -325,12 +335,6 @@ export! {
     fn app_pidfd_open(id: c_int) -> c_int {
         let is_alive = Process::find(id).is_some_and(|process| !process.has_ended());
         number(is_alive.then(|| add_own(Kind::Program(Program(id)), true, false)).flatten())
-    }
-    fn app_pidfd_process(number: c_int) -> c_int {
-        match own(number).as_deref() {
-            Some(Open { kind: Kind::Program(Program(id)), .. }) => *id,
-            _ => -1,
-        }
     }
     fn app_pidfd_send_signal(number: c_int, signal: c_int) -> c_int { status(send_signal(number, signal)) }
     fn app_pidfd_getfd(from: c_int, other: c_int) -> c_int { number(take_from(from, other)) }

@@ -9,10 +9,10 @@ use capi::memory::{slice, slice_mut};
 
 use super::ring::Ring;
 use super::{Name, bytes};
-use crate::bindings::app_current_pid;
 use crate::descriptors::{self, FAILED, Open, Outcome, Refusal, Step};
 use crate::lock::Lock;
 use crate::log;
+use crate::processes::Process;
 use crate::task::Task;
 use crate::wait::{Wait, Waiters, wait_once};
 
@@ -114,8 +114,7 @@ impl Sockets {
 }
 
 fn this_program() -> c_int {
-    // SAFETY: only reads which program runs this.
-    unsafe { app_current_pid() }
+    Process::current().map_or(-1, Process::id)
 }
 
 fn with<T>(number: c_int, or: T, work: impl FnOnce(&mut Side, &mut Side) -> T) -> T {

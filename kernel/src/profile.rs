@@ -1,9 +1,10 @@
-use core::ffi::{CStr, c_ulong};
+use core::ffi::c_ulong;
 use core::fmt::{self, Write};
 
-use crate::bindings::{app_t, app_title, registers, task_self};
+use crate::bindings::registers;
 use crate::cpu::is_from_ring_3;
 use crate::lock::Lock;
+use crate::processes::{Process, names};
 use crate::symbols;
 
 const FUNCTIONS: usize = 64;
@@ -91,16 +92,8 @@ static PROFILE: Lock<Profile> = Lock::new(Profile::EMPTY);
 fn running_program() -> Name {
     let mut name = [0; NAME];
     name[0] = b'?';
-    // SAFETY: the running task and its program stay while the interrupt that stopped them is handled.
-    let title = unsafe {
-        match task_self().as_ref() {
-            Some(task) if !task.proc_.is_null() => app_title(task.proc_.cast::<app_t>()),
-            _ => core::ptr::null(),
-        }
-    };
-    if !title.is_null() {
-        // SAFETY: a program's title is a C string.
-        let title = unsafe { CStr::from_ptr(title) }.to_bytes();
+    if let Some(process) = Process::current() {
+        let title = names(process).title.get();
         let len = title.len().min(NAME);
         if len > 0 {
             name[..len].copy_from_slice(&title[..len]);

@@ -1,10 +1,13 @@
-use core::ffi::{c_char, c_int, c_long};
+use core::ffi::{c_int, c_long};
+use core::fmt::Write;
+use core::ptr::null_mut;
 
 use capi::export;
 
 use super::*;
 use crate::bindings::{app, task_state_t_TASK_DEAD};
 use crate::processes::Process;
+use crate::text::Text;
 use crate::{log, task};
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -16,7 +19,7 @@ enum Outcome {
 
 /// Stopping and continuing act on the first task, and never reach a handler.
 fn stop_or_continue(process: Process, signal: Signal, note: &str) -> bool {
-    let main = process.main_task();
+    let main = if process.has_ended() { null_mut() } else { process.main_task() };
     match signal {
         CONTINUE => {
             // SAFETY: a process keeps its first task until it leaves the table.
@@ -40,14 +43,12 @@ pub fn send(process: Process, signal: Signal) {
     }
     pending(process).fetch_or(signal.bit(), AcqRel);
     process.wake();
-    for thread in process.threads() {
-        // SAFETY: a thread stays allocated while it is in the table.
-        unsafe {
-            if (*thread).state != task_state_t_TASK_DEAD && !signal.is_in((*thread).sig_blocked) {
-                task::wake(thread);
-            }
+    process.with_tasks(|tasks| {
+        for thread in tasks.filter(|task| !signal.is_in(task.sig_blocked)) {
+            // SAFETY: the task stays, and waking one that has ended does nothing.
+            unsafe { task::wake(core::ptr::from_ref(thread).cast_mut()) };
         }
-    }
+    });
 }
 
 pub fn send_with_value(process: Process, sent: Sent) -> Option<()> {
@@ -110,30 +111,20 @@ fn raise_everywhere(signal: Signal) -> Option<Outcome> {
     (others.count() > 0).then_some(Outcome::Done)
 }
 
-fn find_task(process: Process, id: c_int) -> Option<*mut Task> {
-    let main = process.main_task();
-    let mut all = [main].into_iter().filter(|task| !task.is_null()).chain(process.threads());
-    // SAFETY: a task stays allocated while it is in the table.
-    all.find(|&task| unsafe { (*task).id } == id)
-}
-
 fn raise_for_task(process: Process, id: c_int, signal: Signal) -> Option<Outcome> {
-    let task = find_task(process, id)?;
-    // SAFETY: as in `find_task`.
-    let found = unsafe { &*task };
-    if found.state == task_state_t_TASK_DEAD {
-        return None;
-    }
     let action = action_of(process, signal);
-    if action.is_handled() {
-        pending_of(found).fetch_or(signal.bit(), AcqRel);
-        // SAFETY: as in `find_task`.
-        unsafe { task::wake(task) };
-    }
-    if action.handler != 0 {
-        return Some(Outcome::Done);
-    }
-    Some(act_by_default(process, signal, core::ptr::eq(task, task::current())))
+    let is_own = process.with_tasks(|tasks| {
+        let mut matching = tasks.filter(|task| task.id == id && task.state != task_state_t_TASK_DEAD);
+        let found = matching.next()?;
+        let task = core::ptr::from_ref(found).cast_mut();
+        if action.is_handled() {
+            pending_of(found).fetch_or(signal.bit(), AcqRel);
+            // SAFETY: the task stays.
+            unsafe { task::wake(task) };
+        }
+        Some(task == task::current())
+    })?;
+    if action.handler != 0 { Some(Outcome::Done) } else { Some(act_by_default(process, signal, is_own)) }
 }
 
 fn status(outcome: Option<Outcome>) -> c_int {
@@ -145,12 +136,34 @@ fn status(outcome: Option<Outcome>) -> c_int {
     }
 }
 
-fn first_for_descriptor(process: Process) -> Option<Signal> {
+pub fn first_for_descriptor(process: Process) -> Option<Signal> {
     let waiting = pending(process).load(Acquire);
     with(process, |signals| {
         let wanted = waiting & signals.for_descriptor;
         Signal::all().find(|&signal| signal.is_in(wanted) && signals.action(signal).handler == 0)
     })
+}
+
+pub fn read_for_descriptor(process: Process, out: &mut [u8]) -> Option<usize> {
+    const SMALLEST: usize = 4;
+    (out.len() >= SMALLEST).then_some(())?;
+    let signal = loop {
+        if let Some(signal) = first_for_descriptor(process)
+            && pending(process).fetch_and(!signal.bit(), AcqRel) & signal.bit() != 0
+        {
+            break signal;
+        }
+        task::block();
+        if !process.is_used() {
+            return None;
+        }
+    };
+    let last = out.len() - 1;
+    let mut text = Text::new(&mut out[..last]);
+    _ = writeln!(text, "{}", signal.0);
+    let len = text.len();
+    out[len] = 0;
+    Some(len)
 }
 
 export! {
@@ -181,26 +194,5 @@ export! {
         let Some(process) = Process::current() else { return -1 };
         with(process, |signals| signals.for_descriptor |= Set::from(wanted));
         0
-    }
-    fn app_sigfd_ready(program: *mut app) -> c_int {
-        Process::of(program).is_some_and(|process| first_for_descriptor(process).is_some()).into()
-    }
-}
-
-export! {
-    unsafe fn app_sigfd_read(program: *mut app, out: *mut c_char, size: c_int) -> c_long {
-        let Some(process) = Process::of(program).filter(|_| size >= 4) else { return -1 };
-        let signal = loop {
-            if let Some(signal) = first_for_descriptor(process)
-                && pending(process).fetch_and(!signal.bit(), AcqRel) & signal.bit() != 0
-            {
-                break signal;
-            }
-            task::block();
-            if !process.is_used() {
-                return -1;
-            }
-        };
-        crate::text::print_to(out, size, |out| core::fmt::Write::write_fmt(out, format_args!("{}\n", signal.0))).into()
     }
 }

@@ -5,11 +5,11 @@ use capi::export;
 
 use super::settings::change_mask;
 use super::{NEVER_BLOCKED, Signal, action_of, linux, own_task, pending, pending_of, with};
-use crate::bindings::{app_kill_check, registers};
+use crate::bindings::registers;
 use crate::cpu::is_from_ring_3;
 use crate::mappings;
 use crate::memory::heap;
-use crate::processes::Process;
+use crate::processes::{Process, end_if_killed};
 use crate::task::Task;
 use crate::{log, task, user};
 
@@ -140,15 +140,8 @@ fn deliver_next(process: Process, task: &mut Task, now: &mut registers) -> bool 
 }
 
 fn die_if_killed(process: Process, now: &registers) {
-    let (is_killed, signal) = process.get(|program| (program.kill != 0, program.kill_sig));
-    if is_killed && signal != 0 && is_from_ring_3(now) {
-        process.set(|program| {
-            if program.exit_code == 0 {
-                program.exit_code = 128 + signal
-            }
-        });
-        // SAFETY: the task was on its way back to its program, so it holds nothing.
-        unsafe { app_kill_check() };
+    if process.end_signal() != 0 && is_from_ring_3(now) {
+        end_if_killed();
     }
 }
 
@@ -162,7 +155,7 @@ fn suspend(now: &mut registers, mask: u64) -> Option<()> {
     const INTERRUPTED: u64 = -4i64 as u64;
     let (process, task) = (Process::current()?, own_task()?);
     let before = change_mask(2, mask);
-    while !is_any_deliverable() && process.get(|program| program.kill == 0) {
+    while !is_any_deliverable() && !process.is_killed() {
         task::block();
         if !process.is_used() {
             return None;
@@ -233,16 +226,13 @@ export! {
     fn app_signal_deliverable() -> c_int { is_any_deliverable().into() }
 }
 
+pub fn deliver_for_fault(now: &mut registers, page_address: u64) -> bool {
+    let signal = signal_of_fault(now, page_address).unwrap_or(BAD_ACCESS);
+    let (Some(process), Some(task)) = (Process::current(), own_task()) else { return false };
+    enter_handler(process, task, now, signal)
+}
+
 export! {
-    unsafe fn app_fault_signal(now: *mut registers, page_address: u64) -> c_int {
-        signal_of_fault(&*now, page_address).unwrap_or(BAD_ACCESS).number()
-    }
-    unsafe fn app_signal_deliver(now: *mut registers, number: c_int) -> c_int {
-        let (Some(process), Some(task), Some(signal)) = (Process::current(), own_task(), Signal::new(number)) else {
-            return 0;
-        };
-        enter_handler(process, task, &mut *now, signal).into()
-    }
     unsafe fn app_deliver_pending(now: *mut registers) -> c_int {
         let (Some(process), Some(task)) = (Process::current(), own_task()) else { return 0 };
         die_if_killed(process, &*now);

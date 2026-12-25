@@ -18,24 +18,22 @@ pub struct Buffer(pub u32);
 impl File for Console {
     fn read(&self, by: Caller, out: &mut [u8]) -> Step {
         const LOOK_AGAIN_MS: u64 = 10;
-        match window::read_waiting_keys(by.process.as_ptr(), out) {
+        match window::read_waiting_keys(by.process, out) {
             Some(len) => Step::Done(Ok(len)),
             None => Step::LookAgain { after_ms: LOOK_AGAIN_MS },
         }
     }
 
     fn write(&self, by: Caller, data: &[u8]) -> Step {
-        let other = by.process.get(|program| program.out_to);
-        if other.is_null() {
-            console::write(data)
-        } else {
-            write_to(other, data)
+        match by.process.shown_in() {
+            Some(other) => write_to(other, data),
+            None => console::write(data),
         }
         Step::Done(Ok(data.len()))
     }
 
     fn can_read(&self, process: Process) -> bool {
-        window::waiting_keys(process.as_ptr()) > 0
+        window::waiting_keys(process) > 0
     }
 
     fn can_write(&self, _: Process) -> bool {
@@ -43,7 +41,7 @@ impl File for Console {
     }
 
     fn unread(&self, process: Process) -> Result<usize, NoCount> {
-        Ok(window::waiting_keys(process.as_ptr()))
+        Ok(window::waiting_keys(process))
     }
 
     fn print(&self, out: &mut dyn Write) -> fmt::Result {

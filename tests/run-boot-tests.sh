@@ -88,14 +88,6 @@ require "concurrent CMOS reads from 2 tasks"  "RTC CMOS index/data pair is atomi
 require "still owe a flush after the timeout"  "a TLB shootdown that times out KEEPS the flush obligation (M2065)"
 require "shootdown nobody answered reports failure"  "...and reports failure rather than success, so a caller does not free a frame another core still maps (M2065)"
 require "TLBSELFTEST PASSED"                   "the TLB shootdown self-test (M2065)"
-require "a second reaper is turned away"       "only ONE reaper may tear a process down (M2072)"
-require "the slot is still allocated"          "...and a turned-away reaper changes nothing (M2072)"
-require "REAPSELFTEST PASSED"                  "the one-reaper self-test (M2072)"
-if grep -aq "^\[reaptest\] FAIL" "$LOG"; then
-    echo "  FAIL: the one-reaper self-test reported a failing check"
-    grep -a "^\[reaptest\] FAIL" "$LOG" | head -3 | sed 's/^/           /'
-    fail=1
-fi
 if grep -aq "^\[tlbtest\] FAIL" "$LOG"; then
     echo "  FAIL: the TLB shootdown self-test reported a failing check"
     grep -a "^\[tlbtest\] FAIL" "$LOG" | head -3 | sed 's/^/           /'
@@ -130,8 +122,7 @@ require "mounted FAT32 volume"               "FAT32 mount"
 require "AC'97 audio: NAM="                  "AC'97 audio bring-up"
 require "USB tablet active"                  "USB UHCI + tablet"
 require "launching the desktop environment"  "reached desktop launch"
-require "window for 'Shell'"                 "the SHELL GOT A WINDOW (M2076: the window queue no longer fills with dead processes)"
-require "PENDQSELFTEST PASSED"               "...and the window queue reclaims exited entries rather than dropping a live app (3 checks)"
+require "window for 'Shell'"                 "the SHELL GOT A WINDOW (M2076)"
 require "CONLOCKSELFTEST PASSED"             "a fault-report print refuses the console lock instead of spinning for it (M2080, 2 checks)"
 require "[ ok ] modules:"                   "a Rust module loaded from the disk, ran and was unloaded"
 

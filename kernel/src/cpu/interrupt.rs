@@ -7,6 +7,7 @@ use super::{MOST_CPUS, fault, io_apic, local_apic, pic, this, vectors};
 use crate::bindings::{self, irq_handler_fn, registers};
 use crate::lock::NoInterrupts;
 use crate::memory::flush;
+use crate::signals::timers;
 use crate::{acpi, task, timer};
 
 pub const SYSTEM_CALL: usize = 0x80;
@@ -95,21 +96,18 @@ pub fn is_on_io_apic(line: u8) -> bool {
 
 /// The interrupt is acknowledged before the scheduler runs, because another task may continue here for a long time.
 fn cpu_tick(registers: &registers) {
-    // SAFETY: these are the kernel's own timer hooks, called from the timer interrupt.
-    unsafe {
-        local_apic::acknowledge();
-        task::wake_sleepers();
-        let ticks = &CPU_TICKS[this()];
-        if ticks.load(Relaxed) + 1 < CPU_TICKS_PER_TICK {
-            ticks.store(ticks.load(Relaxed) + 1, Relaxed);
-            return task::tick();
-        }
-        ticks.store(0, Relaxed);
-        task::count_tick(timer::TICK_MS, is_from_ring_3(registers));
-        bindings::app_alarm_tick();
-        bindings::app_cpulimit_tick();
-        task::tick();
+    local_apic::acknowledge();
+    task::wake_sleepers();
+    let ticks = &CPU_TICKS[this()];
+    if ticks.load(Relaxed) + 1 < CPU_TICKS_PER_TICK {
+        ticks.store(ticks.load(Relaxed) + 1, Relaxed);
+        return task::tick();
     }
+    ticks.store(0, Relaxed);
+    task::count_tick(timer::TICK_MS, is_from_ring_3(registers));
+    timers::tick_alarm();
+    timers::tick_limit();
+    task::tick();
 }
 
 fn line_interrupt(line: u8, registers: &mut registers) {

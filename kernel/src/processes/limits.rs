@@ -4,7 +4,6 @@ use core::fmt::{self, Write};
 use capi::export;
 
 use super::{MOST, Process};
-use crate::bindings::app;
 use crate::lock::Lock;
 
 const UNLIMITED: u64 = u64::MAX;
@@ -74,10 +73,6 @@ pub fn print(process: Process, out: &mut impl Write) -> fmt::Result {
 }
 
 export! {
-    fn limits_core(program: *mut app) -> u64 { Process::of(program).map_or(0, |process| get(process, Limit::Core)) }
-    fn limits_processes(program: *mut app) -> u64 {
-        Process::of(program).map_or(0, |process| get(process, Limit::Processes))
-    }
     fn app_setrlimit(number: c_int, value: u64) -> c_int {
         let done = Process::current().zip(known(number)).map(|(process, limit)| set(process, limit, value));
         if done.is_some() { 0 } else { -1 }

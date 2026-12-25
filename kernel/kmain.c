@@ -574,6 +574,14 @@ void kmain_budget(const char *when) {
 
 static int g_fault_vaddr_test;
 
+static void clean_up_behind_programs(void) {
+    task_sleep_ms(200);
+    for (int i = 0; i < app_slot_max(); i++) {
+        app_t *ended = app_exited_slot(i);
+        if (ended) app_reap(ended);
+    }
+}
+
 void kmain(uint64_t mb_info, uint64_t magic) {
     g_boot_tsc0 = km_tsc();
     console_init();
@@ -674,13 +682,13 @@ void kmain(uint64_t mb_info, uint64_t magic) {
         if (cmdline_has(cl, "lxclaudetest")) { g_lxabi_test = 1; g_lxclaude_test = 1; }
         if (cmdline_has(cl, "lxhist")) { g_lxhist = 1; extern int g_lx_syshist; g_lx_syshist = 1; }
         if (cmdline_has(cl, "lxkeys")) { extern int g_lx_keytrace; g_lx_keytrace = 1; }
-        if (cmdline_has(cl, "lxnojit"))  g_lx_env_cmdline[0] = "BUN_JSC_useJIT=0";
-        if (cmdline_has(cl, "lxnogc"))   g_lx_env_cmdline[1] = "BUN_JSC_useConcurrentGC=0";
-        if (cmdline_has(cl, "lxnogen"))  g_lx_env_cmdline[2] = "BUN_JSC_useGenerationalGC=0";
+        if (cmdline_has(cl, "lxnojit"))  app_set_env("BUN_JSC_useJIT=0");
+        if (cmdline_has(cl, "lxnogc"))   app_set_env("BUN_JSC_useConcurrentGC=0");
+        if (cmdline_has(cl, "lxnogen"))  app_set_env("BUN_JSC_useGenerationalGC=0");
         if (cmdline_has(cl, "glverbose")) {
-            g_lx_env_cmdline[3] = "EGL_LOG_LEVEL=debug";
-            g_lx_env_cmdline[4] = "MESA_DEBUG=1";
-            g_lx_env_cmdline[5] = "LIBGL_DEBUG=verbose";
+            app_set_env("EGL_LOG_LEVEL=debug");
+            app_set_env("MESA_DEBUG=1");
+            app_set_env("LIBGL_DEBUG=verbose");
         }
         if (cmdline_has(cl, "lxbash")) { g_lxabi_test = 1; g_lxask = 1; g_lxbash = 1; g_noprobes = 1; }
         if (cmdline_has(cl, "ffnavlog")) g_ffnavlog = 1;
@@ -860,6 +868,14 @@ void kmain(uint64_t mb_info, uint64_t magic) {
         kprintf("[lxabi] launching the record-lock probe...\n");
         {   int lkrc = app_run_linux_sync("/disk2/lxlock", 0, 0, 120000);
             kprintf("[lxabi] LXLOCK exit -> %d\n", lkrc); }
+        {   int blocked_rc = app_run_linux_sync("/disk2/lxblocked", 0, 0, 60000);
+            clean_up_behind_programs();
+            uint64_t before = pmm_free_bytes();
+            for (int i = 0; i < 10; i++) blocked_rc |= app_run_linux_sync("/disk2/lxblocked", 0, 0, 60000);
+            clean_up_behind_programs();
+            uint64_t after = pmm_free_bytes();
+            kprintf("[lxabi] LXBLOCKED exit -> %d, %lu KiB lost\n", blocked_rc,
+                    (unsigned long)(before > after ? (before - after) >> 10 : 0)); }
         kprintf("[lxabi] launching the readable-byte-count probe...\n");
         {   int nrrc = app_run_linux_sync("/disk2/lxnread", 0, 0, 120000);
             kprintf("[lxabi] LXNREAD exit -> %d\n", nrrc); }
@@ -1627,26 +1643,26 @@ void kmain(uint64_t mb_info, uint64_t magic) {
         }
         if (g_lxgcc_test) {
             int rc;
-            vfs_remove("/disk2/elf.o");
+            vfs_remove("/disk2/fb.o");
             static const char *av_gcc[] = {
                 "-std=gnu11", "-ffreestanding", "-nostdlib", "-fno-stack-protector",
                 "-fno-pic", "-fno-pie", "-mno-red-zone", "-mgeneral-regs-only",
                 "-fwrapv", "-fno-omit-frame-pointer", "-Wall", "-Wextra",
-                "-I/src/kernel/include", "-O2", "-c", "/src/kernel/elf.c", "-o", "/elf.o"
+                "-I/src/kernel/include", "-O2", "-c", "/src/kernel/fb.c", "-o", "/fb.o"
             };
             vfs_remove("/disk2/big.o");
             static const char *av_bigas[] = { "-o", "/big.o", "/big.s" };
-            kprintf("[lxtool] assembling a large .s (496 KB)...\n");
+            kprintf("[lxtool] assembling a large .s...\n");
             rc = app_run_linux_sync("/disk2/usr/bin/as", av_bigas, 3, 240000);
             kprintf("[lxtool] as(big.s) -> %d\n", rc);
             if (g_lxtrace_make) g_lx_systrace = 1;
-            kprintf("[lxtool] COMPILING OS-DEV's OWN kernel/elf.c with the real gcc driver...\n");
+            kprintf("[lxtool] COMPILING OS-DEV's OWN kernel/fb.c with the real gcc driver...\n");
             rc = app_run_linux_sync("/disk2/usr/bin/gcc", av_gcc, 18, 1200000);
             g_lx_systrace = 0;
-            kprintf("[lxtool] gcc(kernel/elf.c) -> %d\n", rc);
-            static const char *av_nm[] = { "/elf.o" };
+            kprintf("[lxtool] gcc(kernel/fb.c) -> %d\n", rc);
+            static const char *av_nm[] = { "/fb.o" };
             rc = app_run_linux_sync("/disk2/usr/bin/nm", av_nm, 1, 60000);
-            kprintf("[lxtool] nm(elf.o) -> %d\n", rc);
+            kprintf("[lxtool] nm(fb.o) -> %d\n", rc);
         }
         if (g_lxbuild_test) {
             int rc;
@@ -1784,8 +1800,6 @@ void kmain(uint64_t mb_info, uint64_t magic) {
         lock_selftest();
         console_selftest();
         vmm_tlb_selftest();
-        app_reap_selftest();
-        app_pendq_selftest();
         console_panic_selftest();
     }
     memory_files_selftest();

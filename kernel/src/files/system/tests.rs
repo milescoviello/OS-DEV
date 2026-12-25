@@ -6,6 +6,7 @@ use testkit::{Fold, Recording, Rng};
 use super::kernel::{self, Text, Times, Totals};
 use super::{hardware, process};
 use crate::bindings::{registers, vmm_wss_t};
+use crate::processes::Title;
 
 const TITLES: [&CStr; 3] = [c"shell", c"a program", c"x"];
 
@@ -16,13 +17,13 @@ fn add(fold: &mut Fold, print: impl FnOnce(&mut String) -> core::fmt::Result) {
     fold.bytes(text.as_bytes());
 }
 
-fn tasks(values: &[u64; 64]) -> Vec<kernel::Task<'static>> {
+fn tasks(values: &[u64; 64]) -> Vec<kernel::Task> {
     let task = |index: usize| {
         let value = values[20 + index];
         kernel::Task {
             id: index as i32 + 1,
             state: (value % 6) as i32,
-            title: (!index.is_multiple_of(4)).then(|| TITLES[index % 3]),
+            title: (!index.is_multiple_of(4)).then(|| Title::new(TITLES[index % 3].to_bytes())),
             run_ms: value >> 8 & 0xFF_FFFF,
             switches: value >> 20 & 0xF_FFFF,
             wait_ms: value >> 30 & 0xFFFF,

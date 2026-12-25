@@ -1,9 +1,10 @@
 mod binds;
 mod check;
-mod directory;
+pub mod directory;
 mod memory;
 mod overlay;
 mod path;
+mod records;
 mod services;
 mod snapshots;
 mod system;
@@ -13,7 +14,7 @@ use core::ffi::{c_char, c_int, c_long, c_ulong, c_void};
 use capi::export;
 use capi::memory::{slice, slice_mut, text};
 
-use crate::bindings::{app_t, ext2_extent_t, statx, vfs_dirent};
+use crate::bindings::{ext2_extent_t, statx, vfs_dirent};
 use crate::trace;
 pub use directory::boot_cluster;
 pub use path::Path;
@@ -422,13 +423,6 @@ export! {
     unsafe fn vfs_chdir(name: *const c_char) -> c_int {
         done(binds::resolve(text(name)).and_then(|name| directory::change(&name))) as c_int
     }
-    unsafe fn vfs_cwd_set_for(program: *mut app_t, path: *const c_char) -> c_int {
-        if program.is_null() || path.is_null() {
-            return -1;
-        }
-        done(directory::set_for(program, text(path))) as c_int
-    }
-    unsafe fn vfs_cwd_inherit(child: *mut app_t) { directory::inherit(child) }
     unsafe fn vfs_bind(from: *const c_char, to: *const c_char) -> c_int {
         if from.is_null() || to.is_null() {
             return -1;

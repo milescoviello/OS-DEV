@@ -1,43 +1,147 @@
+mod activity;
+mod core_dump;
+mod embedded;
+mod end;
+mod exec;
+mod fork;
 pub mod limits;
+mod load;
+pub mod memory_use;
+mod names;
+mod report;
 pub mod rights;
+mod run;
+mod screen;
+mod stack;
+mod start;
+#[cfg(test)]
+pub mod tests;
 pub mod threads;
 pub mod trace;
+pub mod wait;
+mod waiting_windows;
 
 use core::ffi::c_int;
+use core::ptr::null_mut;
+use core::sync::atomic::{AtomicBool, AtomicI32, AtomicPtr, AtomicU8, AtomicU64, Ordering::*};
 
 use capi::export;
 
-use crate::bindings::{MAX_APPS, app, apps};
+use crate::bindings::app;
+use crate::files::directory;
+use crate::lock::Lock;
+use crate::mappings::STACK;
+use crate::signals;
 use crate::task::{self, Task};
 
-pub const MOST: usize = MAX_APPS as usize;
+pub use activity::activity;
+pub use end::{end_by_fault, end_if_killed};
+pub use names::{Title, names};
+pub use screen::has_picture;
 
-/// A place in the process table, which is never freed. The process in it can end and another one can take its place.
-#[derive(Clone, Copy, PartialEq, Eq)]
-pub struct Process(*mut app);
+pub const MOST: usize = 32;
+const MOST_THREADS: usize = 192;
+const FIRST_ID: c_int = 100;
 
-fn table() -> *mut app {
-    (&raw mut apps).cast()
+/// A process goes through these in order, and only one CPU gets to do each step.
+#[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+#[repr(u8)]
+enum Stage {
+    Free,
+    New,
+    Alive,
+    Ended,
+    Leaving,
+    Zombie,
 }
 
-export! {
-    fn process_state_start(program: *mut app) {
-        let Some(process) = Process::of(program) else { return };
-        limits::start(process);
-        rights::start(process);
-        trace::start(process);
+struct Place {
+    stage: AtomicU8,
+    is_killed: AtomicBool,
+    is_linux: AtomicBool,
+    holds_parent: AtomicBool,
+    id: AtomicI32,
+    parent: AtomicI32,
+    group: AtomicI32,
+    session: AtomicI32,
+    namespace: AtomicI32,
+    exit_code: AtomicI32,
+    end_signal: AtomicI32,
+    signal_when_parent_ends: AtomicI32,
+    main: AtomicPtr<Task>,
+    threads: [AtomicPtr<Task>; MOST_THREADS],
+    root: AtomicU64,
+    heap_end: AtomicU64,
+    entry: AtomicU64,
+    shown_in: AtomicPtr<app>,
+}
+
+static PLACES: [Place; MOST] = [const { Place::EMPTY }; MOST];
+
+/// Held while a task is looked up and used, so that it is not freed in between.
+static TASKS_STAY: Lock<()> = Lock::new(());
+
+/// A place in the process table, which is never freed. The process in it can end and another one can take its place.
+#[derive(Clone, Copy)]
+pub struct Process(&'static Place);
+
+impl PartialEq for Process {
+    fn eq(&self, other: &Self) -> bool {
+        core::ptr::eq(self.0, other.0)
     }
-    fn process_state_fork(child: *mut app, parent: *mut app) -> c_int {
-        let Some((child, parent)) = Process::of(child).zip(Process::of(parent)) else { return -1 };
-        limits::fork(child, parent);
-        trace::start(child);
-        if rights::fork(child, parent).is_some() { 0 } else { -1 }
+}
+
+impl Eq for Process {}
+
+impl Place {
+    #[expect(clippy::declare_interior_mutable_const, reason = "only the start value of the table")]
+    const EMPTY: Self = Self {
+        stage: AtomicU8::new(Stage::Free as u8),
+        is_killed: AtomicBool::new(false),
+        is_linux: AtomicBool::new(false),
+        holds_parent: AtomicBool::new(false),
+        id: AtomicI32::new(0),
+        parent: AtomicI32::new(0),
+        group: AtomicI32::new(0),
+        session: AtomicI32::new(0),
+        namespace: AtomicI32::new(0),
+        exit_code: AtomicI32::new(0),
+        end_signal: AtomicI32::new(0),
+        signal_when_parent_ends: AtomicI32::new(0),
+        main: AtomicPtr::new(null_mut()),
+        threads: [const { AtomicPtr::new(null_mut()) }; MOST_THREADS],
+        root: AtomicU64::new(0),
+        heap_end: AtomicU64::new(0),
+        entry: AtomicU64::new(0),
+        shown_in: AtomicPtr::new(null_mut()),
+    };
+
+    fn reset(&self, id: c_int) {
+        for flag in [&self.is_killed, &self.is_linux, &self.holds_parent] {
+            flag.store(false, Relaxed);
+        }
+        for number in [&self.parent, &self.namespace, &self.exit_code, &self.end_signal, &self.signal_when_parent_ends]
+        {
+            number.store(0, Relaxed);
+        }
+        for number in [&self.id, &self.group, &self.session] {
+            number.store(id, Relaxed);
+        }
+        for number in [&self.root, &self.heap_end, &self.entry] {
+            number.store(0, Relaxed);
+        }
+        self.shown_in.store(null_mut(), Relaxed);
     }
 }
 
 impl Process {
     pub fn of(program: *mut app) -> Option<Self> {
-        (!program.is_null()).then_some(Self(program))
+        let offset = program.addr().checked_sub(PLACES.as_ptr().addr())?;
+        PLACES.get(offset / size_of::<Place>()).filter(|_| offset.is_multiple_of(size_of::<Place>())).map(Self)
+    }
+
+    pub fn as_ptr(self) -> *mut app {
+        core::ptr::from_ref(self.0).cast_mut().cast()
     }
 
     pub fn current() -> Option<Self> {
@@ -45,13 +149,16 @@ impl Process {
         Self::of(unsafe { task::current().as_ref() }?.proc_.cast())
     }
 
+    fn places() -> impl Iterator<Item = Self> {
+        PLACES.iter().map(Self)
+    }
+
     pub fn all() -> impl Iterator<Item = Self> {
-        // SAFETY: the table has this many places.
-        (0..MOST).map(|slot| Self(unsafe { table().add(slot) })).filter(|process| process.is_used())
+        Self::places().filter(|process| process.is_used())
     }
 
     pub fn alive() -> impl Iterator<Item = Self> {
-        Self::all().filter(|process| !process.has_ended())
+        Self::places().filter(|process| process.is_at(Stage::Alive))
     }
 
     pub fn find(id: c_int) -> Option<Self> {
@@ -62,24 +169,102 @@ impl Process {
         if id == 0 { Self::current() } else { Self::find(id) }
     }
 
-    pub fn slot(self) -> usize {
-        (self.0.addr() - table().addr()) / size_of::<app>()
+    fn claim() -> Option<Self> {
+        static NEXT_ID: AtomicI32 = AtomicI32::new(FIRST_ID);
+        let process = Self::places().find(|process| process.advance(Stage::Free, Stage::New))?;
+        process.0.reset(NEXT_ID.fetch_add(1, Relaxed));
+        Some(process)
     }
 
-    pub fn as_ptr(self) -> *mut app {
-        self.0
+    /// Another process had this place before.
+    fn start_anew(self) {
+        limits::start(self);
+        rights::start(self);
+        trace::start(self);
+        memory_use::start(self);
+        activity(self).start();
+        names(self).start();
+        signals::start(self);
+        directory::start(self);
+    }
+
+    fn live(self, main: &mut Task) {
+        self.0.main.store(main, Release);
+        self.set_stage(Stage::Alive);
+        task::resume(main);
+    }
+
+    fn release_parent(self) {
+        self.0.holds_parent.store(false, Release);
+    }
+
+    fn is_at(self, stage: Stage) -> bool {
+        self.0.stage.load(Acquire) == stage as u8
+    }
+
+    fn set_stage(self, stage: Stage) {
+        self.0.stage.store(stage as u8, Release);
+    }
+
+    fn advance(self, from: Stage, to: Stage) -> bool {
+        self.0.stage.compare_exchange(from as u8, to as u8, AcqRel, Acquire).is_ok()
+    }
+
+    pub fn slot(self) -> usize {
+        (core::ptr::from_ref(self.0).addr() - PLACES.as_ptr().addr()) / size_of::<Place>()
     }
 
     pub fn is_used(self) -> bool {
-        self.get(|program| program.used) != 0
+        self.0.stage.load(Acquire) >= Stage::Alive as u8
+    }
+
+    pub fn has_ended(self) -> bool {
+        self.0.stage.load(Acquire) >= Stage::Ended as u8
+    }
+
+    pub fn is_ending(self) -> bool {
+        self.has_ended() || self.is_killed()
+    }
+
+    pub fn is_zombie(self) -> bool {
+        self.is_at(Stage::Zombie)
+    }
+
+    pub fn is_killed(self) -> bool {
+        self.0.is_killed.load(Acquire)
     }
 
     pub fn id(self) -> c_int {
-        self.get(|program| program.pid)
+        self.0.id.load(Relaxed)
     }
 
     pub fn parent(self) -> c_int {
-        self.get(|program| program.parent)
+        self.0.parent.load(Relaxed)
+    }
+
+    pub fn group(self) -> c_int {
+        self.0.group.load(Relaxed)
+    }
+
+    pub fn session(self) -> c_int {
+        self.0.session.load(Relaxed)
+    }
+
+    pub fn join_group(self, group: c_int) {
+        self.0.group.store(group, Relaxed);
+    }
+
+    pub fn start_session(self) {
+        self.0.session.store(self.id(), Relaxed);
+        self.join_group(self.id());
+    }
+
+    pub fn namespace(self) -> c_int {
+        self.0.namespace.load(Relaxed)
+    }
+
+    pub fn enter_namespace(self, namespace: c_int) {
+        self.0.namespace.store(namespace, Relaxed);
     }
 
     /// The same process, a parent or a child, which may look into each other's memory.
@@ -87,34 +272,59 @@ impl Process {
         self == other || self.parent() == other.id() || other.parent() == self.id()
     }
 
-    pub fn group(self) -> c_int {
-        self.get(|program| program.pgid)
+    fn children(self) -> impl Iterator<Item = Self> {
+        let id = self.id();
+        Self::all().filter(move |process| process.parent() == id)
     }
 
     pub fn is_linux(self) -> bool {
-        self.get(|program| program.lxabi) != 0
+        self.0.is_linux.load(Relaxed)
     }
 
-    pub fn has_ended(self) -> bool {
-        self.get(|program| program.exited) != 0
+    pub fn shown_in(self) -> Option<Self> {
+        Self::of(self.0.shown_in.load(Relaxed))
     }
 
-    pub fn is_ending(self) -> bool {
-        self.has_ended() || self.get(|program| program.kill) != 0
+    pub fn root(self) -> u64 {
+        self.0.root.load(Acquire)
     }
 
-    pub fn is_zombie(self) -> bool {
-        self.get(|program| program.zombie) != 0
+    pub fn replace_root(self, root: u64) -> u64 {
+        self.0.root.swap(root, AcqRel)
+    }
+
+    pub fn heap_end(self) -> u64 {
+        self.0.heap_end.load(Relaxed)
+    }
+
+    pub fn set_heap_end(self, end: u64) {
+        self.0.heap_end.store(end, Relaxed);
+    }
+
+    pub fn entry(self) -> u64 {
+        self.0.entry.load(Relaxed)
+    }
+
+    pub fn end_signal(self) -> c_int {
+        self.0.end_signal.load(Relaxed)
     }
 
     pub fn main_task(self) -> *mut Task {
-        self.get(|program| program.task)
+        self.0.main.load(Acquire)
     }
 
     pub fn threads(self) -> impl Iterator<Item = *mut Task> {
-        (0..self.get(|program| program.thr.len()))
-            .map(move |index| self.get(|program| program.thr[index]))
-            .filter(|task| !task.is_null())
+        self.0.threads.iter().map(|place| place.load(Acquire)).filter(|task| !task.is_null())
+    }
+
+    fn tasks(self) -> impl Iterator<Item = *mut Task> {
+        [self.main_task()].into_iter().filter(|task| !task.is_null()).chain(self.threads())
+    }
+
+    pub fn with_tasks<T>(self, run: impl FnOnce(&mut dyn Iterator<Item = &Task>) -> T) -> T {
+        let _tasks_stay = TASKS_STAY.lock();
+        // SAFETY: a task leaves the table before it is freed, and that takes the lock.
+        run(&mut self.tasks().map(|task| unsafe { &*task }))
     }
 
     pub fn has_more_threads(self) -> bool {
@@ -122,24 +332,51 @@ impl Process {
         self.threads().any(|task| unsafe { task::is_alive(task) })
     }
 
-    /// C changes the table too, so a field is read or written by itself and no reference to it stays.
-    pub fn get<T>(self, read: impl FnOnce(&app) -> T) -> T {
-        // SAFETY: the table is static, and its fields are plain numbers and pointers.
-        read(unsafe { &*self.0 })
-    }
-
-    pub fn set(self, write: impl FnOnce(&mut app)) {
-        // SAFETY: as in `get`.
-        write(unsafe { &mut *self.0 });
-    }
-
     pub fn wake(self) {
-        // SAFETY: a process keeps its first task until it leaves the table.
+        let _tasks_stay = TASKS_STAY.lock();
+        // SAFETY: as in `with_tasks`.
         unsafe { task::wake(self.main_task()) };
     }
 
     pub fn kill_by(self, signal: c_int) {
-        self.set(|program| (program.kill_sig, program.kill) = (signal, 1));
-        self.wake();
+        self.0.end_signal.store(signal, Relaxed);
+        self.kill();
+    }
+
+    pub fn kill(self) {
+        if self.is_at(Stage::Alive) {
+            self.0.is_killed.store(true, Release);
+            self.wake();
+        }
+    }
+}
+
+fn of(program: *mut app, get: impl FnOnce(Process) -> c_int) -> c_int {
+    Process::of(program).map_or(0, get)
+}
+
+fn pointer(process: Option<Process>) -> *mut app {
+    process.map_or(null_mut(), Process::as_ptr)
+}
+
+export! {
+    fn app_current() -> *mut app { pointer(Process::current()) }
+    fn app_current_pid() -> c_int { Process::current().map_or(-1, Process::id) }
+    fn app_sys_getpid() -> c_int { Process::current().map_or(0, Process::id) }
+    fn app_sys_getppid() -> c_int { Process::current().map_or(0, Process::parent) }
+    fn app_pid_of(program: *mut app) -> c_int { of(program, Process::id) }
+    fn app_proc_max() -> c_int { MOST as c_int }
+    fn app_slot_max() -> c_int { MOST as c_int }
+    fn app_stack_bytes() -> u64 { STACK.end - STACK.start }
+    fn app_alive(program: *mut app) -> c_int { of(program, |process| process.is_at(Stage::Alive).into()) }
+    fn app_exited_slot(slot: c_int) -> *mut app {
+        let place = usize::try_from(slot).ok().and_then(|slot| PLACES.get(slot));
+        pointer(place.map(Process).filter(|process| process.is_at(Stage::Ended)))
+    }
+    fn app_out_to() -> *mut app { pointer(Process::current().and_then(Process::shown_in)) }
+    fn app_out_to_of(program: *mut app) -> *mut app { pointer(Process::of(program).and_then(Process::shown_in)) }
+    fn app_cr3(program: *mut app) -> u64 { Process::of(program).map_or(0, Process::root) }
+    fn app_request_kill(program: *mut app) {
+        if let Some(process) = Process::of(program) { process.kill(); }
     }
 }

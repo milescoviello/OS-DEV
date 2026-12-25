@@ -18,8 +18,10 @@ const LARGEST_DATAGRAM: usize = 1472;
 const DATAGRAM_WAIT_MS: u64 = 2000;
 const STREAM_WAIT_MS: u64 = 300_000;
 
+pub static NETWORK_CALLS: AtomicU64 = AtomicU64::new(0);
+/// Switched on from the kernel's command line.
 #[unsafe(no_mangle)]
-static g_net_calls: AtomicU64 = AtomicU64::new(0);
+pub static g_net_trace: AtomicI32 = AtomicI32::new(0);
 
 /// These wait inside the network. A task that is stopped there gives nothing back, so it must not hold the open file,
 /// which would then never be closed.
@@ -115,7 +117,7 @@ fn note(number: c_int, outcome: Outcome, is_write: bool) -> Outcome {
     let moved = outcome.is_ok_and(|len| len > 0);
     if let Some((process, open)) = Process::current().and_then(|process| Some((process, get(process, number)?))) {
         if matches!(&open.kind, Kind::Socket(socket) if socket.stream().is_some()) {
-            g_net_calls.fetch_add(1, Relaxed);
+            NETWORK_CALLS.fetch_add(1, Relaxed);
         }
         let file = open.kind.file();
         let is_posted = moved && is_write && matches!(open.kind, Kind::Event(_));
@@ -132,11 +134,7 @@ fn note(number: c_int, outcome: Outcome, is_write: bool) -> Outcome {
 }
 
 fn trace(process: Process, number: c_int, open: &Open, outcome: Outcome, is_write: bool) {
-    unsafe extern "C" {
-        static g_net_trace: AtomicI32;
-    }
-    // SAFETY: C defines the switch, and `AtomicI32` has the layout of its `int`.
-    if unsafe { &g_net_trace }.load(Relaxed) == 0 || !matches!(open.kind, Kind::Socket(_)) {
+    if g_net_trace.load(Relaxed) == 0 || !matches!(open.kind, Kind::Socket(_)) {
         return;
     }
     let what = if is_write { "send" } else { "recv" };

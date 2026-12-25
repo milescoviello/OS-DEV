@@ -51,7 +51,7 @@ fn user_pages(root: u64) -> impl Iterator<Item = (u64, &'static AtomicU64)> {
         .filter(|(_, entry)| entry.load(Relaxed) & (PRESENT | USER) == PRESENT | USER)
 }
 
-fn create() -> Option<u64> {
+pub fn create() -> Option<u64> {
     let (space, tables) = (Frame::zeroed()?, Frame::zeroed()?);
     let kernel = kernel_root();
     for (entry, shared) in table(space.address()).iter().zip(kernel).skip(USER_HALF) {
@@ -64,7 +64,7 @@ fn create() -> Option<u64> {
     Some(space.into_address())
 }
 
-fn destroy(space: u64) {
+pub fn destroy(space: u64) {
     if space == 0 || space == KERNEL_ROOT.load(Relaxed) || space == root() {
         return;
     }

@@ -7,9 +7,9 @@ use terminal::editor::{Editor, Step};
 use terminal::keys::without_control_mark;
 
 use super::settings::{reads_lines, shows_keys};
-use super::{Line, Window, current, own_window};
-use crate::bindings::app_kill_check;
+use super::{Line, Window, own_window, window_of};
 use crate::lock::with_interrupts;
+use crate::processes::{Process, end_if_killed};
 use crate::{files, task};
 
 const MOST_NAMES: usize = 32;
@@ -72,8 +72,7 @@ impl Window {
 
     fn wait_for_key(&self) -> u8 {
         loop {
-            // SAFETY: this task holds nothing here, so it can end in this call.
-            unsafe { app_kill_check() };
+            end_if_killed();
             if let Some(key) = self.take_key() {
                 return key;
             }
@@ -92,7 +91,7 @@ impl Window {
         text.len()
     }
 
-    fn read_keys(&self, out: &mut [u8]) -> usize {
+    fn read_keys(&self, process: Process, out: &mut [u8]) -> usize {
         let mut len = 0;
         while len < out.len() {
             let key = match len {
@@ -104,7 +103,7 @@ impl Window {
                 out[len] = key;
                 len += 1;
                 if shows_keys() {
-                    self.write(current(), &[key]);
+                    self.write(process, &[key]);
                 }
             }
         }
@@ -114,17 +113,17 @@ impl Window {
 
 export! {
     fn app_sys_pollkey() -> c_int {
-        // SAFETY: this task holds nothing here, so it can end in this call.
-        unsafe { app_kill_check() };
+        end_if_killed();
         own_window().and_then(Window::take_key).map_or(-1, c_int::from)
     }
 }
 
 export! {
     unsafe fn app_sys_read(out: *mut c_char, size: u32) -> c_int {
-        let Some(window) = own_window() else { return 0 };
+        let Some(process) = Process::current() else { return 0 };
+        let window = window_of(process);
         let out = core::slice::from_raw_parts_mut(out.cast(), size as usize);
-        let len = if reads_lines() { window.read_line(out) } else { window.read_keys(out) };
+        let len = if reads_lines() { window.read_line(out) } else { window.read_keys(process, out) };
         len as c_int
     }
     unsafe fn app_sys_history(out: *mut c_char, size: c_int) -> c_int {

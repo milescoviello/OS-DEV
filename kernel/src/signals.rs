@@ -6,7 +6,7 @@ mod send;
 mod settings;
 #[cfg(test)]
 mod tests;
-mod timers;
+pub mod timers;
 
 use core::ffi::c_int;
 use core::sync::atomic::{AtomicU64, Ordering::*};
@@ -14,16 +14,21 @@ use core::sync::atomic::{AtomicU64, Ordering::*};
 use crate::lock::Lock;
 use crate::processes::{MOST as MOST_PROCESSES, Process};
 use crate::task::Task;
-pub use send::send;
+pub use deliver::deliver_for_fault;
+pub use groups::{foreground, send_to_group};
+pub use send::{first_for_descriptor, read_for_descriptor, send};
+pub use settings::{fork, has_action, start, start_task};
 
 const COUNT: usize = 65;
 const IGNORE: u64 = 1;
 const MOST_QUEUED: usize = 32;
 
 const KILL: Signal = Signal(9);
-const CONTINUE: Signal = Signal(18);
-const STOP: Signal = Signal(19);
+pub const CONTINUE: Signal = Signal(18);
+pub const STOP: Signal = Signal(19);
 const STOP_FROM_TERMINAL: Signal = Signal(20);
+pub const INTERRUPT: Signal = Signal(2);
+pub const CHILD: Signal = Signal(17);
 pub const BROKEN_PIPE: Signal = Signal(13);
 pub const FILE_TOO_LARGE: Signal = Signal(25);
 
@@ -86,7 +91,7 @@ impl Signal {
         set & self.bit() != 0
     }
 
-    fn number(self) -> c_int {
+    pub fn number(self) -> c_int {
         self.0.into()
     }
 

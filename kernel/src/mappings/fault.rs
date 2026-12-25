@@ -5,6 +5,7 @@ use crate::memory::frames::Frame;
 use crate::memory::swap;
 use crate::memory::tables::{self, COPY_ON_WRITE, HUGE, PRESENT, SWAPPED};
 use crate::memory::window;
+use crate::processes::activity;
 use crate::task;
 
 const WRITES: u64 = 1 << 1;
@@ -163,7 +164,8 @@ fn resolve(process: Process, space: &Space, root: u64, address: u64, access: u8)
 }
 
 fn count_for(process: Process, reads_file: bool) {
-    process.set(|program| if reads_file { program.majflt += 1 } else { program.minflt += 1 });
+    let activity = activity(process);
+    if reads_file { &activity.major_faults } else { &activity.minor_faults }.fetch_add(1, Relaxed);
 }
 
 /// Does what the running program's access to an address needs, or says that the program may not do it.

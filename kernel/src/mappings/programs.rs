@@ -4,11 +4,10 @@ use core::sync::atomic::Ordering::Relaxed;
 use capi::export;
 use capi::memory::{slice, text};
 
-use super::image::{Part, Source};
 use super::map::{ANYWHERE, At};
 use super::*;
-use crate::bindings::{app, app_pidfd_process, app_t};
-use crate::descriptors::{memory_file_of, node_of};
+use crate::bindings::app_t;
+use crate::descriptors::{memory_file_of, node_of, process_of};
 use crate::memory::tables;
 use crate::memory_files::File;
 use crate::user;
@@ -68,8 +67,7 @@ fn advise(process: Process, start: u64, len: u64, advice: c_int) -> Option<u64> 
 /// Only for a parent, a child or itself, and only for what cannot harm them.
 fn advise_other(process: Process, other: c_int, start: u64, len: u64, advice: c_int) -> Option<u64> {
     const COLD: c_int = 20;
-    // SAFETY: takes a plain number.
-    let other = Process::find(unsafe { app_pidfd_process(other) }).filter(|other| !other.has_ended())?;
+    let other = Process::find(process_of(other)?).filter(|other| !other.has_ended())?;
     (other.is_close_to(process) && advice == COLD).then(|| change::mark_unused(other, start, len))?
 }
 
@@ -86,29 +84,6 @@ fn mapper_of(file: File, offset: u64) -> Option<(Process, u64, u64)> {
 }
 
 export! {
-    fn mappings_start(program: *mut app) {
-        if let Some(process) = Process::of(program) { image::start(process); }
-    }
-    fn mappings_choose_address(program: *mut app) {
-        if let Some(process) = Process::of(program) { image::choose_first_address(process); }
-    }
-    fn mappings_add(program: *mut app, start: u64, len: u64, protection: c_int) -> c_int {
-        let part = |end| Part { range: start..end, access: access(protection), file: None };
-        let end = start.checked_add(len);
-        status(Process::of(program).and_then(|process| image::add(process, part(end?))))
-    }
-    fn mappings_fork(child: *mut app, parent: *mut app) -> c_int {
-        status(Process::of(child).zip(Process::of(parent)).and_then(|(child, parent)| image::fork(child, parent)))
-    }
-    fn mappings_begin_exec(program: *mut app) {
-        if let Some(process) = Process::of(program) { image::begin_exec(process); }
-    }
-    fn mappings_finish_exec(program: *mut app, is_started: c_int) {
-        if let Some(process) = Process::of(program) { image::finish_exec(process, is_started != 0); }
-    }
-    fn mappings_end(program: *mut app) {
-        if let Some(process) = Process::of(program) { image::end(process); }
-    }
     fn mappings_test_library_address() { report::test_library_address() }
     fn app_aslr_base(id: c_int) -> u64 { address(Process::find_or_current(id).map(image::first_address)) }
     fn app_heap_base() -> u64 { heap::HEAP.start }
@@ -182,14 +157,6 @@ export! {
 }
 
 export! {
-    unsafe fn mappings_add_file(
-        program: *mut app, path: *const c_char, start: u64, len: u64, offset: u64, filled: u64, protection: c_int,
-    ) -> c_int {
-        let source = Source { path: text(path), offset, filled };
-        let part = |end| Part { range: start..end, access: access(protection), file: Some(source) };
-        let end = start.checked_add(len);
-        status(Process::of(program).and_then(|process| image::add(process, part(end?))))
-    }
     unsafe fn app_mmap_file(path: *const c_char, len: u64, is_shared: c_int) -> u64 {
         address(own(|process| map::map_file(process, ANYWHERE, text(path), len, 0, is_shared != 0)))
     }
@@ -215,13 +182,6 @@ export! {
         start.write(found_start);
         len.write(found_len);
         protection.write(access.into());
-        0
-    }
-    unsafe fn mappings_place(program: *mut app, at: u64, out: *mut c_char, offset: *mut u64) -> c_int {
-        let Some((path, found)) = Process::of(program).and_then(|process| report::place_of(process, at)) else { return -1 };
-        let path = path.as_c().to_bytes_with_nul();
-        out.copy_from_nonoverlapping(path.as_ptr().cast(), path.len());
-        offset.write(found);
         0
     }
     unsafe fn app_memfd_mapper_at(index: c_int, offset: c_ulong, address: *mut u64, frame: *mut u64) -> c_int {

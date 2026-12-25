@@ -7,10 +7,11 @@ use core::sync::atomic::{AtomicU64, Ordering::*};
 
 use capi::export;
 
-use crate::bindings::{self, registers};
+use crate::bindings::registers;
 use crate::cpu::{is_from_ring_3, time_stamp};
 use crate::memory::{flush, time_page};
 use crate::port::Port;
+use crate::signals::timers;
 use crate::{audio, log, profile, task};
 
 pub const HZ: u64 = 100;
@@ -36,19 +37,18 @@ unsafe extern "C" fn tick(registers: *mut registers) {
     LAST_TICK_STAMP.store(time_stamp(), Relaxed);
     flush::pay();
     time_page::tick(ticks);
-    // SAFETY: the interrupt passes the registers of what it interrupted, and the rest are the kernel's timer hooks.
-    unsafe {
-        profile::sample(&*registers);
-        task::count_tick(TICK_MS, is_from_ring_3(&*registers));
-        audio::tick();
-        task::watch_stack();
-        task::wake_sleepers();
-        bindings::app_alarm_tick();
-        bindings::app_timer_tick();
-        bindings::app_cpulimit_tick();
-        task::sample_load();
-        task::tick();
-    }
+    // SAFETY: the interrupt passes the registers of what it interrupted.
+    let registers = unsafe { &*registers };
+    profile::sample(registers);
+    task::count_tick(TICK_MS, is_from_ring_3(registers));
+    audio::tick();
+    task::watch_stack();
+    task::wake_sleepers();
+    timers::tick_alarm();
+    timers::tick();
+    timers::tick_limit();
+    task::sample_load();
+    task::tick();
 }
 
 pub fn ticks() -> u64 {

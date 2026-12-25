@@ -14,8 +14,6 @@ long vfs_pread(const char *name, void *buf, unsigned long max, uint64_t off);
 long vfs_pwrite(const char *name, const void *buf, unsigned long len, uint64_t off);
 void vfs_overlay_mount(const char *lower, const char *upper);
 struct app;
-void vfs_cwd_inherit(struct app *child);
-int  vfs_cwd_set_for(struct app *a, const char *abs);
 
 int  vfs_list(vfs_dirent *out, int max);
 int  vfs_list_path(const char *path, vfs_dirent *out, int max);

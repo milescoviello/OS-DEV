@@ -1,6 +1,6 @@
 use core::sync::atomic::AtomicI32;
 
-use super::queue::{QUEUE, is_on_a_cpu, ring};
+use super::queue::{QUEUE, is_on_a_cpu, remove, ring};
 use super::sleep::{wake, wake_when_off};
 use super::*;
 use crate::log;
@@ -65,9 +65,34 @@ pub unsafe fn is_off_its_stack(task: *mut Task) -> bool {
     }
 }
 
+/// It has ended, or was stopped while it waited and will never run again.
+///
 /// # Safety
 /// `task` is allocated.
-unsafe fn report(task: *mut Task) {
+pub unsafe fn is_gone(task: *mut Task) -> bool {
+    // SAFETY: passed on to the caller.
+    unsafe { has_ended(task) || (*task).state == STOPPED && is_off_its_stack(task) }
+}
+
+/// # Safety
+/// The task `is_gone`, and nobody can find it any more to let it go on.
+pub unsafe fn free_gone(task: *mut Task) {
+    // SAFETY: passed on to the caller. A stopped task is still on the ring.
+    unsafe {
+        {
+            let _queue = QUEUE.lock();
+            if (*task).state == STOPPED {
+                (*task).state = DEAD;
+                remove(task);
+            }
+        }
+        new::free(task);
+    }
+}
+
+/// # Safety
+/// `task` is allocated.
+pub unsafe fn report(task: *mut Task) {
     let (on_ring, is_running) = {
         let _queue = QUEUE.lock();
         // SAFETY: the running task is on the ring.
@@ -95,21 +120,4 @@ unsafe fn report(task: *mut Task) {
 export! {
     fn task_kernel_enter() { enter_kernel() }
     fn task_kernel_leave() { leave_kernel() }
-}
-
-export! {
-    unsafe fn task_stop(task: *mut Task) { stop(task) }
-    unsafe fn task_cont(task: *mut Task) {
-        if let Some(task) = task.as_mut() {
-            resume(task);
-        }
-    }
-    unsafe fn task_is_on_cpu(task: *mut Task) -> c_int {
-        let _queue = QUEUE.lock();
-        (!task.is_null() && is_on_a_cpu(task)).into()
-    }
-    unsafe fn task_off_stack(task: *mut Task) -> c_int { is_off_its_stack(task).into() }
-    unsafe fn task_report_why_idle(task: *mut Task) {
-        if task.is_null() { log!("[sched]   (no task)") } else { report(task) }
-    }
 }

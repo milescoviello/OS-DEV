@@ -10,9 +10,11 @@ use core::fmt::{self, Write};
 use process::Process;
 use window::Window;
 
+use crate::processes::{self, memory_use, names};
+use crate::signals;
+
 use super::{Entry, Error, FileSystem, Kind, Path, Result, Status, binds};
 use crate::bindings::syscall_histogram_format;
-use crate::bindings::{app_current, app_oom_kill, app_sigfd_read, app_sigfd_ready, app_title};
 use crate::cpu::{self, interrupt};
 use crate::ipc::{board, file_lock, queue, shared_memory, socket, system_v};
 use crate::memory::{frames, heap, swap};
@@ -85,8 +87,7 @@ fn with_tasks(print: impl FnOnce(&[kernel::Task]) -> fmt::Result) -> fmt::Result
     let mut shown = alloc::vec::Vec::new();
     shown.try_reserve_exact(tasks.len()).map_err(|_| fmt::Error)?;
     shown.extend(tasks.iter().map(|task| {
-        // SAFETY: a program stays while its task is there, and its title is a C string.
-        let title = (!task.proc_.is_null()).then(|| unsafe { core::ffi::CStr::from_ptr(app_title(task.proc_.cast())) });
+        let title = processes::Process::of(task.proc_.cast()).map(|process| names(process).title.get());
         kernel::Task {
             id: task.id,
             state: task.state,
@@ -210,8 +211,7 @@ fn answer_key(key: Option<&u8>) {
     match key {
         Some(b'f') => {
             log!("[sysrq] manual OOM kill requested");
-            // SAFETY: has no conditions. It picks the program itself.
-            unsafe { app_oom_kill() };
+            memory_use::end_the_largest();
         }
         Some(b'm') => {
             let (total, free) = (frames::bytes_of_ram() / 1024, frames::bytes_free() / 1024);
@@ -256,8 +256,7 @@ fn read_signals(process: &Process, out: &mut [u8]) -> Option<usize> {
     if !process.is_running() {
         return None;
     }
-    // SAFETY: the running program reads its own signals, and `out` is as large as the size passed with it.
-    usize::try_from(unsafe { app_sigfd_read(app_current(), out.as_mut_ptr().cast(), out.len() as i32) }).ok()
+    signals::read_for_descriptor(processes::Process::current()?, out)
 }
 
 impl FileSystem for System {
@@ -318,7 +317,7 @@ impl FileSystem for System {
     }
 
     fn is_ready(&self, path: &Path) -> bool {
-        // SAFETY: only looks at the running program.
-        path.bytes() != b"/proc/self/sigfd" || unsafe { app_sigfd_ready(app_current()) } != 0
+        let has_signal = |process| signals::first_for_descriptor(process).is_some();
+        path.bytes() != b"/proc/self/sigfd" || processes::Process::current().is_some_and(has_signal)
     }
 }

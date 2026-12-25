@@ -1,9 +1,11 @@
 use alloc::boxed::Box;
 use core::ffi::{c_int, c_long, c_ulong, c_void};
+use core::ptr::null_mut;
+use core::sync::atomic::Ordering::*;
 
 use capi::export;
 
-use super::Process;
+use super::{Process, TASKS_STAY};
 use crate::bindings::registers;
 use crate::lock::{TaskLock, with_interrupts};
 use crate::task::new::{Plan, create, free};
@@ -25,7 +27,7 @@ unsafe extern "C" {
 }
 
 unsafe extern "C" fn enter_program(start: *mut c_void) {
-    // SAFETY: `start` below passes a box, and only to this task.
+    // SAFETY: `add_task` passes a box, and only to this task.
     let mut start = *unsafe { Box::from_raw(start.cast::<registers>()) };
     // SAFETY: these are the registers of a program, which its system call checked.
     unsafe { iret_to_user(&raw mut start) }
@@ -36,57 +38,128 @@ fn running() -> &'static mut Task {
     unsafe { &mut *task::current() }
 }
 
-fn place_of(process: Process, thread: *mut Task) -> Option<usize> {
-    process.get(|program| program.thr.iter().position(|&place| place == thread))
+fn find_place(process: Process, thread: *mut Task) -> Option<usize> {
+    process.0.threads.iter().position(|place| place.load(Acquire) == thread)
+}
+
+fn set_place(process: Process, place: usize, thread: *mut Task) {
+    let _tasks_stay = TASKS_STAY.lock();
+    process.0.threads[place].store(thread, Release);
 }
 
 /// The thread has ended, and `ADDING` is locked.
 fn take_away(process: Process, thread: *mut Task) {
-    if let Some(place) = place_of(process, thread) {
-        process.set(|program| program.thr[place] = core::ptr::null_mut());
+    if let Some(place) = find_place(process, thread) {
+        set_place(process, place, null_mut());
         // SAFETY: it has ended, and nobody can find it any more.
         unsafe { free(thread) };
     }
 }
 
 /// Most programs never join their threads, so the place of one that has ended is used again.
-fn find_place(process: Process) -> Option<usize> {
-    let find_free = || place_of(process, core::ptr::null_mut());
-    find_free().or_else(|| {
+fn find_free_place(process: Process) -> Option<usize> {
+    find_place(process, null_mut()).or_else(|| {
         // SAFETY: as in `join`.
         let ended = process.threads().find(|&thread| unsafe { task::has_ended(thread) })?;
         take_away(process, ended);
-        find_free()
+        find_place(process, null_mut())
     })
 }
 
-/// `prepare` changes the thread before it runs.
-fn start(process: Process, mut start: registers, prepare: impl FnOnce(&mut Task)) -> Option<c_int> {
-    let _turn = ADDING.lock();
-    let Some(place) = find_place(process) else {
-        log!("[app] pid {} has no place for another thread", process.id());
-        return None;
-    };
-    (start.rax, start.rflags) = (0, start.rflags | INTERRUPTS_ON);
-    let start = Box::into_raw(Box::new(start));
+/// The task waits for `resume`.
+pub fn add_task(process: Process, start: registers) -> Option<&'static mut Task> {
+    let start = Box::into_raw(Box::new(registers { rflags: start.rflags | INTERRUPTS_ON, ..start }));
     let plan = Plan {
-        root: process.get(|program| program.cr3),
+        root: process.root(),
         program: process.as_ptr().cast(),
         stack_size: STACK_SIZE,
         starts_stopped: true,
         ..Plan::KERNEL
     };
     // SAFETY: the entry takes this box.
-    let Some(new) = (unsafe { create(enter_program, start.cast(), plan).as_mut() }) else {
+    let new = unsafe { create(enter_program, start.cast(), plan).as_mut() };
+    if new.is_none() {
         // SAFETY: no task has it.
         drop(unsafe { Box::from_raw(start) });
+    }
+    new
+}
+
+/// `prepare` changes the thread before it runs.
+fn start(process: Process, start: registers, prepare: impl FnOnce(&mut Task)) -> Option<c_int> {
+    let _turn = ADDING.lock();
+    if process.has_ended() || running().stop_pending != 0 {
+        return None;
+    }
+    let Some(place) = find_free_place(process) else {
+        log!("[app] pid {} has no place for another thread", process.id());
         return None;
     };
+    let new = add_task(process, registers { rax: 0, ..start })?;
     prepare(new);
     let id = new.id;
-    process.set(|program| program.thr[place] = new);
+    set_place(process, place, new);
     task::resume(new);
     Some(id)
+}
+
+fn others(process: Process) -> impl Iterator<Item = *mut Task> {
+    let own = task::current();
+    process.tasks().filter(move |&task| task != own)
+}
+
+/// Those that are in the kernel end on their way out.
+pub fn stop_others(process: Process) {
+    let _turn = ADDING.lock();
+    for task in others(process) {
+        futex::forget(task);
+        // SAFETY: a task leaves the table before it is freed, and that takes the same lock.
+        unsafe { task::stop(task) };
+    }
+}
+
+/// A signal can have let a task go on after it was stopped. One that is in the kernel is left alone, because it may
+/// just be giving back what the process had.
+pub fn are_others_gone(process: Process) -> bool {
+    let _turn = ADDING.lock();
+    let mut are_gone = true;
+    for task in others(process) {
+        // SAFETY: as in `stop_others`.
+        unsafe {
+            if !task::is_gone(task) {
+                are_gone = false;
+                if (*task).in_kernel == 0 {
+                    task::stop(task);
+                }
+            }
+        }
+    }
+    are_gone
+}
+
+/// The others are gone.
+pub fn free_others(process: Process) {
+    let _turn = ADDING.lock();
+    let own = task::current();
+    for place in process.0.threads.iter().chain([&process.0.main]) {
+        let taken = {
+            let _tasks_stay = TASKS_STAY.lock();
+            if place.load(Acquire) == own { null_mut() } else { place.swap(null_mut(), AcqRel) }
+        };
+        if !taken.is_null() {
+            // SAFETY: it does not run any more, and nobody can find it.
+            unsafe { task::free_gone(taken) };
+        }
+    }
+}
+
+pub fn become_main(process: Process) {
+    let _turn = ADDING.lock();
+    let own = task::current();
+    if let Some(place) = find_place(process, own) {
+        set_place(process, place, null_mut());
+        process.0.main.store(own, Release);
+    }
 }
 
 fn release_held_locks(process: Process, own: &Task) -> Option<()> {

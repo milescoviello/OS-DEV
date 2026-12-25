@@ -204,7 +204,3 @@ pub fn wake_sleepers() {
     }
     NEXT_WAKE.store(soonest, Relaxed);
 }
-
-export! {
-    unsafe fn task_wake(task: *mut Task) { wake(task) }
-}
