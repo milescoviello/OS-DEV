@@ -1,4 +1,5 @@
 use std::fmt::Write;
+use std::mem;
 
 use terminal::Terminal;
 use testkit::{Fold, Rng};
@@ -6,11 +7,12 @@ use testkit::{Fold, Rng};
 use crate::bindings::*;
 use crate::files::{Files, Found};
 use crate::memory;
-use crate::session::Session;
+use crate::session::{Mouse, Session};
 
 const FAILED: i64 = -1;
 const TICK_MS: u64 = 10;
 const SCREEN: u64 = 1;
+const SOUND_FRAMES_PER_MS: u64 = 48;
 const MOST_CLOCK_READS: u32 = 100_000;
 const TASKS: &str = "  [0] ready  (kernel)\n  [3] run    taskman\n  [4] block  shell\n  [12] stop   snake\n";
 
@@ -61,6 +63,8 @@ pub struct World {
     terminal: Terminal,
     picture: Option<Picture>,
     clipboard: Vec<u8>,
+    sound_end: u64,
+    seen_mouse: Mouse,
     files: Files,
     random: Rng,
     lines_read: usize,
@@ -109,6 +113,8 @@ impl World {
             terminal: Terminal::new(),
             picture: None,
             clipboard: Vec::new(),
+            sound_end: 0,
+            seen_mouse: Mouse::default(),
             lines_read: 0,
             keys_read: 0,
             events_read: 0,
@@ -230,10 +236,36 @@ impl World {
         format!("{year:04}-{month:02}-{day:02} {hour:02}:{minute:02}:{second:02}\n")
     }
 
-    fn mouse(&self) -> i64 {
+    fn mouse_now(&self) -> Mouse {
         let past = self.session.mouse.iter().rev().find(|(time, _)| *time <= self.now_ms);
-        let mouse = past.map(|(_, mouse)| *mouse).unwrap_or_default();
+        past.map(|(_, mouse)| *mouse).unwrap_or_default()
+    }
+
+    fn mouse(&self) -> i64 {
+        let mouse = self.mouse_now();
         i64::from(mouse.buttons) << 32 | i64::from(mouse.y as u16) << 16 | i64::from(mouse.x as u16)
+    }
+
+    fn mouse_moves(&mut self) -> i64 {
+        let mouse = self.mouse_now();
+        let before = mem::replace(&mut self.seen_mouse, mouse);
+        let [right, down] = [mouse.x - before.x, mouse.y - before.y].map(i64::from);
+        down << 32 | right & 0xFFFF_FFFF
+    }
+
+    fn free_sound_frames(&self) -> u64 {
+        const ROOM: u64 = 8192;
+        ROOM - self.sound_end.saturating_sub(self.now_ms * SOUND_FRAMES_PER_MS)
+    }
+
+    fn play_frames(&mut self, start: u64, count: u64) -> i64 {
+        const FRAME: u64 = 4;
+        let count = count.min(self.free_sound_frames());
+        let mut fold = Fold::default();
+        fold.bytes(&memory::read(start, (count * FRAME) as usize));
+        self.note(&format!("plays {count} frames: {:016x}", fold.value()));
+        self.sound_end = self.sound_end.max(self.now_ms * SOUND_FRAMES_PER_MS) + count;
+        count as i64
     }
 
     fn write_file(&mut self, name: String, bytes: Vec<u8>) -> i64 {
@@ -339,6 +371,9 @@ impl World {
             }
             SYS_setkbmode => 0,
             SYS_mouse => self.mouse(),
+            SYS_mouse_rel => self.mouse_moves(),
+            SYS_pcm_avail => self.free_sound_frames() as i64,
+            SYS_pcm_stream => self.play_frames(a, b),
             SYS_sleep => {
                 self.observe("sleeps");
                 self.pass(a);

@@ -47,6 +47,7 @@ pub const SYS_getkbevent: u32 = 47;
 pub const SYS_pcm: u32 = 48;
 pub const SYS_playwav: u32 = 49;
 pub const SYS_pcm_stream: u32 = 50;
+pub const SYS_pcm_avail: u32 = 51;
 pub const SYS_mouse: u32 = 52;
 pub const SYS_playbg: u32 = 53;
 pub const SYS_audiostop: u32 = 54;

@@ -6,7 +6,7 @@
 |---|---|
 | `boot/` | Multiboot headers and the switch to 64-bit mode |
 | `kernel/` | The kernel: memory, tasks, drivers, filesystems, network, window manager, both system call layers |
-| `user/`, `programs/` | Programs written for this system, in C and in Rust, and the C runtime they link (`ulib`) |
+| `user/`, `programs/` | Programs written for this system. Their library is `crates/ulib`; `crates/program-c` offers it to C programs as `user/ulib.h` |
 | `user/doom`, `user/quake`, `user/nes`, `user/gb`, `user/cc.c` | Third-party programs |
 | `tools/` | Disk image builder, test drivers, and Linux programs that probe the Linux layer (`tools/lx`) |
 | `disk/` | The files on the demo disk: pages, scripts, pictures, text |
