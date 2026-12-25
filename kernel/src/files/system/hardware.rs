@@ -1,9 +1,9 @@
 use core::fmt::{self, Write};
 
 use super::window::Window;
-use crate::bindings::{nvgpu_drm_ok, nvgpu_pci_bdf, nvgpu_pci_cfg};
 use crate::cpu;
 use crate::display::virtio_gpu;
+use crate::nvidia;
 
 pub const GRAPHICS_NODE: &[u8] = b"renderD128";
 const GRAPHICS_NUMBER: u64 = 226 << 8 | 128;
@@ -53,16 +53,9 @@ fn card() -> Option<Card> {
     if virtio_gpu::has_3d() {
         return Some(VIRTIO);
     }
-    // SAFETY: these only read what the driver found out when it started.
-    unsafe {
-        if nvgpu_drm_ok() == 0 {
-            return None;
-        }
-        let mut place = (0, 0, 0);
-        nvgpu_pci_bdf(&raw mut place.0, &raw mut place.1, &raw mut place.2);
-        let [ids, class, subsystem] = [0x00, 0x08, 0x2C].map(|register| nvgpu_pci_cfg(register));
-        Some(Card { is_virtio: false, ids, subsystem, class, place })
-    }
+    let &nvidia::Started { device, ids, .. } = nvidia::started()?;
+    let [class, subsystem] = [0x08, 0x2C].map(|register| device.read(register));
+    Some(Card { is_virtio: false, ids, subsystem, class, place: device.place() })
 }
 
 pub fn has_graphics() -> bool {

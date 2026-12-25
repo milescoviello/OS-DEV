@@ -150,14 +150,9 @@ unsafe extern "C" {
     pub fn nic_init() -> core::ffi::c_int;
     pub fn nic_name() -> *const core::ffi::c_char;
     pub fn e1000_report();
-    pub fn nvdrm_ioctl(req: core::ffi::c_ulong, uarg: *mut core::ffi::c_void) -> core::ffi::c_long;
-    pub fn nvgpu_drm_ok() -> core::ffi::c_int;
-    pub fn nvgpu_pci_bdf(bus: *mut core::ffi::c_uint, slot: *mut core::ffi::c_uint, func: *mut core::ffi::c_uint);
-    pub fn nvgpu_pci_cfg(off: core::ffi::c_uint) -> u32;
+    pub fn nvidia_start(may_write: core::ffi::c_int);
     pub fn nvme_init() -> core::ffi::c_int;
     pub fn nvme_selftest();
-    pub fn pci_read32(bus: u8, slot: u8, func: u8, off: u8) -> u32;
-    pub fn pci_write32(bus: u8, slot: u8, func: u8, off: u8, v: u32);
     pub fn pci_enumerate();
     pub fn pci_selftest();
     pub fn pmm_init(multiboot_info_phys: u64);
@@ -206,7 +201,6 @@ unsafe extern "C" {
     pub fn timer_calibrate_tsc();
     pub fn timer_ticks() -> u64;
     pub fn timer_ms() -> u64;
-    pub fn timer_cycles_per_ms() -> u64;
     pub fn timer_wait(ticks: u64);
     pub static mut g_unix_verbose: core::ffi::c_int;
     pub fn usb_tablet_init() -> core::ffi::c_int;
@@ -247,7 +241,6 @@ unsafe extern "C" {
     pub fn vmm_harden_kernel();
     pub fn kstack_selftest();
     pub fn vmm_hhdm_selftest();
-    pub fn vmm_user_ok(ptr: u64, len: u64) -> core::ffi::c_int;
     pub fn vmm_tlb_shootdown_count() -> core::ffi::c_ulong;
     pub fn vmm_tlb_selftest() -> core::ffi::c_int;
     pub fn xhci_init() -> core::ffi::c_int;

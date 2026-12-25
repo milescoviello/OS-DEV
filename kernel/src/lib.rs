@@ -11,8 +11,6 @@ mod audio;
 mod bindings;
 mod blobs;
 mod bpf;
-#[cfg(test)]
-mod c_part;
 mod call_ring;
 mod cards;
 mod compress;
@@ -37,6 +35,7 @@ mod memory_files;
 mod module;
 mod native_calls;
 mod net;
+mod nvidia;
 mod once;
 #[cfg(not(test))]
 mod panic;

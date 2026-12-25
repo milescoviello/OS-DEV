@@ -1,13 +1,15 @@
-use core::ffi::{c_int, c_long};
+use core::ffi::c_int;
 use core::sync::atomic::{AtomicU64, Ordering::Relaxed};
 
+use nvidia::nouveau::{self, Refusal};
+
 use super::{Buffer, Card, Node, PLACE_BYTES};
-use crate::bindings::nvdrm_ioctl;
 use crate::descriptors;
 use crate::display::virtio_gpu::{self, Transfer};
 use crate::linux_calls::errors::*;
 use crate::log;
 use crate::native_calls::{Plain, read_plain, write_plain};
+use crate::nvidia::Started;
 use crate::user;
 
 const DRIVER: [&[u8]; 3] = [b"virtio_gpu", b"0", b"virtio GPU (OS-DEV)"];
@@ -85,13 +87,11 @@ impl Argument {
 }
 
 pub fn control(node: &Node, request: u64, argument: u64) -> Result<c_int, Errno> {
-    if node.card == Card::Nvidia {
-        let argument = core::ptr::with_exposed_provenance_mut(argument as usize);
-        // SAFETY: it checks what the program passes.
-        let result: c_long = unsafe { nvdrm_ioctl(request, argument) };
-        return Errno::from_linux(result as c_int);
-    }
-    let result = answer(node, request, &Argument(argument));
+    let argument = Argument(argument);
+    let result = match node.card {
+        Card::Virtio => answer(node, request, &argument),
+        Card::Nvidia(card) => answer_as_nouveau(card, request, &argument),
+    };
     report_first(request, result);
     result.map(|()| 0)
 }
@@ -107,7 +107,7 @@ fn report_first(request: u64, result: Result<(), Errno>) {
 
 fn answer(node: &Node, request: u64, argument: &Argument) -> Result<(), Errno> {
     match request {
-        VERSION => tell_version(argument),
+        VERSION => tell_version(argument, DRIVER, [0; 3]),
         GET_CAPABILITY => tell_capability(argument),
         GET_PARAMETER => tell_parameter(argument),
         GET_CAPSET => copy_capset(argument),
@@ -125,10 +125,43 @@ fn answer(node: &Node, request: u64, argument: &Argument) -> Result<(), Errno> {
     }
 }
 
-fn tell_version(argument: &Argument) -> Result<(), Errno> {
+/// Nouveau's requests are known by their numbers alone, because the size of an object's request varies.
+fn answer_as_nouveau(card: &Started, request: u64, argument: &Argument) -> Result<(), Errno> {
+    const PARAMETER: u64 = 0x40;
+    const CREATE_CHANNEL: u64 = 0x42;
+    const USE_OBJECT: u64 = 0x47;
+    match request & 0xFF {
+        0x00 => tell_version(argument, nouveau::DRIVER, nouveau::VERSION),
+        PARAMETER => {
+            let [number, _]: [u64; 2] = argument.read()?;
+            let value = nouveau::parameter(&card.description, card.ids, number).ok_or(EINVAL)?;
+            argument.write([number, value])
+        }
+        USE_OBJECT => use_object(card, (request >> 16 & 0x3FFF) as usize, argument),
+        CREATE_CHANNEL => {
+            log!("[drm] no channel: the driver does not set up the graphics engine");
+            Err(ENODEV)
+        }
+        _ => Err(ENOSYS),
+    }
+}
+
+fn use_object(card: &Started, size: usize, argument: &Argument) -> Result<(), Errno> {
+    const LEAST: usize = 24;
+    let mut room = [0; 512];
+    let data = room.get_mut(..size).filter(|data| data.len() >= LEAST).ok_or(EFAULT)?;
+    user::read(argument.0, data).then_some(()).ok_or(EFAULT)?;
+    nouveau::use_object(&card.description, data).map_err(|refusal| match refusal {
+        Refusal::Invalid => EINVAL,
+        Refusal::Unknown => ENOSYS,
+    })?;
+    user::write(argument.0, data).then_some(()).ok_or(EFAULT)
+}
+
+fn tell_version(argument: &Argument, driver: [&[u8]; 3], numbers: [c_int; 3]) -> Result<(), Errno> {
     let mut version: Version = argument.read()?;
-    version.numbers[..3].fill(0);
-    for (text, bytes) in version.texts.iter_mut().zip(DRIVER) {
+    version.numbers[..3].copy_from_slice(&numbers);
+    for (text, bytes) in version.texts.iter_mut().zip(driver) {
         let len = if text.address == 0 || text.room == 0 {
             bytes.len()
         } else {

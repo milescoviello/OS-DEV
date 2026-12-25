@@ -1,7 +1,4 @@
 use alloc::vec::Vec;
-use core::ffi::c_int;
-
-use capi::export;
 
 use crate::mappings::handle_fault;
 use crate::memory::PAGE;
@@ -113,8 +110,4 @@ pub fn text(start: u64, most: usize) -> Option<Vec<u8>> {
         at += len as u64;
     }
     None
-}
-
-export! {
-    fn vmm_user_ok(start: u64, len: u64) -> c_int { is_range_ready(start, len).into() }
 }

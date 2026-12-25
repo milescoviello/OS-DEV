@@ -125,6 +125,7 @@ dependencies = [
  "font",
  "image",
  "net",
+ "nvidia",
  "terminal",
  "testkit",
  "tls",
@@ -135,6 +136,13 @@ dependencies = [
 
 [[package]]
 name = "net"
+version = "0.0.0"
+dependencies = [
+ "testkit",
+]
+
+[[package]]
+name = "nvidia"
 version = "0.0.0"
 dependencies = [
  "testkit",

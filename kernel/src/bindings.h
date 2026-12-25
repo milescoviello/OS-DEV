@@ -37,7 +37,7 @@
 #include "multiboot.h"
 #include "net.h"
 #include "nic.h"
-#include "nvgpu.h"
+#include "nvidia.h"
 #include "nvme.h"
 #include "partition.h"
 #include "pci.h"
