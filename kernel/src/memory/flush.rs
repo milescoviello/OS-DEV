@@ -5,11 +5,14 @@ use core::sync::atomic::{AtomicBool, AtomicU64, Ordering::*};
 use capi::export;
 
 use super::tables::forget_all;
-use crate::cpu::{self, MOST_CPUS, local_apic, this};
-use crate::log;
+use crate::cpu::{self, MOST_CPUS, local_apic, this, time_stamp};
+use crate::{log, timer};
 
-const MOST_POLLS: u32 = 2_000_000;
-const TEST_POLLS: u32 = 2000;
+/// A virtual CPU stands still while its host does something else. The clock would stand still too when this CPU counts the
+/// ticks and has its interrupts off, so the wait is measured in cycles.
+const MOST_MS: u64 = 1000;
+const LEAST_CYCLES_PER_MS: u64 = 1_000_000;
+const TEST_MS: u64 = 10;
 
 /// A CPU that does not answer in time still has its flush to do, and does it at its next timer tick.
 static OWES_FLUSH: [AtomicBool; MOST_CPUS] = [const { AtomicBool::new(false) }; MOST_CPUS];
@@ -31,7 +34,7 @@ pub fn pay() {
     }
 }
 
-fn ask_others(interrupts_them: bool, polls: u32) -> bool {
+fn ask_others(interrupts_them: bool, most_ms: u64) -> bool {
     static IS_REPORTED: AtomicBool = AtomicBool::new(false);
     if others().next().is_none() {
         return true;
@@ -47,7 +50,10 @@ fn ask_others(interrupts_them: bool, polls: u32) -> bool {
     if interrupts_them {
         local_apic::flush_others();
     }
-    let _ = (0..polls).take_while(|_| owing() > 0).map(|_| spin_loop()).count();
+    let end = time_stamp() + most_ms * timer::cycles_per_ms().max(LEAST_CYCLES_PER_MS);
+    while owing() > 0 && time_stamp() < end {
+        spin_loop();
+    }
     let left = owing();
     if left > 0 && interrupts_them && !IS_REPORTED.swap(true, Relaxed) {
         log!(
@@ -60,7 +66,7 @@ fn ask_others(interrupts_them: bool, polls: u32) -> bool {
 }
 
 pub fn others_forget() -> bool {
-    ask_others(true, MOST_POLLS)
+    ask_others(true, MOST_MS)
 }
 
 pub fn count() -> u64 {
@@ -85,10 +91,13 @@ fn test() -> bool {
     own.store(true, Relaxed);
     pay();
     check(!own.load(Relaxed), "vmm_tlb_discharge pays this core's own debt");
-    check(!ask_others(false, TEST_POLLS), "a shootdown nobody answered reports failure, not success");
+    let start = time_stamp();
+    check(!ask_others(false, TEST_MS), "a shootdown nobody answered reports failure, not success");
+    let is_whole_wait = time_stamp() - start >= TEST_MS * timer::cycles_per_ms();
+    check(is_whole_wait, "it waited for as long as it was told to");
     check(owing() == count, "all non-acking cores still owe a flush after the timeout");
     if failures == 0 {
-        log!("[tlbtest] TLBSELFTEST PASSED (4 checks)");
+        log!("[tlbtest] TLBSELFTEST PASSED (5 checks)");
     } else {
         log!("[tlbtest] TLBSELFTEST FAILED ({failures})");
     }
