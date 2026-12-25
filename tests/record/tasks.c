@@ -1,3 +1,5 @@
+// fixed: task.c s/if (best) g_min_vruntime = best->vruntime;/if (best \&\& best->vruntime > g_min_vruntime) g_min_vruntime = best->vruntime;/
+// fixed: task.c s/prev->vruntime += charge;/& if (prev->vruntime + 50 < g_min_vruntime) prev->vruntime = g_min_vruntime - 50;/
 #include "record.h"
 #undef FD_SETSIZE
 #undef FD_SET

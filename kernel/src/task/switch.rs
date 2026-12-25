@@ -185,6 +185,20 @@ pub fn give_way() {
     unsafe { switch() };
 }
 
+/// For the own loop of a CPU, which has nothing to do and must not take time from tasks that have.
+pub fn give_way_to_all() -> bool {
+    let _interrupts = NoInterrupts::new();
+    let queue = QUEUE.lock();
+    // SAFETY: the queue is locked and the running task is on it.
+    let is_needed = unsafe { queue.put_last(this_cpu().current.load(Relaxed)) };
+    drop(queue);
+    if is_needed {
+        // SAFETY: interrupts are off.
+        unsafe { switch() };
+    }
+    is_needed
+}
+
 pub fn tick() {
     if !this_cpu().current.load(Relaxed).is_null() {
         // SAFETY: called from interrupt handlers, where interrupts are off.

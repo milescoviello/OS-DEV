@@ -1,6 +1,7 @@
 use testkit::{Fold, Recording, Rng};
 
 use super::new::{Plan, adopt_first_cpu, adopt_this_cpu, create, free};
+use super::queue::Queue;
 use super::*;
 use crate::cpu::TEST_CPU;
 
@@ -61,7 +62,9 @@ fn step(rng: &mut Rng, tasks: &mut Vec<*mut Task>, fold: &mut Fold) {
 
 #[test]
 fn tasks_run_in_the_order_the_c_scheduler_ran_them() {
+    let _turn = crate::cpu::TEST_TURN.lock();
     crate::cpu::set_test_count(TEST_CPUS as i32);
+    use_cpu(0);
     timer::pass(1);
     adopt_first_cpu(0);
     for cpu in 1..TEST_CPUS {
@@ -99,4 +102,73 @@ fn tasks_run_in_the_order_the_c_scheduler_ran_them() {
         recording.check_fold(&format!("round {round}"), &mut fold);
     }
     recording.finish();
+}
+
+struct TwoCpus {
+    queue: Queue,
+    running: [*mut Task; 2],
+    ms: u64,
+}
+
+impl TwoCpus {
+    fn choose(&mut self, cpu: usize) {
+        use_cpu(cpu as u32);
+        let running = self.running[cpu];
+        // SAFETY: the tasks live as long as the test, and only this thread uses them.
+        unsafe {
+            self.queue.charge(&mut *running, self.ms);
+            let next = self.queue.choose(running).unwrap();
+            (*running).state = READY;
+            (*next).state = RUNNING;
+            (*next).last_in = self.ms;
+            self.running[cpu] = next;
+        }
+    }
+}
+
+#[test]
+fn every_ready_task_runs_soon_after_one_gave_way_often() {
+    const TASKS: usize = 5;
+    let _turn = crate::cpu::TEST_TURN.lock();
+    // SAFETY: a task of zeros is valid.
+    let mut tasks: [Task; TASKS] = [const { unsafe { core::mem::zeroed() } }; TASKS];
+    let start: *mut Task = tasks.as_mut_ptr();
+    let [holder, own_loop, never_waits, spinner, only_there] = [0, 1, 2, 3, 4].map(|at| start.wrapping_add(at));
+    let mut turns = [0; TASKS];
+    // SAFETY: as in `TwoCpus::choose`.
+    unsafe {
+        for (task, next, only_cpu, state) in [
+            (holder, own_loop, -1, RUNNING),
+            (own_loop, never_waits, 1, RUNNING),
+            (never_waits, holder, 1, READY),
+            (spinner, holder, -1, BLOCKED),
+            (only_there, holder, 1, BLOCKED),
+        ] {
+            (*task).next = next;
+            (*task).pin_core = only_cpu;
+            (*task).affinity = u32::MAX;
+            (*task).state = state;
+        }
+        let mut cpus = TwoCpus { queue: Queue::new(), running: [holder, own_loop], ms: 1 };
+        (0..100_000).for_each(|_| cpus.choose(0));
+        cpus.queue.put_last(own_loop);
+        cpus.choose(1);
+        for task in [spinner, only_there] {
+            cpus.queue.make_ready(&mut *task);
+            queue::insert_after(own_loop, task);
+        }
+        for _ in 0..400 {
+            cpus.ms += 1;
+            for cpu in [0, 1] {
+                if cpus.running[cpu] == own_loop {
+                    cpus.queue.put_last(own_loop);
+                }
+                cpus.choose(cpu);
+                turns[cpus.running[cpu].offset_from(start) as usize] += 1;
+            }
+        }
+    }
+    let [holder, own_loop, never_waits, spinner, only_there] = turns;
+    assert!([holder, never_waits, spinner, only_there].into_iter().all(|turns| turns > 100), "{turns:?}");
+    assert!(own_loop < 10, "{turns:?}");
 }

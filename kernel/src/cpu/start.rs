@@ -143,7 +143,9 @@ unsafe extern "C" fn run() -> ! {
     enable_interrupts();
     loop {
         parallel::help();
-        task::give_way();
+        if task::give_way_to_all() {
+            continue;
+        }
         // A job that arrives between the check and the sleep would wait for the next tick, so interrupts are off here.
         super::interrupt::disable();
         if parallel::has_work() {

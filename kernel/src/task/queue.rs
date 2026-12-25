@@ -2,7 +2,10 @@ use super::*;
 use crate::lock::Lock;
 
 /// Every task is on one ring, whatever its state. The lock guards the ring and each task's state and place in time.
-pub static QUEUE: Lock<Queue> = Lock::new(Queue { least_runtime: 0, switches: 0 });
+pub static QUEUE: Lock<Queue> = Lock::new(Queue::new());
+
+/// How far a task that never waits can stay behind the others. Without a limit it would keep its CPU until it catches up.
+const MOST_BEHIND: u64 = 50;
 
 pub struct Queue {
     least_runtime: u64,
@@ -61,6 +64,10 @@ impl Task {
 }
 
 impl Queue {
+    pub const fn new() -> Self {
+        Self { least_runtime: 0, switches: 0 }
+    }
+
     pub fn least_runtime(&self) -> u64 {
         self.least_runtime
     }
@@ -80,7 +87,8 @@ impl Queue {
         task.run_ms += used;
         if task.is_floor == 0 {
             let weight = u64::from(if task.weight == 0 { NORMAL_WEIGHT } else { task.weight });
-            task.vruntime += (used * u64::from(NORMAL_WEIGHT) / weight).max(1);
+            let charged = task.vruntime + (used * u64::from(NORMAL_WEIGHT) / weight).max(1);
+            task.vruntime = charged.max(self.least_runtime.saturating_sub(MOST_BEHIND));
         }
         if task.policy == ROUND_ROBIN && task.rt_ticks > 0 {
             task.rt_ticks -= 1;
@@ -97,7 +105,7 @@ impl Queue {
             let real_time = from_next().filter(|&task| (*task).policy != NORMAL);
             let Some(top) = real_time.map(|task| (*task).rt_priority).max() else {
                 let least = ring(running).filter(can_run).min_by_key(|&task| (*task).vruntime)?;
-                self.least_runtime = (*least).vruntime;
+                self.least_runtime = self.least_runtime.max((*least).vruntime);
                 return Some(least);
             };
             let is_top = |task: *mut Task| (*task).policy != NORMAL && (*task).rt_priority == top;
@@ -113,6 +121,18 @@ impl Queue {
                 (*next).rt_ticks = ROUND_TICKS;
             }
             Some(next)
+        }
+    }
+
+    /// # Safety
+    /// As for `choose`.
+    pub unsafe fn put_last(&self, running: *mut Task) -> bool {
+        // SAFETY: as in `choose`.
+        unsafe {
+            let ready = ring(running).filter(|&task| (*task).state == READY && (*task).may_run_here());
+            let last = ready.map(|task| (*task).vruntime).max();
+            (*running).vruntime = (*running).vruntime.max(last.map_or(0, |last| last + 1));
+            last.is_some()
         }
     }
 

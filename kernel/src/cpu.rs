@@ -24,6 +24,9 @@ static COUNT: AtomicI32 = AtomicI32::new(1);
 
 #[cfg(test)]
 pub static TEST_CPU: AtomicI32 = AtomicI32::new(0);
+/// The tests of tasks and of what tasks wait for share the same CPUs.
+#[cfg(test)]
+pub static TEST_TURN: std::sync::Mutex<()> = std::sync::Mutex::new(());
 
 #[cfg(test)]
 pub fn this() -> usize {
