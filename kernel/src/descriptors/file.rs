@@ -6,6 +6,7 @@ use core::sync::atomic::{AtomicI64, Ordering::Relaxed};
 use super::kinds::{Caller, FAILED, File, NoCount, Refusal, Step};
 use crate::files::{self, Error, Path, Status};
 use crate::processes::Process;
+use crate::processes::limits::{self, Limit};
 use crate::signals::{self, FILE_TOO_LARGE};
 use crate::{log, memory_files};
 
@@ -94,11 +95,10 @@ impl RegularFile {
     }
 
     pub fn write_at(&self, process: Process, at: u64, data: &[u8]) -> Option<usize> {
-        let limit = process.get(|program| program.rlim_fsize);
         if !self.may_write {
             return None;
         }
-        if limit != 0 && at.saturating_add(data.len() as u64) > limit {
+        if at.saturating_add(data.len() as u64) > limits::get(process, Limit::FileSize) {
             signals::send(process, FILE_TOO_LARGE);
             return None;
         }

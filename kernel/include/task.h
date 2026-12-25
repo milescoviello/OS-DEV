@@ -40,7 +40,6 @@ typedef struct task {
     int           fault_depth;
     int           wake_pending;
     struct registers *uframe;
-    struct registers *start_frame;
     uint64_t      fs_base;
     uint64_t      fs_stamp;
     int           fs_core;

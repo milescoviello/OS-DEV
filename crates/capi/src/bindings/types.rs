@@ -77,7 +77,6 @@ pub struct task {
     pub fault_depth: core::ffi::c_int,
     pub wake_pending: core::ffi::c_int,
     pub uframe: *mut registers,
-    pub start_frame: *mut registers,
     pub fs_base: u64,
     pub fs_stamp: u64,
     pub fs_core: core::ffi::c_int,

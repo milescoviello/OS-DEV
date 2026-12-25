@@ -611,7 +611,6 @@ void kmain(uint64_t mb_info, uint64_t magic) {
         if (cmdline_has_word(cl, "probes")) g_force_probes = 1;
         if (cmdline_has(cl, "lxfulltest")) { g_lxabi_test = 1; g_lxfault_test = 1; g_lxfull_test = 1; }
         if (cmdline_has(cl, "lxtooltest")) { g_lxabi_test = 1; g_lxtool_test = 1; }
-        if (cmdline_has(cl, "futextrace")) { extern int g_futex_trace; g_futex_trace = 1; }
         if (cmdline_has(cl, "lxout")) { g_lx_out_log = 1; }
         if (cmdline_has(cl, "lxnettrace")) g_net_trace = 1;
         if (cmdline_has(cl, "polltrace")) { extern int g_poll_trace; g_poll_trace = 1; }

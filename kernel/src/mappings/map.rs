@@ -23,8 +23,7 @@ pub const ANYWHERE: At = At::Anywhere { align: PAGE };
 
 impl Space {
     pub fn may_grow(&self, process: Process, more: u64) -> bool {
-        let limit = process.get(|program| program.rlim_as);
-        limit == 0 || self.ranges.total().saturating_add(more) <= limit
+        self.ranges.total().saturating_add(more) <= limits::get(process, Limit::Memory)
     }
 
     fn choose(&self, len: u64, align: u64) -> Option<u64> {

@@ -145,9 +145,9 @@ pub fn map(root: u64, address: u64, frame: u64, flags: u64) -> Option<()> {
     Some(())
 }
 
-pub fn map_huge(address: u64, frame: u64, flags: u64) -> Option<()> {
+pub fn map_huge(root: u64, address: u64, frame: u64, flags: u64) -> Option<()> {
     let _changes = CHANGES.lock();
-    directory(root(), address, flags)?.store(frame & !HUGE_OFFSET | PRESENT | HUGE | flags, Release);
+    directory(root, address, flags)?.store(frame & !HUGE_OFFSET | PRESENT | HUGE | flags, Release);
     forget(address);
     Some(())
 }
@@ -271,7 +271,7 @@ pub fn user_page(address: u64) -> UserPage {
 pub fn map_window() {
     let end = frames::bytes_spanned();
     for start in (0..end).step_by(HUGE_PAGE as usize) {
-        map_huge(PHYSICAL_MEMORY + start, start, WRITABLE);
+        map_huge(root(), PHYSICAL_MEMORY + start, start, WRITABLE);
     }
     WINDOW_IS_MAPPED.store(true, Relaxed);
 }
@@ -285,7 +285,7 @@ export! {
     fn vmm_map_to(root: u64, address: u64, frame: u64, flags: u64) -> c_int {
         result(map(root & ADDRESS, address, frame, flags))
     }
-    fn vmm_map_huge(address: u64, frame: u64, flags: u64) -> c_int { result(map_huge(address, frame, flags)) }
+    fn vmm_map_huge(address: u64, frame: u64, flags: u64) -> c_int { result(map_huge(root(), address, frame, flags)) }
     fn vmm_unmap(address: u64) { unmap(address) }
     fn vmm_unmap_huge(address: u64) {
         let _changes = CHANGES.lock();

@@ -11,6 +11,7 @@ use super::*;
 use crate::bindings::{EPOLL_CTL_ADD, EPOLL_CTL_DEL, EPOLL_CTL_MOD, epoll_event};
 use crate::files::Path;
 use crate::ipc::socket;
+use crate::processes::limits::{self, Limit};
 use crate::task::{self, Task};
 
 const TO_READ: u32 = 1;
@@ -29,7 +30,7 @@ impl Machine {
         let turn = crate::cpu::TEST_TURN.lock().unwrap_or_else(PoisonError::into_inner);
         let [first, second] = [0, 1].map(|slot| {
             let process = Process::of(crate::c_part::place(slot)).unwrap();
-            process.set(|program| (program.used, program.pid, program.rlim_nofile) = (1, 100 + slot as c_int, 0));
+            process.set(|program| (program.used, program.pid) = (1, 100 + slot as c_int));
             process
         });
         // SAFETY: a task is plain data, and all zeroes is one that does nothing.
@@ -58,6 +59,7 @@ impl Drop for Machine {
     fn drop(&mut self) {
         for process in [self.first, self.second] {
             close_all(process, |_| true);
+            limits::start(process);
             process.set(|program| program.used = 0);
         }
         task::set_current(core::ptr::null_mut());
@@ -87,7 +89,7 @@ fn a_new_descriptor_gets_the_lowest_free_number() {
     assert_eq!(duplicate(process, 3, 1, false), Some(1), "a program can replace its standard output");
     assert_eq!(duplicate(process, 3, MOST, false), None);
     assert_eq!((close(process, 40), get(process, -1).is_none()), (None, true));
-    process.set(|program| program.rlim_nofile = 5);
+    limits::set(process, Limit::Files, 5);
     assert_eq!(add(process, Open::new(Kind::Event(Event::new(0, false)), false), false), None);
     close(process, 7).unwrap();
     assert_eq!(machine.event(), 7);

@@ -20,10 +20,11 @@ use crate::lock::{TaskGuard, TaskLock};
 use crate::log;
 use crate::memory::tables::{ADDRESS, HUGE_PAGE, NO_EXECUTE, USER, WRITABLE};
 use crate::memory::{PAGE, flush, frames};
+use crate::processes::limits::{self, Limit};
 use crate::processes::{MOST as MOST_PROCESSES, Process};
 use ranges::{Content, EXECUTE, Mapping, READ, Ranges, Refused, WRITE};
 
-pub use fault::handle as handle_fault;
+pub use fault::{handle as handle_fault, read_other, write_other};
 pub use listing::{print_maps, print_pages, print_usage};
 pub use map::map_named;
 pub use report::describe;
@@ -47,6 +48,10 @@ impl Space {
 
 pub fn has_mapping(process: Process, address: u64) -> bool {
     space(process).ranges.find(address).is_some()
+}
+
+pub fn is_shared(process: Process, address: u64) -> bool {
+    space(process).ranges.find(address).is_some_and(|mapping| mapping.is_shared)
 }
 
 pub fn count(process: Process) -> usize {

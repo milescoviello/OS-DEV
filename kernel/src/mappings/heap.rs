@@ -23,8 +23,7 @@ pub fn grow(process: Process, more: i64) -> Option<u64> {
     let old = end(process);
     let Some(more) = u64::try_from(more).ok().and_then(whole_pages) else { return Some(old) };
     let new = old.checked_add(more).filter(|&new| new <= HEAP.end)?;
-    let limit = process.get(|program| program.rlim_data);
-    (limit == 0 || new - HEAP.start <= limit).then_some(())?;
+    (new - HEAP.start <= limits::get(process, Limit::Data)).then_some(())?;
     if (old..new).step_by(PAGE as usize).try_for_each(|page| add_page(process, page)).is_none() {
         drop_pages(process, old..new);
         drop(locked);
