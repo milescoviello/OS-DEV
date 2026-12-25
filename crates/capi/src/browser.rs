@@ -51,19 +51,18 @@ fn send(request: &HttpRequest) -> Option<Vec<u8>> {
         let (bytes, chars, room) = (out, out.cast::<c_char>(), room as c_int);
         // SAFETY: the texts end in a zero byte, and `room` bytes can be written at `out`.
         let len = unsafe {
-            let seed = bindings::timer_ticks() as u32;
             match (&request.post, request.is_secure) {
                 (Some(post), is_secure) => {
                     let (kind, body) = (CText::new(post.content_type), CText::new(post.body));
                     let (kind, len) = (kind.as_ptr(), post.body.len() as c_int);
                     if is_secure {
-                        bindings::tls_post(host, path, kind, body.as_ptr(), len, bytes, room, seed)
+                        bindings::tls_post(host, path, kind, body.as_ptr(), len, bytes, room)
                     } else {
                         bindings::http_post(host, path, kind, body.as_ptr(), len, chars, room)
                     }
                 }
-                (None, true) if request.is_stream => bindings::tls_get_sse(host, path, bytes, room, seed),
-                (None, true) => bindings::tls_get(host, path, bytes, room, seed),
+                (None, true) if request.is_stream => bindings::tls_get_sse(host, path, bytes, room),
+                (None, true) => bindings::tls_get(host, path, bytes, room),
                 (None, false) if request.is_stream => bindings::http_get_sse(host, path, chars, room),
                 (None, false) => bindings::http_get(host, path, chars, room),
             }

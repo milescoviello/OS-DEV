@@ -56,6 +56,7 @@ long vfs_read(const char *name, void *buf, unsigned long max) { return sys_readf
 long vfs_write(const char *name, const void *buf, unsigned long len) { return sys_writefile(name, buf, len); }
 
 void kprintf(const char *f, ...) { (void)f; }
+int random_bytes(void *buf, size_t len) { return sys_getrandom(buf, len) == (long)len ? 0 : -1; }
 uint64_t timer_ticks(void) { return sys_uptime_ms() / 10; }
 void timer_wait(int t) { sys_sleep(t * 10); }
 

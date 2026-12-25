@@ -6,6 +6,7 @@
 #include "inflate.h"
 #include "js.h"
 #include "net.h"
+#include "random.h"
 #include "rtc.h"
 #include "sha1.h"
 #include "sha256.h"

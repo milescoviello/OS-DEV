@@ -876,8 +876,7 @@ static void syscall_dispatch_body(struct registers *r) {
         __asm__ volatile("sti");
         r->rax = (uint64_t)(int64_t)tls_get((const char *)r->rdi,
                                             (const char *)r->rsi,
-                                            (uint8_t *)r->rdx, (int)r->r10,
-                                            (uint32_t)timer_ticks());
+                                            (uint8_t *)r->rdx, (int)r->r10);
         break;
     case SYS_ws_open:
         if (!ustr(r->rdi) || !ubuf(r->rsi, sizeof(int))) { r->rax = (uint64_t)-1; break; }

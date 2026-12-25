@@ -22,8 +22,8 @@ const uint8_t *nic_mac(void) { return g_mac; }
 int nic_send(const void *frame, uint16_t len) { (void)frame; return len; }
 void task_sleep_ms(uint64_t ms) { (void)ms; }
 void kprintf(const char *fmt, ...) { (void)fmt; }
-int tls_get(const char *h, const char *p, uint8_t *o, int m, uint32_t s) {
-    (void)h; (void)p; (void)o; (void)m; (void)s; return -1;
+int tls_get(const char *h, const char *p, uint8_t *o, int m) {
+    (void)h; (void)p; (void)o; (void)m; return -1;
 }
 int tls_cert_status(void)    { return -2; }
 int tls_chain_anchored(void) { return 0; }
@@ -32,7 +32,7 @@ struct rtc_time;
 void rtc_set(const struct rtc_time *t) { (void)t; }
 const char *tls_leaf_cn(void)     { return ""; }
 const char *tls_leaf_expiry(void) { return ""; }
-int  tls_ws_open(const char *host, uint32_t seed) { (void)host; (void)seed; return -1; }
+int  tls_ws_open(const char *host) { (void)host; return -1; }
 int  tls_ws_write(const uint8_t *data, int len)   { (void)data; (void)len; return -1; }
 int  tls_ws_read(uint8_t *out, int max)           { (void)out; (void)max; return -1; }
 void tls_ws_close(void) {}

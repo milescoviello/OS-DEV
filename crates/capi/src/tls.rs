@@ -9,7 +9,8 @@ use tls::{Error, Peer, Session, Transport, connect};
 use web::url;
 
 use crate::bindings::{
-    dns_resolve, kprintf, parse_ipv4, rtc_now, rtc_time, tcp_close, tcp_conn, tcp_connect, tcp_read, tcp_write,
+    dns_resolve, kprintf, parse_ipv4, random_bytes, rtc_now, rtc_time, tcp_close, tcp_conn, tcp_connect, tcp_read,
+    tcp_write,
 };
 use crate::export;
 use crate::memory::{bytes, text, zeroed};
@@ -81,7 +82,6 @@ impl Write for Line {
     }
 }
 
-/// The result of the last handshake, for the C functions that ask about it later.
 struct LastPeer {
     failure: AtomicPtr<c_char>,
     signature: AtomicI32,
@@ -120,15 +120,11 @@ impl LastPeer {
     }
 }
 
-/// The generator and its 32-bit seed are the C's, and too weak for a key (#92).
-fn entropy(seed: u32) -> [u8; 96] {
-    let mut state = if seed == 0 { 1 } else { seed };
-    core::array::from_fn(|_| {
-        state ^= state << 13;
-        state ^= state >> 17;
-        state ^= state << 5;
-        state as u8
-    })
+fn entropy() -> Option<[u8; 96]> {
+    let mut bytes = [0; 96];
+    // SAFETY: the pointer and length describe `bytes`.
+    let result = unsafe { random_bytes(bytes.as_mut_ptr().cast(), bytes.len()) };
+    (result == 0).then_some(bytes)
 }
 
 fn now() -> Option<DateTime> {
@@ -145,11 +141,12 @@ fn now() -> Option<DateTime> {
     })
 }
 
-fn open(host: &[u8], port: i32, seed: u32) -> Option<Session<Tcp>> {
+fn open(host: &[u8], port: i32) -> Option<Session<Tcp>> {
     let mut peer = Peer::default();
     LAST.set(&peer, c"unknown");
     let session = Tcp::open(host, port).and_then(|tcp| {
-        connect(tcp, host, &entropy(seed), now(), &mut peer).map_err(|error| match error {
+        let entropy = entropy().ok_or(c"no random numbers for the TLS keys")?;
+        connect(tcp, host, &entropy, now(), &mut peer).map_err(|error| match error {
             Error::HelloNotSent => c"could not send the TLS ClientHello",
             Error::NoServerHello => c"no TLS ServerHello (server rejected our handshake)",
             Error::BadServerHello => c"malformed TLS ServerHello",
@@ -168,10 +165,10 @@ fn close(mut session: Session<Tcp>) {
     }
 }
 
-fn fetch(authority: &[u8], path: &[u8], body: Option<Body>, first_event: bool, out: &mut [u8], seed: u32) -> c_int {
+fn fetch(authority: &[u8], path: &[u8], body: Option<Body>, first_event: bool, out: &mut [u8]) -> c_int {
     let (host, port) = url::host_port(authority, 255, HTTPS_PORT);
     let path = url::request_path(path);
-    let Some(mut session) = open(host, port, seed) else { return -1 };
+    let Some(mut session) = open(host, port) else { return -1 };
     let mut cookie = [0; 1024];
     let cookie = cookies::for_request(host, path, &mut cookie);
     let received = Request { host: authority, path, cookie, body }.send(&mut session, first_event, out);
@@ -243,26 +240,26 @@ impl WebSocket {
 }
 
 export! {
-    unsafe fn tls_get(host: *const c_char, path: *const c_char, out: *mut u8, max: c_int, seed: u32) -> c_int {
-        fetch(text(host), text(path), None, false, zeroed(out, max.max(0) as usize), seed)
+    unsafe fn tls_get(host: *const c_char, path: *const c_char, out: *mut u8, max: c_int) -> c_int {
+        fetch(text(host), text(path), None, false, zeroed(out, max.max(0) as usize))
     }
-    unsafe fn tls_get_sse(host: *const c_char, path: *const c_char, out: *mut u8, max: c_int, seed: u32) -> c_int {
-        fetch(text(host), text(path), None, true, zeroed(out, max.max(0) as usize), seed)
+    unsafe fn tls_get_sse(host: *const c_char, path: *const c_char, out: *mut u8, max: c_int) -> c_int {
+        fetch(text(host), text(path), None, true, zeroed(out, max.max(0) as usize))
     }
     unsafe fn tls_post(
         host: *const c_char, path: *const c_char, ctype: *const c_char, body: *const c_char, bodylen: c_int,
-        out: *mut u8, max: c_int, seed: u32,
+        out: *mut u8, max: c_int,
     ) -> c_int {
         let content_type = if ctype.is_null() { b"text/plain" } else { text(ctype) };
         let body = Body { content_type, bytes: bytes(body, bodylen) };
-        fetch(text(host), text(path), Some(body), false, zeroed(out, max.max(0) as usize), seed)
+        fetch(text(host), text(path), Some(body), false, zeroed(out, max.max(0) as usize))
     }
 
-    unsafe fn tls_ws_open(host: *const c_char, seed: u32) -> c_int {
+    unsafe fn tls_ws_open(host: *const c_char) -> c_int {
         let (host, port) = url::host_port(text(host), 255, HTTPS_PORT);
         WEB_SOCKET.with(|session| {
             *session = None;
-            *session = open(host, port, seed);
+            *session = open(host, port);
             session.as_ref().map(|_| 0)
         })
     }
@@ -293,4 +290,26 @@ export! {
     fn tls_host_match() -> c_int { LAST.host.load(Relaxed) }
     fn tls_leaf_cn() -> *const c_char { LAST.common_name.as_ptr().cast() }
     fn tls_leaf_expiry() -> *const c_char { LAST.not_after.as_ptr().cast() }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use core::ffi::c_void;
+    use core::sync::atomic::AtomicU8;
+
+    static NEXT: AtomicU8 = AtomicU8::new(0);
+
+    #[unsafe(no_mangle)]
+    unsafe extern "C" fn random_bytes(out: *mut c_void, len: usize) -> c_int {
+        let value = NEXT.fetch_add(1, Relaxed);
+        // SAFETY: the caller's buffer has `len` bytes.
+        unsafe { out.cast::<u8>().write_bytes(value, len) };
+        if value < 2 { 0 } else { -1 }
+    }
+
+    #[test]
+    fn keys_come_from_the_system_and_a_connection_without_them_fails() {
+        assert_eq!([entropy(), entropy(), entropy()], [Some([0; 96]), Some([1; 96]), None]);
+    }
 }

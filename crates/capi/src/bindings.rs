@@ -225,6 +225,7 @@ unsafe extern "C" {
         resp: *const core::ffi::c_char,
         len: core::ffi::c_int,
     ) -> core::ffi::c_int;
+    pub fn random_bytes(buf: *mut core::ffi::c_void, len: usize) -> core::ffi::c_int;
     pub fn rtc_now(t: *mut rtc_time);
     pub fn sha1_hash(data: *const u8, len: usize, out: *mut u8);
     pub fn sha256(data: *const u8, len: usize, out: *mut u8);
@@ -248,14 +249,12 @@ unsafe extern "C" {
         path: *const core::ffi::c_char,
         out: *mut u8,
         max: core::ffi::c_int,
-        seed: u32,
     ) -> core::ffi::c_int;
     pub fn tls_get_sse(
         host: *const core::ffi::c_char,
         path: *const core::ffi::c_char,
         out: *mut u8,
         max: core::ffi::c_int,
-        seed: u32,
     ) -> core::ffi::c_int;
     pub fn tls_post(
         host: *const core::ffi::c_char,
@@ -265,9 +264,8 @@ unsafe extern "C" {
         bodylen: core::ffi::c_int,
         out: *mut u8,
         max: core::ffi::c_int,
-        seed: u32,
     ) -> core::ffi::c_int;
-    pub fn tls_ws_open(host: *const core::ffi::c_char, seed: u32) -> core::ffi::c_int;
+    pub fn tls_ws_open(host: *const core::ffi::c_char) -> core::ffi::c_int;
     pub fn tls_ws_write(data: *const u8, len: core::ffi::c_int) -> core::ffi::c_int;
     pub fn tls_ws_read(out: *mut u8, max: core::ffi::c_int) -> core::ffi::c_int;
     pub fn tls_ws_close();
