@@ -87,7 +87,7 @@ fn test() -> bool {
     pay();
     check(!own.load(Relaxed), "vmm_tlb_discharge pays this core's own debt");
     check(!ask_others(false, TEST_POLLS), "a shootdown nobody answered reports failure, not success");
-    check(owing() == count, "every non-acking core still owes a flush after the timeout");
+    check(owing() == count, "all non-acking cores still owe a flush after the timeout");
     if failures == 0 {
         log!("[tlbtest] TLBSELFTEST PASSED (4 checks)");
     } else {
