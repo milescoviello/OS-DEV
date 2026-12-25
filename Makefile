@@ -71,7 +71,7 @@ CARGO_OUT := $(BUILD)/cargo
 CARGO_BUILD = $(CARGO) --locked --offline --quiet
 KERNEL_RS := $(CARGO_OUT)/x86_64-unknown-none/release/libkernel.a
 PROGRAMS_OUT := $(CARGO_OUT)/x86_64-unknown-linux-gnu/release
-RUST_PROGRAMS := adv asteroids badcalls battleship bj breakout c4 checkers chess columns demoscene dotsbox fifteen flappy freecell frogger g2048 gems gfire gfxdemo gomoku halflife hangman lander life lights mancala mandel mastermind matrix maze memory mines missile pacman pig pong raycast reversi scene3d simon snake sokoban solitaire spaceinv spider sudoku terrain tetris tron ttt vpoker wordle yahtzee
+RUST_PROGRAMS := aclock adv asteroids badcalls battleship bclock bj breakout c4 calendar checkers chess columns demoscene dotsbox fifteen flappy freecell frogger g2048 gbase gcal gclip gcolor gconv gems gfire gfont gfxdemo gmetro gomoku gpass gseq gsw gtimer gtodo halflife hangman lander life lights mancala mandel mastermind matrix maze memory mines missile pacman piano pig pong raycast reversi scene3d simon snake sokoban solitaire spaceinv spider sudoku terrain tetris timer tron ttt typing vpoker wordle yahtzee
 
 .PHONY: FORCE
 PROGRAM_RS := $(PROGRAMS_OUT)/libprogram_c.a

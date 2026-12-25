@@ -50,13 +50,30 @@ pub fn now() -> (Date, Time) {
     (Date { year: next(), month: next(), day: next() }, Time { hour: next(), minute: next(), second: next() })
 }
 
-/// So that several programs started in the same second still differ from day to day.
 pub fn seconds_today() -> i32 {
     let (_, Time { hour, minute, second }) = now();
     hour * 3600 + minute * 60 + second
 }
 
 impl Date {
+    pub fn month_name(self) -> &'static str {
+        const NAMES: [&str; 12] = [
+            "January",
+            "February",
+            "March",
+            "April",
+            "May",
+            "June",
+            "July",
+            "August",
+            "September",
+            "October",
+            "November",
+            "December",
+        ];
+        usize::try_from(self.month - 1).ok().and_then(|month| NAMES.get(month)).unwrap_or(&NAMES[0])
+    }
+
     pub fn days_in_month(self) -> i32 {
         let is_leap_year = self.year % 4 == 0 && (self.year % 100 != 0 || self.year % 400 == 0);
         match self.month {
