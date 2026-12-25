@@ -4,8 +4,10 @@ use core::fmt::Write;
 use testkit::{Fold, Recording, Rng};
 
 use super::kernel::{self, Text, Times, Totals};
-use super::{hardware, process};
+use super::{SYSTEM, hardware, process};
 use crate::bindings::{registers, vmm_wss_t};
+use crate::console;
+use crate::files::{FileSystem, Path};
 use crate::processes::Title;
 
 const TITLES: [&CStr; 3] = [c"shell", c"a program", c"x"];
@@ -150,4 +152,19 @@ fn a_path_names_a_program_and_its_file() {
     for wrong in [&b"12"[..], b"12/", b"012/stat", b"x/stat", b"/stat", b"99999999999/stat", b""] {
         assert_eq!(process::split(wrong), None);
     }
+}
+
+#[test]
+fn a_program_that_reads_the_log_once_gets_its_newest_part() {
+    let log = Path::new(&[b"/proc/kmsg"]).unwrap();
+    let device = Path::new(&[b"/dev/kmsg"]).unwrap();
+    (0..100).for_each(|_| console::add_to_log(b"an old line"));
+    console::add_to_log(b"the newest line");
+    let mut out = [1; 17];
+    for path in [&log, &device] {
+        assert_eq!(SYSTEM.read_once(path, &mut out), Ok(16));
+        assert_eq!(out, *b"the newest line\n\0");
+    }
+    assert_eq!(SYSTEM.read(&log, 0, &mut out), Ok(17));
+    assert_ne!(out[..15], *b"the newest line");
 }

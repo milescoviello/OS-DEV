@@ -68,6 +68,10 @@ pub trait FileSystem: Sync {
     fn read(&self, _: &Path, _offset: u64, _: &mut [u8]) -> Result<usize> {
         Err(Error::Failed)
     }
+    /// For a program that asks once and takes what fits. Of a log that is the newest part.
+    fn read_once(&self, path: &Path, out: &mut [u8]) -> Result<usize> {
+        self.read(path, 0, out)
+    }
     fn status(&self, _: &Path, _follows: bool) -> Result<Status> {
         Err(Error::Failed)
     }
@@ -222,16 +226,24 @@ fn change_both(
     Ok(())
 }
 
-pub fn read_at(name: &[u8], offset: u64, out: &mut [u8]) -> Result<usize> {
+fn on_target<T>(name: &[u8], run: impl FnOnce(&dyn FileSystem, &Path) -> Result<T>) -> Result<T> {
     let mut name = binds::resolve(name)?;
     for _ in 0..=LINKS_TO_FOLLOW {
         let (system, path) = directory::find(&name)?;
         match system.target(&path) {
             Some(target) => name = binds::resolve(target.bytes())?,
-            None => return system.read(&path, offset, out),
+            None => return run(system, &path),
         }
     }
     Err(Error::Failed)
+}
+
+pub fn read_at(name: &[u8], offset: u64, out: &mut [u8]) -> Result<usize> {
+    on_target(name, |system, path| system.read(path, offset, out))
+}
+
+pub fn read_once(name: &[u8], out: &mut [u8]) -> Result<usize> {
+    on_target(name, |system, path| system.read_once(path, out))
 }
 
 pub fn write(name: &[u8], data: &[u8]) -> Result<usize> {
@@ -389,7 +401,7 @@ unsafe fn show_status(name: &[u8], follows: bool, out: *mut statx) -> c_int {
 
 export! {
     unsafe fn vfs_read(name: *const c_char, out: *mut c_void, room: c_ulong) -> c_long {
-        len(read_at(text(name), 0, slice_mut(out.cast(), room as usize)))
+        len(read_once(text(name), slice_mut(out.cast(), room as usize)))
     }
     unsafe fn vfs_pread(name: *const c_char, out: *mut c_void, room: c_ulong, offset: u64) -> c_long {
         len(read_at(text(name), offset, slice_mut(out.cast(), room as usize)))

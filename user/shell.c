@@ -2527,7 +2527,7 @@ static int run_command(char *line, char *cwd) {
                 int found = 0;
                 if (buf) {
                     for (char *q = buf; *q; q++) {
-                        const char *w = "sysv_semop"; int i = 0;
+                        const char *w = "system_v::change_set"; int i = 0;
                         while (w[i] && q[i] == w[i]) i++;
                         if (!w[i]) { found = 1; break; }
                     }
@@ -2535,7 +2535,7 @@ static int run_command(char *line, char *cwd) {
                 }
                 op.sem_num = 0; op.sem_op = 1; op.sem_flg = 0; sys_semop(sid, &op, 1);
                 int st = -1; sys_waitpid((int)pid, &st);
-                print(found ? "WCHAN: blocked child shown parked in sysv_semop OK\n" : "wchantest: VERIFY FAILED\n");
+                print(found ? "WCHAN: blocked child shown parked in system_v::change_set OK\n" : "wchantest: VERIFY FAILED\n");
                 if (!found) g_status = 1;
                 sys_semctl(sid, 0, IPC_RMID, 0);
             } else { perr("wchantest: fork failed\n"); g_status = 1; }

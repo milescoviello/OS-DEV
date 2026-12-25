@@ -169,7 +169,7 @@ fn wait_until_ready(a: &Arguments) -> Option<usize> {
 calls! {
     SYS_list RPATH |a| => list_directory(a)?;
     SYS_getdents64 NOTHING |a| => { a.output(0, a.len(1))?; records::getdents64(a.word(0), a.word(1), a.int(2)) };
-    SYS_readfile RPATH |a| => files::read_at(a.path_to_read(0)?.bytes(), 0, a.output(1, a.len(2))?);
+    SYS_readfile RPATH |a| => files::read_once(a.path_to_read(0)?.bytes(), a.output(1, a.len(2))?);
     SYS_writefile WPATH |a| => files::write(a.path_to_write(0)?.bytes(), a.input(1, a.len(2))?);
     SYS_delete WPATH |a| => files::remove(a.path_to_write(0)?.bytes());
     SYS_unlinkat WPATH |a| => files::remove(path_at_for(a, 0, 1, WRITE)?.bytes());
