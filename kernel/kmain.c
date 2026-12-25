@@ -41,11 +41,8 @@
 #include "bpf.h"
 #include "nvme.h"
 #include "floppy.h"
-#include "virtio_gpu.h"
-#include "svga.h"
 #include "nic.h"
 #include "net.h"
-#include "fbcon.h"
 #include "fb.h"
 #include "string.h"
 #include "mouse.h"
@@ -244,7 +241,7 @@ static volatile int g_lxstress;
 static volatile int g_lxcage;
 static volatile int g_ffwl;
 static volatile int g_ffshow;
-int g_fbres_w, g_fbres_h;
+static int g_fbres_w, g_fbres_h;
 static volatile int g_ffdata;
 static volatile int g_readers;
 static volatile int g_wlmt;
@@ -747,7 +744,7 @@ void kmain(uint64_t mb_info, uint64_t magic) {
                     (void *)(uintptr_t)fbi->framebuffer_addr);
     }
 
-    if (fbcon_init() == 0) {
+    if (display_console_start(g_fbres_w, g_fbres_h) == 0) {
         console_enable_gfx();
         vga_set_color(VGA_LIGHT_CYAN, VGA_BLACK);
     }
@@ -1605,24 +1602,22 @@ void kmain(uint64_t mb_info, uint64_t magic) {
         }
         if (g_lxgcc_test) {
             int rc;
-            vfs_remove("/disk2/fb.o");
+            vfs_remove("/disk2/enemy.o");
             static const char *av_gcc[] = {
-                "-std=gnu11", "-ffreestanding", "-nostdlib", "-fno-stack-protector",
-                "-fno-pic", "-fno-pie", "-mno-red-zone", "-mgeneral-regs-only",
-                "-fwrapv", "-fno-omit-frame-pointer", "-Wall", "-Wextra",
-                "-I/src/kernel/include", "-O2", "-c", "/src/kernel/fb.c", "-o", "/fb.o"
+                "-std=gnu11", "-ffreestanding", "-O2", "-w", "-I/doom/include",
+                "-c", "/doom/p_enemy.c", "-o", "/enemy.o"
             };
             vfs_remove("/disk2/big.o");
             static const char *av_bigas[] = { "-o", "/big.o", "/big.s" };
             kprintf("[lxtool] assembling a large .s...\n");
             rc = app_run_linux_sync("/disk2/usr/bin/as", av_bigas, 3, 240000);
             kprintf("[lxtool] as(big.s) -> %d\n", rc);
-            kprintf("[lxtool] COMPILING OS-DEV's OWN kernel/fb.c with the real gcc driver...\n");
-            rc = app_run_linux_sync("/disk2/usr/bin/gcc", av_gcc, 18, 1200000);
-            kprintf("[lxtool] gcc(kernel/fb.c) -> %d\n", rc);
-            static const char *av_nm[] = { "/fb.o" };
+            kprintf("[lxtool] compiling DOOM's p_enemy.c with the real gcc driver...\n");
+            rc = app_run_linux_sync("/disk2/usr/bin/gcc", av_gcc, 9, 1200000);
+            kprintf("[lxtool] gcc(p_enemy.c) -> %d\n", rc);
+            static const char *av_nm[] = { "/enemy.o" };
             rc = app_run_linux_sync("/disk2/usr/bin/nm", av_nm, 1, 60000);
-            kprintf("[lxtool] nm(fb.o) -> %d\n", rc);
+            kprintf("[lxtool] nm(enemy.o) -> %d\n", rc);
         }
         if (g_lxbuild_test) {
             int rc;

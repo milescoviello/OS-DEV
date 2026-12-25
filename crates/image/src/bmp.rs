@@ -1,3 +1,5 @@
+use alloc::vec::Vec;
+
 use crate::Image;
 
 const FILE_HEADER: usize = 14;
@@ -33,4 +35,21 @@ pub fn decode(data: &[u8]) -> Option<Image> {
         }
     }
     Some(image)
+}
+
+pub fn encode([width, height]: [usize; 2], pixel: impl Fn(usize, usize) -> u32) -> Option<Vec<u8>> {
+    const HEADERS: usize = FILE_HEADER + 40;
+    let row_size = width.checked_mul(3)?.checked_next_multiple_of(4)?;
+    let size = row_size.checked_mul(height)?;
+    let mut data = Vec::new();
+    data.try_reserve_exact(size.checked_add(HEADERS)?).ok()?;
+    data.extend_from_slice(b"BM");
+    for word in [HEADERS + size, 0, HEADERS, HEADERS - FILE_HEADER, width, height, 24 << 16 | 1, 0, size, 0, 0, 0, 0] {
+        data.extend_from_slice(&u32::try_from(word).ok()?.to_le_bytes());
+    }
+    for y in (0..height).rev() {
+        data.extend((0..width).flat_map(|x| pixel(x, y).to_le_bytes().into_iter().take(3)));
+        data.extend(core::iter::repeat_n(0, row_size - width * 3));
+    }
+    Some(data)
 }

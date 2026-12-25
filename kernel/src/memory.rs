@@ -28,6 +28,15 @@ pub unsafe fn map_device<T>(range: Range<u64>) -> *mut T {
 }
 
 /// # Safety
+/// `range` is the memory of a device, and nothing uses it as ordinary memory.
+pub unsafe fn map_memory<T>(range: Range<u64>) -> *mut T {
+    for page in (range.start & !(PAGE - 1)..range.end).step_by(PAGE as usize) {
+        tables::map(tables::root(), PHYSICAL_MEMORY + page, page, tables::WRITABLE);
+    }
+    window(range.start)
+}
+
+/// # Safety
 /// The range is memory that nothing writes to while the kernel runs.
 pub unsafe fn physical(start: u64, len: usize) -> &'static [u8] {
     // SAFETY: the window maps all of physical memory, and the caller vouches that the range stays as it is.

@@ -1,6 +1,5 @@
 pub mod files;
 
-use core::ffi::c_int;
 use core::fmt::{self, Write};
 use core::hint::spin_loop;
 use core::ptr::null_mut;
@@ -118,6 +117,19 @@ impl Device {
         Some(u64::from(self.bar(bar))).filter(|&address| address != 0)
     }
 
+    /// A device answers with the bits that it does not decode as zeros.
+    pub fn memory_size(self, bar: u8) -> Option<u64> {
+        let register = BARS + bar * 4;
+        let before = self.read(register);
+        if before & 1 != 0 {
+            return None;
+        }
+        self.write(register, u32::MAX);
+        let answer = self.read(register) & !0xF;
+        self.write(register, before);
+        (answer != 0).then_some(u64::from(!answer) + 1)
+    }
+
     pub fn interrupt_line(self) -> u8 {
         self.read(INTERRUPT_LINE) as u8
     }
@@ -147,21 +159,15 @@ impl Device {
     }
 
     pub fn capability(self, wanted: u8) -> Option<u8> {
-        if self.read_part(STATUS) as u16 & HAS_CAPABILITIES == 0 {
-            return None;
-        }
-        let mut at = self.read(CAPABILITIES) as u8 & !3;
-        for _ in 0..MAX_CAPABILITIES {
-            if at == 0 {
-                break;
-            }
-            let [kind, next, ..] = self.read(at).to_le_bytes();
-            if kind == wanted {
-                return Some(at);
-            }
-            at = next & !3;
-        }
-        None
+        self.capabilities(wanted).next()
+    }
+
+    pub fn capabilities(self, wanted: u8) -> impl Iterator<Item = u8> {
+        let has_any = self.read_part(STATUS) as u16 & HAS_CAPABILITIES != 0;
+        let first = has_any.then(|| self.read(CAPABILITIES) as u8 & !3);
+        let next = move |&at: &u8| Some(self.read(at).to_le_bytes()[1] & !3);
+        let all = core::iter::successors(first, next).take_while(|&at| at != 0).take(MAX_CAPABILITIES);
+        all.filter(move |&at| self.read(at) as u8 == wanted)
     }
 }
 
@@ -219,10 +225,6 @@ pub fn found() -> &'static [pci_device_t] {
 
 pub fn find_class(class: [u8; 3]) -> Option<Device> {
     found().iter().find(|found| [found.class_id, found.subclass, found.prog_if] == class).map(of)
-}
-
-fn first(wanted: impl Fn(&pci_device_t) -> bool) -> pci_device_t {
-    found().iter().copied().find(|device| wanted(device)).unwrap_or(ABSENT)
 }
 
 pub fn find(vendor: u16, id: u16) -> Option<Device> {
@@ -317,16 +319,8 @@ pub fn print(out: &mut impl Write) -> fmt::Result {
 export! {
     fn pci_read32(bus: u8, slot: u8, func: u8, off: u8) -> u32 { Device::new(bus, slot, func).read(off) }
     fn pci_write32(bus: u8, slot: u8, func: u8, off: u8, v: u32) { Device::new(bus, slot, func).write(off, v) }
-    fn pci_find(vendor: u16, device: u16) -> pci_device_t {
-        first(|found| found.vendor_id == vendor && found.device_id == device)
-    }
     fn pci_enumerate() { crate::console::print(format_args!("{}", fmt::from_fn(|out| print(out)))) }
     fn pci_selftest() { self_test() }
-}
-
-export! {
-    unsafe fn pci_bar(d: *const pci_device_t, bar: c_int) -> u32 { of(&*d).bar(bar as u8) }
-    unsafe fn pci_enable_bus_master(d: *const pci_device_t) { of(&*d).enable(MEMORY_AND_BUS_MASTER) }
 }
 
 #[cfg(test)]

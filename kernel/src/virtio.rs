@@ -2,7 +2,7 @@ pub mod block;
 mod console;
 mod entropy;
 pub mod network;
-mod ring;
+pub mod ring;
 
 use crate::pci;
 use crate::port::Port;

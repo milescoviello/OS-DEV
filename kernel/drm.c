@@ -1,5 +1,5 @@
 #include "drm.h"
-#include "virtio_gpu.h"
+#include "fb.h"
 #include "console.h"
 #include "string.h"
 #include "vmm.h"

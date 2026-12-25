@@ -116,7 +116,6 @@ unsafe extern "C" {
     pub fn console_gfx_release();
     pub fn kprintf(fmt: *const core::ffi::c_char, ...);
     pub fn console_selftest();
-    pub fn console_in_panic() -> core::ffi::c_int;
     pub fn console_panic_selftest();
     pub fn desktop_set_wallpaper(name: *const core::ffi::c_char) -> core::ffi::c_int;
     pub fn desktop_load_image(
@@ -130,17 +129,52 @@ unsafe extern "C" {
     pub fn fat32_mount() -> core::ffi::c_int;
     pub fn fat32_journal_selftest();
     pub fn journal_selftest();
+    pub fn display_console_start(wanted_width: core::ffi::c_int, wanted_height: core::ffi::c_int) -> core::ffi::c_int;
+    pub fn fbcon_stats(chars: *mut u64, lines: *mut u64, scrolls: *mut u64, cyc_glyph: *mut u64, cyc_scroll: *mut u64);
+    pub fn fb_init_mb(
+        base: u64, w: core::ffi::c_int, h: core::ffi::c_int, pitch: core::ffi::c_int, bpp: core::ffi::c_int,
+    ) -> core::ffi::c_int;
     pub fn fb_width() -> core::ffi::c_int;
     pub fn fb_height() -> core::ffi::c_int;
-    pub fn fb_save_bmp(name: *const core::ffi::c_char) -> core::ffi::c_int;
-    pub fn fb_save_bmp_buf(
-        name: *const core::ffi::c_char, src: *const u32, w: core::ffi::c_int, h: core::ffi::c_int,
-    ) -> core::ffi::c_int;
     pub fn fb_save_png(name: *const core::ffi::c_char) -> core::ffi::c_int;
     pub fn fb_pixel(x: core::ffi::c_int, y: core::ffi::c_int, color: u32);
+    pub fn fb_get_pixel(x: core::ffi::c_int, y: core::ffi::c_int) -> u32;
     pub fn fb_fill_rect(x: core::ffi::c_int, y: core::ffi::c_int, w: core::ffi::c_int, h: core::ffi::c_int, color: u32);
-    pub fn fb_glyph(x: core::ffi::c_int, y: core::ffi::c_int, c: core::ffi::c_char, fg: u32, bg: u32);
-    pub fn fbcon_putc(c: core::ffi::c_char);
+    pub fn fb_blit_scaled(
+        x: core::ffi::c_int, y: core::ffi::c_int, src: *const u32, sw: core::ffi::c_int, sh: core::ffi::c_int,
+        scale: core::ffi::c_int,
+    );
+    pub fn fb_set_clip(x0: core::ffi::c_int, y0: core::ffi::c_int, x1: core::ffi::c_int, y1: core::ffi::c_int);
+    pub fn fb_reset_clip();
+    pub fn fb_glyph_fg(x: core::ffi::c_int, y: core::ffi::c_int, c: core::ffi::c_char, fg: u32);
+    pub fn fb_text(
+        x: core::ffi::c_int, y: core::ffi::c_int, s: *const core::ffi::c_char, color: u32, scale: core::ffi::c_int,
+    );
+    pub fn fb_set_target(backbuffer: *mut u32);
+    pub fn fb_present();
+    pub fn fb_present_rect(x: core::ffi::c_int, y: core::ffi::c_int, w: core::ffi::c_int, h: core::ffi::c_int);
+    pub fn svga_init();
+    pub fn svga_selftest();
+    pub fn virtio_gpu_init();
+    pub fn virtio_gpu_selftest();
+    pub fn virtio_gpu_has_3d() -> core::ffi::c_int;
+    pub fn virtio_gpu_capset_id() -> u32;
+    pub fn virtio_gpu_capset_size() -> u32;
+    pub fn virtio_gpu_get_capset(id: u32, ver: u32, out: *mut core::ffi::c_void, out_len: u32) -> core::ffi::c_int;
+    pub fn virtio_gpu_ctx_create(ctx_id: u32, name: *const core::ffi::c_char) -> core::ffi::c_int;
+    pub fn virtio_gpu_ctx_destroy(ctx_id: u32) -> core::ffi::c_int;
+    pub fn virtio_gpu_ctx_attach(ctx_id: u32, res_id: u32, attach: core::ffi::c_int) -> core::ffi::c_int;
+    pub fn virtio_gpu_res_create_3d(
+        ctx_id: u32, res_id: u32, target: u32, format: u32, bind: u32, w: u32, h: u32, depth: u32, array_size: u32,
+        last_level: u32, nr_samples: u32, flags: u32,
+    ) -> core::ffi::c_int;
+    pub fn virtio_gpu_res_unref(res_id: u32) -> core::ffi::c_int;
+    pub fn virtio_gpu_transfer_3d(
+        ctx_id: u32, res_id: u32, to_host: core::ffi::c_int, x: u32, y: u32, z: u32, w: u32, h: u32, d: u32,
+        offset: u64, level: u32, stride: u32, layer_stride: u32,
+    ) -> core::ffi::c_int;
+    pub fn virtio_gpu_submit_3d(ctx_id: u32, data: *const core::ffi::c_void, size: u32) -> core::ffi::c_int;
+    pub fn virtio_gpu_attach_backing_sg(res_id: u32, phys: *const u64, len: *const u32, n: u32) -> core::ffi::c_int;
     pub fn floppy_init() -> core::ffi::c_int;
     pub fn floppy_selftest();
     pub fn fpu_init();
@@ -225,15 +259,11 @@ unsafe extern "C" {
     pub fn nvme_selftest();
     pub fn pci_read32(bus: u8, slot: u8, func: u8, off: u8) -> u32;
     pub fn pci_write32(bus: u8, slot: u8, func: u8, off: u8, v: u32);
-    pub fn pci_find(vendor: u16, device: u16) -> pci_device_t;
-    pub fn pci_bar(d: *const pci_device_t, bar: core::ffi::c_int) -> u32;
-    pub fn pci_enable_bus_master(d: *const pci_device_t);
     pub fn pci_enumerate();
     pub fn pci_selftest();
     pub fn pmm_init(multiboot_info_phys: u64);
     pub fn pmm_alloc_frame() -> u64;
     pub fn pmm_free_frame(phys: u64);
-    pub fn pmm_alloc_contiguous(n: u64, align: u64) -> u64;
     pub fn pmm_addref(phys: u64);
     pub fn pmm_refcountable(phys: u64) -> core::ffi::c_int;
     pub fn pmm_total_bytes() -> u64;
@@ -328,7 +358,6 @@ unsafe extern "C" {
     pub fn virtio_blk_selftest();
     pub fn virtio_console_init() -> core::ffi::c_int;
     pub fn virtio_console_selftest();
-    pub fn virtio_gpu_has_3d() -> core::ffi::c_int;
     pub fn virtio_rng_init() -> core::ffi::c_int;
     pub fn virtio_rng_selftest();
     pub fn vga_set_color(fg: vga_color, bg: vga_color);

@@ -1,0 +1,17 @@
+[package]
+name = "draw"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[dependencies]
+font = { path = "../font" }
+
+[lints]
+workspace = true
+
+[dev-dependencies]
+image = { path = "../image" }
+testkit = { path = "../testkit" }

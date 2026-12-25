@@ -12,8 +12,10 @@ capi = { path = "../crates/capi" }
 codec = { path = "../crates/codec" }
 crypto = { path = "../crates/crypto" }
 disk = { path = "../crates/disk" }
+draw = { path = "../crates/draw" }
 elf = { path = "../crates/elf" }
 font = { path = "../crates/font" }
+image = { path = "../crates/image" }
 net = { path = "../crates/net" }
 terminal = { path = "../crates/terminal" }
 tls = { path = "../crates/tls" }

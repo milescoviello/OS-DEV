@@ -2,13 +2,14 @@ use core::ffi::c_int;
 use core::sync::atomic::{AtomicBool, AtomicI32, AtomicUsize, Ordering::Relaxed};
 
 use capi::export;
+use draw::Rect;
 use terminal::{Cell, MOST_COLUMNS, Terminal};
 
 use super::{Window, window_of};
-use crate::bindings::{app, desktop_wallpaper_sample, fb_fill_rect, fb_glyph};
-use crate::console;
+use crate::bindings::{app, desktop_wallpaper_sample};
 use crate::linux_calls::processes::CLAUDE_STARTED_MS;
 use crate::processes::{Process, has_picture, names};
+use crate::{console, display};
 use crate::{log, timer};
 
 const COLORS: [u32; 16] = [
@@ -44,13 +45,11 @@ fn background_at(place: Place) -> u32 {
 }
 
 fn draw(place: Place, glyph: u8, color: u32, background: u32) {
-    // SAFETY: takes plain numbers, and drawing stays inside the screen.
-    unsafe { fb_glyph(place.x, place.y, glyph.cast_signed(), color, background) };
+    display::glyph(place.x, place.y, glyph, color, background);
 }
 
 fn fill(place: Place, width: i32, height: i32, color: u32) {
-    // SAFETY: as in `draw`.
-    unsafe { fb_fill_rect(place.x, place.y, width, height, color) };
+    display::fill(Rect::new(place.x, place.y, width, height), color);
 }
 
 impl Window {

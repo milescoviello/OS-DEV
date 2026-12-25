@@ -2,9 +2,11 @@ use core::ffi::c_int;
 use core::mem::take;
 
 use capi::export;
+use draw::Rect;
 
-use crate::bindings::{fb_height, fb_pixel, fb_width, registers};
+use crate::bindings::registers;
 use crate::cpu;
+use crate::display;
 use crate::lock::Lock;
 use crate::port::Port;
 
@@ -120,8 +122,7 @@ impl Mouse {
 }
 
 pub fn screen() -> (i32, i32) {
-    // SAFETY: only reads the size of the screen.
-    unsafe { (fb_width(), fb_height()) }
+    display::size().map(|size| size as i32).into()
 }
 
 pub fn put_at(x: i32, y: i32, buttons: i32) {
@@ -215,8 +216,7 @@ export! {
     fn mouse_cursor_h() -> c_int { ARROW.len() as c_int }
     fn mouse_paint_at(x: c_int, y: c_int) {
         for (right, down, colour) in arrow() {
-            // SAFETY: the framebuffer leaves out what is not on the screen.
-            unsafe { fb_pixel(x + right, y + down, colour) };
+            display::fill(Rect::new(x + right, y + down, 1, 1), colour);
         }
     }
 }

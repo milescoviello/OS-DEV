@@ -21,6 +21,7 @@ mod cookies;
 mod cpu;
 mod descriptors;
 mod disk_cipher;
+mod display;
 mod executable;
 mod files;
 mod futex;
