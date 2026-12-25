@@ -223,6 +223,7 @@ name = "ulib"
 version = "0.0.0"
 dependencies = [
  "draw",
+ "elf",
  "testkit",
 ]
 

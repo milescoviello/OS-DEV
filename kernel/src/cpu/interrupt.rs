@@ -95,19 +95,19 @@ pub fn is_on_io_apic(line: u8) -> bool {
 }
 
 /// The interrupt is acknowledged before the scheduler runs, because another task may continue here for a long time.
-fn cpu_tick(registers: &registers) {
+fn cpu_tick(registers: &mut registers) {
     local_apic::acknowledge();
     task::wake_sleepers();
     let ticks = &CPU_TICKS[this()];
-    if ticks.load(Relaxed) + 1 < CPU_TICKS_PER_TICK {
-        ticks.store(ticks.load(Relaxed) + 1, Relaxed);
-        return task::tick();
+    let is_whole_tick = ticks.load(Relaxed) + 1 >= CPU_TICKS_PER_TICK;
+    ticks.store(if is_whole_tick { 0 } else { ticks.load(Relaxed) + 1 }, Relaxed);
+    if is_whole_tick {
+        task::count_tick(timer::TICK_MS, is_from_ring_3(registers));
+        timers::tick_alarm();
+        timers::tick_limit();
     }
-    ticks.store(0, Relaxed);
-    task::count_tick(timer::TICK_MS, is_from_ring_3(registers));
-    timers::tick_alarm();
-    timers::tick_limit();
     task::tick();
+    signals::deliver_pending(registers);
 }
 
 fn line_interrupt(line: u8, registers: &mut registers) {
@@ -144,7 +144,7 @@ pub unsafe extern "C" fn dispatch(registers: &mut registers) {
             RESCHEDULE => {
                 local_apic::acknowledge();
                 local_apic::is_awake();
-                task::tick();
+                task::reschedule();
             }
             CPU_TIMER => cpu_tick(registers),
             FIRST_MESSAGE.. if vector < FIRST_MESSAGE + MESSAGES => {

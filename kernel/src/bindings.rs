@@ -124,6 +124,7 @@ unsafe extern "C" {
     );
     pub fn module_selftest();
     pub fn native_calls_selftest();
+    pub fn feature_selftest();
     pub fn mouse_init();
     pub fn net_settings() -> net_settings_t;
     pub fn net_dhcp() -> core::ffi::c_int;

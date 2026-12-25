@@ -111,7 +111,7 @@ const ITEMS: [(&str, Opens); 104] = [
     ("Matrix", Opens::Program("matrix")),
     ("Calendar", Opens::Program("calendar")),
     ("Timer", Opens::Program("timer")),
-    ("Sandbox", Opens::Program("sandbox")),
+    ("Kernel tests", Opens::Program("featuretest")),
     ("Forth", Opens::Program("forth")),
     ("Hex Edit", Opens::Program("hexedit")),
     ("System Info", Opens::Machine),

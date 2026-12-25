@@ -28,7 +28,7 @@ fn stop_or_continue(process: Process, signal: Signal, note: &str) -> bool {
         STOP | STOP_FROM_TERMINAL => {
             log!("[app] pid {} STOPPED by signal {}{note}", process.id(), signal.number());
             // SAFETY: as above.
-            unsafe { task::stop(main) };
+            unsafe { task::pause(main) };
         }
         _ => return false,
     }

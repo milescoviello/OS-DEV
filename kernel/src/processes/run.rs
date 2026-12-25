@@ -64,8 +64,8 @@ fn wait_for(process: Process, most_ms: u64) -> c_int {
     TIMED_OUT
 }
 
-pub fn run_embedded(name: &[u8], most_ms: u64) -> Option<c_int> {
-    start::embedded(name, b"", None).map(|process| wait_for(process, most_ms))
+pub fn run_embedded(name: &[u8], argument: &[u8], most_ms: u64) -> Option<c_int> {
+    start::embedded(name, argument, None).map(|process| wait_for(process, most_ms))
 }
 
 export! {

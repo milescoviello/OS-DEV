@@ -349,6 +349,10 @@ impl Process {
     pub fn kill(self) {
         if self.is_at(Stage::Alive) {
             self.0.is_killed.store(true, Release);
+            // SAFETY: a process keeps its first task until it leaves the table.
+            if let Some(main) = unsafe { self.main_task().as_mut() } {
+                task::resume(main);
+            }
             self.wake();
         }
     }

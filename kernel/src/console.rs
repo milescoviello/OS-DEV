@@ -112,6 +112,7 @@ pub fn recent(most: usize) -> impl Iterator<Item = u8> {
     (end - len..end).map(|index| LOG[index % LOG_SIZE].load(Relaxed))
 }
 
+#[cfg(test)]
 pub fn add_to_log(line: &[u8]) {
     let end = (line.last() != Some(&b'\n')).then_some(b'\n');
     line.iter().copied().chain(end).for_each(log);

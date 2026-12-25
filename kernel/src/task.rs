@@ -14,7 +14,7 @@ pub mod threads;
 
 use core::ffi::{c_char, c_int};
 use core::ptr::null_mut;
-use core::sync::atomic::{AtomicI32, AtomicPtr, AtomicU64, Ordering::*};
+use core::sync::atomic::{AtomicBool, AtomicI32, AtomicPtr, AtomicU64, Ordering::*};
 
 use capi::export;
 
@@ -24,8 +24,8 @@ pub use new::adopt_this_cpu;
 #[cfg(test)]
 pub use sleep::WouldWait;
 pub use sleep::{do_not_wait, forget_wake, sleep_ms, sleep_until_woken, wait as block, wake, wake_sleepers};
-pub use stop::{enter_kernel, free_gone, is_gone, leave_kernel, report, resume, stop};
-pub use switch::{change_tables, exit, give_way, give_way_to_all, tick};
+pub use stop::{enter_kernel, free_gone, is_gone, leave_kernel, pause, report, resume, stop};
+pub use switch::{change_tables, exit, give_way, give_way_to_all, reschedule, tick};
 pub use thread_pointer::{REPAIRS, repair as repair_thread_pointer};
 
 use crate::bindings::{
@@ -69,6 +69,7 @@ struct Cpu {
     root: AtomicU64,
     user_ms: AtomicU64,
     system_ms: AtomicU64,
+    has_just_switched: AtomicBool,
 }
 
 impl Cpu {
@@ -82,6 +83,7 @@ impl Cpu {
             root: AtomicU64::new(0),
             user_ms: AtomicU64::new(0),
             system_ms: AtomicU64::new(0),
+            has_just_switched: AtomicBool::new(false),
         }
     }
 

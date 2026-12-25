@@ -90,7 +90,7 @@ calls! {
     SYS_msgctl STDIO |a| => system_v::msgctl(a.int(0), a.int(1));
     SYS_shmget VM |a| => system_v::shmget(a.int(0), a.word(1), a.int(2));
     SYS_shmat VM |a| => system_v::shmat(a.int(0));
-    SYS_shmdt VM |a| => mappings::munmap(a.word(0), 0);
+    SYS_shmdt VM |a| => mappings::detach(a.word(0));
     SYS_shmctl VM |a| => system_v::shmctl(a.int(0), a.int(1));
     SYS_shm_unlink VM |a| => shared_memory::unlink(&a.text(0)?)?;
     SYS_sem_open STDIO |a| => semaphore::open(&a.text(0)?, a.int(1), a.word(2) as u32)?;

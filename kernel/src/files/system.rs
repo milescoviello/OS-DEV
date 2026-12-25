@@ -5,6 +5,7 @@ mod process;
 mod tests;
 pub mod window;
 
+use alloc::string::String;
 use core::fmt::{self, Write};
 
 use process::Process;
@@ -253,7 +254,7 @@ fn write_device(name: &[u8], data: &[u8]) -> Option<()> {
     match name {
         b"null" | b"zero" => {}
         b"clipboard" => crate::window::write_clipboard(data),
-        b"kmsg" => console::add_to_log(data),
+        b"kmsg" => crate::log!("{}", String::from_utf8_lossy(data.trim_ascii_end())),
         _ => return None,
     }
     Some(())

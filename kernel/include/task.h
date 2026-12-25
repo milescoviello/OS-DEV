@@ -22,6 +22,7 @@ typedef struct task {
     volatile int  in_kernel;
     int           locks;
     volatile int  stop_pending;
+    volatile int  pause_pending;
     uint64_t      utime_ms;
     uint64_t      stime_ms;
     uint64_t      nvcsw;

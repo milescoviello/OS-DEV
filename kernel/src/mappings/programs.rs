@@ -176,6 +176,14 @@ pub fn munmap(start: u64, len: u64) -> c_int {
     }))
 }
 
+pub fn detach(start: u64) -> c_int {
+    status(own(|process| {
+        let mut space = space(process);
+        let range = space.ranges.find(start).map(|mapping| mapping.start..mapping.end)?;
+        (range.start == start).then(|| space.unmap(process, &range).ok())?
+    }))
+}
+
 pub fn mremap(start: u64, old_len: u64, new_len: u64, flags: c_int) -> u64 {
     const MAY_MOVE: c_int = 1;
     own(|process| change::resize(process, start, old_len, new_len, flags & MAY_MOVE != 0)).unwrap_or(NO_ADDRESS)

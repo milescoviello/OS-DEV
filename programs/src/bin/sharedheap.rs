@@ -32,7 +32,7 @@ fn run() -> i32 {
     const STACK: usize = 64 << 10;
     process::promise_only("stdio thread");
     for mark in 1..THREADS {
-        if !thread::spawn(STACK, move || use_heap(mark)) {
+        if thread::spawn(STACK, move || use_heap(mark)).is_none() {
             print!("sharedheap: no thread\n");
             return 1;
         }

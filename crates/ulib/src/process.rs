@@ -1,4 +1,6 @@
-use crate::bindings::{SYS_getrandom, SYS_kill, SYS_pledge, SYS_ps, SYS_setwall, SYS_sysinfo};
+use crate::bindings::{
+    SYS_exec, SYS_fork, SYS_getrandom, SYS_kill, SYS_pledge, SYS_ps, SYS_setwall, SYS_sysinfo, SYS_waitpid,
+};
 use crate::calls::{ask, call};
 use crate::files::with_name;
 
@@ -35,4 +37,28 @@ pub fn fill_with_random(bytes: &mut [u8]) -> bool {
 pub fn set_wallpaper(name: &[u8]) {
     // SAFETY: the kernel only reads the name.
     with_name(name, |name| unsafe { call(SYS_setwall, [name, 0, 0, 0, 0, 0]) });
+}
+
+pub enum Fork {
+    Child,
+    Parent { child: u32 },
+}
+
+pub fn fork() -> Option<Fork> {
+    let child = u32::try_from(ask(SYS_fork, [])).ok()?;
+    Some(if child == 0 { Fork::Child } else { Fork::Parent { child } })
+}
+
+pub fn wait_for(child: u32) -> Option<i32> {
+    let mut code = 0_i32;
+    // SAFETY: the kernel writes one number.
+    let result = unsafe { call(SYS_waitpid, [child.into(), (&raw mut code).expose_provenance() as u64, 0, 0, 0, 0]) };
+    (result >= 0).then_some(code)
+}
+
+pub fn become_program(name: &[u8], argument: &[u8]) {
+    with_name(name, |name| {
+        // SAFETY: the kernel only reads the two texts.
+        with_name(argument, |argument| unsafe { call(SYS_exec, [name, argument, 0, 0, 0, 0]) })
+    });
 }
