@@ -27,7 +27,7 @@ pub const THREAD: u32 = 1 << 8;
 
 const PROMISES: [&[u8]; 9] = [b"stdio", b"rpath", b"wpath", b"inet", b"gfx", b"proc", b"vm", b"power", b"thread"];
 
-#[derive(Clone, Copy)]
+#[derive(Clone)]
 struct Visible {
     path: Path,
     access: u32,

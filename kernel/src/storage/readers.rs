@@ -43,7 +43,7 @@ fn add_places(files: &Mount, directory: &[u8], entry: &Entry, places: &mut Vec<P
     for offset in (0..entry.size as usize).step_by(BETWEEN_PLACES) {
         let Some(hash) = read(files, &path, offset as u64) else { return };
         if places.len() < MOST_PLACES && places.iter().all(|place| place.hash != hash) {
-            places.push(Place { path, offset: offset as u64, hash });
+            places.push(Place { path: path.clone(), offset: offset as u64, hash });
         }
     }
 }

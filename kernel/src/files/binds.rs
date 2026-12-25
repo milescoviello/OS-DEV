@@ -8,19 +8,19 @@ const MOST_BINDS: usize = 8;
 const MOST_NAMESPACES: usize = 8;
 const LONGEST: usize = 63;
 
-#[derive(Clone, Copy)]
+#[derive(Clone)]
 struct Bind {
     from: Path,
     to: Path,
 }
 
-#[derive(Clone, Copy)]
+#[derive(Clone)]
 struct Namespace {
     binds: [Option<Bind>; MOST_BINDS],
 }
 
 static NAMESPACES: Lock<[Namespace; MOST_NAMESPACES]> =
-    Lock::new([Namespace { binds: [None; MOST_BINDS] }; MOST_NAMESPACES]);
+    Lock::new([const { Namespace { binds: [const { None }; MOST_BINDS] } }; MOST_NAMESPACES]);
 
 fn own_index() -> usize {
     let index = Process::current().map_or(0, Process::namespace);
@@ -62,14 +62,14 @@ pub fn unshare() -> Result<()> {
     let mut namespaces = NAMESPACES.lock();
     let is_used = |index: usize| Process::alive().any(|process| process.namespace() == index as i32);
     let new = (1..MOST_NAMESPACES).find(|&index| !is_used(index)).ok_or(Error::Failed)?;
-    namespaces[new] = namespaces[own];
+    namespaces[new] = namespaces[own].clone();
     process.enter_namespace(new as i32);
     Ok(())
 }
 
 pub fn print(out: &mut impl Write) -> fmt::Result {
     let index = own_index();
-    let binds = NAMESPACES.lock()[index].binds;
+    let binds = NAMESPACES.lock()[index].binds.clone();
     writeln!(out, "  TO                    FROM")?;
     for Bind { from, to } in binds.iter().flatten() {
         let padding = 22usize.saturating_sub(to.bytes().len());
@@ -100,7 +100,11 @@ mod tests {
         ] {
             assert_eq!(apply(&binds, name).unwrap().bytes(), expected);
         }
+        let deep = b"/deep".repeat(Path::MOST / 5 + 1);
+        assert!(apply(&binds, &deep).is_err());
+        assert!(apply(&binds, &[&b"/data"[..], &deep[..Path::MOST - 6]].concat()).is_err());
+        assert!(apply(&binds, &deep[..Path::MOST - 6]).is_ok());
+        assert!(apply(&binds, &[b'a'; 255]).is_ok());
         assert!(apply(&binds, &[b'a'; 256]).is_err());
-        assert!(apply(&binds, &[&b"/data/"[..], &[b'a'; 249]].concat()).is_err());
     }
 }

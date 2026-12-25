@@ -1,7 +1,7 @@
 use alloc::vec::Vec;
 use core::ops::Deref;
 
-use super::errors::{EFAULT, ESRCH, Errno};
+use super::errors::{EFAULT, ENAMETOOLONG, ESRCH, Errno};
 use super::paths;
 use crate::cpu::Registers;
 use crate::files::Path;
@@ -39,7 +39,9 @@ impl<'a> Arguments<'a> {
     }
 
     pub fn text(&self, at: usize) -> Result<Vec<u8>, Errno> {
-        user::text(self.word(at), LONGEST_NAME).ok_or(EFAULT)
+        let start = self.word(at);
+        user::text(start, LONGEST_NAME)
+            .ok_or_else(|| if user::is_range_ready(start, LONGEST_NAME as u64) { ENAMETOOLONG } else { EFAULT })
     }
 
     pub fn path(&self, at: usize) -> Result<Path, Errno> {

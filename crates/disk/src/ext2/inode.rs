@@ -1,3 +1,4 @@
+use alloc::vec::Vec;
 use core::num::NonZero;
 
 use super::{BlockNumber, Error, Result, Volume};
@@ -200,12 +201,26 @@ impl<D: Disk> Volume<D> {
         inode.is_symlink() && u64::from(inode.sectors()) <= for_attributes
     }
 
-    pub fn target<'a>(&self, inode: &'a Inode) -> Result<&'a [u8]> {
+    pub fn target(&self, inode: &Inode) -> Result<Vec<u8>> {
         if !inode.is_symlink() {
             return Err(Error::NotSymlink);
         }
-        let target = inode.map().get(..inode.size() as usize).filter(|_| self.has_target_in_inode(inode));
-        target.ok_or(Error::Unsupported)
+        // Not on the stack, because each link of a path calls this deeper than the one before.
+        let mut target = Vec::new();
+        target.try_reserve_exact(self.block_size).map_err(|_| Error::NoMemory)?;
+        if self.has_target_in_inode(inode) {
+            target.extend_from_slice(inode.map());
+        } else {
+            target.resize(self.block_size, 0);
+            let block = self.block_of(inode, 0)?.ok_or(Error::Damaged)?;
+            self.read(self.sector_of(block), &mut target)?;
+        }
+        let len = inode.size() as usize;
+        if len > target.len() {
+            return Err(Error::Damaged);
+        }
+        target.truncate(len);
+        Ok(target)
     }
 
     pub fn node(&self, number: InodeNumber) -> Result<Node> {

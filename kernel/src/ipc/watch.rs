@@ -2,7 +2,7 @@ use alloc::collections::VecDeque;
 use alloc::vec::Vec;
 use core::ffi::c_int;
 
-use super::Name;
+use crate::files::Path;
 use crate::lock::Lock;
 
 const INSTANCES: usize = 8;
@@ -38,7 +38,7 @@ impl Event {
 
 struct Watch {
     id: c_int,
-    path: Name<63>,
+    path: Path,
     mask: u32,
 }
 
@@ -100,7 +100,7 @@ impl Instance {
         }
         let id = self.next_id;
         self.next_id += 1;
-        let path = Name::cut(path).unwrap_or(Name::EMPTY);
+        let path = Path::new(&[path]).ok()?;
         self.watches.push(Watch { id, path, mask: if mask == 0 { u32::MAX } else { mask } });
         Some(id)
     }
@@ -121,7 +121,7 @@ impl Instance {
 
 impl Watch {
     fn is_part_of(&self, path: &[u8]) -> bool {
-        let wanted = self.path.as_bytes();
+        let wanted = self.path.bytes();
         wanted.is_empty() || path.windows(wanted.len()).any(|part| part == wanted)
     }
 }

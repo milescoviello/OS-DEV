@@ -1,34 +1,48 @@
+use alloc::sync::Arc;
+use alloc::vec::Vec;
 use core::ffi::CStr;
+use core::fmt;
+use core::ops::Deref;
 
 use super::{Error, Result};
 
-const SIZE: usize = 256;
+/// Shared, so a copy costs nothing. Always ends with a zero.
+#[derive(Clone, PartialEq, Eq)]
+pub struct Path(Option<Arc<Vec<u8>>>);
 
-/// Always ends with a zero, because the C reads it too.
-#[derive(Clone, Copy)]
-pub struct Path {
-    bytes: [u8; SIZE],
-    len: usize,
+impl Deref for Path {
+    type Target = [u8];
+
+    fn deref(&self) -> &[u8] {
+        self.bytes()
+    }
+}
+
+impl fmt::Display for Path {
+    fn fmt(&self, out: &mut fmt::Formatter) -> fmt::Result {
+        self.utf8_chunks().try_for_each(|part| out.write_str(part.valid()))
+    }
 }
 
 impl Path {
-    pub const MOST: usize = SIZE;
-    pub const EMPTY: Self = Self { bytes: [0; SIZE], len: 0 };
+    /// With the zero, as in Linux.
+    pub const MOST: usize = 4096;
+    pub const EMPTY: Self = Self(None);
+    const LONGEST_NAME: usize = 255;
 
     pub fn new(parts: &[&[u8]]) -> Result<Self> {
-        let mut path = Self::EMPTY;
-        parts.iter().try_for_each(|part| path.add(part))?;
-        Ok(path)
-    }
-
-    fn add(&mut self, part: &[u8]) -> Result<()> {
-        let end = self.len + part.len();
-        if end >= SIZE || part.contains(&0) {
+        let len: usize = parts.iter().map(|part| part.len()).sum();
+        if len >= Self::MOST || parts.iter().any(|part| part.contains(&0)) {
             return Err(Error::Failed);
         }
-        self.bytes[self.len..end].copy_from_slice(part);
-        self.len = end;
-        Ok(())
+        let mut path = Vec::new();
+        path.try_reserve_exact(len + 1).map_err(|_| Error::Failed)?;
+        parts.iter().for_each(|part| path.extend_from_slice(part));
+        if path.split(|&byte| byte == b'/').any(|name| name.len() > Self::LONGEST_NAME) {
+            return Err(Error::Failed);
+        }
+        path.push(0);
+        Ok(Self(Some(Arc::new(path))))
     }
 
     pub fn inside(directory: &[u8], name: &[u8]) -> Result<Self> {
@@ -36,27 +50,36 @@ impl Path {
         Self::new(&[directory, slash, name])
     }
 
+    fn with_zero(&self) -> &[u8] {
+        self.0.as_deref().map_or(&[0], Vec::as_slice)
+    }
+
     pub fn bytes(&self) -> &[u8] {
-        &self.bytes[..self.len]
+        let path = self.with_zero();
+        &path[..path.len() - 1]
     }
 
     pub fn as_c(&self) -> &CStr {
-        CStr::from_bytes_until_nul(&self.bytes).unwrap_or_default()
+        CStr::from_bytes_with_nul(self.with_zero()).unwrap_or_default()
     }
 
-    pub fn normalized(mut self, to: &[u8]) -> Result<Self> {
+    pub fn normalized(&self, to: &[u8]) -> Result<Self> {
+        let mut path = Vec::new();
+        path.try_reserve_exact(self.bytes().len() + to.len() + 1).map_err(|_| Error::Failed)?;
+        path.extend_from_slice(self.bytes());
         for name in to.split(|&byte| byte == b'/') {
             match name {
                 b"" | b"." => {}
-                b".." => {
-                    let parent = self.bytes().iter().rposition(|&byte| byte == b'/').unwrap_or(0);
-                    self.bytes[parent..self.len].fill(0);
-                    self.len = parent;
+                b".." => path.truncate(path.iter().rposition(|&byte| byte == b'/').unwrap_or(0)),
+                _ => {
+                    if !path.is_empty() && !path.ends_with(b"/") {
+                        path.push(b'/');
+                    }
+                    path.extend_from_slice(name);
                 }
-                _ => self = Self::inside(self.bytes(), name)?,
             }
         }
-        Ok(self)
+        Self::new(&[&path])
     }
 
     pub fn hash(&self) -> u32 {
