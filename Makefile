@@ -56,7 +56,7 @@ TESTAUDIOFLAGS := -device AC97,audiodev=snd0 -audiodev none,id=snd0
 HDAAUDIOFLAGS := -device intel-hda -device hda-output,audiodev=snd0 -audiodev $(AUDIODEV),id=snd0
 TESTHDAFLAGS := -device intel-hda -device hda-output,audiodev=snd0 -audiodev none,id=snd0
 
-C_SRCS  := $(filter-out kernel/testmod.c,$(shell find kernel -name '*.c'))
+C_SRCS  := $(shell find kernel -name '*.c')
 ASM_SRCS:= $(shell find boot kernel -name '*.asm')
 OBJS    := $(patsubst %.c,$(BUILD)/%.o,$(C_SRCS)) \
            $(patsubst %.asm,$(BUILD)/%.o,$(ASM_SRCS))
@@ -482,7 +482,6 @@ $(LXROOT)/hello.c: tools/lx/hello.c
 $(LXROOT)/.src-staged: $(wildcard kernel/*.c kernel/include/*.h boot/*.asm kernel/asm/*.asm) tools/lx/Makefile.kernel
 	@mkdir -p $(LXROOT)/src/build
 	@cp -rp kernel boot linker.ld $(LXROOT)/src/ 2>/dev/null || true
-	@rm -f $(LXROOT)/src/kernel/testmod.c
 	@cp -fp tools/lx/Makefile.kernel $(LXROOT)/src/Makefile
 	@cp -fp build/*.elf build/*.bin build/*.ko $(LXROOT)/src/build/ 2>/dev/null || true
 	@printf '#include "ksyms.h"\nconst struct ksym ksyms[]={{0,0}};\nconst int ksyms_count=0;\n' > $(LXROOT)/src/ksyms_stub.c
@@ -637,10 +636,10 @@ $(BUILD)/%.o: %.c Makefile
 	@mkdir -p $(dir $@)
 	$(CC) $(CFLAGS) -c $< -o $@
 
-$(BUILD)/testmod.ko: kernel/testmod.c Makefile
+$(BUILD)/testmod.ko: $(wildcard crates/testmod/src/*.rs) Makefile
 	@mkdir -p $(dir $@)
-	$(CC) $(CFLAGS) -c $< -o $@
-$(BUILD)/kernel/asm/mod_blob.o: $(BUILD)/testmod.ko
+	@CARGO_PROFILE_RELEASE_LTO=off $(CARGO_BUILD) rustc -p testmod --lib --release --target x86_64-unknown-none --target-dir $(CARGO_OUT) -- \
+	    -Ccodegen-units=1 --emit obj=$@
 
 $(BUILD)/%.o: %.asm
 	@mkdir -p $(dir $@)

@@ -147,6 +147,7 @@ require "launching the desktop environment"  "reached desktop launch"
 require "window for 'Shell'"                 "the SHELL GOT A WINDOW (M2076: the window queue no longer fills with dead processes)"
 require "PENDQSELFTEST PASSED"               "...and the window queue reclaims exited entries rather than dropping a live app (3 checks)"
 require "CONLOCKSELFTEST PASSED"             "a fault-report print refuses the console lock instead of spinning for it (M2080, 2 checks)"
+require "[ ok ] modules:"                   "a Rust module loaded from the disk, ran and was unloaded"
 
 forbid() {
     if grep -qiE "$1" "$LOG"; then

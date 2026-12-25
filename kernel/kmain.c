@@ -63,6 +63,7 @@
 #include "audio.h"
 #include "hda.h"
 #include "ipcselftest.h"
+#include "module.h"
 #include "desktop.h"
 #include <stdint.h>
 
@@ -1893,6 +1894,7 @@ void kmain(uint64_t mb_info, uint64_t magic) {
     if (g_e2pcrace_test) { extern void ext2_path_cache_race_test(void); ext2_path_cache_race_test(); }
     if (g_e2big_test) { extern void ext2_bigfile_race_test(void); ext2_bigfile_race_test(); }
     ipc_selftest();
+    module_selftest();
     if (g_termtest) app_term_selftest();
 
     kmain_budget("the desktop is taking over");

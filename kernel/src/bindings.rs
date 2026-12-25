@@ -32,6 +32,24 @@ pub struct blockdev_t {
     pub wr_sectors: u64,
 }
 #[repr(C)]
+#[derive(Debug, Copy, Clone)]
+pub struct bpf_insn {
+    pub op: u8,
+    pub a: u8,
+    pub b: u8,
+    pub _pad: u8,
+    pub imm: i32,
+}
+#[repr(C)]
+#[derive(Debug, Copy, Clone)]
+pub struct bpf_ctx {
+    pub dir: u32,
+    pub proto: u32,
+    pub sport: u32,
+    pub dport: u32,
+    pub len: u32,
+}
+#[repr(C)]
 #[derive(Debug)]
 pub struct registers {
     pub r15: u64,
@@ -58,6 +76,33 @@ pub struct registers {
     pub ss: u64,
 }
 pub type irq_handler_fn = ::core::option::Option<unsafe extern "C" fn(regs: *mut registers)>;
+#[repr(C)]
+#[derive(Debug, Copy, Clone)]
+pub struct io_sqe {
+    pub op: u32,
+    pub flags: u32,
+    pub a: u64,
+    pub b: u64,
+    pub c: u64,
+    pub user_data: u64,
+}
+#[repr(C)]
+#[derive(Debug, Copy, Clone)]
+pub struct io_cqe {
+    pub user_data: u64,
+    pub res: i64,
+}
+#[repr(C)]
+#[derive(Debug, Copy, Clone)]
+pub struct io_ring {
+    pub sq_head: u32,
+    pub sq_tail: u32,
+    pub cq_head: u32,
+    pub cq_tail: u32,
+    pub _resv: [u32; 4usize],
+    pub sqe: [io_sqe; 16usize],
+    pub cqe: [io_cqe; 16usize],
+}
 #[repr(C)]
 #[derive(Debug, Copy, Clone)]
 pub struct ksym {
@@ -280,6 +325,13 @@ unsafe extern "C" {
     pub fn app_signal_deliver(r: *mut registers, signo: core::ffi::c_int) -> core::ffi::c_int;
     pub fn app_timer_tick();
     pub fn app_killpg(pgid: core::ffi::c_int, signo: core::ffi::c_int) -> core::ffi::c_int;
+    pub fn app_fd_read(fd: core::ffi::c_int, buf: *mut core::ffi::c_void, max: core::ffi::c_ulong)
+    -> core::ffi::c_long;
+    pub fn app_fd_write(
+        fd: core::ffi::c_int,
+        buf: *const core::ffi::c_void,
+        len: core::ffi::c_ulong,
+    ) -> core::ffi::c_long;
     pub fn app_current_pid() -> core::ffi::c_int;
     pub fn app_describe_fault_addr(cr2: u64);
     pub fn app_describe_addr(addr: u64);
@@ -287,12 +339,34 @@ unsafe extern "C" {
     pub fn app_alarm_tick();
     pub fn app_cpulimit_tick();
     pub fn app_fault_current(r: *mut registers);
+    pub fn app_current() -> *mut app_t;
+    pub fn app_is_pledged(a: *mut app_t) -> core::ffi::c_int;
+    pub fn app_promises(a: *mut app_t) -> u32;
+    pub fn app_unveil_ok(
+        a: *mut app_t,
+        path: *const core::ffi::c_char,
+        need_write: core::ffi::c_int,
+    ) -> core::ffi::c_int;
     pub fn audio_pump();
     pub fn blockdev_count() -> core::ffi::c_int;
     pub fn blockdev_get(i: core::ffi::c_int) -> *mut blockdev_t;
     pub fn blockdev_read(i: core::ffi::c_int, lba: u64, count: u32, buf: *mut core::ffi::c_void) -> core::ffi::c_int;
     pub fn blockdev_write(i: core::ffi::c_int, lba: u64, count: u32, buf: *const core::ffi::c_void)
     -> core::ffi::c_int;
+    pub fn bpf_load(prog: *const core::ffi::c_void, bytes: core::ffi::c_ulong) -> core::ffi::c_long;
+    pub fn bpf_loaded() -> core::ffi::c_int;
+    pub fn bpf_run(ctx: *const bpf_ctx) -> core::ffi::c_long;
+    pub fn bpf_run_prog(prog: *const bpf_insn, n: core::ffi::c_int, ctx: *const bpf_ctx) -> core::ffi::c_long;
+    pub fn bpf_verify(in_: *const bpf_insn, n: core::ffi::c_int) -> core::ffi::c_int;
+    pub fn bpf_jit_selftest();
+    pub fn bpf_format(out: *mut core::ffi::c_char, max: core::ffi::c_int) -> core::ffi::c_int;
+    pub fn bpf_trace_load(prog: *const core::ffi::c_void, bytes: core::ffi::c_ulong) -> core::ffi::c_long;
+    pub fn bpf_trace_loaded() -> core::ffi::c_int;
+    pub fn bpf_trace_run(ctx: *const bpf_ctx) -> core::ffi::c_long;
+    pub fn bpf_map_get(idx: core::ffi::c_uint) -> u64;
+    pub fn cas_store(data: *const core::ffi::c_void, len: u32, out_hash: *mut u8) -> core::ffi::c_int;
+    pub fn cas_fetch(hash: *const u8, out: *mut core::ffi::c_void, max: u32) -> core::ffi::c_long;
+    pub fn cas_format(out: *mut core::ffi::c_char, max: core::ffi::c_int) -> core::ffi::c_int;
     pub fn console_init();
     pub fn console_write(s: *const core::ffi::c_char);
     pub fn console_write_n(s: *const core::ffi::c_char, n: core::ffi::c_ulong);
@@ -323,6 +397,14 @@ unsafe extern "C" {
     ) -> core::ffi::c_long;
     pub fn eventfd_format(out: *mut core::ffi::c_char, max: core::ffi::c_int) -> core::ffi::c_int;
     pub fn eventfd_ready(name: *const core::ffi::c_char) -> core::ffi::c_int;
+    pub fn fanfs_read(
+        name: *const core::ffi::c_char,
+        buf: *mut core::ffi::c_void,
+        max: core::ffi::c_ulong,
+    ) -> core::ffi::c_long;
+    pub fn fanfs_serve() -> core::ffi::c_long;
+    pub fn fanfs_wait(namebuf: *mut core::ffi::c_char, max: core::ffi::c_int) -> core::ffi::c_long;
+    pub fn fanfs_provide(content: *const core::ffi::c_void, len: core::ffi::c_ulong) -> core::ffi::c_long;
     pub fn fbcon_putc(c: core::ffi::c_char);
     pub fn fifo_make(path: *const core::ffi::c_char) -> core::ffi::c_int;
     pub fn fifo_pipe(path: *const core::ffi::c_char) -> core::ffi::c_int;
@@ -350,6 +432,8 @@ unsafe extern "C" {
     ) -> core::ffi::c_int;
     pub fn fpu_init();
     pub fn fpu_xcr0() -> u64;
+    pub fn fsevents_record(op: core::ffi::c_char, path: *const core::ffi::c_char);
+    pub fn fsevents_format(buf: *mut core::ffi::c_char, max: core::ffi::c_int) -> core::ffi::c_int;
     pub fn gdbstub_arm();
     pub fn gdbstub_armed() -> core::ffi::c_int;
     pub fn gdt_init();
@@ -395,6 +479,7 @@ unsafe extern "C" {
     pub fn watchdog_enable(seconds: core::ffi::c_uint);
     pub fn ioapic_init();
     pub fn ioapic_present() -> core::ffi::c_int;
+    pub fn io_uring_enter(ring_uptr: u64) -> core::ffi::c_long;
     pub fn input_push(c: core::ffi::c_char);
     pub fn kheap_init();
     pub fn kmalloc(size: usize) -> *mut core::ffi::c_void;
@@ -404,7 +489,6 @@ unsafe extern "C" {
     pub static ksyms: [ksym; 0usize];
     pub static ksyms_count: core::ffi::c_int;
     pub fn ksym_lookup(addr: core::ffi::c_ulong, off_out: *mut core::ffi::c_ulong) -> *const core::ffi::c_char;
-    pub fn ksym_addr(name: *const core::ffi::c_char) -> core::ffi::c_ulong;
     pub fn backtrace(rip: core::ffi::c_ulong, rbp: core::ffi::c_ulong);
     pub fn linux_abi_init_this_cpu();
     pub fn linux_abi_set_kernel_rsp(cpu: core::ffi::c_int, rsp: u64);
@@ -424,6 +508,23 @@ unsafe extern "C" {
     ) -> core::ffi::c_long;
     pub fn mbox_format(buf: *mut core::ffi::c_char, max: core::ffi::c_int) -> core::ffi::c_int;
     pub fn mbox_ready(name: *const core::ffi::c_char) -> core::ffi::c_int;
+    pub fn measure_init();
+    pub fn measure_extend(
+        pcr: core::ffi::c_int,
+        data: *const core::ffi::c_void,
+        len: u64,
+        name: *const core::ffi::c_char,
+    );
+    pub fn measure_format(out: *mut core::ffi::c_char, max: core::ffi::c_int) -> core::ffi::c_int;
+    pub fn module_load_named(
+        image: *const core::ffi::c_void,
+        len: core::ffi::c_ulong,
+        name: *const core::ffi::c_char,
+    ) -> core::ffi::c_long;
+    pub fn module_load_builtin() -> core::ffi::c_long;
+    pub fn module_selftest();
+    pub fn module_unload(name: *const core::ffi::c_char) -> core::ffi::c_int;
+    pub fn module_list(buf: *mut core::ffi::c_char, max: core::ffi::c_int) -> core::ffi::c_int;
     pub fn mqueue_open(
         name: *const core::ffi::c_char,
         maxmsg: core::ffi::c_int,
@@ -473,6 +574,7 @@ unsafe extern "C" {
     pub fn msi_x_available(device: *const pci_device_t, table_size: *mut core::ffi::c_int) -> core::ffi::c_int;
     pub fn msi_alloc_vector(handler: irq_handler_fn) -> core::ffi::c_int;
     pub fn msi_x_route(device: *const pci_device_t, entry: core::ffi::c_int, vector: u8) -> core::ffi::c_int;
+    pub fn net_ping_gateway() -> core::ffi::c_int;
     pub fn cookie_header_for(
         host: *const core::ffi::c_char,
         path: *const core::ffi::c_char,
@@ -565,6 +667,8 @@ unsafe extern "C" {
     pub fn pty_nread(id: core::ffi::c_int) -> core::ffi::c_long;
     pub fn pty_pts_valid(n: core::ffi::c_int) -> core::ffi::c_int;
     pub fn pty_release_pid(pid: core::ffi::c_int);
+    pub fn random_init();
+    pub fn random_bytes(buf: *mut core::ffi::c_void, len: usize) -> core::ffi::c_int;
     pub fn rtc_now(t: *mut rtc_time);
     pub fn rtc_set(t: *const rtc_time);
     pub fn rtc_unix() -> u32;
@@ -604,6 +708,9 @@ unsafe extern "C" {
     pub fn speaker_off();
     pub fn beep(hz: u32, ms: u32);
     pub fn speaker_chime();
+    pub fn strace_record(pid: core::ffi::c_int, name: *const core::ffi::c_char, a: u64, b: u64, c: u64, ret: u64);
+    pub fn strace_format(pid: core::ffi::c_int, buf: *mut core::ffi::c_char, max: core::ffi::c_int)
+    -> core::ffi::c_int;
     pub fn strcmp(a: *const core::ffi::c_char, b: *const core::ffi::c_char) -> core::ffi::c_int;
     pub fn swap_active() -> core::ffi::c_int;
     pub fn swap_out(phys: u64) -> core::ffi::c_int;
@@ -772,6 +879,16 @@ unsafe extern "C" {
     pub fn vdso_tick(ticks: u64);
     pub fn vdso_map(cr3: u64);
     pub fn vdso_set_realtime(unix_sec: u64);
+    pub fn vfs_read(
+        name: *const core::ffi::c_char,
+        buf: *mut core::ffi::c_void,
+        max: core::ffi::c_ulong,
+    ) -> core::ffi::c_long;
+    pub fn vfs_write(
+        name: *const core::ffi::c_char,
+        buf: *const core::ffi::c_void,
+        len: core::ffi::c_ulong,
+    ) -> core::ffi::c_long;
     pub fn vga_set_color(fg: vga_color, bg: vga_color);
     pub fn vmm_init();
     pub fn vmm_map(virt: u64, phys: u64, flags: u64) -> core::ffi::c_int;

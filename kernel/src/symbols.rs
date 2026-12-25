@@ -49,6 +49,10 @@ impl fmt::Display for Name {
     }
 }
 
+pub fn address_of(wanted: &[u8]) -> Option<u64> {
+    table().iter().find(|symbol| name(symbol).to_bytes() == wanted).map(|symbol| symbol.addr)
+}
+
 pub fn start_of_function(address: c_ulong) -> c_ulong {
     nearest(table(), address).map_or(address, |(symbol, _)| symbol.addr)
 }
@@ -100,13 +104,6 @@ export! {
             *offset = distance;
         }
         symbol.name
-    }
-    unsafe fn ksym_addr(wanted: *const c_char) -> c_ulong {
-        if wanted.is_null() {
-            return 0;
-        }
-        let wanted = CStr::from_ptr(wanted);
-        table().iter().find(|symbol| name(symbol) == wanted).map_or(0, |symbol| symbol.addr)
     }
 }
 

@@ -13,6 +13,8 @@ mod terminal;
 mod tests;
 mod watch;
 
+pub use watch::inotify_feed;
+
 use core::ffi::{CStr, c_char};
 
 use crate::task::Task;

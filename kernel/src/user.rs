@@ -23,7 +23,7 @@ fn is_ready(page: u64) -> bool {
     }
 }
 
-fn is_range_ready(start: u64, len: u64) -> bool {
+pub fn is_range_ready(start: u64, len: u64) -> bool {
     let Some(last) = start.checked_add(len) else { return false };
     len == 0 || (start & !(PAGE - 1)..last).step_by(PAGE as usize).all(is_ready)
 }
@@ -39,7 +39,17 @@ pub fn read(address: u64, out: &mut [u8]) -> bool {
     is_readable
 }
 
-fn has_end(start: u64, most: u64) -> bool {
+pub fn write(address: u64, bytes: &[u8]) -> bool {
+    let is_writable = is_range_ready(address, bytes.len() as u64);
+    if is_writable {
+        let to = core::ptr::with_exposed_provenance_mut::<u8>(address as usize);
+        // SAFETY: the program may use this range, so it is mapped, and `bytes` is kernel memory.
+        unsafe { to.copy_from_nonoverlapping(bytes.as_ptr(), bytes.len()) };
+    }
+    is_writable
+}
+
+pub fn has_end(start: u64, most: u64) -> bool {
     let mut at = start;
     let end = start.saturating_add(most);
     while at < end {
