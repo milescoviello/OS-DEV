@@ -17,7 +17,8 @@ impl Terminal {
     }
 
     pub(crate) fn line(&self, y: usize) -> &[Cell] {
-        self.cells.get(y * MOST_COLUMNS..).map_or(&[], |rest| &rest[..self.columns])
+        let start = y * MOST_COLUMNS;
+        self.cells.get(start..start + self.columns).unwrap_or_default()
     }
 
     pub(crate) fn line_mut(&mut self, y: usize) -> &mut [Cell] {
