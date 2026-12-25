@@ -78,7 +78,7 @@ plot keys=<up><down><left><right><space><tab><enter><back>x+-*/()^0-9:s arg=sin(
 pong keys=<up><down>swr
 raycast codes=484b4d501e1f20113939 slowest=250
 reversi keys=<up><down><left><right><space><enter><space>r slowest=120 seconds=120
-scene3d keys=+-<space>frt codes=484b4d501e1f2011392c13 seconds=15
+scene3d keys=+-<space>frt<up><down><left><right> seconds=15
 sheet keys=<up><down><left><right><enter><enter><back>=0-9A-D:+*() arg=table.csv file=table.csv:tests/play/table.csv slowest=200 sessions=6 typed=:w<enter>B2<enter>:B2<enter>:y<enter>:B8<enter>:p<enter>:u<enter>:u<enter>:fmt $<enter>:fd 3<enter>:fr 2<enter>=SUM(B1:B9)<enter>=AVERAGE( B1:B9 )/3<up>:fmt 2<enter>:fmt %<enter>:fmt x<enter>:chart<enter><esc>:chart B2:B5<enter> :chart zz<enter>:sort B1:B9<enter>:sortd B1:B9<enter>:sort B1:B9<enter>:sort<enter>:find 1<enter>:find<enter>:find nothing<enter>:q<enter>:w out.csv<enter>:w out.sht<enter><right><right>text, "quoted"<enter>:w out.csv<enter>:wq second.sht<enter>
 shell sessions=1 slowest=100 file=language.sh:tests/play/shell/language.sh file=nested.sh:tests/play/shell/nested.sh file=pairs.txt:tests/play/shell/pairs.txt file=empty.txt:tests/play/shell/empty.txt file=words.txt:tests/play/words.txt file=tools.sh:tests/play/shell/tools.sh file=files.sh:tests/play/shell/files.sh file=system.sh:tests/play/shell/system.sh file=fixed.sh:tests/play/shell/fixed.sh file=disk2/bin/exits:tests/play/shell/one.txt file=fruit.txt:tests/play/shell/fruit.txt file=copy.txt:tests/play/shell/fruit.txt file=one.txt:tests/play/shell/one.txt file=two.txt:tests/play/shell/two.txt file=old.txt:tests/play/shell/one.txt file=change.patch:tests/play/shell/change.patch file=program.fs:tests/play/program.fs file=archive.zip:tests/play/archive.zip file=picture.png:tests/play/picture.png lines=source language.sh > log.txt | source language.sh | source tools.sh > log_tools.txt | source tools.sh | source files.sh > log_files.txt | typed line | . | source files.sh | typed again | . | source system.sh > log_system.txt | source system.sh | source fixed.sh > log_fixed.txt | exit
 simon keys=1-4<space> slowest=700 seconds=120
@@ -90,7 +90,7 @@ spider keys=1-91-91-90d<space><tab>n slowest=120 seconds=120
 sudoku keys=<up><down><left><right>0-9n slowest=200
 sysgraph seconds=30 sessions=2
 taskman keys=<up><down>kws<enter>
-terrain keys=+-<space>adsw codes=484b4d501e1f2011392c13 seconds=15
+terrain keys=+-<space>adsw<up><down><left><right> seconds=15
 tetris keys=<left><right><up><down><space> slowest=250 seconds=120
 timer keys=+-.0-9<up><down><left><right><space><tab>r
 tron keys=<up><down><left><right>r slowest=500

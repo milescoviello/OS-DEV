@@ -48,7 +48,7 @@ fn tile(x: i32, y: i32) -> u8 {
 }
 
 fn is_wall([x, y]: [f32; 2]) -> bool {
-    tile(x as i32, y as i32) == b'#'
+    matches!(tile(x as i32, y as i32), b'#' | b'G')
 }
 
 fn shaded(color: u32, distance: f32, is_dark: bool) -> u32 {
@@ -68,6 +68,7 @@ struct World {
     plane: [f32; 2],
     enemies: [Option<[f32; 2]>; ENEMIES.len()],
     distances: [f32; WIDTH],
+    touches_goal: bool,
     has_won: bool,
     next_shot: u64,
 }
@@ -83,6 +84,9 @@ struct Moves {
 impl World {
     fn walk(&mut self, step: f32) {
         let [x, y] = [0, 1].map(|axis| self.you[axis] + self.direction[axis] * step);
+        for next in [[x, self.you[1]], [self.you[0], y]] {
+            self.touches_goal |= tile(next[0] as i32, next[1] as i32) == b'G';
+        }
         if !is_wall([x, self.you[1]]) {
             self.you[0] = x;
         }
@@ -129,7 +133,7 @@ impl World {
             self.turn(if moves.left { TURN } else { -TURN });
         }
         self.move_enemies(random);
-        if tile(self.you[0] as i32, self.you[1] as i32) == b'G' {
+        if self.touches_goal {
             self.has_won = true;
             beep(880, 120);
             beep(1320, 180);
@@ -228,6 +232,7 @@ fn run() -> Result<(), canvas::Error> {
         plane: [0.0, 0.66],
         enemies: ENEMIES.map(Some),
         distances: [0.0; WIDTH],
+        touches_goal: false,
         has_won: false,
         next_shot: 0,
     };

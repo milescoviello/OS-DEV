@@ -8,7 +8,7 @@ use core::f32::consts::PI;
 
 use programs::scenery::{Glow, draw_sky};
 use programs::trig::{cos, sin, sqrt};
-use ulib::keys::{ESCAPE, poll_key};
+use ulib::keys::{DOWN, ESCAPE, LEFT, RIGHT, UP, poll_key};
 use ulib::{Canvas, canvas, console, sleep_ms};
 
 const WIDTH: usize = 480;
@@ -201,10 +201,10 @@ impl Flight {
         match key.to_ascii_lowercase() {
             b'+' | b'=' => self.speed = (self.speed + 0.15).min(2.5),
             b'-' | b'_' => self.speed = (self.speed - 0.15).max(0.0),
-            b'a' => self.yaw -= 0.05,
-            b'd' => self.yaw += 0.05,
-            b'w' => self.pitch = (self.pitch - 0.04).max(-0.9),
-            b's' => self.pitch = (self.pitch + 0.04).min(0.4),
+            b'a' | LEFT => self.yaw -= 0.05,
+            b'd' | RIGHT => self.yaw += 0.05,
+            b'w' | UP => self.pitch = (self.pitch - 0.04).max(-0.9),
+            b's' | DOWN => self.pitch = (self.pitch + 0.04).min(0.4),
             b' ' => self.is_flying = !self.is_flying,
             _ => {}
         }

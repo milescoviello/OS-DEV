@@ -2,6 +2,7 @@
 #![no_main]
 
 use draw::{Rect, Surface};
+use programs::trig::sqrt;
 use ulib::keys::{Mouse, RawKeys, mouse, place};
 use ulib::sound::beep;
 use ulib::time::sleep_until_frame_ends;
@@ -47,13 +48,9 @@ fn free_place<T>(list: &mut [Option<T>]) -> Option<&mut Option<T>> {
     list.iter_mut().find(|item| item.is_none())
 }
 
-/// Newton's method from half the value on. Six rounds are not enough for a long way, which makes those missiles slower.
-fn rough_length([x, y]: [f32; 2]) -> f32 {
-    let square = x * x + y * y;
-    if square <= 1.0 {
-        return 1.0;
-    }
-    (0..6).fold(square * 0.5, |root, _| 0.5 * (root + square / root))
+fn length([x, y]: [f32; 2]) -> f32 {
+    const ROUNDS: u32 = 16;
+    sqrt(x * x + y * y, ROUNDS)
 }
 
 impl Game {
@@ -82,7 +79,7 @@ impl Game {
         let city = (0..TRIES).map(|_| random_x(CITIES.len() as i32)).find(|&city| self.has_city[city]);
         let target = city.map_or_else(|| random_x(WIDTH) as f32, |city| (CITIES[city] + 6) as f32);
         let way = [target - start, GROUND as f32];
-        let part = 1.0 / rough_length(way);
+        let part = 1.0 / length(way);
         let speed = 0.45 + 0.10 * self.wave as f32;
         *free = Some(Missile { start, place: [start, 0.0], speed: way.map(|way| way * part * speed) });
     }
