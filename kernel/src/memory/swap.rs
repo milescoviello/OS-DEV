@@ -110,16 +110,18 @@ impl Swap {
         Some(Slot::OnDisk)
     }
 
+    fn free_slot(&mut self) -> Option<usize> {
+        let free = self.slots.iter().position(|slot| matches!(slot, Slot::Free));
+        if free.is_none() && self.slots.len() < SLOTS {
+            self.slots.try_reserve(1).ok()?;
+            self.slots.push(Slot::Free);
+            return Some(self.slots.len() - 1);
+        }
+        free
+    }
+
     fn put(&mut self, page: &Page) -> Option<usize> {
-        let slot = match self.slots.iter().position(|slot| matches!(slot, Slot::Free)) {
-            Some(slot) => slot,
-            None if self.slots.len() < SLOTS => {
-                self.slots.try_reserve(1).ok()?;
-                self.slots.push(Slot::Free);
-                self.slots.len() - 1
-            }
-            None => return None,
-        };
+        let slot = self.free_slot()?;
         self.slots[slot] =
             Slot::pack(page).or_else(|| self.write_to_disk(slot, page)).or_else(|| copy(page).map(Slot::Whole))?;
         self.pages_out += 1;
@@ -135,6 +137,24 @@ impl Swap {
         }
         self.pages_in += 1;
         Some(())
+    }
+
+    fn duplicate(&mut self, slot: usize) -> Option<usize> {
+        let copy = match self.slots.get(slot)? {
+            Slot::Free => return None,
+            Slot::Zero => Slot::Zero,
+            Slot::Packed(bytes) => Slot::Packed(copy(bytes)?),
+            Slot::Whole(bytes) => Slot::Whole(copy(bytes)?),
+            Slot::OnDisk => {
+                let mut page = copy(&[0; PAGE as usize])?;
+                let page: &mut Page = page.as_mut_array()?;
+                self.disk?.read(slot, page)?;
+                return self.put(page);
+            }
+        };
+        let new = self.free_slot()?;
+        self.slots[new] = copy;
+        Some(new)
     }
 
     fn print(&self, out: &mut impl Write) -> fmt::Result {
@@ -162,16 +182,15 @@ pub fn put(frame: u64) -> Option<usize> {
     SWAP.lock().put(page)
 }
 
-/// Fills a frame that only the caller knows.
-pub fn take(slot: usize, frame: &Frame) -> Option<()> {
+/// Fills a frame that only the caller knows. The slot stays in use, so that nothing is lost if the page cannot be mapped.
+pub fn read(slot: usize, frame: &Frame) -> Option<()> {
     // SAFETY: as above.
     let page = unsafe { &mut *window::<Page>(frame.address()) };
-    let mut swap = SWAP.lock();
-    swap.get(slot, page)?;
-    let freed = core::mem::replace(&mut swap.slots[slot], Slot::Free);
-    drop(swap);
-    drop(freed);
-    Some(())
+    SWAP.lock().get(slot, page)
+}
+
+pub fn duplicate(slot: usize) -> Option<usize> {
+    SWAP.lock().duplicate(slot)
 }
 
 pub fn release(slot: usize) {
@@ -204,5 +223,19 @@ mod tests {
             assert!(back == page);
         }
         assert_eq!(Slot::Free.unpack(&mut [0; PAGE as usize]), None);
+    }
+
+    #[test]
+    fn a_copy_stays_when_the_first_page_goes() {
+        let mut swap = Swap { slots: Vec::new(), disk: None, pages_out: 0, pages_in: 0 };
+        for page in [[0; PAGE as usize], core::array::from_fn(|at| (at / 100) as u8)] {
+            let first = swap.put(&page).expect("a slot");
+            let second = swap.duplicate(first).expect("another slot");
+            swap.slots[first] = Slot::Free;
+            let mut back = [1; PAGE as usize];
+            swap.get(second, &mut back).expect("the page");
+            assert!(back == page && first != second);
+        }
+        assert_eq!(swap.duplicate(100), None);
     }
 }

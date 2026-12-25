@@ -93,9 +93,11 @@ fn on_present_page(process: Process, mapping: Option<&Mapping>, page: u64, entry
 
 fn bring_back(root: u64, page: u64, mapping: Option<&Mapping>, value: u64) -> Option<()> {
     let frame = Frame::new()?;
-    swap::take((value / PAGE) as usize, &frame)?;
+    let slot = (value / PAGE) as usize;
+    swap::read(slot, &frame)?;
     tables::map(root, page, frame.address(), page_flags(mapping.map_or(READ | WRITE, |mapping| mapping.access)))?;
     frame.into_address();
+    swap::release(slot);
     Some(())
 }
 
