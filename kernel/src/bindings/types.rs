@@ -250,6 +250,7 @@ pub struct task {
     pub last_in: u64,
     pub nswitch: u64,
     pub in_kernel: core::ffi::c_int,
+    pub locks: core::ffi::c_int,
     pub stop_pending: core::ffi::c_int,
     pub utime_ms: u64,
     pub stime_ms: u64,

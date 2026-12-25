@@ -22,7 +22,7 @@ pub fn block(until: u64, from: u64, forgets_wakes: bool) {
     let queue = QUEUE.lock();
     // SAFETY: the running task stays while it runs, and the lock guards the fields that other CPUs change.
     let task = unsafe { &mut *current() };
-    if core::mem::take(&mut task.stop_pending) != 0 {
+    if task.locks == 0 && core::mem::take(&mut task.stop_pending) != 0 {
         drop(queue);
         exit();
     }

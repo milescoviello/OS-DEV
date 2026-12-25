@@ -22,6 +22,7 @@ pub use new::adopt_this_cpu;
 #[cfg(test)]
 pub use sleep::WouldWait;
 pub use sleep::{do_not_wait, forget_wake, sleep_ms, sleep_until_woken, wait as block, wake, wake_sleepers};
+pub use stop::{enter_kernel, leave_kernel};
 pub use switch::{give_way, give_way_to_all, tick};
 
 use crate::bindings::{
@@ -101,6 +102,10 @@ pub fn current() -> *mut Task {
 fn with_current<T>(or: T, read: impl FnOnce(&mut Task) -> T) -> T {
     // SAFETY: the running task stays while it runs, and only it changes the fields that these callers use.
     unsafe { current().as_mut() }.map_or(or, read)
+}
+
+pub fn count_lock(change: c_int) {
+    with_current((), |task| task.locks += change);
 }
 
 fn set_nice(nice: c_int) -> c_int {

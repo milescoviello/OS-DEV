@@ -5,7 +5,7 @@ use super::sleep::{wake, wake_when_off};
 use super::*;
 use crate::log;
 
-/// A task that is in the kernel may hold a lock, so it is only asked to stop, and does so on its way out.
+/// A task that holds a lock would keep it forever. It is only asked to stop, and does so on its way out of the kernel.
 ///
 /// # Safety
 /// `task` is null or allocated.
@@ -18,7 +18,7 @@ pub unsafe fn stop(task: *mut Task) {
         return;
     }
     task.wake_at = 0;
-    if task.in_kernel > 0 && task.state != BLOCKED {
+    if task.locks > 0 || task.in_kernel > 0 && task.state != BLOCKED {
         task.stop_pending = 1;
         drop(queue);
         // SAFETY: as above.
@@ -41,7 +41,11 @@ pub fn resume(task: &mut Task) {
     }
 }
 
-fn leave_kernel() {
+pub fn enter_kernel() {
+    with_current((), |task| task.in_kernel += 1);
+}
+
+pub fn leave_kernel() {
     let must_stop = with_current(false, |task| {
         task.in_kernel = (task.in_kernel - 1).max(0);
         task.in_kernel == 0 && core::mem::take(&mut task.stop_pending) != 0
@@ -89,7 +93,7 @@ unsafe fn report(task: *mut Task) {
 }
 
 export! {
-    fn task_kernel_enter() { with_current((), |task| task.in_kernel += 1) }
+    fn task_kernel_enter() { enter_kernel() }
     fn task_kernel_leave() { leave_kernel() }
 }
 

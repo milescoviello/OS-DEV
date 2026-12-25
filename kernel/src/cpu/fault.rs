@@ -9,7 +9,7 @@ use super::interrupt::{self, is_from_ring_3};
 use super::{faulting_address, gdb, gfni, halt, local_apic, time_stamp};
 use crate::bindings::{self, registers};
 use crate::memory::{stacks, tables};
-use crate::{acpi, console, log, symbols, user};
+use crate::{acpi, console, log, symbols, task, user};
 
 const DEBUG: usize = 1;
 const BREAKPOINT: usize = 3;
@@ -268,7 +268,11 @@ pub fn handle(registers: &mut registers) {
         }
         // SAFETY: `registers` are the running program's.
         DEBUG if is_from_program => unsafe { bindings::app_singlestep_trap(registers) },
-        _ if is_from_program => in_program(registers),
+        _ if is_from_program => {
+            task::enter_kernel();
+            in_program(registers);
+            task::leave_kernel();
+        }
         _ => in_kernel(registers),
     }
 }

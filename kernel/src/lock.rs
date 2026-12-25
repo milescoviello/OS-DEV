@@ -127,6 +127,8 @@ impl<T> TaskLock<T> {
     }
 
     pub fn lock(&self) -> TaskGuard<'_, T> {
+        // Counted before it is taken, or a task that is stopped in between would keep it.
+        task::count_lock(1);
         while (0..SPINS_PER_TURN).all(|_| self.is_held_by_another()) {
             // With interrupts off the caller can hold a `Lock`, and the next task here would wait for it forever.
             if are_interrupts_on() {
@@ -164,5 +166,6 @@ impl<T> DerefMut for TaskGuard<'_, T> {
 impl<T> Drop for TaskGuard<'_, T> {
     fn drop(&mut self) {
         self.0.held.store(false, Release);
+        task::count_lock(-1);
     }
 }
