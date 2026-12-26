@@ -124,6 +124,20 @@ pub fn load_this_cpu() {
     load(FIRST_TASK_STATE + 16 * this() as u16);
 }
 
+fn cpu_with_task_state(selector: u16) -> Option<usize> {
+    let cpu = usize::from(selector.checked_sub(FIRST_TASK_STATE)?) / 16;
+    (cpu < MOST_CPUS).then_some(cpu)
+}
+
+/// Each CPU loads a task state of its own, so the register that names it tells the CPUs apart. Asking the interrupt
+/// controller takes 70 ns.
+pub fn loaded_cpu() -> Option<usize> {
+    let selector: u16;
+    // SAFETY: only reads the register.
+    unsafe { asm!("str {:x}", out(reg) selector, options(nomem, nostack, preserves_flags)) };
+    cpu_with_task_state(selector)
+}
+
 #[cfg(test)]
 pub fn set_kernel_stack(_: u64) {}
 
@@ -147,5 +161,13 @@ mod tests {
     fn descriptors_spread_base_and_limit_over_their_fields() {
         assert_eq!(descriptor(0, 0xFFFFF, 0x9A, 0xA), 0x00AF_9A00_0000_FFFF);
         assert_eq!(descriptor(0x1234_5678, 0x67, 0x89, 0), 0x1200_8934_5678_0067);
+    }
+
+    #[test]
+    fn a_task_state_names_its_cpu() {
+        assert_eq!(cpu_with_task_state(0), None, "a CPU that has loaded none");
+        assert_eq!(cpu_with_task_state(FIRST_TASK_STATE), Some(0));
+        assert_eq!(cpu_with_task_state(FIRST_TASK_STATE + 16 * 15), Some(15));
+        assert_eq!(cpu_with_task_state(FIRST_TASK_STATE + 16 * 16), None);
     }
 }

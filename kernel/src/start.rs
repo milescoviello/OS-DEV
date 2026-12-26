@@ -147,6 +147,7 @@ fn start_tasks() {
     image::harden();
     stacks::test();
     task::new::adopt_first_cpu(crate::memory::tables::root());
+    serial::send_later();
     memory_files::start();
 }
 

@@ -6,7 +6,7 @@ use crate::cpu::Registers;
 use crate::lock::NoInterrupts;
 use crate::memory::flush;
 use crate::signals::{self, timers};
-use crate::{acpi, native_calls, task, timer};
+use crate::{acpi, native_calls, serial, task, timer};
 
 pub type Handler = Option<unsafe extern "C" fn(registers: *mut Registers)>;
 
@@ -98,6 +98,7 @@ pub fn is_on_io_apic(line: u8) -> bool {
 fn cpu_tick(registers: &mut Registers) {
     local_apic::acknowledge();
     task::wake_sleepers();
+    serial::fill_port();
     let ticks = &CPU_TICKS[this()];
     let is_whole_tick = ticks.load(Relaxed) + 1 >= CPU_TICKS_PER_TICK;
     ticks.store(if is_whole_tick { 0 } else { ticks.load(Relaxed) + 1 }, Relaxed);

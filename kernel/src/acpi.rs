@@ -10,6 +10,7 @@ use crate::log;
 use crate::memory::{map_device, physical};
 use crate::once::Once;
 use crate::port::Port;
+use crate::serial;
 
 const HEADER: usize = 36;
 const LARGEST_TABLE: usize = 16 << 20;
@@ -158,6 +159,7 @@ pub fn print_objects(out: &mut impl Write) -> fmt::Result {
 }
 
 pub fn power_off() -> ! {
+    serial::send_all_now();
     let write = |port, value| {
         // SAFETY: the firmware, or one of the emulators, turns the machine off through this port.
         unsafe { Port::<u16>::new(port) }.write(value);
@@ -171,6 +173,7 @@ pub fn power_off() -> ! {
 }
 
 pub fn restart() -> ! {
+    serial::send_all_now();
     let write = |port, value| {
         // SAFETY: the firmware, the chipset or the keyboard controller restarts the machine through this port.
         unsafe { Port::<u8>::new(port) }.write(value);

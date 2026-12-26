@@ -74,6 +74,7 @@ pub fn linux(
     replace(process, loaded, caller)?;
     names(process).change(path, path, b"");
     process.0.is_linux.store(true, Relaxed);
+    process.0.runs_program_of_parent.store(false, Relaxed);
     Some(())
 }
 

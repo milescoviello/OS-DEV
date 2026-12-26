@@ -109,11 +109,14 @@ fn end_thread(a: &Arguments) -> Result<(), Errno> {
 }
 
 fn end(a: &Arguments) -> Result<(), Errno> {
-    log!("[linux] guest exited with status {}", a.signed(0));
+    let process = a.process()?;
+    if a.has(0) || !process.runs_program_of_parent() {
+        log!("[linux] guest exited with status {}", a.signed(0));
+    }
     if a.has(0) {
         record::print_recent("a non-zero exit", Of::Everyone, 20);
     }
-    a.process()?.exit(a.int(0))
+    process.exit(a.int(0))
 }
 
 fn end_by_own_signal(a: &Arguments, process: Process, signal: c_int) -> ! {

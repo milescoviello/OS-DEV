@@ -129,6 +129,7 @@ pub fn add_to_log(line: &[u8]) {
 
 pub fn start_panic() {
     IS_PANICKING.store(true, Relaxed);
+    serial::send_all_now();
 }
 
 pub fn is_panicking() -> bool {
