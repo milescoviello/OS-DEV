@@ -967,16 +967,12 @@ claudetest: $(KERNEL) $(DISK) $(EXT2IMG)
 lxinettest: $(KERNEL) $(DISK) $(EXT2IMG)
 	@tests/run-lxinet-tests.sh
 
-# These drive the guest through the QEMU monitor with fixed sleeps, which fail when other guests run beside them (#18).
 CHECKJOBS ?= 6
-CHECK_SERIAL := gfxtest browsertest desktoptest httpdtest usbkbdtest
 check:
 	@mkdir -p $(BUILD)
 	@{ $(MAKE) --no-print-directory -j$(CHECKJOBS) -Otarget check-all 2>&1; echo $$? > $(BUILD)/check.rc; } | tee $(BUILD)/check.log
 	@test "$$(cat $(BUILD)/check.rc)" = 0
-	@{ $(MAKE) --no-print-directory $(CHECK_SERIAL) 2>&1; echo $$? > $(BUILD)/check.rc; } | tee -a $(BUILD)/check.log
-	@test "$$(cat $(BUILD)/check.rc)" = 0
-	@echo "ALL TESTS PASSED (parallel pool + $(CHECK_SERIAL) serially)"
+	@echo "ALL TESTS PASSED"
 	@n=$$(grep -c '^SKIP' $(BUILD)/check.log || true); if [ "$$n" -gt 0 ]; then \
 	    echo "BUT $$n suite(s) SKIPPED -- these were NOT tested on this host:"; \
 	    grep '^SKIP' $(BUILD)/check.log | sed 's/^/    /'; fi
@@ -995,7 +991,7 @@ firefoxconsistencytest:
 	@tests/run-firefox-consistency-test.sh
 
 HOST_SUITES := xkbtest ext2test programtest
-GUEST_SUITES := stackusagetest guestlogintest waylandtest lxinettest boottest featuretest kstacktest ustacktest wxtest smeptest smpthreadtest smpschedtest \
+GUEST_SUITES := stackusagetest guestlogintest waylandtest browsertest gfxtest desktoptest httpdtest usbkbdtest lxinettest boottest featuretest kstacktest ustacktest wxtest smeptest smpthreadtest smpschedtest \
 	journalguesttest fatjournaltest netcontest gdbstubtest efitest rtl8139test virtionettest virtioblktest virtiorngtest \
 	virtioconsoletest nvmetest floppytest parttest blockdevtest raidtest nodisktest ahcitest atapitest atalba48test idedmatest \
 	virtiogputest rendernodetest svgatest firstkeystest usbstoragetest ehcitest xhcitest usblatetest hdatest ipctest faultvaddrtest readerstest linuxabitest

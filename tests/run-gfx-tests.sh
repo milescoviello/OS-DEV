@@ -45,14 +45,14 @@ done
 if [ "$got" -ne 1 ]; then echo "FAIL: never reached desktop launch"; tail -5 "$SLOG" 2>/dev/null; exit 1; fi
 
 rc=1
-for try in 1 2 3 4; do
-    sleep 1
+for try in $(seq 60); do
     printf 'screendump %s\n' "$PPM" | socat - UNIX-CONNECT:"$SOCK" >/dev/null 2>&1 || true
     sleep 0.4
-    if [ -s "$PPM" ] && python3 tests/gfx/ppm_check.py "$PPM"; then rc=0; break; fi
-    echo "  (retry $try: desktop not fully painted yet)"
+    if [ -s "$PPM" ] && python3 tests/gfx/ppm_check.py "$PPM" >"$TMP/seen" 2>&1; then rc=0; break; fi
+    sleep 1
 done
 
+cat "$TMP/seen"
 if [ "$rc" -eq 0 ]; then
     echo "PASS: in-guest graphical desktop (framebuffer painted, $(stat -c%s "$PPM" 2>/dev/null) byte PPM)"
     exit 0

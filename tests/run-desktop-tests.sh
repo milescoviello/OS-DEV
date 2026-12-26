@@ -15,20 +15,22 @@ echo "booting the desktop headlessly and driving the window manager..."
 D2=""
 [ -f build/ext2.img ] && D2="--disk2 build/ext2.img"
 python3 tools/osdrive.py --out "$OUT" --boot-timeout 290 $D2 -c '
-sleep 6;
+wait-text window for '"'Shell'"';
+settle;
 type linux /hellofree;
 key ret;
-sleep 8;
+'"${D2:+wait-text stdout is going to the window of pid;}"'
+settle;
 shot a_ws1.ppm;
 key ctrl-alt-right;
-sleep 2;
+settle;
 shot b_ws2.ppm;
 key ctrl-alt-left;
-sleep 2;
+settle;
 shot c_ws1_again.ppm;
 key alt-f4;
-sleep 2;
-shot d_closed.ppm' >/dev/null 2>&1 || true
+settle;
+shot d_closed.ppm' >"$OUT/drive.log" 2>&1 || cat "$OUT/drive.log"
 
 for f in a_ws1 b_ws2 c_ws1_again d_closed; do
     [ -f "$OUT/$f.ppm" ] || { echo "FAIL: no framebuffer dump '$f' (boot or drive failed)"; exit 1; }

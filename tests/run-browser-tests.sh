@@ -43,7 +43,8 @@ while [ $i -lt 580 ]; do
     sleep 0.5; i=$((i+1))
 done
 if [ "$got" -ne 1 ]; then echo "FAIL: never reached desktop launch"; exit 1; fi
-sleep 2
+i=0
+until grep -aq "window for 'Shell'" "$SLOG" || [ $i -ge 580 ]; do sleep 0.5; i=$((i+1)); done
 
 key() { printf 'sendkey %s\n' "$1" | socat - UNIX-CONNECT:"$SOCK" >/dev/null 2>&1 || true; }
 key f9
@@ -89,10 +90,11 @@ echo "PASS: in-guest browser (page loaded over TLS)"
 
 pkill -KILL -P "$QPID" 2>/dev/null || true; kill -9 "$QPID" 2>/dev/null || true; wait "$QPID" 2>/dev/null || true; QPID=""
 echo "using the mouse in the browser: wheel, a selection, paste, and the corner of the window..."
-python3 tools/osdrive.py --boot-timeout 120 --out "$TMP" -c 'sleep 2; key f9; sleep 1; key ret; sleep 5; shot start.ppm;
-    wheel 800 500 -2; sleep 1; shot wheel.ppm; wheel 800 500 5; sleep 1; press 340 236; sleep 0.3; move 600 236; sleep 0.3;
-    release 640 236; sleep 1; shot selected.ppm; mclick 800 500; sleep 1; shot pasted.ppm; key esc;
-    press 1270 848; sleep 0.3; move 1100 760; sleep 0.3; release 1000 700; sleep 2; shot small.ppm' >"$TMP/drive.log" 2>&1
+python3 tools/osdrive.py --boot-timeout 120 --out "$TMP" -c '
+    wait-text window for '"'Shell'"'; settle; key f9; settle; key ret; wait-text window for '"'Browser"'; settle;
+    shot start.ppm; wheel 800 500 -2; settle; shot wheel.ppm; wheel 800 500 5; settle; press 340 236; sleep 0.3;
+    move 600 236; sleep 0.3; release 640 236; sleep 1; shot selected.ppm; mclick 800 500; sleep 1; shot pasted.ppm;
+    key esc; press 1270 848; sleep 0.3; move 1100 760; sleep 0.3; release 1000 700; settle; shot small.ppm' >"$TMP/drive.log" 2>&1
 python3 - "$TMP" <<'EOF'
 import sys
 

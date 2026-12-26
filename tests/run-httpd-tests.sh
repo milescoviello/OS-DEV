@@ -36,7 +36,8 @@ while [ $i -lt 580 ]; do
     sleep 0.5; i=$((i+1))
 done
 [ "$got" -eq 1 ] || { echo "FAIL: never reached desktop"; tail -6 "$SLOG"; exit 1; }
-sleep 1.5
+i=0
+until grep -aq "window for 'Shell'" "$SLOG" || [ $i -ge 580 ]; do sleep 0.5; i=$((i+1)); done
 
 sendkey() { printf 'sendkey %s\n' "$1" | socat - UNIX-CONNECT:"$SOCK" >/dev/null 2>&1 || true; sleep 0.25; }
 listening() { grep -q "tcp listening on port 80" "$SLOG" 2>/dev/null; }
