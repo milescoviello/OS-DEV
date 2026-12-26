@@ -89,7 +89,7 @@ fn a_page_is_recognized_by_its_color() {
 }
 
 #[test]
-fn a_buffer_of_the_graphics_card_is_fetched_at_each_commit() {
+fn a_buffer_of_the_graphics_card_is_fetched_when_it_is_attached() {
     const ARGB8888: u32 = u32::from_le_bytes(*b"AR24");
     const BUFFERS: u32 = 40;
     const PARAMETERS: u32 = 41;
@@ -108,6 +108,8 @@ fn a_buffer_of_the_graphics_card_is_fetched_at_each_commit() {
         request(&mut server, SURFACE, 1, &[BUFFER, 0, 0]);
         request(&mut server, SURFACE, 6, &[]);
         assert_eq!(server.host_mut().files[0].fetches.get(), count);
+        request(&mut server, SURFACE, 6, &[]);
+        assert_eq!(server.host_mut().files[0].fetches.get(), count, "nothing new was attached");
     }
     let mut layouts = Vec::new();
     server.visit_layers(0, |layer| layouts.push(layer.layout));

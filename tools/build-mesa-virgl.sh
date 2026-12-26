@@ -62,6 +62,9 @@ echo "==> staging into $LXROOT"
 mkdir -p "$LXROOT"
 rm -rf "$OUT/stage/usr/include" "$OUT/stage/usr/lib64/pkgconfig"
 ( cd "$OUT/stage" && tar cf - . ) | ( cd "$LXROOT" && tar xf - )
+# The host's libGL only passes calls on to drivers that register with it. Firefox prefers it and then finds none.
+rm -f "$LXROOT"/usr/lib64/libGL.so* "$LXROOT"/usr/lib64/libGLX.so* "$LXROOT"/usr/lib64/libGLdispatch.so* \
+    "$LXROOT"/usr/lib64/libOpenGL.so*
 
 for dep in libSPIRV-Tools.so libwayland-server.so.0; do
     if [ ! -e "$LXROOT/usr/lib64/$dep" ]; then

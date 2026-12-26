@@ -6,4 +6,4 @@ mod wayland;
 pub use cards::*;
 pub use instructions::*;
 pub use relocations::lxrelo;
-pub use wayland::lxwlraw;
+pub use wayland::{lxwlcard, lxwlraw};

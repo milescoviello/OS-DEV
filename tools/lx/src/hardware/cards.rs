@@ -1,5 +1,5 @@
 use std::fs::File;
-use std::os::fd::{AsFd, AsRawFd};
+use std::os::fd::{AsFd, AsRawFd, FromRawFd, OwnedFd};
 
 use crate::linux::Ending::Signal;
 use crate::linux::*;
@@ -43,22 +43,82 @@ fn number(card: &File, request: u64, which: u32) -> Result<u64, i32> {
 const SIDE: u32 = 64;
 const LEN: usize = (SIDE * SIDE * 4) as usize;
 
-fn check_buffer(report: &mut Report, card: &File) {
-    let [create, map, from_card, to_card, wait]: [u64; 5] = [0x44, 0x41, 0x46, 0x47, 0x48];
-    let pattern = |at: usize| (at * 7 + 13) as u8;
+const CREATE: u64 = 0x44;
+const MAP: u64 = 0x41;
+const FROM_CARD: u64 = 0x46;
+const TO_CARD: u64 = 0x47;
+
+fn pattern(at: usize) -> u8 {
+    (at * 7 + 13) as u8
+}
+
+fn create(card: &File) -> Result<u32, i32> {
     let mut words = [2, 1, 2, SIDE, SIDE, 1, 1, 0, 0, 0, 0, 0, LEN as u32, SIDE * 4];
-    report.check_eq(ask(card, create, &mut words), Ok(0), "a buffer of 64 by 64 dots");
-    let handle = words[10];
+    ask(card, CREATE, &mut words).map(|_| words[10])
+}
+
+fn map(card: &File, handle: u32) -> Result<Map, i32> {
     let mut place = [0, 0, handle, 0];
-    report.check_eq(ask(card, map, &mut place), Ok(0), "...has a place to map it");
+    ask(card, MAP, &mut place)?;
+    let offset = place[0] as usize | (place[1] as usize) << 32;
+    Map::new(LEN, READ | WRITE, SHARED, Some((card.as_fd(), offset)))
+}
+
+fn transfer(card: &File, direction: u64, handle: u32) -> Result<i32, i32> {
+    ask(card, direction, &mut [handle, 0, 0, 0, SIDE, SIDE, 1, 0, 0, SIDE * 4, 0])
+}
+
+fn share(card: &File, handle: u32) -> Result<OwnedFd, i32> {
+    const TO_DESCRIPTOR: u64 = 0x2D;
+    let mut words = [handle, 0, 0];
+    ask(card, TO_DESCRIPTOR, &mut words)?;
+    // SAFETY: the kernel made this descriptor for the caller.
+    Ok(unsafe { OwnedFd::from_raw_fd(words[2] as i32) })
+}
+
+fn open_card() -> File {
+    File::options().read(true).write(true).open(NODE).expect(NODE)
+}
+
+/// A picture with a known first dot, as another program or the compositor gets it.
+pub fn shared_picture() -> Result<(OwnedFd, [u32; 2]), i32> {
+    let card = open_card();
+    let handle = create(&card)?;
+    map(&card, handle)?.fill_with(pattern);
+    transfer(&card, TO_CARD, handle)?;
+    Ok((share(&card, handle)?, [SIDE, SIDE * 4]))
+}
+
+fn check_sharing(report: &mut Report) {
+    const FROM_DESCRIPTOR: u64 = 0x2E;
+    let picture = shared_picture();
+    let Ok((descriptor, _)) = &picture else {
+        return report.fail(format_args!("no picture to share: error {:?}", picture.err()));
+    };
+    let other = open_card();
+    let mut words = [0, 0, descriptor.as_raw_fd() as u32];
+    report.check_eq(ask(&other, FROM_DESCRIPTOR, &mut words), Ok(0), "another opening of the card takes the buffer");
+    let handle = words[0];
+    let area = map(&other, handle).expect("the shared buffer in memory");
+    area.fill(0);
+    report.check_eq(transfer(&other, FROM_CARD, handle), Ok(0), "...and asks for its bytes");
+    report.check_eq(area.first_wrong(pattern), None, "they are what the first one drew, though it is closed");
+}
+
+fn check_buffer(report: &mut Report, card: &File) {
+    const WAIT: u64 = 0x48;
+    let created = create(card);
+    report.check(created.is_ok(), "a buffer of 64 by 64 dots");
+    let handle = created.unwrap_or(0);
+    let mut place = [0, 0, handle, 0];
+    report.check_eq(ask(card, MAP, &mut place), Ok(0), "...has a place to map it");
     let offset = place[0] as usize | (place[1] as usize) << 32;
     let area = Map::new(LEN, READ | WRITE, SHARED, Some((card.as_fd(), offset))).expect("the buffer in memory");
     area.fill_with(pattern);
-    let transfer = || [handle, 0, 0, 0, SIDE, SIDE, 1, 0, 0, SIDE * 4, 0];
-    report.check_eq(ask(card, to_card, &mut transfer()), Ok(0), "its bytes go to the card");
+    report.check_eq(transfer(card, TO_CARD, handle), Ok(0), "its bytes go to the card");
     area.fill(0);
-    report.check_eq(ask(card, from_card, &mut transfer()), Ok(0), "...and come back");
-    report.check_eq(ask(card, wait, &mut [handle, 0]), Ok(0), "...once the card is done");
+    report.check_eq(transfer(card, FROM_CARD, handle), Ok(0), "...and come back");
+    report.check_eq(ask(card, WAIT, &mut [handle, 0]), Ok(0), "...once the card is done");
     report.check_eq(area.first_wrong(pattern), None, "they are the same");
     drop(area);
     let around = Map::anonymous(2 * LEN);
@@ -83,7 +143,7 @@ pub fn lxdrm(_: &[String]) -> i32 {
     const ABILITIES: u64 = 0x49;
     const ABILITY_BYTES: usize = 1384;
     let mut report = Report::new("LXDRM");
-    let card = File::options().read(true).write(true).open(NODE).expect(NODE);
+    let card = open_card();
     report.check(name(&card).is_ok_and(|(name, _)| name == "virtio_gpu"), "the driver is virtio_gpu");
     report.check(number(&card, GET_NUMBER, HAS_3D).is_ok_and(|value| value != 0), "the card draws in 3D");
     let mut abilities = [0_u32; ABILITY_BYTES / 4];
@@ -91,6 +151,7 @@ pub fn lxdrm(_: &[String]) -> i32 {
     let answer = ask(&card, ABILITIES, &mut [2, 2, place[0], place[1], ABILITY_BYTES as u32, 0]);
     report.check(answer == Ok(0) && abilities.iter().any(|&word| word != 0), "it says what it can draw");
     check_buffer(&mut report, &card);
+    check_sharing(&mut report);
     report.finish()
 }
 
@@ -100,7 +161,7 @@ pub fn lxnvdrm(_: &[String]) -> i32 {
     let [vendor, memory_number, chip_number]: [u64; 3] = [3, 8, 11];
     const OF_DEVICE: u32 = 0xFF << 16;
     let mut report = Report::new("LXNVDRM");
-    let card = File::options().read(true).write(true).open(NODE).expect(NODE);
+    let card = open_card();
     let (name, version) = name(&card).expect("DRM_IOCTL_VERSION");
     report.check(name == "nouveau" && version >= [1, 3, 1], format_args!("the driver is {name} {version:?}"));
     let mut new = [2 << 8, OF_DEVICE, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0x80, u32::MAX, u32::MAX];

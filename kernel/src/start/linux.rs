@@ -214,7 +214,7 @@ pub fn run_programs(options: &Options) {
 
 pub fn run_graphics_programs(options: &Options) {
     if options.lxgl {
-        let platform = if options.ffgpu {
+        let platform = if options.wltest {
             start::set_for_next(b"LXGL_WAYLAND=1");
             "the GL chain: EGL -> Mesa virgl -> our render node -> the host GPU (WAYLAND platform, as Firefox does it)"
         } else {
@@ -227,5 +227,8 @@ pub fn run_graphics_programs(options: &Options) {
     }
     if options.lxdrm {
         probe("lxdrm", &[]);
+        if options.wltest {
+            probe("lxwlcard", &[]);
+        }
     }
 }

@@ -456,7 +456,9 @@ impl<M: Memory> Client<M> {
         match buffer {
             Some(Some(content)) => {
                 commit = Some(Commit { surface: id, size: [content.layout.width, content.layout.height] });
-                content.memory.fetch(&content.layout);
+                if is_new {
+                    content.memory.fetch(&content.layout);
+                }
                 self.log_commit(host, id, &content);
                 self.objects.surface_mut(id)?.content = Some(content);
                 self.send(host, event::buffer::release(attached));

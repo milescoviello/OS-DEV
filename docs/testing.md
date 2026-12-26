@@ -72,5 +72,5 @@ every sleep, and the hash of a whole session must match `tests/recorded/programs
 - Words on the kernel command line that print more: `lxnettrace` (calls on sockets), `unixverbose` (local sockets),
   `polltrace` (waits of more than 3 s), `lxhist` (how often each Linux call was made). `env=NAME=VALUE` sets a variable for every Linux program, such as
   `env=EGL_LOG_LEVEL=debug`.
-- `nodma` reads IDE disks without DMA. `nvexec` starts an NVIDIA card, and `ffgpu` offers the graphics card to programs.
+- `nodma` reads IDE disks without DMA. `nvexec` starts an NVIDIA card.
 - `tools/pve-run.sh` runs the current build in a Proxmox VM with KVM. The host comes from `PVE_HOST`.

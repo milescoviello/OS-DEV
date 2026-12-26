@@ -17,6 +17,7 @@ pub const PATH: &[u8] = b"/dev/dri/renderD128";
 const MOST_NODES: usize = 16;
 const MOST_BUFFERS: usize = 512;
 const MOST_PAGES: usize = 4096;
+const SHOWN_PAGES: usize = 256;
 const PLACE_BYTES: u64 = 16 << 20;
 
 static USED: Lock<[bool; MOST_NODES]> = Lock::new([false; MOST_NODES]);
@@ -68,8 +69,14 @@ impl Buffer {
             return None;
         }
         self.pages.try_reserve_exact(count).ok()?;
-        for _ in 0..count {
-            self.pages.push(Frame::zeroed()?);
+        let run = if count >= SHOWN_PAGES { Frame::zeroed_run(count as u64) } else { None };
+        match run {
+            Some(run) => self.pages.extend(run),
+            None => {
+                for _ in 0..count {
+                    self.pages.push(Frame::zeroed()?);
+                }
+            }
         }
         let mut pieces: Vec<(u64, u32)> = Vec::new();
         pieces.try_reserve_exact(count).ok()?;

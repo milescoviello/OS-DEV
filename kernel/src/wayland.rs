@@ -2,12 +2,12 @@ use alloc::sync::Arc;
 use core::ffi::c_void;
 use core::fmt;
 use core::ptr::null_mut;
-use core::sync::atomic::{AtomicBool, Ordering::Relaxed};
 
 use wayland::{Counts, End, Host, Layer, Layout, Memory, Received, Server};
 
 use crate::descriptors::Step;
 use crate::descriptors::socket_programs::{receive_graphics_buffer, receive_shared_memory_file, send_memory_file};
+use crate::display::virtio_gpu;
 use crate::ipc::socket;
 use crate::lock::TaskLock;
 use crate::memory_files::{self, Shared};
@@ -25,8 +25,6 @@ pub struct Kernel {
 }
 
 static SERVER: TaskLock<Server<Kernel>> = TaskLock::new(Server::new(Kernel { listener: None }));
-
-pub static OFFERS_GRAPHICS_CARD: AtomicBool = AtomicBool::new(false);
 
 /// The compositor keeps a copy of its own of what the graphics card drew.
 #[derive(Clone)]
@@ -144,7 +142,7 @@ impl Host for Kernel {
     }
 
     fn has_render_node(&self) -> bool {
-        OFFERS_GRAPHICS_CARD.load(Relaxed)
+        virtio_gpu::has_3d()
     }
 
     fn log(&self, line: fmt::Arguments) {
