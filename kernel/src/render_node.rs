@@ -1,11 +1,13 @@
 mod requests;
 
+use alloc::sync::Arc;
 use alloc::vec::Vec;
 
-use crate::display::virtio_gpu;
+use crate::display::virtio_gpu::{self, Transfer};
 use crate::lock::{Lock, TaskLock};
-use crate::memory::PAGE;
 use crate::memory::frames::Frame;
+use crate::memory::{PAGE, window};
+use crate::memory_files;
 use crate::nvidia;
 use core::sync::atomic::{AtomicU32, Ordering::Relaxed};
 
@@ -29,7 +31,7 @@ enum Card {
 /// can name it.
 struct Objects {
     has_context: bool,
-    buffers: Vec<Option<Buffer>>,
+    buffers: Vec<Option<Arc<Buffer>>>,
 }
 
 pub struct Node {
@@ -38,8 +40,9 @@ pub struct Node {
     objects: TaskLock<Objects>,
 }
 
-/// The graphics card stops using the pages when its resource is removed, which happens before they are freed.
-struct Buffer {
+/// Programs pass it to each other and to the compositor, and the last one that has it removes it. The graphics card stops
+/// using the pages when its resource is removed, which happens before they are freed.
+pub struct Buffer {
     resource: u32,
     pages: Vec<Frame>,
 }
@@ -79,17 +82,38 @@ impl Buffer {
         virtio_gpu::attach_memory(self.resource, &pieces)
     }
 
-    fn bytes(&self) -> u64 {
+    pub fn resource(&self) -> u32 {
+        self.resource
+    }
+
+    pub fn bytes(&self) -> u64 {
         self.pages.len() as u64 * PAGE
+    }
+
+    /// The card writes into the buffer's own pages, which the program draws over while the picture is on the screen.
+    pub fn fetch_into(&self, file: memory_files::File, size: [u32; 2], row_bytes: u32) -> Option<()> {
+        const NO_CONTEXT: u32 = 0;
+        const ONE_LAYER: u32 = 1;
+        let [width, height] = size;
+        let corner_and_size = [0, 0, 0, width, height, ONE_LAYER];
+        let transfer = Transfer { is_to_host: false, corner_and_size, offset: 0, level: 0, row_bytes, layer_bytes: 0 };
+        virtio_gpu::transfer_3d(NO_CONTEXT, self.resource, &transfer)?;
+        let bytes = (u64::from(row_bytes) * u64::from(height)).min(self.bytes());
+        for (page, offset) in self.pages.iter().zip((0..bytes).step_by(PAGE as usize)) {
+            let len = (bytes - offset).min(PAGE) as usize;
+            // SAFETY: the page belongs to this buffer, and other users change it only byte by byte.
+            file.write(offset, unsafe { core::slice::from_raw_parts(window(page.address()), len) })?;
+        }
+        Some(())
     }
 }
 
 impl Objects {
-    fn get(&self, handle: u32) -> Option<&Buffer> {
+    fn get(&self, handle: u32) -> Option<&Arc<Buffer>> {
         self.buffers.get((handle as usize).checked_sub(1)?)?.as_ref()
     }
 
-    fn add(&mut self, buffer: Buffer) -> Option<u32> {
+    fn add(&mut self, buffer: Arc<Buffer>) -> Option<u32> {
         let free = self.buffers.iter().position(Option::is_none);
         let index = free.unwrap_or(self.buffers.len());
         if free.is_none() {
@@ -105,7 +129,7 @@ impl Objects {
     }
 
     fn handle_of(&self, resource: u32) -> Option<u32> {
-        let is_it = |buffer: &Option<Buffer>| buffer.as_ref().is_some_and(|buffer| buffer.resource == resource);
+        let is_it = |buffer: &Option<Arc<Buffer>>| buffer.as_ref().is_some_and(|buffer| buffer.resource == resource);
         self.buffers.iter().position(is_it).map(|index| index as u32 + 1)
     }
 }
@@ -135,7 +159,7 @@ impl Node {
 
     pub fn bytes_at(&self, offset: u64) -> u64 {
         let objects = self.objects.lock();
-        objects.get((offset / PLACE_BYTES) as u32).map_or(0, Buffer::bytes)
+        objects.get((offset / PLACE_BYTES) as u32).map_or(0, |buffer| buffer.bytes())
     }
 
     pub fn page_at(&self, offset: u64, page: u64) -> Option<Frame> {

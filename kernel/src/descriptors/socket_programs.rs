@@ -13,6 +13,7 @@ use crate::memory_files;
 use crate::net::datagrams::Datagram;
 use crate::net::stream::{Ends, Stream};
 use crate::net::{server, sockets};
+use crate::render_node::Buffer;
 use abi::{EBADF, EISCONN, ENOBUFS, ENOTSOCK, EOPNOTSUPP};
 
 const DOES_NOT_WAIT: c_int = 0x800;
@@ -111,6 +112,13 @@ pub fn receive_shared_memory_file(end: c_int) -> Result<memory_files::File, &'st
         socket::put_file_back(end, open);
     }
     file
+}
+
+pub fn receive_graphics_buffer(end: c_int) -> Option<Arc<Buffer>> {
+    match &socket::receive_file(end)?.kind {
+        Kind::Buffer(buffer) => Some(buffer.0.clone()),
+        _ => None,
+    }
 }
 
 pub fn send_memory_file(end: c_int, name: &[u8], data: &[u8]) -> Option<()> {

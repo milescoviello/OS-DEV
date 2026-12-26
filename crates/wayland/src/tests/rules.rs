@@ -87,3 +87,43 @@ fn a_page_is_recognized_by_its_color() {
     assert_eq!(percent(0x101820), Some(([100, 100], 1, 100)));
     assert_eq!(percent(0x101821), Some(([100, 100], 1, 0)));
 }
+
+#[test]
+fn a_buffer_of_the_graphics_card_is_fetched_at_each_commit() {
+    const ARGB8888: u32 = u32::from_le_bytes(*b"AR24");
+    const BUFFERS: u32 = 40;
+    const PARAMETERS: u32 = 41;
+    const SURFACE: u32 = 42;
+    const BUFFER: u32 = 43;
+    let mut server = connected(FILE_BYTES);
+    server.host_mut().ends[0].files.push_back(0);
+    request(&mut server, 2, 0, &[10, 0, 3, BUFFERS]);
+    request(&mut server, BUFFERS, 1, &[PARAMETERS]);
+    request(&mut server, PARAMETERS, 1, &[0, 256, 512, 0, 0]);
+    request(&mut server, PARAMETERS, 3, &[BUFFER, 100, 50, ARGB8888, 0]);
+    request(&mut server, PARAMETERS, 0, &[]);
+    request(&mut server, COMPOSITOR, 0, &[SURFACE]);
+    assert_eq!(server.host_mut().files[0].fetches.get(), 0);
+    for count in 1..=2 {
+        request(&mut server, SURFACE, 1, &[BUFFER, 0, 0]);
+        request(&mut server, SURFACE, 6, &[]);
+        assert_eq!(server.host_mut().files[0].fetches.get(), count);
+    }
+    let mut layouts = Vec::new();
+    server.visit_layers(0, |layer| layouts.push(layer.layout));
+    let [layout] = layouts[..] else { panic!("{} layers", layouts.len()) };
+    assert_eq!([layout.width, layout.height, layout.row_bytes, layout.start as u32], [100, 50, 512, 256]);
+}
+
+#[test]
+fn a_graphics_buffer_that_does_not_fit_is_refused() {
+    let mut server = connected(FILE_BYTES);
+    server.host_mut().ends[0].files.push_back(0);
+    request(&mut server, 2, 0, &[10, 0, 3, 40]);
+    request(&mut server, 40, 1, &[41]);
+    request(&mut server, 41, 1, &[0, 0, 4096, 0, 0]);
+    server.host_mut().ends[0].sent.clear();
+    request(&mut server, 41, 3, &[43, 1024, 1024, u32::from_le_bytes(*b"XR24"), 0]);
+    let sent = &server.host_mut().ends[0].sent;
+    assert_eq!((sent[0], sent[4], sent[8]), (1, 0, 41), "an error of the display about the parameters");
+}

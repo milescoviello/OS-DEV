@@ -5,7 +5,7 @@ const FIRST_MEGABYTE: u64 = 1 << 20;
 const USABLE: u32 = 1;
 const TRUE_COLOUR: u8 = 1;
 const MOST_RANGES: usize = 128;
-const LONGEST_LINE: usize = 4096;
+pub const LONGEST_LINE: usize = 4096;
 
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Framebuffer {

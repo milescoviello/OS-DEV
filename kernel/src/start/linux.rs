@@ -172,16 +172,8 @@ fn run_probes() {
     log!("[lxabi] TLB shootdowns performed: {}", flush::count());
 }
 
-fn set_environment(options: &Options) {
-    if options.glverbose {
-        ["EGL_LOG_LEVEL=debug", "MESA_DEBUG=1", "LIBGL_DEBUG=verbose"]
-            .into_iter()
-            .for_each(|variable| start::set_for_all(variable.as_bytes()));
-    }
-}
-
 pub fn run_programs(options: &Options) {
-    set_environment(options);
+    options.variables().for_each(start::set_for_all);
     show_root();
     prepare_files();
     if options.lxdesktop {

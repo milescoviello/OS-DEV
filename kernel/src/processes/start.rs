@@ -23,6 +23,7 @@ const VARIABLES: [&[u8]; 31] = [
     b"XDG_RUNTIME_DIR=/run",
     b"WAYLAND_DISPLAY=wayland-0",
     b"GDK_BACKEND=wayland",
+    b"EGL_PLATFORM=wayland",
     b"MOZ_ENABLE_WAYLAND=1",
     b"MOZ_DISABLE_CONTENT_SANDBOX=1",
     b"MOZ_DISABLE_GMP_SANDBOX=1",
@@ -36,7 +37,6 @@ const VARIABLES: [&[u8]; 31] = [
     b"MOZ_DISABLE_WAYLAND_PROXY=1",
     b"MOZ_X11_EGL=0",
     b"MOZ_DISABLE_GPU_PROCESS=1",
-    b"MOZ_WEBRENDER_SOFTWARE=1",
     b"CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC=1",
     b"NO_AT_BRIDGE=1",
     b"GTK_A11Y=none",
@@ -49,7 +49,7 @@ const VARIABLES: [&[u8]; 31] = [
     b"TMPDIR=/tmp",
 ];
 const WITH_GRAPHICS_CARD: [&[u8]; 2] = [b"LIBGL_ALWAYS_SOFTWARE=0", b"MOZ_ACCELERATED=1"];
-const WITHOUT_GRAPHICS_CARD: [&[u8]; 2] = [b"LIBGL_ALWAYS_SOFTWARE=1", b"MOZ_ACCELERATED=0"];
+const WITHOUT_GRAPHICS_CARD: [&[u8]; 2] = [b"LIBGL_ALWAYS_SOFTWARE=1", b"MOZ_WEBRENDER_SOFTWARE=1"];
 
 struct Wishes {
     for_all: Vec<Vec<u8>>,

@@ -48,6 +48,7 @@ impl<S: System> Desktop<S> {
 
     pub fn meet_clients(&mut self) -> bool {
         for index in 0..S::MOST_CLIENTS {
+            self.fit_client(index);
             if self.windows.has_room() {
                 self.open_client(index);
             }
@@ -60,20 +61,43 @@ impl<S: System> Desktop<S> {
         has_drawn
     }
 
+    fn client_size(&self, index: usize) -> Option<[i32; 2]> {
+        let client = self.system.client(index).filter(|client| client.has_window)?;
+        Some(client.size).filter(|size| !size.contains(&0))
+    }
+
+    fn client_area(&self, [width, height]: [i32; 2], [x, y]: [i32; 2]) -> Area {
+        let [screen, screen_height] = [self.layout.width, self.layout.height];
+        let whole = [(width + 14).min(screen - 8), (height + TITLE_HEIGHT + 14).min(screen_height - 8)];
+        Area::new(x, y, whole[0], whole[1]).moved_inside(2, [screen - 4, screen_height - TASKBAR - 4])
+    }
+
+    /// The first picture of a program that draws with the graphics card is a single dot.
+    fn fit_client(&mut self, index: usize) {
+        let Some(size) = self.client_size(index) else { return };
+        let is_old = |window: &&mut Window<S::Program>| {
+            window.client() == Some(index) && window.restores_to.is_none() && window.fits_client_size != size
+        };
+        let Some(place) = self.windows.list_mut().iter_mut().find(is_old).map(|window| [window.area.x, window.area.y])
+        else {
+            return;
+        };
+        let area = self.client_area(size, place);
+        for window in self.windows.list_mut().iter_mut().filter(|window| window.client() == Some(index)) {
+            (window.area, window.fits_client_size) = (area, size);
+        }
+        self.needs_drawing = true;
+    }
+
     fn open_client(&mut self, index: usize) {
-        let Some(client) = self.system.client(index).filter(|client| client.has_window) else { return };
-        let [width, height] = client.size;
-        let has_window = self.windows.everywhere().any(|window| window.client() == Some(index));
-        if has_window || width == 0 || height == 0 {
+        let Some(size) = self.client_size(index) else { return };
+        if self.windows.everywhere().any(|window| window.client() == Some(index)) {
             return;
         }
         self.opened += 1;
         let step = self.opened % 6 * 26;
-        let [screen, screen_height] = [self.layout.width, self.layout.height];
-        let whole = [(width + 14).min(screen - 8), (height + TITLE_HEIGHT + 14).min(screen_height - 8)];
-        let area = Area::new(150 + step, 60 + step, whole[0], whole[1])
-            .moved_inside(2, [screen - 4, screen_height - TASKBAR - 4]);
-        let window = Window::new(area, Content::Client(index));
+        let ([width, height], area) = (size, self.client_area(size, [150 + step, 60 + step]));
+        let window = Window { fits_client_size: size, ..Window::new(area, Content::Client(index)) };
         let canvas = window.canvas();
         let title = self.system.client_title(index);
         self.system.log(format_args!(
