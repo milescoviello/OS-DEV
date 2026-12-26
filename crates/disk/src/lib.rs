@@ -10,6 +10,7 @@ pub mod iso;
 pub mod journal;
 pub mod partition;
 pub mod raid;
+pub mod sparse;
 #[cfg(test)]
 mod test_disk;
 

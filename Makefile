@@ -49,7 +49,7 @@ TESTAUDIOFLAGS := -device AC97,audiodev=snd0 -audiodev none,id=snd0
 HDAAUDIOFLAGS := -device intel-hda -device hda-output,audiodev=snd0 -audiodev $(AUDIODEV),id=snd0
 TESTHDAFLAGS := -device intel-hda -device hda-output,audiodev=snd0 -audiodev none,id=snd0
 
-.PHONY: all stackusagetest guestlogintest nodetest selfhosttest linuxabitest run run-rtl8139 run-virtio-net run-hda test rtl8139test virtionettest virtioblktest virtiorngtest virtioconsoletest nvmetest floppytest parttest blockdevtest raidtest nodisktest ahcitest atapitest atalba48test idedmatest virtiogputest rendernodetest svgatest firstkeystest usbstoragetest usbkbdtest ehcitest xhcitest usblatetest desktoptest ipctest hdatest httpdtest lxinettest claudetest waylandtest firefoxtest firefoxpagetest lanreachabletest claudebashtest firefoxonscreentest faultvaddrtest readerstest check check-all clean
+.PHONY: all usb loadeddisktest stackusagetest guestlogintest nodetest selfhosttest linuxabitest run run-rtl8139 run-virtio-net run-hda test rtl8139test virtionettest virtioblktest virtiorngtest virtioconsoletest nvmetest floppytest parttest blockdevtest raidtest nodisktest ahcitest atapitest atalba48test idedmatest virtiogputest rendernodetest svgatest firstkeystest usbstoragetest usbkbdtest ehcitest xhcitest usblatetest desktoptest ipctest hdatest httpdtest lxinettest claudetest waylandtest firefoxtest firefoxpagetest lanreachabletest claudebashtest firefoxonscreentest faultvaddrtest readerstest check check-all clean
 
 all: $(KERNEL) $(DISK)
 
@@ -421,13 +421,6 @@ iso-bringup: $(KERNEL)
 	grub-mkrescue -d /usr/lib/grub/i386-pc -o $(BUILD)/os-bringup.iso $(BUILD)/isodir-bringup
 	@echo "Built $(BUILD)/os-bringup.iso (cmdline: netcon) — dd to USB: dd if=$(BUILD)/os-bringup.iso of=/dev/sdX bs=4M"
 
-efi-bringup: $(KERNEL)
-	printf 'set timeout=0\nset default=0\ninsmod all_video\nmenuentry "OS-DEV (netcon bring-up)" {\n\tmultiboot2 /boot/kernel32.elf netcon nodisk watchdog\n\tboot\n}\n' > $(BUILD)/grub-efi-bringup.cfg
-	grub-mkstandalone -O x86_64-efi -o $(BUILD)/BOOTX64-bringup.EFI \
-	    --modules="multiboot2 normal all_video efi_gop part_gpt fat" \
-	    "boot/grub/grub.cfg=$(BUILD)/grub-efi-bringup.cfg" "boot/kernel32.elf=$(KERNEL)"
-	@echo "Built $(BUILD)/BOOTX64-bringup.EFI (cmdline: netcon) — copy to <USB>/EFI/BOOT/BOOTX64.EFI on a FAT ESP"
-
 run-rtl8139: $(KERNEL) $(DISK)
 	$(QEMU) $(QEMUFLAGS) $(ACCEL) -kernel $(KERNEL) $(DISKFLAGS) $(RTLNICFLAGS) $(USBFLAGS) $(AUDIOFLAGS) -serial stdio
 
@@ -586,6 +579,29 @@ fatjournaltest: $(KERNEL) $(DISK)
 netcontest: $(KERNEL) $(DISK)
 	@tests/run-netcon-test.sh
 
+# GRUB reads the images through the firmware and leaves them in memory below 4 GiB, so the kernel needs no driver for the
+# stick, and what is in LINUX_IMG has to be smaller than about 2 GiB. Its empty pages are left out.
+USB := $(BUILD)/usb
+LINUX_IMG ?=
+USB_OPTIONS ?= nodisk netcon
+usb: $(KERNEL) $(DISK) $(LINUX_IMG)
+	mkdir -p $(USB)/EFI/BOOT $(USB)/osdev
+	cp $(DISK) $(USB)/osdev/boot.img
+	$(if $(LINUX_IMG),tools/pack-image.py $(LINUX_IMG) $(USB)/osdev/linux.img)
+	printf '%s\n' 'set timeout=3' 'insmod all_video' 'search --no-floppy --file --set=root /osdev/boot.img' \
+	    $(if $(LINUX_IMG),'menuentry "OS-DEV with Linux programs" {' \
+	        'multiboot2 (memdisk)/boot/kernel32.elf lxdesktop $(USB_OPTIONS)' \
+	        'module2 /osdev/boot.img' 'module2 /osdev/linux.img' '}') \
+	    'menuentry "OS-DEV" {' 'multiboot2 (memdisk)/boot/kernel32.elf nodisk netcon' 'module2 /osdev/boot.img' '}' \
+	    > $(BUILD)/grub-usb.cfg
+	grub-mkstandalone -O x86_64-efi -o $(USB)/EFI/BOOT/BOOTX64.EFI \
+	    --modules="multiboot2 normal all_video efi_gop part_gpt part_msdos fat search search_fs_file" \
+	    "boot/grub/grub.cfg=$(BUILD)/grub-usb.cfg" "boot/kernel32.elf=$(KERNEL)"
+	@echo "Built $(USB) — copy what is in it to a FAT-formatted USB stick"
+
+loadeddisktest: $(KERNEL) $(DISK)
+	@tests/run-loaded-disk-tests.sh
+
 efitest: $(KERNEL) $(DISK)
 	@tests/run-efi-netcon-test.sh
 
@@ -647,7 +663,7 @@ firefoxconsistencytest:
 
 HOST_SUITES := xkbtest ext2test programtest
 GUEST_SUITES := stackusagetest guestlogintest waylandtest browsertest gfxtest desktoptest httpdtest usbkbdtest lxinettest boottest featuretest kstacktest ustacktest wxtest smeptest smpthreadtest smpschedtest \
-	journalguesttest fatjournaltest netcontest gdbstubtest efitest rtl8139test virtionettest virtioblktest virtiorngtest \
+	journalguesttest fatjournaltest netcontest gdbstubtest loadeddisktest efitest rtl8139test virtionettest virtioblktest virtiorngtest \
 	virtioconsoletest nvmetest floppytest parttest blockdevtest raidtest nodisktest ahcitest atapitest atalba48test idedmatest \
 	virtiogputest rendernodetest svgatest firstkeystest usbstoragetest ehcitest xhcitest usblatetest hdatest ipctest faultvaddrtest readerstest linuxabitest
 

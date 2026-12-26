@@ -28,18 +28,15 @@ for c in /usr/share/edk2/OvmfX64/OVMF_VARS.fd /usr/share/edk2-ovmf/OVMF_VARS.fd 
 done
 [ -n "$OVMF" ] && [ -n "$VARS" ] || { echo "SKIP: efi-netcon test (OVMF firmware not found)"; exit 0; }
 
-echo "building the netcon bring-up EFI image + ESP..."
-make efi-bringup >/dev/null 2>&1 || { echo "FAIL: make efi-bringup"; exit 1; }
-mkdir -p "$TMP/esp/EFI/BOOT"
-cp build/BOOTX64-bringup.EFI "$TMP/esp/EFI/BOOT/BOOTX64.EFI"
+echo "laying out the USB stick..."
+make usb USB="$TMP/usb" >/dev/null 2>&1 || { echo "FAIL: make usb"; exit 1; }
 cp "$VARS" "$TMP/vars.fd"
 
 echo "booting through GRUB (multiboot2) under OVMF, host->guest :$HPORT -> :2323..."
 timeout -s KILL 90 "$QEMU" -accel kvm -accel tcg -machine q35 -m 256M -snapshot -no-reboot -no-shutdown \
     -drive if=pflash,format=raw,readonly=on,file="$OVMF" \
     -drive if=pflash,format=raw,file="$TMP/vars.fd" \
-    -drive file=fat:"$TMP/esp",format=raw \
-    -drive file=build/fat.img,format=raw,if=ide \
+    -drive file=fat:"$TMP/usb",format=raw \
     -netdev user,id=n0,hostfwd=tcp::$HPORT-:2323 -device e1000,netdev=n0 \
     -display none -serial file:"$SLOG" >"$TMP/qemu.err" 2>&1 &
 QPID=$!
@@ -65,7 +62,7 @@ try:
     try: b += s.recv(4096)
     except socket.timeout: pass
     # Several commands at once can lose their answers in the emulated card.
-    for c in (b"echo EFI_MB2_OK\n", b"uptime\n", b"pci\n"):
+    for c in (b"echo EFI_MB2_OK\n", b"uptime\n", b"pci\n", b"cat README.TXT\n"):
         s.send(c); time.sleep(0.5)
         try:
             while True:
@@ -87,8 +84,9 @@ boots=$(grep -c "launching the desktop" "$SLOG" 2>/dev/null || echo 0)
 if grep -q "\[netcon\] debug console" "$SLOG" 2>/dev/null \
    && printf '%s' "$out" | grep -q "network debug console" \
    && printf '%s' "$out" | grep -q "EFI_MB2_OK" \
+   && printf '%s' "$out" | grep -q "FAT32 disk read by our own driver" \
    && [ "$boots" = "1" ]; then
-    echo "PASS: GRUB multiboot2 (UEFI/OVMF) delivered the kernel cmdline; netcon came up and is reachable over TCP"
+    echo "PASS: GRUB (UEFI/OVMF) hands over the command line and the disk image, and the console shows a file of it over TCP"
     echo "  boot count      : $boots (expected 1 — no reboot loop)"
     echo "  netcon banner   : $(printf '%s' "$out" | grep -o 'network debug console.*' | head -1)"
     echo "  netcon line     : $(grep -o '\[netcon\] debug console.*' "$SLOG" | head -1)"

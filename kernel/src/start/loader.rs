@@ -5,6 +5,7 @@ const FIRST_MEGABYTE: u64 = 1 << 20;
 const USABLE: u32 = 1;
 const TRUE_COLOUR: u8 = 1;
 const MOST_RANGES: usize = 128;
+const MOST_IMAGES: usize = crate::storage::memory::MOST_LOADED;
 pub const LONGEST_LINE: usize = 4096;
 
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -20,6 +21,8 @@ pub struct Report<'a> {
     pub framebuffer: Option<Framebuffer>,
     ranges: [Range<u64>; MOST_RANGES],
     count: usize,
+    images: [Range<u64>; MOST_IMAGES],
+    image_count: usize,
 }
 
 type LowMemory<'a> = dyn Fn(u32, usize) -> &'a [u8];
@@ -47,10 +50,29 @@ fn framebuffer(bytes: &[u8]) -> Option<Framebuffer> {
 }
 
 impl<'a> Report<'a> {
-    const EMPTY: Self = Self { command_line: &[], framebuffer: None, ranges: [const { 0..0 }; MOST_RANGES], count: 0 };
+    const EMPTY: Self = Self {
+        command_line: &[],
+        framebuffer: None,
+        ranges: [const { 0..0 }; MOST_RANGES],
+        count: 0,
+        images: [const { 0..0 }; MOST_IMAGES],
+        image_count: 0,
+    };
 
     pub fn usable_memory(&self) -> &[Range<u64>] {
         &self.ranges[..self.count]
+    }
+
+    pub fn disk_images(&self) -> &[Range<u64>] {
+        &self.images[..self.image_count]
+    }
+
+    fn add_image(&mut self, module: &[u8]) {
+        let image = u64::from(number(module, 0))..u64::from(number(module, 4));
+        if let Some(place) = self.images.get_mut(self.image_count).filter(|_| !image.is_empty()) {
+            *place = image;
+            self.image_count += 1;
+        }
     }
 
     fn add(&mut self, range: Range<u64>) {
@@ -75,12 +97,18 @@ impl<'a> Report<'a> {
 
     fn first_version(info: &[u8], low_memory: &LowMemory<'a>) -> Self {
         const HAS_COMMAND_LINE: u32 = 1 << 2;
+        const HAS_MODULES: u32 = 1 << 3;
+        const MODULE: usize = 16;
         const HAS_MEMORY_MAP: u32 = 1 << 6;
         const HAS_FRAMEBUFFER: u32 = 1 << 12;
         let mut report = Self::EMPTY;
         let has = |flag| number(info, 0) & flag != 0;
         if has(HAS_COMMAND_LINE) && number(info, 16) != 0 {
             report.command_line = text(low_memory(number(info, 16), LONGEST_LINE));
+        }
+        if has(HAS_MODULES) {
+            let modules = low_memory(number(info, 24), (number(info, 20) as usize).min(MOST_IMAGES) * MODULE);
+            modules.as_chunks::<MODULE>().0.iter().for_each(|module| report.add_image(module));
         }
         if has(HAS_MEMORY_MAP) {
             let mut map = low_memory(number(info, 48), number(info, 44) as usize);
@@ -105,6 +133,7 @@ impl<'a> Report<'a> {
             match number(rest, 0) {
                 0 => break,
                 1 => report.command_line = text(content),
+                3 => report.add_image(content),
                 4 => memory_kib = number(content, 4),
                 6 => {
                     let size = (number(content, 0) as usize).max(24);
@@ -161,18 +190,23 @@ mod tests {
         assert_eq!(report.usable_memory(), [0..0x9F000, 0x10_0000..0x800_0000]);
         let screen = Framebuffer { address: 0xFD00_0000, size: [2560, 1440], row_bytes: 10_240, bits: 32 };
         assert_eq!(report.framebuffer, Some(screen));
+        assert_eq!(report.disk_images(), [0x20_0000..0x30_0000, 0x40_0000..0x40_0200]);
     }
 
     #[test]
     fn the_first_version_is_read() {
         let map: Vec<u8> = MAP.iter().flat_map(|range| [numbers(&[20]), entry(range)].concat()).collect();
         let mut info = vec![0; 116];
-        for (at, value) in [(0, 1 << 2 | 1 << 6 | 1 << 12), (16, 0x1000), (44, map.len() as u32), (48, 0x2000)] {
+        let modules = numbers(&[0x20_0000, 0x30_0000, 0, 0, 0x40_0000, 0x40_0200, 0, 0]);
+        let flags = 1 << 2 | 1 << 3 | 1 << 6 | 1 << 12;
+        let numbers = [(0, flags), (16, 0x1000), (20, 2), (24, 0x3000), (44, map.len() as u32), (48, 0x2000)];
+        for (at, value) in numbers {
             info[at..at + 4].copy_from_slice(&u32::to_le_bytes(value));
         }
         info[88..110].copy_from_slice(&screen());
         let low_memory = move |start: u32, len: usize| match start {
             0x1000 => LINE,
+            0x3000 => &*Box::leak(modules[..len].to_vec().into_boxed_slice()),
             _ => &*Box::leak(map[..len].to_vec().into_boxed_slice()),
         };
         assert_is_right(&Report::first_version(&info, &low_memory));
@@ -181,7 +215,10 @@ mod tests {
     #[test]
     fn the_second_version_is_read() {
         let entries: Vec<u8> = MAP.iter().flat_map(|range| [entry(range), numbers(&[0])].concat()).collect();
-        let parts = [(1, LINE.to_vec()), (6, [numbers(&[24, 0]), entries].concat()), (8, screen()), (0, Vec::new())];
+        let image = |start, end| (3, [&numbers(&[start, end])[..], b"disk\0"].concat());
+        let map = (6, [numbers(&[24, 0]), entries].concat());
+        let images = [image(0x20_0000, 0x30_0000), image(0x40_0000, 0x40_0200)];
+        let parts = [(1, LINE.to_vec()), map, (8, screen())].into_iter().chain(images).chain([(0, Vec::new())]);
         let mut info = vec![0; 8];
         for (kind, content) in parts {
             info.extend(numbers(&[kind, content.len() as u32 + 8]));

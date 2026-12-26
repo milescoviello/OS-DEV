@@ -5,6 +5,7 @@ use disk::journal::{self, Journal};
 use disk::{Disk, SECTOR};
 
 use super::ata::Drive;
+use super::memory::{Memory, loaded};
 use crate::files::{self, Entry, Error, FileSystem, Kind, Path, Result, Status};
 use crate::lock::TaskLock;
 use crate::log;
@@ -19,21 +20,55 @@ const LONGEST_PATH: usize = 200;
 
 /// Reading takes no lock: a program's memory can be part of a file here, so a page fault while the writer copies from it
 /// reads the volume in the middle of a change.
-static READER: Once<Option<Volume<Drive>>> = Once::new();
-static WRITER: TaskLock<Option<Writer<Drive>>> = TaskLock::new(None);
+static READER: Once<Option<Volume<Source>>> = Once::new();
+static WRITER: TaskLock<Option<Writer<Source>>> = TaskLock::new(None);
+
+#[derive(Clone, Copy)]
+enum Source {
+    Drive(Drive),
+    Memory(Memory),
+}
+
+impl Disk for Source {
+    fn read(&self, first: u64, out: &mut [u8]) -> Option<()> {
+        match self {
+            Self::Drive(drive) => drive.read(first, out),
+            Self::Memory(memory) => memory.read(first, out),
+        }
+    }
+
+    fn write(&self, first: u64, data: &[u8]) -> Option<()> {
+        match self {
+            Self::Drive(drive) => drive.write(first, data),
+            Self::Memory(memory) => memory.write(first, data),
+        }
+    }
+}
+
+impl fmt::Display for Source {
+    fn fmt(&self, out: &mut fmt::Formatter) -> fmt::Result {
+        out.write_str(match self {
+            Self::Drive(_) => "ATA primary master",
+            Self::Memory(_) => "an image from the boot loader",
+        })
+    }
+}
 
 pub struct Boot;
 
 pub static BOOT: Boot = Boot;
 
-pub fn mount() -> Option<()> {
-    let volume = READER.get(|| Volume::open(DRIVE, 0)).as_ref()?;
-    let (journal, _) = Journal::open(DRIVE, volume.end())?;
+pub fn mount(may_use_drives: bool) -> Option<impl fmt::Display> {
+    let drive = may_use_drives.then_some(Source::Drive(DRIVE));
+    let is_fat = |source: &Source| Volume::open(*source, 0).is_some();
+    let source = loaded().map(Source::Memory).chain(drive).find(is_fat)?;
+    let volume = READER.get(|| Volume::open(source, 0)).as_ref()?;
+    let (journal, _) = Journal::open(source, volume.end())?;
     *WRITER.lock() = Some(Writer::new(Volume::open(journal, 0)?));
-    Some(())
+    Some(source)
 }
 
-fn volume() -> Option<&'static Volume<Drive>> {
+fn volume() -> Option<&'static Volume<Source>> {
     READER.done()?.as_ref()
 }
 
@@ -52,7 +87,7 @@ fn read(path: &[u8], offset: u64, out: &mut [u8]) -> Option<usize> {
     volume()?.read_file(&file, offset, out)
 }
 
-fn change<T>(change: impl FnOnce(&mut Writer<Drive>, u32) -> Option<T>) -> Option<T> {
+fn change<T>(change: impl FnOnce(&mut Writer<Source>, u32) -> Option<T>) -> Option<T> {
     let start = start()?;
     change(WRITER.lock().as_mut()?, start)
 }

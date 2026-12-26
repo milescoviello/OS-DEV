@@ -6,10 +6,11 @@ use core::fmt::{self, Write};
 use core::sync::atomic::{AtomicUsize, Ordering::*};
 
 use disk::ext2::Volume;
-use disk::{Disk, SECTOR, fat, iso};
+use disk::{Disk, fat, iso};
 use ext2::Files;
 
 use super::list::volume_starts;
+use super::memory::{Memory, loaded};
 use super::{Device, cache, devices, find_all_once};
 use crate::files::{Entry, Error, FileSystem, Kind, Path, Result, Run, Status};
 use crate::lock::TaskLock;
@@ -19,17 +20,6 @@ use crate::once::Once;
 const MOST_MOUNTS: usize = 8;
 const SMALLEST_IMAGE: usize = 1024;
 const MOST_LISTED: usize = 32;
-
-#[derive(Clone, Copy)]
-struct Memory {
-    start: *mut u8,
-    sectors: u64,
-}
-
-// SAFETY: whoever mounted the memory gave it away, and it stays allocated.
-unsafe impl Send for Memory {}
-// SAFETY: as above. The file systems keep their own changes apart.
-unsafe impl Sync for Memory {}
 
 #[derive(Clone, Copy)]
 enum Source {
@@ -54,33 +44,18 @@ static MOUNTS: [Once<Mount>; MOST_MOUNTS] = [const { Once::new() }; MOST_MOUNTS]
 static COUNT: AtomicUsize = AtomicUsize::new(0);
 static ADDING: TaskLock<()> = TaskLock::new(());
 
-impl Memory {
-    fn at(&self, first: u64, len: usize) -> Option<*mut u8> {
-        let end = first.checked_add((len / SECTOR) as u64)?;
-        (end <= self.sectors).then(|| self.start.wrapping_add(first as usize * SECTOR))
-    }
-}
-
 impl Disk for Source {
     fn read(&self, first: u64, out: &mut [u8]) -> Option<()> {
         match self {
             Self::Device(device) => device.read(first, out),
-            Self::Memory(memory) => {
-                // SAFETY: `at` checked that the memory holds these sectors.
-                unsafe { memory.at(first, out.len())?.copy_to_nonoverlapping(out.as_mut_ptr(), out.len()) };
-                Some(())
-            }
+            Self::Memory(memory) => memory.read(first, out),
         }
     }
 
     fn write(&self, first: u64, data: &[u8]) -> Option<()> {
         match self {
             Self::Device(device) => device.write(first, data),
-            Self::Memory(memory) => {
-                // SAFETY: as in `read`.
-                unsafe { memory.at(first, data.len())?.copy_from_nonoverlapping(data.as_ptr(), data.len()) };
-                Some(())
-            }
+            Self::Memory(memory) => memory.write(first, data),
         }
     }
 
@@ -139,6 +114,17 @@ impl Format {
     }
 }
 
+fn mount_loaded() {
+    for image in loaded() {
+        match add(Source::Memory(image), 0) {
+            Some(mount) => {
+                log!("[mount] disk{} = an image from the boot loader, fstype {}", mount.index + 1, mount.format.name())
+            }
+            None => log!("[mount] an image from the boot loader has no volume"),
+        }
+    }
+}
+
 fn mount_devices() {
     find_all_once();
     for device in devices() {
@@ -157,7 +143,10 @@ fn mount_devices() {
 
 fn mounts() -> impl Iterator<Item = &'static Mount> {
     static IS_SCANNED: Once<()> = Once::new();
-    IS_SCANNED.get(mount_devices);
+    IS_SCANNED.get(|| {
+        mount_loaded();
+        mount_devices();
+    });
     MOUNTS.iter().take(COUNT.load(Acquire)).filter_map(Once::done)
 }
 
@@ -165,7 +154,6 @@ pub fn nth(index: usize) -> Option<&'static Mount> {
     mounts().nth(index)
 }
 
-/// `disk2/usr/bin` is `usr/bin` on the second volume.
 pub fn by_name(path: &[u8]) -> Option<(&'static Mount, &[u8])> {
     let (digit, rest) = path.strip_prefix(b"disk")?.split_first()?;
     let rest = if rest.is_empty() { rest } else { rest.strip_prefix(b"/")? };
@@ -380,7 +368,8 @@ pub fn mount_image(image: Vec<u8>) -> Option<usize> {
     _ = mounts();
     let image = Vec::leak(image);
     let (start, len) = (image.as_mut_ptr(), image.len());
-    let mounted = add(Source::Memory(Memory { start, sectors: (len / SECTOR) as u64 }), 0);
+    // SAFETY: the image was given away above.
+    let mounted = add(Source::Memory(unsafe { Memory::new(start, len) }), 0);
     if mounted.is_none() {
         // SAFETY: this is the image from above, and no volume has it.
         drop(unsafe { Vec::from_raw_parts(start, len, len) });

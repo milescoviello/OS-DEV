@@ -93,7 +93,6 @@ impl Frame {
         Some((0..len).map(move |index| Self(first + index * PAGE)))
     }
 
-    /// One more user of a frame that is already in use.
     pub fn shared(address: u64) -> Option<Self> {
         is_counted(address).then(|| {
             share(address);
@@ -186,17 +185,31 @@ pub fn bytes_of_ram() -> u64 {
     FRAMES.lock().ram * PAGE
 }
 
+/// The boot loader can put its images right behind the kernel.
+fn place_outside(kept: &[Range<u64>], mut start: u64, len: u64) -> u64 {
+    while let Some(range) = kept.iter().find(|range| range.start < start + len && start < range.end) {
+        start = range.end.next_multiple_of(PAGE);
+    }
+    start
+}
+
 /// # Safety
-/// Nothing uses the memory behind the kernel's image yet.
-pub unsafe fn start(memory: &[Range<u64>]) {
+/// Nothing uses the memory behind the kernel's image yet, except for the ranges that are kept.
+pub unsafe fn start(memory: &[Range<u64>], kept: &[Range<u64>]) {
+    const MAPPED: u64 = 1 << 30;
     unsafe extern "C" {
         static mut kernel_end: u8;
     }
     let total = memory.iter().map(|range| range.end / PAGE).max().unwrap_or(0);
-    let start = (&raw mut kernel_end).map_addr(|end| end.next_multiple_of(PAGE as usize));
-    // SAFETY: the memory after the kernel's image is mapped and free, and the map marks it as used below.
-    let used = unsafe { core::slice::from_raw_parts_mut(start.cast::<u64>(), total.div_ceil(WORD) as usize) };
-    let end = start.addr() + size_of_val(used) - super::KERNEL_IMAGE;
+    let words = total.div_ceil(WORD) as usize;
+    let len = (words * size_of::<u64>()) as u64;
+    let image_end = ((&raw const kernel_end).addr() - super::KERNEL_IMAGE).next_multiple_of(PAGE as usize) as u64;
+    let start = place_outside(kept, image_end, len);
+    let end = start + len;
+    assert!(end <= MAPPED, "the boot loader's images leave no room for the map of the memory");
+    let map = (&raw mut kernel_end).with_addr(super::KERNEL_IMAGE + start as usize);
+    // SAFETY: this memory is mapped and free, and the map marks it as used below.
+    let used = unsafe { core::slice::from_raw_parts_mut(map.cast::<u64>(), words) };
     let mut frames = Frames::new(used, total);
     for range in memory {
         for frame in range.start.div_ceil(PAGE)..range.end / PAGE {
@@ -204,7 +217,10 @@ pub unsafe fn start(memory: &[Range<u64>]) {
         }
     }
     frames.ram = frames.free;
-    (0..(end as u64).div_ceil(PAGE)).for_each(|frame| frames.take(frame));
+    (0..end.div_ceil(PAGE)).for_each(|frame| frames.take(frame));
+    for range in kept {
+        (range.start / PAGE..range.end.div_ceil(PAGE)).for_each(|frame| frames.take(frame));
+    }
     *FRAMES.lock() = frames;
 }
 
@@ -212,6 +228,15 @@ pub unsafe fn start(memory: &[Range<u64>]) {
 mod tests {
     use super::*;
     use testkit::{Fold, Recording, Rng};
+
+    #[test]
+    fn the_map_of_the_memory_goes_around_what_is_kept() {
+        let kept = [0x40_0000..0x50_0001, 0x10_0000..0x3F_F000];
+        assert_eq!(place_outside(&kept, 0x20_0000, 0x1000), 0x3F_F000);
+        assert_eq!(place_outside(&kept, 0x20_0000, 0x1001), 0x50_1000);
+        assert_eq!(place_outside(&kept, 0x60_0000, 0x1000), 0x60_0000);
+        assert_eq!(place_outside(&[], 0x1000, 0x1000), 0x1000);
+    }
 
     #[test]
     fn frames_are_given_out_in_the_order_of_the_c() {
