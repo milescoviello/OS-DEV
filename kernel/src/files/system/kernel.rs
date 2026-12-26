@@ -163,6 +163,7 @@ pub fn statistics(out: &mut impl Write, cpus: &[Times], totals: &Totals) -> fmt:
         line(out, times)?;
     }
     let Totals { uptime_ms, now, switches, tasks_made, running, blocked, cpus } = totals;
+    writeln!(out, "intr 0")?;
     writeln!(out, "ctxt {switches}\nbtime {}\nprocesses {tasks_made}", now.saturating_sub(uptime_ms / 1000))?;
     writeln!(out, "procs_running {running}\nprocs_blocked {blocked}\nncpu {cpus}\nuptime_ms {uptime_ms}")
 }

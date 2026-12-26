@@ -17,6 +17,7 @@ impl From<Refusal> for Errno {
     fn from(refusal: Refusal) -> Self {
         match refusal {
             Refusal::Failed => EBADF,
+            Refusal::IsFull => ENOSPC,
             Refusal::TryAgain => EAGAIN,
             Refusal::IsDirectory => EISDIR,
             Refusal::PeerIsGone => EPIPE,
@@ -105,7 +106,7 @@ fn read_at(a: &Arguments) -> Result<usize, Errno> {
 
 fn write_at(number: c_int, data: &[u8], offset: i64) -> Result<usize, Errno> {
     match sort(number).ok_or(EBADF)? {
-        Sort::File => open_files::write_at(number, data, offset).ok_or(EIO),
+        Sort::File => Ok(open_files::write_at(number, data, offset)?),
         Sort::Memory => {
             let offset = u64::try_from(offset).map_err(|_| EINVAL)?;
             open_files::write_memory_at(number, data, offset).map(|()| data.len()).ok_or(EBADF)
@@ -244,8 +245,38 @@ fn new_memory_file(a: &Arguments) -> Result<c_int, Errno> {
     Ok(number)
 }
 
+/// Blocks belong to a file only once something is in them, so each hole gets zeros.
+fn fill_holes(number: c_int, start: i64, end: i64) -> Result<(), Errno> {
+    const ZEROS: &[u8] = &[0; 4096];
+    const TO_DATA: c_int = 3;
+    const TO_HOLE: c_int = 4;
+    let path = open_files::path_of(number).ok_or(EBADF)?;
+    let size = crate::files::status(path.bytes(), true).map_err(|_| EBADF)?.0.size.cast_signed();
+    let next = |from: i64, kind| {
+        let found = crate::files::seek(path.bytes(), from.cast_unsigned(), kind == TO_HOLE);
+        found.map_or(size.max(from), u64::cast_signed)
+    };
+    let mut at = start;
+    while at < end {
+        let hole = if at < size { next(at, TO_HOLE).min(size) } else { at };
+        let hole_end = if hole < size { next(hole, TO_DATA) } else { end };
+        at = hole;
+        while at < hole_end.min(end) {
+            let len = (hole_end.min(end) - at).min(ZEROS.len() as i64) as usize;
+            at += open_files::write_at(number, &ZEROS[..len], at)? as i64;
+        }
+        if hole >= size {
+            break;
+        }
+    }
+    Ok(())
+}
+
 fn make_room(a: &Arguments) -> Result<(), Errno> {
     let (offset, len) = (a.signed(2), a.signed(3));
+    if a.int(1) == 0 && offset >= 0 && len > 0 && matches!(sort(a.int(0)), Some(Sort::File)) {
+        return fill_holes(a.int(0), offset, offset.checked_add(len).ok_or(ENOSPC)?);
+    }
     let size = open_files::memory_size(a.int(0)).filter(|_| a.int(1) == 0 && offset >= 0 && len > 0);
     let (size, wanted) = (size.ok_or(EOPNOTSUPP)?, offset.checked_add(len).ok_or(ENOSPC)?);
     let has_room = size >= wanted.cast_unsigned() || open_files::resize(a.int(0), wanted).is_some();

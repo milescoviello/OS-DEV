@@ -33,6 +33,7 @@ const SECTOR: u64 = 512;
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Error {
     Failed,
+    Full,
     Exists,
     Unsupported,
 }
@@ -53,6 +54,10 @@ pub struct Status {
     pub modified: u64,
     pub inode: u32,
     pub device: u64,
+    pub user: u16,
+    pub group: u16,
+    /// How much of a file is on the disk, which is less than its size when it has holes.
+    pub sectors: Option<u32>,
 }
 
 pub struct Entry<'a> {
@@ -99,6 +104,9 @@ pub trait FileSystem: Sync {
         Err(Error::Failed)
     }
     fn make_socket(&self, _: &Path) -> Result<()> {
+        Err(Error::Unsupported)
+    }
+    fn make_pipe(&self, _: &Path) -> Result<()> {
         Err(Error::Unsupported)
     }
     fn read_link(&self, _: &Path, _: &mut [u8]) -> Result<usize> {
@@ -164,7 +172,8 @@ impl Status {
             Kind::Link => 0xA000,
             Kind::Device => 0x2000,
         };
-        Self { mode: kind | permissions, links: 1, size: 0, modified: 0, inode: 0, device: 0 }
+        let mode = kind | permissions;
+        Self { mode, links: 1, size: 0, modified: 0, inode: 0, device: 0, user: 0, group: 0, sectors: None }
     }
 
     pub fn is_directory(&self) -> bool {
@@ -172,7 +181,7 @@ impl Status {
     }
 
     fn shown(&self, path: &Path) -> statx {
-        let inode = if self.inode == 0 { path.hash() } else { self.inode };
+        let inode = inode_of(self, path);
         statx {
             stx_mode: self.mode,
             stx_nlink: if self.is_directory() { self.links.max(2) } else { self.links },
@@ -303,6 +312,10 @@ pub fn make_socket(name: &[u8]) -> Result<()> {
     change(name, b'c', |system, path| system.make_socket(path))
 }
 
+pub fn make_pipe(name: &[u8]) -> Result<()> {
+    change(name, b'c', |system, path| system.make_pipe(path))
+}
+
 pub fn read_link(name: &[u8], out: &mut [u8]) -> Result<usize> {
     on(name, |system, path| system.read_link(path, out))
 }
@@ -352,6 +365,11 @@ pub fn space(name: &[u8]) -> Option<Space> {
 
 pub fn is_ready(name: &[u8]) -> bool {
     on(name, |system, path| Ok(system.is_ready(path))).unwrap_or(true)
+}
+
+/// A file system without inodes gets numbers that stay the same for a path.
+pub fn inode_of(status: &Status, path: &Path) -> u32 {
+    if status.inode == 0 { path.hash() } else { status.inode }
 }
 
 pub fn shown_status(name: &[u8], follows: bool) -> Option<statx> {

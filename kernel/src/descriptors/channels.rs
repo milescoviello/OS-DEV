@@ -27,6 +27,11 @@ impl Pipe {
         Self { index, is_write_end }
     }
 
+    pub fn has_other_end(&self) -> bool {
+        let [readers, writers] = pipe::ends(self.index);
+        if self.is_write_end { readers > 0 } else { writers > 0 }
+    }
+
     pub fn is_write_end(&self) -> bool {
         self.is_write_end
     }

@@ -125,19 +125,20 @@ impl RegularFile {
         Some(data.len())
     }
 
-    pub fn write_at(&self, process: Process, at: u64, data: &[u8]) -> Option<usize> {
+    pub fn write_at(&self, process: Process, at: u64, data: &[u8]) -> Result<usize, Refusal> {
         if !self.access.may_write {
-            return None;
+            return Err(Refusal::Failed);
         }
         if at.saturating_add(data.len() as u64) > limits::get(process, Limit::FileSize) {
             signals::send_or_end(process, FILE_TOO_LARGE);
-            return None;
+            return Err(Refusal::Failed);
         }
-        match files::write_at(self.path.bytes(), at, data) {
-            Err(Error::Unsupported) => self.rewrite(at, data),
-            written => written.ok(),
-        }
-        .filter(|_| !self.access.is_flushed || storage::flush_all())
+        let len = match files::write_at(self.path.bytes(), at, data) {
+            Err(Error::Unsupported) => self.rewrite(at, data).ok_or(Refusal::Failed),
+            Err(Error::Full) => Err(Refusal::IsFull),
+            written => written.map_err(|_| Refusal::Failed),
+        }?;
+        if self.access.is_flushed && !storage::flush_all() { Err(Refusal::Failed) } else { Ok(len) }
     }
 
     pub fn resize(&self, size: u64) -> Option<()> {
@@ -157,12 +158,12 @@ impl RegularFile {
         Ok(len)
     }
 
-    fn write_here(&self, process: Process, data: &[u8]) -> Option<usize> {
+    fn write_here(&self, process: Process, data: &[u8]) -> Result<usize, Refusal> {
         let end = if self.access.appends { self.size() } else { None };
-        let at = end.or_else(|| self.at.at())?;
+        let at = end.or_else(|| self.at.at()).ok_or(Refusal::Failed)?;
         let len = self.write_at(process, at, data)?;
         self.at.go_to(at + len as u64);
-        Some(len)
+        Ok(len)
     }
 }
 
@@ -186,7 +187,7 @@ impl File for RegularFile {
     }
 
     fn write(&self, by: Caller, data: &[u8]) -> Step {
-        Step::Done(self.write_here(by.process, data).ok_or(Refusal::Failed))
+        Step::Done(self.write_here(by.process, data))
     }
 
     fn can_read(&self, _: Process) -> bool {

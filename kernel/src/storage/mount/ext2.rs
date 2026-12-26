@@ -24,7 +24,11 @@ impl From<ext2::Error> for files::Error {
     fn from(error: ext2::Error) -> Self {
         LAST_ERROR.store(error.reason().as_ptr().cast_mut(), Relaxed);
         DISK_ERRORS.fetch_add(error.is_of_the_disk().into(), Relaxed);
-        if error == ext2::Error::Exists { Self::Exists } else { Self::Failed }
+        match error {
+            ext2::Error::Exists => Self::Exists,
+            ext2::Error::Full => Self::Full,
+            _ => Self::Failed,
+        }
     }
 }
 
@@ -44,6 +48,9 @@ fn status_of(node: &Node) -> Status {
         size: inode.size().into(),
         modified: inode.time_modified().into(),
         inode: number.get(),
+        user: inode.user(),
+        group: inode.group(),
+        sectors: Some(inode.sectors()),
         ..Status::new(Kind::File, 0)
     }
 }
@@ -104,6 +111,10 @@ impl Files<'_> {
 
     pub fn make_socket(self, path: &Path) -> Result<()> {
         self.change(|volume, now| volume.make_socket(path.bytes(), now))
+    }
+
+    pub fn make_pipe(self, path: &Path) -> Result<()> {
+        self.change(|volume, now| volume.make_pipe(path.bytes(), now))
     }
 
     pub fn read_link(self, path: &Path, out: &mut [u8]) -> Result<usize> {

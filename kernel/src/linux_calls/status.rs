@@ -24,6 +24,8 @@ pub struct Status {
     modified: u64,
     device: u64,
     block: u64,
+    owners: [u32; 2],
+    sectors: Option<u32>,
 }
 
 #[repr(C)]
@@ -80,7 +82,7 @@ const fn device_number([major, minor]: [u32; 2]) -> u64 {
 
 impl Status {
     const fn made_up(mode: u32, inode: u64) -> Self {
-        Self { mode, links: 1, size: 0, inode, modified: 0, device: 0, block: BLOCK }
+        Self { mode, links: 1, size: 0, inode, modified: 0, device: 0, block: BLOCK, owners: [0; 2], sectors: None }
     }
 
     pub fn of_link(target: &[u8]) -> Self {
@@ -91,17 +93,20 @@ impl Status {
         if let Some(index) = open_files::terminal_in_path(path) {
             return Ok(Self::of_terminal(index.cast_unsigned()));
         }
-        let found = files::shown_status(path, follows).ok_or(ENOENT)?;
-        let is_directory = found.stx_mode & KIND == DIRECTORY;
+        let path = if follows && path == b"/dev/fd" { b"/proc/self/fd" } else { path };
+        let (found, name) = files::status(path, follows).map_err(|_| ENOENT)?;
+        let is_directory = found.is_directory();
         let usual = if is_directory { DIRECTORY | 0o755 } else { REGULAR | 0o644 };
         Ok(Self {
-            mode: if found.stx_mode & PERMISSIONS == 0 { usual } else { found.stx_mode },
-            links: u64::from(found.stx_nlink).max(if is_directory { 2 } else { 1 }),
-            size: found.stx_size,
-            inode: found.stx_ino.into(),
-            modified: found.stx_mtime,
-            device: found.stx_rdev,
+            mode: if found.mode & PERMISSIONS == 0 { usual } else { found.mode },
+            links: u64::from(found.links).max(if is_directory { 2 } else { 1 }),
+            size: found.size,
+            inode: files::inode_of(&found, &name).into(),
+            modified: found.modified,
+            device: found.device,
             block: BLOCK,
+            owners: [found.user, found.group].map(u32::from),
+            sectors: found.sectors,
         })
     }
 
@@ -147,6 +152,18 @@ impl Status {
         self.mode & KIND == DIRECTORY
     }
 
+    pub fn is_pipe(&self) -> bool {
+        self.mode & KIND == PIPE
+    }
+
+    pub fn inode(&self) -> u64 {
+        self.inode
+    }
+
+    fn sectors(&self) -> u64 {
+        self.sectors.map_or_else(|| self.size.div_ceil(SECTOR), u64::from)
+    }
+
     pub fn is_link(&self) -> bool {
         self.mode & KIND == LINK
     }
@@ -157,13 +174,13 @@ impl Status {
             inode: self.inode,
             links: self.links,
             mode: self.mode,
-            user: 0,
-            group: 0,
+            user: self.owners[0],
+            group: self.owners[1],
             unused: 0,
             device: self.device,
             size: self.size,
             block: self.block,
-            sectors: self.size.div_ceil(SECTOR),
+            sectors: self.sectors(),
             read_modified_changed: [[self.modified, 0]; 3],
             unused_at_the_end: [0; 3],
         }
@@ -176,13 +193,13 @@ impl Status {
             block: BLOCK as u32,
             attributes: 0,
             links: self.links as u32,
-            user: 0,
-            group: 0,
+            user: self.owners[0],
+            group: self.owners[1],
             mode: self.mode as u16,
             unused: 0,
             inode: self.inode,
             size: self.size,
-            sectors: self.size.div_ceil(SECTOR),
+            sectors: self.sectors(),
             known_attributes: 0,
             read_created_changed_modified: [[self.modified, 0]; 4],
             device: [(self.device >> 8) as u32, (self.device & 0xFF) as u32],

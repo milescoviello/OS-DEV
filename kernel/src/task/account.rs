@@ -102,6 +102,10 @@ pub fn count_tick(ms: u64, is_program: bool) {
         return;
     }
     with_current((), |task| {
+        if core::ptr::eq(task, here.idle.load(Relaxed)) {
+            here.idle_ms.fetch_add(ms, Relaxed);
+            return;
+        }
         let (of_task, of_cpu) =
             if is_program { (&mut task.utime_ms, &here.user_ms) } else { (&mut task.stime_ms, &here.system_ms) };
         *of_task += ms;
@@ -176,7 +180,7 @@ pub fn loads() -> [u64; 3] {
 pub fn times_of(cpu: usize) -> (u64, u64, u64) {
     let halted = if cpu == 0 { HALTED_MS.load(Relaxed) } else { 0 };
     let cpu = &CPUS[cpu];
-    (cpu.user_ms.load(Relaxed), cpu.system_ms.load(Relaxed), idle_ms(cpu) + halted)
+    (cpu.user_ms.load(Relaxed), cpu.system_ms.load(Relaxed), cpu.idle_ms.load(Relaxed) + halted)
 }
 
 pub fn all_idle_ms() -> u64 {

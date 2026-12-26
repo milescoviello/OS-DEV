@@ -27,6 +27,25 @@ pub fn open(name: &[u8], creates: bool, is_new: bool) -> Result<File, c_int> {
     }
 }
 
+/// The C library gives a new semaphore its name this way, and then takes the first one away.
+pub fn add_name(name: &[u8], new: &[u8]) -> c_int {
+    const TOO_MANY_LINKS: c_int = -31;
+    if new.is_empty() || new.len() > LONGEST_NAME {
+        return NAME_TOO_LONG;
+    }
+    if let Some(file) = File::find(new) {
+        file.release();
+        return ALREADY_THERE;
+    }
+    match File::find(name) {
+        None => NO_SUCH_FILE,
+        Some(file) => {
+            file.release();
+            if File::add_name(name, new) { 0 } else { TOO_MANY_LINKS }
+        }
+    }
+}
+
 unsafe extern "C" fn end_files(_: *mut c_void) {
     const LOOK_AGAIN_MS: u64 = 200;
     loop {

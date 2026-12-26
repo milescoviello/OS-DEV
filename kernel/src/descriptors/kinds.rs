@@ -6,6 +6,7 @@ use super::epoll::Epoll;
 use super::event::{Event, Timer};
 use super::file::{MemoryFile, RegularFile};
 use super::handles::{Buffer, Console, Program};
+use super::signal_file::Signals;
 use super::sockets::Socket;
 use super::sound::Sound;
 use super::transfer::Slow;
@@ -19,6 +20,7 @@ pub type Outcome = Result<usize, Refusal>;
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Refusal {
     Failed,
+    IsFull,
     TryAgain,
     IsDirectory,
     PeerIsGone,
@@ -59,7 +61,7 @@ impl From<NotMapped> for Refusal {
 impl Refusal {
     pub fn code(self) -> c_long {
         match self {
-            Self::Failed => -1,
+            Self::Failed | Self::IsFull => -1,
             Self::TryAgain => -11,
             Self::IsDirectory => -21,
             Self::PeerIsGone => -32,
@@ -100,6 +102,7 @@ pub enum Kind {
     File(RegularFile),
     Memory(MemoryFile),
     Timer(Timer),
+    Signals(Signals),
     Event(Event),
     Epoll(Epoll),
     Program(Program),
@@ -119,6 +122,7 @@ impl Kind {
             Self::File(file) => file,
             Self::Memory(file) => file,
             Self::Timer(file) => file,
+            Self::Signals(file) => file,
             Self::Event(file) => file,
             Self::Epoll(file) => file,
             Self::Program(file) => file,
@@ -138,6 +142,7 @@ impl Kind {
             Self::File(_) => 2,
             Self::Memory(_) => 3,
             Self::Timer(_) => 4,
+            Self::Signals(_) => 20,
             Self::Event(_) => 5,
             Self::Epoll(_) => 6,
             Self::Program(_) => 7,

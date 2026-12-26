@@ -75,6 +75,29 @@ pub fn open_end(index: usize, is_write_end: bool) {
     });
 }
 
+/// What nobody read is gone when a named pipe of a Linux program is opened anew.
+pub fn start_anew(index: usize) {
+    with(index, (), |pipe| {
+        if pipe.read_ends == 0 && pipe.write_ends == 0 {
+            (pipe.bytes, pipe.had_writer) = (Ring::new(), false);
+        }
+    });
+}
+
+pub fn free_if_unused(index: usize) -> bool {
+    let mut all = ALL.lock();
+    let Some(slot) = all.get_mut(index) else { return false };
+    let is_unused = slot.as_ref().is_none_or(|pipe| pipe.read_ends == 0 && pipe.write_ends == 0);
+    if is_unused {
+        *slot = None;
+    }
+    is_unused
+}
+
+pub fn ends(index: usize) -> [u32; 2] {
+    with(index, [0; 2], |pipe| [pipe.read_ends, pipe.write_ends])
+}
+
 pub fn close_end(index: usize, is_write_end: bool) {
     let mut all = ALL.lock();
     let Some(slot) = all.get_mut(index) else { return };

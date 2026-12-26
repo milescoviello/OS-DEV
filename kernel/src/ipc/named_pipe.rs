@@ -1,7 +1,7 @@
 use super::{Name, pipe};
 use crate::lock::Lock;
 
-const NAMES: usize = 16;
+const NAMES: usize = 64;
 
 type Path = Name<63>;
 
@@ -13,7 +13,7 @@ pub fn make(path: &[u8]) -> Option<()> {
     if all.iter().flatten().any(|(known, _)| *known == path) {
         return Some(());
     }
-    let slot = all.iter_mut().find(|slot| slot.is_none())?;
+    let slot = all.iter_mut().find(|slot| slot.is_none_or(|(_, pipe)| pipe::free_if_unused(pipe)))?;
     *slot = Some((path, pipe::new(true)?));
     Some(())
 }

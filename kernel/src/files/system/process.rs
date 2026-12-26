@@ -1,3 +1,4 @@
+use super::linux::short_name;
 use core::ffi::c_int;
 use core::fmt::{self, Write};
 use core::ops::Range;
@@ -75,7 +76,7 @@ pub fn shown_id(process: processes::Process) -> c_int {
     if is_asked_by_linux() { process.id() } else { first_task(process) }
 }
 
-fn is_asked_by_linux() -> bool {
+pub fn is_asked_by_linux() -> bool {
     processes::Process::current().is_some_and(processes::Process::is_linux)
 }
 
@@ -88,6 +89,12 @@ pub fn of_directory(below_proc: &[u8]) -> Option<c_int> {
         return number(below_proc);
     }
     Some(processes::Process::current().map_or_else(task::id, shown_id))
+}
+
+/// The programs of this system read a list there instead.
+pub fn with_descriptors(below_proc: &[u8]) -> Option<processes::Process> {
+    let (id, _) = split(below_proc.strip_suffix(b"/").unwrap_or(below_proc)).filter(|(_, file)| *file == b"fd")?;
+    processes::Process::find(id).filter(|_| is_asked_by_linux())
 }
 
 /// `self/task/7/stat` is the same as `self/stat`: the threads of a program share these files.
@@ -218,6 +225,14 @@ impl Process {
         Some(Self { id, state, waits_in: found.wchan, process: processes::Process::of(found.proc_.cast())? })
     }
 
+    pub fn process(&self) -> processes::Process {
+        self.process
+    }
+
+    pub fn letter(&self) -> char {
+        LETTERS[self.state].into()
+    }
+
     pub fn is_running(&self) -> bool {
         Some(self.process) == processes::Process::current()
     }
@@ -308,6 +323,9 @@ impl Process {
     pub fn print(&self, file: &[u8], out: &mut Window) -> fmt::Result {
         let process = self.process;
         match file {
+            b"status" if is_asked_by_linux() => self.linux_status(&self.usage(), out),
+            b"stat" if is_asked_by_linux() => self.linux_statistics(&self.usage(), out),
+            b"comm" if is_asked_by_linux() => writeln!(out, "{}", Text(&short_name(process))),
             b"status" => self.status(out),
             b"stat" => self.statistics(out),
             b"io" => self.transfers(out),

@@ -13,6 +13,7 @@ const HAS_INDEX: u32 = 0x1000;
 
 pub(super) const DIRECTORY: u16 = 0x4000;
 pub(super) const FILE: u16 = 0x8000;
+pub(super) const PIPE: u16 = 0x1000;
 pub(super) const SYMLINK: u16 = 0xA000;
 pub(super) const SOCKET: u16 = 0xC000;
 
@@ -78,6 +79,18 @@ impl Inode {
         self.mode() & KIND == SOCKET
     }
 
+    pub fn is_pipe(&self) -> bool {
+        self.mode() & KIND == PIPE
+    }
+
+    pub fn user(&self) -> u16 {
+        u16_at(&self.0, 2)
+    }
+
+    pub fn group(&self) -> u16 {
+        u16_at(&self.0, 24)
+    }
+
     pub fn set_user(&mut self, user: u16) {
         put_u16(&mut self.0, 2, user);
     }
@@ -124,7 +137,7 @@ impl Inode {
         put_u16(&mut self.0, 26, links);
     }
 
-    pub(super) fn sectors(&self) -> u32 {
+    pub fn sectors(&self) -> u32 {
         self.u32_at(28)
     }
 

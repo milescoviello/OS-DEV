@@ -76,6 +76,10 @@ fn each(process: Process) -> impl Iterator<Item = Mapping> {
     })
 }
 
+pub fn bytes(process: Process) -> u64 {
+    each(process).map(|mapping| mapping.end - mapping.start).sum()
+}
+
 fn root_of(process: Process) -> u64 {
     process.root() & ADDRESS
 }

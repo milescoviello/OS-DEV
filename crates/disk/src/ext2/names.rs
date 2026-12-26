@@ -1,5 +1,5 @@
-use super::directory::{DIRECTORY_ENTRY, FILE_ENTRY, Name, SOCKET_ENTRY, SYMLINK_ENTRY};
-use super::inode::{DIRECTORY, MAP_LEN, SOCKET, SYMLINK};
+use super::directory::{DIRECTORY_ENTRY, FILE_ENTRY, Name, PIPE_ENTRY, SOCKET_ENTRY, SYMLINK_ENTRY};
+use super::inode::{DIRECTORY, MAP_LEN, PIPE, SOCKET, SYMLINK};
 use super::walk::Place;
 use super::{Error, Inode, InodeNumber, LARGEST_BLOCK, Node, Result, Volume};
 use crate::Disk;
@@ -7,12 +7,14 @@ use crate::Disk;
 const NEW_DIRECTORY: u16 = DIRECTORY | 0o755;
 const NEW_SYMLINK: u16 = SYMLINK | 0o777;
 const NEW_SOCKET: u16 = SOCKET | 0o755;
+const NEW_PIPE: u16 = PIPE | 0o644;
 
 fn kind_of(node: &Node) -> u8 {
     match &node.inode {
         inode if inode.is_directory() => DIRECTORY_ENTRY,
         inode if inode.is_symlink() => SYMLINK_ENTRY,
         inode if inode.is_socket() => SOCKET_ENTRY,
+        inode if inode.is_pipe() => PIPE_ENTRY,
         _ => FILE_ENTRY,
     }
 }
@@ -80,6 +82,11 @@ impl<D: Disk> Volume<D> {
     pub fn make_socket(&self, path: &[u8], now: u32) -> Result<()> {
         let place = self.place(path)?.require_free()?;
         self.create(&place, Inode::new(NEW_SOCKET, now), SOCKET_ENTRY, now, |_, _| Ok(())).map(|_| ())
+    }
+
+    pub fn make_pipe(&self, path: &[u8], now: u32) -> Result<()> {
+        let place = self.place(path)?.require_free()?;
+        self.create(&place, Inode::new(NEW_PIPE, now), PIPE_ENTRY, now, |_, _| Ok(())).map(|_| ())
     }
 
     pub fn link(&self, path: &[u8], new_path: &[u8], now: u32) -> Result<()> {

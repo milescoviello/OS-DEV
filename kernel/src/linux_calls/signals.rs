@@ -1,7 +1,10 @@
 use core::ffi::c_int;
 
+use super::descriptors::set_flags;
 use super::errors::*;
+use super::files::{CLOSE_AT_EXEC, DO_NOT_WAIT};
 use super::{Arguments, calls};
+use crate::descriptors::programs::read_signals;
 use crate::signals::{self, Signal, settings};
 use crate::{task, user};
 
@@ -118,6 +121,15 @@ fn wait_with_mask(a: &mut Arguments) -> Result<(), Errno> {
     Err(EINTR)
 }
 
+/// The flags have the numbers of the ones of `open`.
+fn read_by_descriptor(a: &Arguments, flags: u64) -> Result<c_int, Errno> {
+    let wanted = own_mask(a.read::<u64>(1)?);
+    let number = Some(a.int(0)).filter(|&number| number >= 0);
+    let made = read_signals(number, wanted).ok_or(if number.is_some() { EINVAL } else { EMFILE })?;
+    set_flags(made, flags & (DO_NOT_WAIT | CLOSE_AT_EXEC));
+    Ok(made)
+}
+
 calls! {
     rt_sigaction 13 |a| => change_action(a)?;
     rt_sigprocmask 14 |a| => change_mask(a)?;
@@ -126,4 +138,6 @@ calls! {
     rt_sigpending 127 |a| => a.write(0, linux_mask(settings::all_pending()))?;
     rt_sigsuspend 130 waits |a| => wait_with_mask(a)?;
     sigaltstack 131 |a| => change_stack(a)?;
+    signalfd 282 |a| => read_by_descriptor(a, 0)?;
+    signalfd4 289 |a| => read_by_descriptor(a, a.word(3))?;
 }
