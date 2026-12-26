@@ -23,7 +23,7 @@ fn open() -> std::io::Result<File> {
     File::options().write(true).open(OUTPUT)
 }
 
-/// Plays a tone of 500 Hz for a second, the right side half as loud, so that a recording can be told from noise.
+/// One side is half as loud, so that a recording can be told from noise.
 pub fn lxsound(_: &[String]) -> i32 {
     const SAMPLES_PER_SECOND: i32 = 48_000;
     const PERIOD: i32 = 96;
@@ -38,6 +38,7 @@ pub fn lxsound(_: &[String]) -> i32 {
     };
     let error = open().err().and_then(|error| error.raw_os_error());
     report.check_eq(error, Some(EBUSY), "a second program has to wait for its turn");
+    report.check_eq(ask(&output, PARTS, 32 << 16 | 15), Ok(5 << 16 | 15), "only as many parts as fit into a second");
     report.check_eq(ask(&output, PARTS, 4 << 16 | 12), Ok(4 << 16 | 12), "four parts of 4 KiB");
     report.check_eq(ask(&output, FORMAT, 0x10), Ok(0x10), "samples have 16 bits");
     report.check_eq(ask(&output, CHANNELS, 2), Ok(2), "two sides");

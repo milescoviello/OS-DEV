@@ -30,9 +30,12 @@ impl Sound {
         (self.part_bytes.load(Relaxed), self.parts.load(Relaxed))
     }
 
-    pub fn set_parts(&self, bytes: usize, count: usize) {
+    /// With more than the player keeps, a write would take nothing instead of waiting.
+    pub fn set_parts(&self, bytes: usize, count: usize) -> usize {
+        let count = count.min(audio::MOST_WAITING * FRAME_BYTES / bytes);
         self.part_bytes.store(bytes, Relaxed);
         self.parts.store(count, Relaxed);
+        count
     }
 
     pub fn room(&self) -> usize {

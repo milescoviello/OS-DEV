@@ -12,7 +12,7 @@ use crate::shared::Buffer;
 use crate::{log, task, timer};
 
 pub const FRAMES_PER_SECOND: u32 = 48_000;
-const MOST_WAITING: usize = FRAMES_PER_SECOND as usize - 1;
+pub const MOST_WAITING: usize = FRAMES_PER_SECOND as usize - 1;
 const PAGE: usize = 4096;
 const PAGES: usize = 32;
 const PAGES_AHEAD: usize = 4;

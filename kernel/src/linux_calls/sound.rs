@@ -34,8 +34,8 @@ pub fn control(a: &Arguments, sound: &Sound, request: u64) -> Result<(), Errno> 
         PARTS => {
             let asked = a.read::<i32>(2)?.cast_unsigned();
             let (size, count) = ((asked & 0xFFFF).clamp(6, 15), (asked >> 16).clamp(2, 32));
-            sound.set_parts(1 << size, count as usize);
-            a.write(2, (count << 16 | size).cast_signed())
+            let count = sound.set_parts(1 << size, count as usize);
+            a.write(2, (count << 16) as i32 | size.cast_signed())
         }
         ROOM => {
             let room = sound.room();
