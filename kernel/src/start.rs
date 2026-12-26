@@ -4,10 +4,12 @@ mod demos;
 mod guards;
 mod linux;
 mod loader;
+pub mod next;
 mod options;
 mod processors;
 mod steps;
 mod tools;
+pub mod trial;
 
 use core::sync::atomic::Ordering::Relaxed;
 
@@ -115,6 +117,7 @@ fn start_machine(report: &Report) {
     heap::start();
     // SAFETY: the frames of these images are kept above.
     unsafe { storage::memory::keep_loaded(report.disk_images()) };
+    next::keep(report);
     acpi::start();
     hpet::start();
     other_cpus::start_others();
@@ -132,6 +135,9 @@ fn start_machine(report: &Report) {
 }
 
 fn stop_for_debugging(options: &Options) {
+    if let Some(seconds) = options.trial() {
+        trial::begin(seconds);
+    }
     if options.watchdog {
         fault::restart_after_panic();
     }

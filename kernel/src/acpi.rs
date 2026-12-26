@@ -178,6 +178,10 @@ pub fn restart() -> ! {
         storage::flush_all();
     }
     serial::send_all_now();
+    restart_now()
+}
+
+pub fn restart_now() -> ! {
     let write = |port, value| {
         // SAFETY: the firmware, the chipset or the keyboard controller restarts the machine through this port.
         unsafe { Port::<u8>::new(port) }.write(value);

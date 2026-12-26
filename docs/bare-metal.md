@@ -37,6 +37,13 @@ nc <address> 2323
 
 `help` lists the commands. `dmesg` shows the boot log, `pci` the devices, `reboot` restarts the machine.
 
+## Another kernel without the firmware
+
+`boot <path> [options]` in the console starts the kernel in that file instead of the running one. The images stay in
+memory, and the command line stays the same except for what is added. With `trial=120` among the options, the machine
+restarts after 120 seconds unless someone sends `keep`, and then the boot loader starts its own kernel again. `watchdog`
+restarts it after a panic. A kernel that hangs before its timer runs is not caught.
+
 ## Hardware
 
 - **Network:** Intel 82540EM, I217 and I218, Realtek RTL8139, virtio. Other cards are not recognised.

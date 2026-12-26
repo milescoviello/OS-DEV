@@ -5,6 +5,7 @@ use net::tcp::Read;
 use super::stream::Stream;
 use super::{ShownMac, lease, mac, server, settings, zeroed};
 use crate::memory::frames;
+use crate::start::{next, trial};
 use crate::storage::cache;
 use crate::task::account;
 use crate::{acpi, cards, console, cpu, files, log, pci, timer};
@@ -29,6 +30,8 @@ const HELP: &str = "commands:\r
   ls [path]       list a directory (default /)\r
   cat <path>      dump a file\r
   echo <text>     echo text back (link test)\r
+  boot <path> [options]  start that kernel instead of this one\r
+  keep            end the trial of this kernel\r
   reboot          reset the machine (ACPI)\r
   quit            close this session\r
 ";
@@ -135,6 +138,13 @@ fn run(out: &mut Output, line: &[u8]) -> fmt::Result {
         b"ls" => print_directory(out, rest),
         b"cat" => print_file(out, rest),
         b"echo" => out.add(rest).and_then(|()| out.write_str("\r\n")),
+        b"boot" => {
+            let (path, options) = rest.split_at(rest.iter().position(|&byte| byte == b' ').unwrap_or(rest.len()));
+            out.write_str("starting it...\r\n")?;
+            out.send()?;
+            write!(out, "boot: refused ({:?})\r\n", next::start(path, options.trim_ascii()))
+        }
+        b"keep" => out.write_str(if trial::keep() { "kept\r\n" } else { "there is no trial\r\n" }),
         b"reboot" => {
             out.write_str("rebooting...\r\n")?;
             out.send()?;

@@ -74,6 +74,10 @@ impl Options {
         self.values(b"run=")
     }
 
+    pub fn trial(&self) -> Option<u64> {
+        str::from_utf8(self.values(super::trial::OPTION).last()?).ok()?.parse().ok()
+    }
+
     pub fn starts_browser(&self) -> bool {
         self.ffwl || self.ffshow || self.ffurl
     }

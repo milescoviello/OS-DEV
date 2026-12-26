@@ -3,6 +3,7 @@
 
 use core::ops::Range;
 
+pub mod kernel;
 pub mod library;
 
 const HEADER: usize = 64;

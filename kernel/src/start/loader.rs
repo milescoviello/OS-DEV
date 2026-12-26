@@ -1,8 +1,8 @@
 use core::ops::Range;
 
-const MULTIBOOT_2: u32 = 0x36D7_6289;
+pub const MULTIBOOT_2: u32 = 0x36D7_6289;
 const FIRST_MEGABYTE: u64 = 1 << 20;
-const USABLE: u32 = 1;
+pub const USABLE: u32 = 1;
 const TRUE_COLOUR: u8 = 1;
 const MOST_RANGES: usize = 128;
 const MOST_IMAGES: usize = crate::storage::memory::MOST_LOADED;
@@ -123,7 +123,7 @@ impl<'a> Report<'a> {
         report
     }
 
-    fn second_version(info: &'a [u8]) -> Self {
+    pub fn second_version(info: &'a [u8]) -> Self {
         const HEADER: usize = 8;
         let mut report = Self::EMPTY;
         let mut memory_kib = 0;
