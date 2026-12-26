@@ -4,6 +4,7 @@ extern crate alloc;
 
 pub mod board;
 pub mod cards;
+pub mod cartridges;
 pub mod chess;
 pub mod faceplate;
 pub mod fixed_point;

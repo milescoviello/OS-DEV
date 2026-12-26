@@ -32,6 +32,10 @@ dependencies = [
 ]
 
 [[package]]
+name = "compiler"
+version = "0.0.0"
+
+[[package]]
 name = "crypto"
 version = "0.0.0"
 dependencies = [
@@ -93,6 +97,13 @@ dependencies = [
 ]
 
 [[package]]
+name = "gb"
+version = "0.0.0"
+dependencies = [
+ "testkit",
+]
+
+[[package]]
 name = "image"
 version = "0.0.0"
 dependencies = [
@@ -141,6 +152,13 @@ dependencies = [
 ]
 
 [[package]]
+name = "nes"
+version = "0.0.0"
+dependencies = [
+ "testkit",
+]
+
+[[package]]
 name = "net"
 version = "0.0.0"
 dependencies = [
@@ -181,11 +199,14 @@ version = "0.0.0"
 dependencies = [
  "browser",
  "codec",
+ "compiler",
  "documents",
  "draw",
  "formula",
+ "gb",
  "image",
  "js",
+ "nes",
  "number",
  "shell",
  "tls",

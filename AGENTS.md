@@ -41,8 +41,7 @@ boot suites on every PR; full VM-boot and bare-metal results are separate eviden
 - **Recordings say what stays the same.** `tests/recorded/` changes only together with behaviour that is meant to
   change, and the PR says why.
 
-Third-party C stays C: DOOM, Quake, the NES and Game Boy emulators and `user/cc.c`. So do the probes in `tools/lx/`,
-which check what an ordinary Linux compiler and libc produce.
+Third-party C stays C: DOOM and Quake. So do the probes in `tools/lx/`, which check what an ordinary Linux compiler and libc produce.
 
 ## GitHub workflow
 

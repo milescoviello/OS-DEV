@@ -1,0 +1,4 @@
+nova pictures	2d17f30875ed487b
+nova sound	d1c4e905406caefe
+tests pictures	2e67aed5f3bb587b
+tests sound	f8fb0581954cccd8

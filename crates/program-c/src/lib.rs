@@ -40,7 +40,6 @@ macro_rules! calls {
 
 calls! {
     sys_clear() -> c_int = SYS_clear;
-    sys_getarg(room: *mut c_char, most: c_int) -> c_int = SYS_getarg;
     sys_getkbevent() -> c_int = SYS_getkbevent;
     sys_gfx_blit(pixels: *const c_void) -> c_int = SYS_gfx_blit;
     sys_gfx_init(width: c_int, height: c_int) -> c_int = SYS_gfx_init;
@@ -95,18 +94,6 @@ unsafe fn text_len(text: *const c_char) -> usize {
 unsafe extern "C" fn print(text: *const c_char) {
     // SAFETY: passed on to the caller.
     console::write(unsafe { slice::from_raw_parts(text.cast(), text_len(text)) });
-}
-
-/// # Safety
-/// `room` points to `len` writable bytes.
-#[unsafe(no_mangle)]
-unsafe extern "C" fn readline(room: *mut c_char, len: c_int) -> c_int {
-    let Some(most) = usize::try_from(len).ok().and_then(|len| len.checked_sub(1)) else { return 0 };
-    // SAFETY: passed on to the caller.
-    let room = unsafe { slice::from_raw_parts_mut(room.cast::<u8>(), most + 1) };
-    let len = console::read_line(&mut room[..most]).len();
-    room[len] = 0;
-    len as c_int
 }
 
 #[unsafe(no_mangle)]

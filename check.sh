@@ -16,7 +16,7 @@ if git grep -nIP '\b(192\.168|172\.(1[6-9]|2\d|3[01]))\.\d{1,3}\.\d{1,3}\b|\b10\
     echo "FAIL: private network addresses in tracked files"; exit 1
 fi
 
-own_c=$(git ls-files '*.c' '*.h' '*.asm' | grep -vE '^user/(doom|quake|nes|gb)/|^user/(cc\.c|ulib\.h)$|^tools/lx/' || true)
+own_c=$(git ls-files '*.c' '*.h' '*.asm' | grep -vE '^user/(doom|quake)/|^tools/lx/' || true)
 [ -z "$own_c" ] || { echo "FAIL: only third-party programs and the Linux probes are in C, not: $own_c"; exit 1; }
 
 for suite in tests/run-*; do

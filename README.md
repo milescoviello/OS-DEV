@@ -23,7 +23,7 @@ More about the project: [milescoviello.com/projects/os-dev](https://milescoviell
 - **Network:** TCP/IP, DNS, DHCP and a TLS 1.3 client, on Intel, Realtek and virtio cards.
 - **Desktop:** a window manager, a Wayland compositor for Linux programs, sound, and USB and PS/2 input.
 - **Programs:** a browser that runs outside the kernel in a sandbox, a scripting shell, a text editor, a spreadsheet,
-  developer tools, and about 40 games. DOOM, Quake and two console emulators are ported.
+  developer tools, a small C compiler, emulators for two game consoles and about 40 games. DOOM and Quake are ported.
 - **Linux programs:** a second system call layer runs ordinary Linux binaries. With `cargo` and `rustc` on its disk, the
   system compiles its own kernel, and that kernel boots.
 
