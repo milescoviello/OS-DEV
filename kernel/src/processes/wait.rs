@@ -1,11 +1,12 @@
 use core::ffi::c_int;
 use core::sync::atomic::Ordering::*;
 
-use super::{MOST, Process, Stage, end};
+use super::{MOST, Process, Stage, end, threads};
 use crate::descriptors;
 use crate::lock::{Lock, with_interrupts};
 use crate::signals::{self, CHILD};
 use crate::task::{self, Task};
+use crate::timer;
 use crate::wait::Waiters;
 use abi::siginfo;
 
@@ -44,6 +45,42 @@ fn parent_of(process: Process) -> Option<Process> {
 pub fn child_changed(process: Process) {
     if let Some(parent) = parent_of(process) {
         WAITING.lock()[parent.slot()].wake();
+    }
+}
+
+/// Until the child has replaced its program or ended.
+pub fn wait_for_release(parent: Process, child: Process) {
+    let id = child.id();
+    loop {
+        {
+            let mut waiting = WAITING.lock();
+            if child.id() != id || child.has_ended() || !child.0.holds_parent.load(Acquire) {
+                return waiting[parent.slot()].leave();
+            }
+            waiting[parent.slot()].join();
+        }
+        with_interrupts(task::block);
+    }
+}
+
+/// A process that has ended is only microseconds from leaving its CPU, far less than the shortest sleep.
+fn wait_until_off_its_cpu(is_gone: impl Fn() -> bool) {
+    const SHORT_NS: u64 = 100_000;
+    const LONG_MS: u64 = 1;
+    let start = timer::ns();
+    while timer::ns() - start < SHORT_NS {
+        if is_gone() {
+            return;
+        }
+        with_interrupts(task::give_way);
+        core::hint::spin_loop();
+    }
+    with_interrupts(|| task::sleep_ms(LONG_MS));
+}
+
+pub fn wait_for_threads(process: Process) {
+    while !threads::are_others_gone(process) {
+        wait_until_off_its_cpu(|| threads::are_others_gone(process));
     }
 }
 
@@ -87,7 +124,6 @@ fn look(process: Process, wanted: &Wanted) -> Found {
 }
 
 pub fn wait(process: Process, wanted: &Wanted) -> Result<Option<Outcome>, NoChild> {
-    const UNTIL_OFF_ITS_CPU_MS: u64 = 1;
     loop {
         for child in process.children() {
             end::clean(child);
@@ -99,7 +135,10 @@ pub fn wait(process: Process, wanted: &Wanted) -> Result<Option<Outcome>, NoChil
             Found::Outcome(result) => return Ok(Some(result)),
             Found::Nobody => return Err(NoChild),
             _ if !wanted.can_wait => return Ok(None),
-            Found::Ending => with_interrupts(|| task::sleep_ms(UNTIL_OFF_ITS_CPU_MS)),
+            Found::Ending => {
+                let is_ending = |child: &Process| child.is_at(Stage::Ended) && !threads::are_others_gone(*child);
+                wait_until_off_its_cpu(|| !process.children().any(|child| is_ending(&child)));
+            }
             Found::Running => task::block(),
         }
     }

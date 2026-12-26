@@ -224,7 +224,9 @@ impl Process {
     }
 
     fn release_parent(self) {
-        self.0.holds_parent.store(false, Release);
+        if self.0.holds_parent.swap(false, AcqRel) {
+            wait::child_changed(self);
+        }
     }
 
     fn is_at(self, stage: Stage) -> bool {

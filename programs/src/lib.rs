@@ -16,3 +16,4 @@ pub mod painting;
 pub mod scenery;
 pub mod small_font;
 pub mod trig;
+pub mod whole;

@@ -2,10 +2,9 @@ use core::ffi::c_long;
 use core::sync::atomic::Ordering::*;
 
 use super::limits::{self, Limit};
-use super::{Process, Stage, end, names, rights, threads, waiting_windows};
+use super::{Process, Stage, end, names, rights, threads, wait, waiting_windows};
 use crate::cpu::Registers;
 use crate::files::directory;
-use crate::lock::with_interrupts;
 use crate::task::{self, Task};
 use crate::{descriptors, mappings, signals, window};
 
@@ -58,10 +57,7 @@ fn fork(parent: Process, start: Registers, waits_at: Option<u64>) -> Option<c_lo
     child.live(task);
     waiting_windows::add(child);
     if waits_at.is_some() {
-        const LOOK_AGAIN_MS: u64 = 1;
-        while child.id() == id && !child.has_ended() && child.0.holds_parent.load(Acquire) {
-            with_interrupts(|| task::sleep_ms(LOOK_AGAIN_MS));
-        }
+        wait::wait_for_release(parent, child);
         child.give_back_stack();
     }
     Some(id.into())

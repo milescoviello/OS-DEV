@@ -8,6 +8,7 @@ use core::f32::consts::PI;
 
 use programs::scenery::{Glow, draw_sky};
 use programs::trig::{cos, sin, sqrt};
+use programs::whole::whole;
 use ulib::keys::{DOWN, ESCAPE, LEFT, RIGHT, UP, poll_key};
 use ulib::{Canvas, canvas, console, sleep_ms};
 
@@ -142,7 +143,7 @@ impl Screen {
         if c.y < b.y {
             (b, c) = (c, b);
         }
-        let [top, bottom] = [a.y, c.y].map(|y| (y + 0.5) as i32);
+        let [top, bottom] = [a.y, c.y].map(|y| whole(y + 0.5));
         for y in top.max(0)..bottom.min(HEIGHT as i32) {
             let middle = y as f32 + 0.5;
             let mut left = a.towards(&c, middle);
@@ -150,8 +151,8 @@ impl Screen {
             if right.0 < left.0 {
                 (left, right) = (right, left);
             }
-            let start = ((left.0 + 0.5) as i32).max(0) as usize;
-            let end = ((right.0 + 0.5) as i32).clamp(0, WIDTH as i32) as usize;
+            let start = whole(left.0 + 0.5).max(0) as usize;
+            let end = whole(right.0 + 0.5).clamp(0, WIDTH as i32) as usize;
             if start >= end {
                 continue;
             }
@@ -159,8 +160,9 @@ impl Screen {
             let row = y as usize * WIDTH;
             let pixels = &mut self.canvas.pixels_mut()[row..][start..end];
             let depths = &mut self.depths[row..][start..end];
-            for ((x, pixel), depth) in (start..end).zip(pixels).zip(depths) {
-                let per_depth = left.1 + (right.1 - left.1) * ((x as f32 + 0.5 - left.0) / span);
+            for (index, (pixel, depth)) in pixels.iter_mut().zip(depths).enumerate() {
+                let x = (start + index) as i32 as f32;
+                let per_depth = left.1 + (right.1 - left.1) * ((x + 0.5 - left.0) / span);
                 if per_depth > *depth {
                     *depth = per_depth;
                     *pixel = color;
