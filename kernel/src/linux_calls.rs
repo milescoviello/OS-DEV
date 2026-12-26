@@ -3,14 +3,17 @@ pub mod backtrace;
 mod descriptors;
 mod entry;
 pub mod errors;
+pub mod execute;
 mod files;
 mod interfaces;
 mod memory;
 mod messages;
 mod names;
+mod owners;
 mod paths;
 pub mod processes;
 pub mod record;
+mod select;
 mod signals;
 mod sockets;
 mod sound;
@@ -67,10 +70,13 @@ fn answer<T: Answer>(run: impl FnOnce() -> Result<T, Errno>) -> u64 {
 static TABLE: [Option<Call>; MOST] = {
     let groups = [
         descriptors::CALLS,
+        execute::CALLS,
         files::CALLS,
         memory::CALLS,
         messages::CALLS,
+        owners::CALLS,
         processes::CALLS,
+        select::CALLS,
         signals::CALLS,
         sockets::CALLS,
         system::CALLS,

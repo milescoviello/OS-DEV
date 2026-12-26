@@ -1,5 +1,6 @@
 use std::io::{Read, Write, pipe};
 use std::os::fd::AsRawFd;
+use std::os::unix::fs::PermissionsExt;
 use std::os::unix::net::UnixStream;
 use std::process::{Command, Stdio};
 use std::sync::Mutex;
@@ -150,8 +151,29 @@ pub fn lxtime(_: &[String]) -> i32 {
     report.finish()
 }
 
+fn check_scripts(report: &mut Report) {
+    const SCRIPT: &str = "/tmp/lxbox-script";
+    let write = |content: &str| {
+        std::fs::write(SCRIPT, content).expect(SCRIPT);
+        std::fs::set_permissions(SCRIPT, std::fs::Permissions::from_mode(0o755)).expect(SCRIPT);
+    };
+    let own = std::env::current_exe().expect("/proc/self/exe");
+    write(&format!("#!{} lxbox\nnot read by anyone", own.display()));
+    let output = Command::new(SCRIPT).arg("as-script").output().expect(SCRIPT);
+    report.check_eq(output.status.code(), Some(7), "a script starts the interpreter in its first line");
+    report.check_eq(output.stdout.trim_ascii_end(), SCRIPT.as_bytes(), "...with its own name before the arguments");
+    write("echo without a first line");
+    let error = Command::new(SCRIPT).spawn().map_err(|error| error.raw_os_error()).err();
+    report.check_eq(error, Some(Some(ENOEXEC)), "a file that is no program is ENOEXEC, so that a shell runs it");
+    std::fs::remove_file(SCRIPT).expect(SCRIPT);
+}
+
 pub fn lxbox(arguments: &[String]) -> i32 {
     match arguments {
+        [script, word] if word == "as-script" => {
+            println!("{script}");
+            return 7;
+        }
         [part, words @ ..] if part == "echo" => {
             words.iter().for_each(|word| println!("{word}"));
             return 0;
@@ -167,6 +189,7 @@ pub fn lxbox(arguments: &[String]) -> i32 {
     report.check_eq(control(31, F_GETFD, 0), Ok(0), "...leaves FD_CLOEXEC clear");
     report.check_eq(duplicate(out, Some(out), 0), Err(EINVAL), "dup3 of a descriptor to itself is refused");
     [out, 30, 31].into_iter().for_each(close);
+    check_scripts(&mut report);
     let error = Command::new("/tmp/no-such-program").spawn().map_err(|error| error.kind()).err();
     report.check_eq(error, Some(std::io::ErrorKind::NotFound), "starting a program that is not there is an error");
     let run = |words: &[&str], input: Stdio, output: Stdio| {

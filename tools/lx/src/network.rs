@@ -86,7 +86,10 @@ pub fn lxtcp(_: &[String]) -> i32 {
     let error = client.write(b"more").map_err(|error| error.kind()).err();
     report.check_eq(error, Some(BrokenPipe), "writing after the shutdown is EPIPE");
     let mut client = TcpStream::connect(address).expect("connect");
-    let (_silent, _) = server.accept().expect("accept");
+    let (silent, from) = server.accept().expect("accept");
+    let ends = [client.local_addr().ok(), silent.peer_addr().ok(), Some(from)];
+    report.check(ends.iter().all(|end| *end == ends[0]), format_args!("both ends call the client the same: {ends:?}"));
+    report.check_eq(silent.local_addr().ok(), Some(address), "...and the server");
     client.set_nonblocking(true).expect("F_SETFL");
     let start = Instant::now();
     let error = std::iter::repeat_with(|| client.write(&bytes)).find_map(Result::err).map(|error| error.kind());

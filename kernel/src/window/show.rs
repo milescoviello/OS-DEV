@@ -6,7 +6,7 @@ use terminal::{Cell, MOST_COLUMNS, Terminal};
 use super::{Window, window_of};
 use crate::console;
 use crate::desktop::wallpaper;
-use crate::linux_calls::processes::CLAUDE_STARTED_MS;
+use crate::linux_calls::execute::CLAUDE_STARTED_MS;
 use crate::processes::{Process, has_picture, names};
 use crate::{log, timer};
 

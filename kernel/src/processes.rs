@@ -55,6 +55,8 @@ enum Stage {
     Zombie,
 }
 
+const USUAL_UMASK: u64 = 0o22;
+
 struct Place {
     stage: AtomicU8,
     is_killed: AtomicBool,
@@ -78,6 +80,7 @@ struct Place {
     shown_in: AtomicPtr<c_void>,
     stack_of_parent: AtomicU64,
     cycles_of_ended_threads: AtomicU64,
+    umask: AtomicU64,
     left_there: Lock<Vec<u8>>,
 }
 
@@ -123,6 +126,7 @@ impl Place {
         shown_in: AtomicPtr::new(null_mut()),
         stack_of_parent: AtomicU64::new(0),
         cycles_of_ended_threads: AtomicU64::new(0),
+        umask: AtomicU64::new(USUAL_UMASK),
         left_there: Lock::new(Vec::new()),
     };
 
@@ -189,6 +193,7 @@ impl Process {
     /// Another process had this place before.
     fn start_anew(self) {
         self.0.cycles_of_ended_threads.store(0, Relaxed);
+        self.0.umask.store(USUAL_UMASK, Relaxed);
         limits::start(self);
         rights::start(self);
         trace::start(self);
@@ -359,6 +364,14 @@ impl Process {
 
     pub fn threads(self) -> impl Iterator<Item = *mut Task> {
         self.0.threads.iter().map(|place| place.load(Acquire)).filter(|task| !task.is_null())
+    }
+
+    pub fn umask(self) -> u64 {
+        self.0.umask.load(Relaxed)
+    }
+
+    pub fn change_umask(self, umask: u64) -> u64 {
+        self.0.umask.swap(umask, Relaxed)
     }
 
     pub fn cycles_used(self) -> u64 {

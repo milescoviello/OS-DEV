@@ -173,6 +173,19 @@ fn process_with_threads(directory: &[u8]) -> Option<processes::Process> {
     if whose == b"self" { processes::Process::current() } else { processes::Process::find(digits()?) }
 }
 
+fn is_process(directory: &[u8]) -> bool {
+    directory
+        .strip_prefix(b"/proc/")
+        .and_then(process::of_directory)
+        .is_some_and(|id| process::Process::find(id).is_some())
+}
+
+fn list_processes(show: &mut dyn FnMut(&Entry) -> bool) -> bool {
+    let ids = processes::Process::alive().map(|process| process.id());
+    let mut ids = ids.map(|id| show(&Entry { is_directory: true, ..Entry::new(id.to_string().as_bytes(), 0) }));
+    ids.all(|goes_on| goes_on) && show(&Entry { is_directory: true, ..Entry::new(b"self", 0) })
+}
+
 fn is_thread(directory: &[u8]) -> bool {
     let Some(slash) = directory.iter().rposition(|&byte| byte == b'/') else { return false };
     let id: Option<i32> = core::str::from_utf8(&directory[slash + 1..]).ok().and_then(|digits| digits.parse().ok());
@@ -196,6 +209,7 @@ fn find(path: &[u8]) -> Option<Node<'_>> {
     let directory = without_last_slash(path);
     if matches!(directory, b"/proc" | b"/dev" | b"/dev/shm" | b"/dev/dri")
         || hardware::is_directory(directory)
+        || is_process(directory)
         || process_with_threads(directory).is_some()
         || is_thread(directory)
     {
@@ -348,6 +362,14 @@ impl FileSystem for System {
             let mut ids = [0; 256];
             let count = process.with_tasks(|tasks| ids.iter_mut().zip(tasks).map(|(id, task)| *id = task.id).count());
             ids[..count].iter().all(|id| show(&Entry::new(id.to_string().as_bytes(), 0)));
+            return Ok(());
+        }
+        if without_last_slash(path.bytes()) == b"/proc" && !list_processes(show) {
+            return Ok(());
+        }
+        if is_process(without_last_slash(path.bytes())) {
+            let threads = Entry { is_directory: true, ..Entry::new(b"task", 0) };
+            _ = process::FILES.iter().all(|name| show(&Entry::new(name, 0))) && show(&threads);
             return Ok(());
         }
         let mut names = [None; FILES.len()];

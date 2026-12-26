@@ -13,6 +13,7 @@ mod walk;
 
 use features::Features;
 pub use file::Run;
+pub use groups::Space;
 pub use inode::{Inode, InodeNumber, Node};
 
 use core::num::NonZero;

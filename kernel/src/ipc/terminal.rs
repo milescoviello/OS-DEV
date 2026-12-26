@@ -5,7 +5,7 @@ use super::ring::Ring;
 #[cfg(test)]
 use super::tests::send_to_group;
 use crate::descriptors::{FAILED, Step};
-use crate::linux_calls::processes::CLAUDE_STARTED_MS;
+use crate::linux_calls::execute::CLAUDE_STARTED_MS;
 use crate::lock::Lock;
 use crate::processes::Process;
 use crate::signals::Signal;

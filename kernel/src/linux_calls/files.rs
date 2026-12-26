@@ -2,13 +2,14 @@ use alloc::vec::Vec;
 use core::ffi::c_int;
 
 use super::errors::*;
+use super::owners::permit_new;
 use super::paths::{self, FROM_CURRENT_DIRECTORY};
 use super::status::{Stat, Status, Statx};
 use super::time::now_seconds;
 use super::{Arguments, calls};
 use crate::descriptors::programs::{self as open_files, Sort, set_ends_at_exec, set_waits};
 use crate::files::{self, Path, binds, directory};
-use crate::processes::{enter_directory, names};
+use crate::processes::{Process, enter_directory, names};
 use crate::{log, user};
 
 const NO_FOLLOW: u64 = 0x100;
@@ -52,8 +53,23 @@ fn unlink_at(a: &Arguments) -> Result<(), Errno> {
     remove(&a.path_at(0, 1)?, a.flag(2, REMOVE_DIRECTORY))
 }
 
-fn make_directory(path: &Path) -> Result<(), Errno> {
-    let Err(error) = files::make_directory(path.bytes()) else { return Ok(()) };
+fn rename(path: &Path, new: &Path, flags: u64) -> Result<(), Errno> {
+    const KEEPS_EXISTING: u64 = 1;
+    if flags & !KEEPS_EXISTING != 0 {
+        return Err(EINVAL);
+    }
+    if flags & KEEPS_EXISTING != 0 && status(new, false).is_ok() {
+        return Err(EEXIST);
+    }
+    files::rename(path.bytes(), new.bytes(), 0).map_err(|_| ENOENT)
+}
+
+fn make_directory(process: Process, path: &Path, permissions: u64) -> Result<(), Errno> {
+    const USUAL: u64 = 0o755;
+    let Err(error) = files::make_directory(path.bytes()) else {
+        permit_new(process, path, permissions, USUAL);
+        return Ok(());
+    };
     if error == files::Error::Exists || status(path, true).is_ok() {
         return Err(EEXIST);
     }
@@ -251,16 +267,30 @@ fn open_path(path: &Path, flags: u64) -> Result<c_int, Errno> {
     })
 }
 
+fn create(a: &Arguments) -> Result<c_int, Errno> {
+    open_as(a, FROM_CURRENT_DIRECTORY, &a.text(0)?, CREATE | TRUNCATE | WRITE_ONLY, a.word(1))
+}
+
 fn open(a: &Arguments, directory: i32, name_at: usize) -> Result<c_int, Errno> {
-    let (name, flags) = (a.text(name_at)?, a.word(name_at + 1));
+    open_as(a, directory, &a.text(name_at)?, a.word(name_at + 1), a.word(name_at + 2))
+}
+
+fn open_as(a: &Arguments, directory: i32, name: &[u8], flags: u64, permissions: u64) -> Result<c_int, Errno> {
     let number = if name == b"/dev/tty" {
         open_files::open_console().ok_or(ENODEV)?
     } else if let Some(name) = name.strip_prefix(b"/dev/shm/").filter(|name| !name.is_empty()) {
         Errno::from_linux(open_files::open_shared(name, flags & CREATE != 0, flags & ONLY_NEW != 0))?
-    } else if let Some(number) = open_again(a, &name, flags) {
+    } else if let Some(number) = open_again(a, name, flags) {
         number?
     } else {
-        open_path(&paths::translate_at(a.process()?, directory, &name)?, flags)?
+        const USUAL: u64 = 0o644;
+        let path = paths::translate_at(a.process()?, directory, name)?;
+        let is_new = flags & CREATE != 0 && status(&path, true).is_err();
+        let number = open_path(&path, flags)?;
+        if is_new {
+            permit_new(a.process()?, &path, permissions, USUAL);
+        }
+        number
     };
     if flags & DO_NOT_WAIT != 0 {
         set_waits(number, false);
@@ -278,9 +308,19 @@ fn list(a: &Arguments) -> Result<usize, Errno> {
     if user::write(a.word(1), &records) { Ok(records.len()) } else { Err(EFAULT) }
 }
 
-fn volume_status(a: &Arguments) -> Result<(), Errno> {
+fn volume_status(a: &Arguments, path: &Path) -> Result<(), Errno> {
     const EXT2: u64 = 0xEF53;
-    a.write(1, [EXT2, 4096, 563_200, 280_000, 280_000, 65_536, 60_000, 0, 255, 4096, 0, 0, 0, 0, 0u64])
+    const MADE_BY_THE_KERNEL: u64 = 0x9FA0;
+    const LONGEST_NAME: u64 = 255;
+    const PAGE: u64 = 4096;
+    status(path, true)?;
+    let Some(space) = files::space(path.bytes()) else {
+        return a.write(1, [MADE_BY_THE_KERNEL, PAGE, 0, 0, 0, 0, 0, 0, LONGEST_NAME, PAGE, 0, 0, 0, 0, 0u64]);
+    };
+    let [blocks, free, inodes, free_inodes] =
+        [space.blocks, space.free_blocks, space.inodes, space.free_inodes].map(u64::from);
+    let size = space.block_size as u64;
+    a.write(1, [EXT2, size, blocks, free, free, inodes, free_inodes, 0, LONGEST_NAME, size, 0, 0, 0, 0, 0u64])
 }
 
 calls! {
@@ -292,30 +332,29 @@ calls! {
     getcwd 79 |a| => print_directory(a)?;
     chdir 80 |a| => enter(a, &a.path(0)?, ENOENT)?;
     fchdir 81 |a| => enter(a, &open_files::path_of(a.int(0)).ok_or(EBADF)?, ENOTDIR)?;
-    rename 82 |a| => files::rename(a.path(0)?.bytes(), a.path(1)?.bytes(), 0).map_err(|_| ENOENT)?;
-    mkdir 83 |a| => make_directory(&a.path(0)?)?;
+    rename 82 |a| => rename(&a.path(0)?, &a.path(1)?, 0)?;
+    mkdir 83 |a| => make_directory(a.process()?, &a.path(0)?, a.word(1))?;
     rmdir 84 |a| => remove(&a.path(0)?, true)?;
     link 86 |a| => add_name(&a.path(0)?, &a.path(1)?)?;
     unlink 87 |a| => unlink(a)?;
     symlink 88 |a| => make_link(a, &a.path(1)?)?;
     readlink 89 |a| => read_link(a, FROM_CURRENT_DIRECTORY, 0)?;
-    chmod 90 |_a| => ();
-    fchmod 91 |_a| => ();
-    fchown 93 |a| => { open_files::sort(a.int(0)).ok_or(EBADF)?; };
-    umask 95 |_a| => 0o22;
-    statfs 137 |a| => volume_status(a)?;
-    fstatfs 138 |a| => volume_status(a)?;
+    truncate 76 |a| => files::resize(a.path(0)?.bytes(), a.word(1)).map_err(|_| ENOENT)?;
+    creat 85 |a| => create(a)?;
+    statfs 137 |a| => volume_status(a, &a.path(0)?)?;
+    fstatfs 138 |a| => volume_status(a, &open_files::path_of(a.int(0)).ok_or(EBADF)?)?;
     getdents64 217 |a| => list(a)?;
     openat 257 |a| => open(a, a.int(0), 1)?;
-    mkdirat 258 |a| => make_directory(&a.path_at(0, 1)?)?;
+    mkdirat 258 |a| => make_directory(a.process()?, &a.path_at(0, 1)?, a.word(2))?;
     newfstatat 262 |a| => { a.can_write::<Stat>(2)?; a.write(2, status_at(a, 3)?.stat())? };
     unlinkat 263 |a| => unlink_at(a)?;
+    renameat 264 |a| => rename(&a.path_at(0, 1)?, &a.path_at(2, 3)?, 0)?;
     linkat 265 |a| => add_name(&a.path_at(0, 1)?, &a.path_at(2, 3)?)?;
     symlinkat 266 |a| => make_link(a, &a.path_at(1, 2)?)?;
     readlinkat 267 |a| => read_link(a, a.int(0), 1)?;
-    fchmodat 268 |_a| => ();
     faccessat 269 |a| => { status(&a.path_at(0, 1)?, true)?; };
     faccessat2 439 |a| => { status(&a.path_at(0, 1)?, !a.flag(3, NO_FOLLOW))?; };
     utimensat 280 |a| => change_times(a)?;
+    renameat2 316 |a| => rename(&a.path_at(0, 1)?, &a.path_at(2, 3)?, a.word(4))?;
     statx 332 |a| => { a.can_write::<Statx>(4)?; a.write(4, status_at(a, 2)?.statx())? };
 }

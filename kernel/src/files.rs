@@ -14,6 +14,7 @@ use core::ffi::{c_int, c_long};
 use crate::trace;
 use abi::statx;
 pub use directory::boot_cluster;
+use disk::ext2::Space;
 pub use path::Path;
 pub use system::window::Window;
 
@@ -138,6 +139,9 @@ pub trait FileSystem: Sync {
     }
     fn set_attribute(&self, _: &Path, _name: &[u8], _value: Option<&[u8]>) -> Result<()> {
         Err(Error::Failed)
+    }
+    fn space(&self) -> Option<Space> {
+        None
     }
     fn is_ready(&self, _: &Path) -> bool {
         true
@@ -342,6 +346,10 @@ pub fn remove_attribute(name: &[u8], attribute: &[u8]) -> Result<()> {
 }
 
 /// Files that nothing waits for are always ready, even when they are not there.
+pub fn space(name: &[u8]) -> Option<Space> {
+    on(name, |system, _| Ok(system.space())).ok()?
+}
+
 pub fn is_ready(name: &[u8]) -> bool {
     on(name, |system, path| Ok(system.is_ready(path))).unwrap_or(true)
 }

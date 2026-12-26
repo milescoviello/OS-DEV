@@ -1,9 +1,9 @@
-use std::fs::File;
+use std::fs::{File, Permissions};
 use std::io::{Read, Write, pipe};
 use std::os::fd::{AsFd, AsRawFd};
-use std::os::unix::fs::FileExt;
+use std::os::unix::fs::{FileExt, OpenOptionsExt, PermissionsExt};
 
-use super::FILE;
+use super::{FILE, FOLDER};
 use crate::linux::Ending::Exit;
 use crate::linux::*;
 use crate::memory::PAGE;
@@ -64,7 +64,29 @@ fn check_fixed(report: &mut Report) {
     report.check_eq(again().map(Map::forget), Ok(place), "...and takes the place when it is free");
 }
 
+unsafe extern "C" {
+    fn umask(mask: u32) -> u32;
+}
+
+fn check_permissions(report: &mut Report) {
+    let of = |name: &str| std::fs::metadata(name).expect(name).permissions().mode() & 0o7777;
+    let (file, directory) = (format!("{FOLDER}/permitted"), format!("{FOLDER}/private"));
+    // SAFETY: this only changes which permissions new files get.
+    let before = unsafe { umask(0o77) };
+    std::fs::OpenOptions::new().write(true).create_new(true).mode(0o755).open(&file).expect("a file");
+    std::fs::create_dir(&directory).expect("a folder");
+    // SAFETY: as above.
+    let own = unsafe { umask(before) };
+    report.check_eq((before, own), (0o22, 0o77), "umask answers with the last one");
+    report.check_eq((of(&file), of(&directory)), (0o700, 0o700), "...which a new file and a new folder keep to");
+    std::fs::set_permissions(&file, Permissions::from_mode(0o4751)).expect("chmod");
+    report.check_eq(of(&file), 0o4751, "chmod changes the permissions");
+    let error = std::fs::set_permissions(format!("{FOLDER}/none"), Permissions::from_mode(0o600)).err();
+    report.check_eq(error.and_then(|error| error.raw_os_error()), Some(ENOENT), "...of a file that exists");
+}
+
 pub fn check(report: &mut Report) {
+    check_permissions(report);
     check_protection(report);
     check_fixed(report);
 }

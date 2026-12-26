@@ -10,7 +10,7 @@ use crate::descriptors::programs::{Sort, State, sort};
 use crate::descriptors::socket_programs::NoPort;
 use crate::descriptors::{socket_programs as own, transfer};
 use crate::files::{self, Path};
-use crate::net::stream::Ends;
+use crate::net::{self as network, stream::Ends};
 use crate::{log, user};
 use abi::{EALREADY, EINPROGRESS, SO_ERROR, SOL_SOCKET};
 
@@ -101,7 +101,7 @@ fn accept(a: &Arguments, flags: u64) -> Result<c_int, Errno> {
     set_flags(number, flags & (DO_NOT_WAIT | CLOSE_AT_EXEC));
     // A program that passes null does not want the address.
     if is_server {
-        _ = a.write_if_wanted(1, internet_address((THIS_COMPUTER, 0)));
+        _ = a.write_if_wanted(1, internet_address(peer_of_accepted(number).unwrap_or((THIS_COMPUTER, 0))));
         _ = a.write_if_wanted(2, INTERNET_SIZE as c_int);
     } else {
         _ = a.write_if_wanted(2, size_of::<u16>() as c_int);
@@ -131,11 +131,17 @@ fn write_local_address(a: &Arguments) -> Result<(), Errno> {
     a.write_if_wanted(2, size_of::<u16>() as c_int)
 }
 
+fn peer_of_accepted(number: c_int) -> Option<Place> {
+    if let Some(Sort::Socket(State::Accepted { stream, .. })) = sort(number) { stream.peer() } else { None }
+}
+
 fn own_address(a: &Arguments) -> Result<(), Errno> {
     const NOWHERE: Place = (Address([0; 4]), 0);
     match sort(a.int(0)) {
-        Some(Sort::Socket(State::Server { port } | State::Accepted { port, .. })) => {
-            write_address(a, (THIS_COMPUTER, port))
+        Some(Sort::Socket(State::Server { port })) => write_address(a, (THIS_COMPUTER, port)),
+        Some(Sort::Socket(State::Accepted { stream, port })) => {
+            let is_inside = stream.peer().is_none_or(|(address, _)| address.0[0] == THIS_COMPUTER.0[0]);
+            write_address(a, (if is_inside { THIS_COMPUTER } else { network::own_address() }, port))
         }
         Some(Sort::Socket(State::Datagrams { .. } | State::Stream { .. })) => {
             write_address(a, own::own_place_of(a.int(0)).unwrap_or(NOWHERE))
@@ -150,6 +156,7 @@ fn address_of_peer(a: &Arguments) -> Result<(), Errno> {
         Some(Sort::Socket(State::Datagrams { .. } | State::Stream { .. })) => {
             write_address(a, own::peer_of(a.int(0)).unwrap_or(NOWHERE))
         }
+        Some(Sort::Socket(State::Accepted { .. })) => write_address(a, peer_of_accepted(a.int(0)).ok_or(ENOTCONN)?),
         Some(Sort::Socket(State::Local { .. } | State::LocalServer { .. })) => {
             a.write(1, [0u8; INTERNET_SIZE as usize])?;
             write_local_address(a)

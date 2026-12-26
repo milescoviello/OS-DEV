@@ -69,6 +69,10 @@ fn number(digits: &[u8]) -> Option<c_int> {
     core::str::from_utf8(digits).ok().filter(|_| is_number)?.parse().ok()
 }
 
+pub fn of_directory(below_proc: &[u8]) -> Option<c_int> {
+    if below_proc == b"self" { Some(task::id()) } else { number(below_proc) }
+}
+
 /// `self/task/7/stat` is the same as `self/stat`: the threads of a program share these files.
 pub fn split(below_proc: &[u8]) -> Option<(c_int, &[u8])> {
     let slash = below_proc.iter().position(|&byte| byte == b'/')?;

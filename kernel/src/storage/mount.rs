@@ -5,7 +5,7 @@ use core::ffi::c_int;
 use core::fmt::{self, Write};
 use core::sync::atomic::{AtomicUsize, Ordering::*};
 
-use disk::ext2::Volume;
+use disk::ext2::{Space, Volume};
 use disk::{Disk, fat, iso};
 use ext2::Files;
 
@@ -295,6 +295,10 @@ impl FileSystem for Mount {
             read.into_iter().for_each(|time| inode.set_time_read(time));
             modified.into_iter().for_each(|time| inode.set_time_modified(time));
         })
+    }
+
+    fn space(&self) -> Option<Space> {
+        self.ext2().ok()?.volume.space().ok()
     }
 
     fn set_permissions(&self, path: &Path, permissions: u16) -> Result<()> {
