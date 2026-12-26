@@ -100,6 +100,12 @@ for outer in 1 2 3 4; do
     sleep 2
 done
 
+MOST_USED=122
+used=$(printf '%s' "$out" | sed -n 's/.* \([0-9]*\) MiB used.*/\1/p' | head -1)
+if [ "$ok" -eq 1 ] && [ "${used:-$MOST_USED}" -ge "$MOST_USED" ]; then
+    echo "FAIL: the idle desktop uses ${used:-?} MiB, and $MOST_USED are too many"
+    exit 1
+fi
 if [ "$ok" -eq 1 ]; then
     echo "PASS: in-guest netcon served a persistent multi-command session over the from-scratch TCP stack"
     echo "  echo   -> $(printf '%s' "$out" | grep -o 'NETCON_LINK_OK' | head -1)"

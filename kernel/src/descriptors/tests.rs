@@ -216,6 +216,29 @@ fn a_file_on_its_way_stays_open() {
 }
 
 #[test]
+fn a_file_comes_with_the_bytes_of_its_message() {
+    let machine = Machine::new();
+    let ends = socket::pair().unwrap();
+    let [own, peer] = ends.map(|end| machine.add(Kind::Socket(Socket::new(State::Local { end: Some(end) }))));
+    let ends_of_pipe = Pipe::pair().unwrap().map(Kind::Pipe);
+    let [reader, _] = add_pair(machine.first, ends_of_pipe, false, false).unwrap();
+    let pass = || socket::send_file(ends[0], get(machine.first, reader).unwrap()).unwrap();
+    let has_file = || socket::receive_read_file(ends[1]).is_some();
+    transfer::write(own, b"ab").unwrap();
+    pass();
+    assert_eq!((read(peer), has_file()), (Ok(b"ab".to_vec()), false), "its message has not come");
+    transfer::write(own, b"cd").unwrap();
+    transfer::write(own, b"ef").unwrap();
+    pass();
+    pass();
+    transfer::write(own, b"gh").unwrap();
+    transfer::write(own, b"ij").unwrap();
+    assert_eq!((read(peer), has_file(), has_file()), (Ok(b"cd".to_vec()), true, false));
+    assert_eq!((read(peer), has_file(), has_file(), has_file()), (Ok(b"efgh".to_vec()), true, true, false));
+    assert_eq!((read(peer), has_file()), (Ok(b"ij".to_vec()), false));
+}
+
+#[test]
 fn socket_options_are_kept() {
     let socket = Socket::new(State::Datagrams { port: 0, peer: None });
     let get = |level, option| {

@@ -145,7 +145,7 @@ fn read_parts(number: c_int, header: &Header, waits: bool) -> Result<usize, Errn
         match read {
             Ok(moved) => {
                 total += moved;
-                if (moved as u64) < len {
+                if (moved as u64) < len || own::has_read_file(number) {
                     break;
                 }
             }
@@ -180,7 +180,7 @@ fn receive_files(number: c_int, header: &Header, flags: u64) -> Result<bool, Err
     let most = if has_room { (header.control_len - CONTROL_HEADER) / NUMBER } else { 0 };
     let mut count = 0;
     while count < most
-        && let Some(file) = own::take_file(number)
+        && let Some(file) = own::take_read_file(number)
     {
         if flags & CLOSE_AT_EXEC != 0 {
             set_ends_at_exec(file, true);
@@ -193,7 +193,9 @@ fn receive_files(number: c_int, header: &Header, flags: u64) -> Result<bool, Err
         user::write_words(header.control, &[len, FILES]).then_some(()).ok_or(EFAULT)?;
     }
     header.write(40, &len.to_le_bytes())?;
-    Ok(has_room && count == most && own::has_file(number))
+    let are_cut = own::has_read_file(number);
+    own::drop_read_files(number);
+    Ok(are_cut)
 }
 
 fn receive_one(number: c_int, header: &Header, flags: u64) -> Result<usize, Errno> {
@@ -212,6 +214,7 @@ fn receive_one(number: c_int, header: &Header, flags: u64) -> Result<usize, Errn
     let (len, from, is_cut) = if has_datagrams(number) {
         read_datagram(number, header, waits)?
     } else {
+        own::drop_read_files(number);
         (read_parts(number, header, waits)?, NOWHERE, false)
     };
     if header.name != 0 && user::write(header.name, &internet_address(from)) {
