@@ -150,10 +150,6 @@ impl Connection {
         if self.is_open() { self.sender.room() } else { 0 }
     }
 
-    pub fn has_sent_everything(&self) -> bool {
-        self.sender.is_done()
-    }
-
     fn segment<'a>(&self, sequence: Sequence, flags: u8, data: &'a [u8]) -> Segment<'a> {
         Segment {
             from_port: self.own_port,

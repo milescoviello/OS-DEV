@@ -1,10 +1,8 @@
 use core::fmt::Write;
-use core::sync::atomic::{AtomicBool, Ordering::Relaxed};
 
 use disk::cache::{Cache, Key};
-use disk::{Disk, SECTOR, Sector};
+use disk::{SECTOR, Sector};
 
-use super::ata;
 use crate::lock::Lock;
 use crate::log;
 use crate::memory::frames;
@@ -15,8 +13,6 @@ const MOST_BYTES: u64 = 128 << 20;
 
 static CACHE: Lock<Cache> = Lock::new(Cache::empty());
 
-pub static STAYS_SMALL: AtomicBool = AtomicBool::new(false);
-
 fn sectors_for(bytes: u64) -> usize {
     let most = (bytes / Cache::BYTES_PER_SECTOR as u64) as usize;
     most.checked_ilog2().map_or(0, |bits| 1 << bits).max(SMALLEST)
@@ -24,10 +20,7 @@ fn sectors_for(bytes: u64) -> usize {
 
 pub fn start() {
     let free = frames::bytes_free();
-    let wanted = match STAYS_SMALL.load(Relaxed) {
-        false => sectors_for((free / SHARE_OF_FREE_MEMORY).min(MOST_BYTES)),
-        true => SMALLEST,
-    };
+    let wanted = sectors_for((free / SHARE_OF_FREE_MEMORY).min(MOST_BYTES));
     let Some(cache) = Cache::new(wanted).or_else(|| Cache::new(SMALLEST)) else {
         return log!("[bcache] no memory for {SMALLEST} sectors, so nothing is cached");
     };
@@ -71,25 +64,4 @@ pub fn print(out: &mut impl Write) -> core::fmt::Result {
     drop(cache);
     let (hits, misses, evicted) = (counts.hits, counts.misses, counts.evicted);
     writeln!(out, "entries {sectors} used {used} protected {twice} hits {hits} miss {misses} evicted {evicted}")
-}
-
-pub fn self_test() {
-    const SECTORS: u32 = 2048;
-    const LEAST_PERCENT: u64 = 90;
-    let read_all = || (0..SECTORS).all(|at| ata::Drive::ALL[0].sector(at.into()).is_some());
-    forget_all();
-    if !read_all() {
-        return log!("BCACHESELF: SKIP (no readable ata0)");
-    }
-    let before = hits_and_misses();
-    read_all();
-    let after = hits_and_misses();
-    let (hits, misses) = (after.0 - before.0, after.1 - before.1);
-    let percent = (hits * 100).checked_div(hits + misses).unwrap_or(0);
-    let (sectors, span) = (CACHE.lock().len(), (SECTORS as usize * SECTOR) >> 10);
-    let result = if percent >= LEAST_PERCENT { "PASSED" } else { "FAILED: the cache cannot hold 1 MiB" };
-    log!(
-        "BCACHESELF: {sectors} entries; re-reading a {span} KiB span hit {hits} of {} ({percent}%) -- {result}",
-        hits + misses
-    );
 }

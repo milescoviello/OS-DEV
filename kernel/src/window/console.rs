@@ -1,30 +1,11 @@
-use core::sync::atomic::{AtomicBool, AtomicU32, Ordering::Relaxed};
-
 use terminal::keys::sequence_of;
 
 use super::{Window, window_of};
-use crate::log;
 use crate::processes::Process;
-
-pub static LOGS_KEYS: AtomicBool = AtomicBool::new(false);
 
 /// A process that a shell started reads and writes in the window of that shell.
 fn shown_in(process: Process) -> Process {
     process.shown_in().unwrap_or(process)
-}
-
-fn report_key(process: Process, key: u8) {
-    const MOST_REPORTS: u32 = 64;
-    static REPORTS: AtomicU32 = AtomicU32::new(0);
-    if !LOGS_KEYS.load(Relaxed) || REPORTS.fetch_add(1, Relaxed) >= MOST_REPORTS {
-        return;
-    }
-    let name = match key {
-        b'\r' => " (CR)",
-        b'\n' => " (LF)",
-        _ => "",
-    };
-    log!("[keys] pid {} reads {key:#04x}{name}", process.id());
 }
 
 impl Window {
@@ -43,7 +24,6 @@ impl Window {
         }
         let settings = *self.settings.lock();
         let key = if key == b'\n' && settings.wants_return() { b'\r' } else { key };
-        report_key(process, key);
         out[0] = key;
         let shown = if key == b'\r' { b'\n' } else { key };
         if settings.shows_typed() && shown_in(process) == process && (shown >= b' ' || matches!(shown, b'\n' | b'\t')) {

@@ -50,10 +50,6 @@ pub fn seen(signal: u32) -> u32 {
     SEEN[signal as usize % COUNT].load(Relaxed)
 }
 
-pub fn use_default(signal: u32) {
-    ask(SYS_signal, [signal.into(), 0, back_to_program as *const () as u64]);
-}
-
 pub fn handle(signal: u32, is_on_signal_stack: bool, handler: Handler) -> bool {
     let flags = if is_on_signal_stack { SA_SIGINFO | SA_ONSTACK } else { SA_SIGINFO };
     ask(SYS_sigaction, [signal.into(), handler as usize as u64, back_to_program as *const () as u64, flags.into()]) >= 0

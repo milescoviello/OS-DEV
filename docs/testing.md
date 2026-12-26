@@ -69,4 +69,7 @@ every sleep, and the hash of a whole session must match `tests/recorded/programs
   `tools/osdrive.py --out /tmp -c 'key f9; settle; key ret; settle; shot browser.png'`
   `settle` waits until the screen has changed and keeps still, and `wait-text` waits for a line of the log.
 - With `gdbstub` on the kernel command line, GDB attaches over the serial port. `build/kernel.elf` has the symbols.
+- Words on the kernel command line that print more: `lxnettrace` (calls on sockets), `unixverbose` (local sockets),
+  `polltrace` (waits of more than 3 s), `lxhist` (how often each Linux call was made), `glverbose` (Mesa).
+- `nodma` reads IDE disks without DMA. `nvexec` starts an NVIDIA card, and `ffgpu` offers the graphics card to programs.
 - `tools/pve-run.sh` runs the current build in a Proxmox VM with KVM. The host comes from `PVE_HOST`.

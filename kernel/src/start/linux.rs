@@ -40,11 +40,6 @@ const PROBES_WITH_FILES: [Probe; 9] = [
     Probe::new("the shared-mapping-across-fork probe", "/disk2/lxshcow", 60),
 ];
 
-const CAGE_PROBES: [Probe; 2] = [
-    Probe::new("the EXACT-ARGUMENTS cage probe", "/disk2/lxcage3", 120),
-    Probe::new("the pointer-cage probe", "/disk2/lxgcage", 120),
-];
-
 const PROBES_OF_PROCESSES: [Probe; 6] = [
     Probe::new("the subprocess-lifecycle probe", "/disk2/lxwait", 120),
     Probe::new("the edge-triggered epoll probe", "/disk2/lxepoll", 90),
@@ -188,9 +183,6 @@ fn run_probes_with_files(options: &Options) {
         log!("[FAIL] lxabi: could not load /disk2/hellofree");
     }
     PROBES_WITH_FILES.iter().for_each(Probe::run);
-    if options.lxcagetest {
-        CAGE_PROBES.iter().for_each(Probe::run);
-    }
     PROBES_OF_PROCESSES.iter().for_each(Probe::run);
     if options.lxfaulttest || options.lxfulltest {
         let path = if options.lxfulltest { "/disk2/hellolibc" } else { "/disk2/lxfault" };
@@ -233,14 +225,11 @@ const NAMES: [Step; 2] = [
 ];
 
 fn set_environment(options: &Options) {
-    let variables: [(bool, &[&str]); 4] = [
-        (options.lxnojit, &["BUN_JSC_useJIT=0"]),
-        (options.lxnogc, &["BUN_JSC_useConcurrentGC=0"]),
-        (options.lxnogen, &["BUN_JSC_useGenerationalGC=0"]),
-        (options.glverbose, &["EGL_LOG_LEVEL=debug", "MESA_DEBUG=1", "LIBGL_DEBUG=verbose"]),
-    ];
-    let wanted = variables.into_iter().filter(|(is_set, _)| *is_set).flat_map(|(_, variables)| variables);
-    wanted.for_each(|variable| start::set_for_all(variable.as_bytes()));
+    if options.glverbose {
+        ["EGL_LOG_LEVEL=debug", "MESA_DEBUG=1", "LIBGL_DEBUG=verbose"]
+            .into_iter()
+            .for_each(|variable| start::set_for_all(variable.as_bytes()));
+    }
 }
 
 pub fn run_programs(options: &Options) {
