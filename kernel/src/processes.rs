@@ -25,10 +25,10 @@ pub mod waiting_windows;
 use alloc::vec::Vec;
 use core::ffi::{c_int, c_void};
 use core::ptr::null_mut;
-use core::sync::atomic::{AtomicBool, AtomicI32, AtomicPtr, AtomicU8, AtomicU64, Ordering::*};
+use core::sync::atomic::{AtomicBool, AtomicI32, AtomicPtr, AtomicU8, AtomicU32, AtomicU64, Ordering::*};
 
 use crate::files::directory;
-use crate::lock::Lock;
+use crate::lock::{Lock, with_interrupts};
 use crate::signals;
 use crate::task::{self, Task};
 use crate::user;
@@ -40,7 +40,7 @@ pub use run::run_embedded;
 pub use screen::has_picture;
 pub use start::{from_file as start_from_file, linux_for as run_linux};
 
-pub const MOST: usize = 32;
+pub const MOST: usize = 256;
 const MOST_THREADS: usize = 192;
 const FIRST_ID: c_int = 100;
 
@@ -77,6 +77,7 @@ struct Place {
     main: AtomicPtr<Task>,
     threads: [AtomicPtr<Task>; MOST_THREADS],
     root: AtomicU64,
+    visitors: AtomicU32,
     heap_end: AtomicU64,
     entry: AtomicU64,
     first_stack: AtomicU64,
@@ -96,6 +97,22 @@ static TASKS_STAY: Lock<()> = Lock::new(());
 /// A place in the process table, which is never freed. The process in it can end and another one can take its place.
 #[derive(Clone, Copy)]
 pub struct Process(&'static Place);
+
+/// Another process looks at the memory of this one, which can end or start another program at any time. Its page tables stay
+/// until the visit is over.
+pub struct Visit(Process);
+
+impl Visit {
+    pub fn root(&self) -> Option<u64> {
+        Some(self.0.0.root.load(SeqCst)).filter(|&root| root != 0)
+    }
+}
+
+impl Drop for Visit {
+    fn drop(&mut self) {
+        self.0.0.visitors.fetch_sub(1, SeqCst);
+    }
+}
 
 impl PartialEq for Process {
     fn eq(&self, other: &Self) -> bool {
@@ -125,6 +142,7 @@ impl Place {
         main: AtomicPtr::new(null_mut()),
         threads: [const { AtomicPtr::new(null_mut()) }; MOST_THREADS],
         root: AtomicU64::new(0),
+        visitors: AtomicU32::new(0),
         heap_end: AtomicU64::new(0),
         entry: AtomicU64::new(0),
         first_stack: AtomicU64::new(0),
@@ -354,7 +372,20 @@ impl Process {
     }
 
     pub fn replace_root(self, root: u64) -> u64 {
-        self.0.root.swap(root, AcqRel)
+        self.0.root.swap(root, SeqCst)
+    }
+
+    pub fn visit(self) -> Visit {
+        self.0.visitors.fetch_add(1, SeqCst);
+        Visit(self)
+    }
+
+    /// Tables that the process has given up can be freed after this. A visitor can wait for the list of mappings, so the
+    /// caller must not hold it.
+    pub fn wait_for_visitors(self) {
+        while self.0.visitors.load(SeqCst) != 0 {
+            with_interrupts(task::give_way);
+        }
     }
 
     pub fn heap_end(self) -> u64 {

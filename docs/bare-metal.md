@@ -46,7 +46,8 @@ another kernel, and what is typed goes over the network as it is, so this only k
 `boot <path> [options]` in the console starts the kernel in that file instead of the running one. The images stay in
 memory, and the command line stays the same except for what is added. With `trial=120` among the options, the machine
 restarts after 120 seconds unless someone sends `keep`, and then the boot loader starts its own kernel again. `watchdog`
-restarts it after a panic. A kernel that hangs before its timer runs is not caught.
+restarts it after a panic, and after 15 seconds in which the clock did not tick. A kernel that hangs before the desktop
+starts is only caught when its timer runs.
 
 ## Development on the machine itself
 

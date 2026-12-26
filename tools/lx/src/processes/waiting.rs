@@ -50,12 +50,53 @@ fn check_crowd(report: &mut Report) {
     });
 }
 
+/// What `ps` reads of a program can be gone while it reads.
+fn check_looks_at_ending_programs(report: &mut Report) {
+    const LONG: Duration = Duration::from_millis(1500);
+    const FILES: [&str; 5] = ["cmdline", "environ", "stat", "statm", "smaps"];
+    let start = Instant::now();
+    let (looks, ended) = scope(|scope| {
+        let lookers: Vec<_> = (0..2)
+            .map(|_| {
+                scope.spawn(|| {
+                    let mut looks = 0;
+                    while start.elapsed() < LONG {
+                        let programs = std::fs::read_dir("/proc").expect("/proc").flatten().map(|entry| entry.path());
+                        let numbers = programs.filter(|path| path.join("statm").exists());
+                        let files = |path: std::path::PathBuf| FILES.map(|name| path.join(name));
+                        looks += numbers.flat_map(files).filter(|file| std::fs::read(file).is_ok()).count();
+                    }
+                    looks
+                })
+            })
+            .collect();
+        let mut ended = 0;
+        while start.elapsed() < LONG {
+            ended += usize::from(in_child(|| 0).wait() == Exit(0));
+        }
+        (lookers.into_iter().map(|looker| looker.join().unwrap_or(0)).sum::<usize>(), ended)
+    });
+    report.check(looks > 0 && ended > 0, format_args!("{looks} looks at programs, of which {ended} ended meanwhile"));
+}
+
 pub fn lxwait(_: &[String]) -> i32 {
     const CHILDREN: i32 = 40;
     let mut report = Report::new("LXWAIT");
     check_crowd(&mut report);
+    check_looks_at_ending_programs(&mut report);
     let right = (0..CHILDREN).filter(|_| in_child(|| 7).wait() == Exit(7)).count();
     report.check_eq(right, CHILDREN as usize, "children end one after another");
+    const AT_ONCE: usize = 100;
+    let children: Vec<_> = (0..AT_ONCE)
+        .map(|_| {
+            in_child(|| {
+                sleep(Duration::from_millis(300));
+                9
+            })
+        })
+        .collect();
+    let right = children.into_iter().map(Child::wait).filter(|ending| *ending == Exit(9)).count();
+    report.check_eq(right, AT_ONCE, "...and many at once");
     let child = in_child(|| {
         spawn(|| leave(23));
         loop {

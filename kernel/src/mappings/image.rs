@@ -122,5 +122,7 @@ pub fn end(process: Process) {
         core::mem::replace(&mut *space, Space::EMPTY)
     };
     drop(before);
-    address_space::destroy(process.replace_root(0));
+    let root = process.replace_root(0);
+    process.wait_for_visitors();
+    address_space::destroy(root);
 }

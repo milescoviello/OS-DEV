@@ -1,3 +1,4 @@
+use alloc::vec::Vec;
 use core::fmt::{self, Write};
 
 use super::ring::Ring;
@@ -6,7 +7,7 @@ use crate::lock::Lock;
 use crate::task::Task;
 use crate::wait::{Wait, Waiters};
 
-const PIPES: usize = 32;
+const MOST: usize = 1024;
 const ROOM: usize = 4095;
 
 struct Pipe {
@@ -20,7 +21,7 @@ struct Pipe {
     writers: Waiters,
 }
 
-static ALL: Lock<[Option<Pipe>; PIPES]> = Lock::new([const { None }; PIPES]);
+static ALL: Lock<Vec<Option<Pipe>>> = Lock::new(Vec::new());
 
 impl Pipe {
     fn is_at_end(&self) -> bool {
@@ -46,7 +47,10 @@ fn with<T>(index: usize, or: T, work: impl FnOnce(&mut Pipe) -> T) -> T {
 
 pub fn new(is_named: bool) -> Option<usize> {
     let mut all = ALL.lock();
-    let slot = all.iter().position(Option::is_none)?;
+    let slot = all.iter().position(Option::is_none).unwrap_or(all.len());
+    if slot == all.len() {
+        (slot < MOST && all.try_reserve(1).is_ok()).then(|| all.push(None))?;
+    }
     let ends = u32::from(!is_named);
     all[slot] = Some(Pipe {
         bytes: Ring::new(),

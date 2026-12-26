@@ -44,6 +44,7 @@ fn replace(process: Process, loaded: Loaded, caller: &mut Registers) -> Option<(
     let old_root = loaded.memory.give_to(process);
     process.set_heap_end(0);
     task::change_tables(process.root());
+    process.wait_for_visitors();
     space::destroy(old_root);
     process.release_parent();
     signals::start(process);

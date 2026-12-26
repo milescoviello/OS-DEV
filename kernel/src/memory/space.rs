@@ -7,7 +7,7 @@ use super::tables::{
 };
 use super::{PAGE, swap, window};
 
-#[derive(Clone, Copy, Debug)]
+#[derive(Clone, Copy, Debug, Default)]
 pub struct WorkingSet {
     pub resident: u64,
     pub referenced: u64,

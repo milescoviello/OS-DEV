@@ -1,3 +1,4 @@
+use alloc::vec::Vec;
 use core::ffi::{c_int, c_long};
 use core::sync::atomic::{AtomicI32, AtomicU32, Ordering::*};
 
@@ -7,8 +8,6 @@ use crate::memory::window;
 use crate::processes::Process;
 use crate::task::{self, Task};
 use crate::{log, mappings, user};
-
-const MOST: usize = 256;
 
 /// Two processes can wait for the same word through different addresses, so shared memory goes by its frame.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -25,12 +24,12 @@ struct Waiting {
     expected: i32,
 }
 
-struct Table([Option<Waiting>; MOST]);
+struct Table(Vec<Option<Waiting>>);
 
 // SAFETY: the tasks are only used to wake them, which any CPU may do.
 unsafe impl Send for Table {}
 
-static WAITING: Lock<Table> = Lock::new(Table([None; MOST]));
+static WAITING: Lock<Table> = Lock::new(Table(Vec::new()));
 
 fn physical(address: u64) -> Option<u64> {
     tables::translate(tables::root(), address)
@@ -56,7 +55,12 @@ impl Table {
     }
 
     fn add(&mut self, waiting: Waiting) -> Option<()> {
-        *self.0.iter_mut().find(|place| place.is_none())? = Some(waiting);
+        if let Some(place) = self.0.iter_mut().find(|place| place.is_none()) {
+            *place = Some(waiting);
+        } else {
+            self.0.try_reserve(1).ok()?;
+            self.0.push(Some(waiting));
+        }
         Some(())
     }
 
@@ -83,7 +87,7 @@ fn start_waiting(word: Word, address: u64, expected: i32) -> Option<()> {
     let is_added = table.add(Waiting { word, task: task::current(), address, expected });
     drop(table);
     if is_added.is_none() && IS_REPORTED.swap(1, Relaxed) == 0 {
-        log!("[futex] all {MOST} places are taken, so a program goes on without waiting");
+        log!("[futex] no memory for another waiter, so a program goes on without waiting");
     }
     is_added
 }
