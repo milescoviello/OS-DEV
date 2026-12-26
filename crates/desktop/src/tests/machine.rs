@@ -66,6 +66,7 @@ pub struct FakeClient {
     pub process: i32,
     pub second: [i32; 2],
     pub has_alpha: bool,
+    pub holds_pointer: bool,
 }
 
 pub struct Machine {
@@ -76,6 +77,7 @@ pub struct Machine {
     pub clients: [FakeClient; CLIENTS],
     pub pointer: Pointer,
     pub moved: [i32; 2],
+    pub client_movement: [i32; 2],
     pub wheel: i32,
     pub clicks_left: u32,
     pub keys: Vec<u8>,
@@ -99,6 +101,7 @@ impl Machine {
             now: 5000,
             programs: Default::default(),
             clients: Default::default(),
+            client_movement: [0, 0],
             pointer: Pointer { x: 300, y: 200, buttons: 0 },
             moved: [0, 0],
             wheel: 0,
@@ -366,6 +369,14 @@ impl Clients for Machine {
 
     fn pointer_moved_in_client(&mut self, x: i32, y: i32) {
         self.note("motion", [x.into(), y.into(), 0]);
+    }
+
+    fn holds_pointer(&self, client: usize) -> bool {
+        self.clients[client].holds_pointer
+    }
+
+    fn move_client_by(&mut self, movement: [i32; 2]) {
+        self.client_movement = movement;
     }
 
     fn press_button_in_client(&mut self, x: i32, y: i32, button: u32, is_pressed: bool) {

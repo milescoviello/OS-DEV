@@ -43,6 +43,7 @@ pub struct Mouse {
     on_title: Clicks,
     on_text: Clicks,
     client: Option<usize>,
+    pub(crate) held_at: Option<[i32; 2]>,
 }
 
 fn is_near(a: [i32; 2], b: [i32; 2], distance: i32) -> bool {
@@ -83,10 +84,11 @@ impl Mouse {
 
 impl<S: System> Desktop<S> {
     pub fn read_pointer(&mut self) {
-        let pointer = self.system.pointer();
+        let moved = self.system.take_pointer_movement();
+        let pointer = self.held_pointer(self.system.pointer(), moved);
         self.mouse.now = Some(pointer);
         let place = [pointer.x, pointer.y];
-        self.tell_focused_program(pointer);
+        self.tell_focused_program(pointer, moved);
         self.tell_client(pointer);
         let turns = self.system.take_wheel_turns();
         if turns != 0 && self.overlays.menu.is_none() && !self.overlays.shows_help {
@@ -120,8 +122,25 @@ impl<S: System> Desktop<S> {
         self.snaps_to = half;
     }
 
-    fn tell_focused_program(&mut self, pointer: Pointer) {
-        let moved = self.system.take_pointer_movement();
+    /// While a client holds the pointer, it stays where it was, and the client hears how the mouse moves.
+    fn held_pointer(&mut self, pointer: Pointer, [right, up]: [i32; 2]) -> Pointer {
+        let front = self.windows.focused().map(|index| &self.windows.list()[index]);
+        let client = front.and_then(|window| Some((window.client()?, window.canvas())));
+        let Some((_, canvas)) = client.filter(|&(client, _)| self.system.holds_pointer(client)) else {
+            self.mouse.held_at = None;
+            return pointer;
+        };
+        let is_inside = canvas.has([pointer.x, pointer.y]);
+        let middle = [canvas.x + canvas.width / 2, canvas.y + canvas.height / 2];
+        let first = if is_inside { [pointer.x, pointer.y] } else { middle };
+        let [x, y] = *self.mouse.held_at.get_or_insert(first);
+        if [right, up] != [0, 0] {
+            self.system.move_client_by([right, -up]);
+        }
+        Pointer { x, y, ..pointer }
+    }
+
+    fn tell_focused_program(&mut self, pointer: Pointer, moved: [i32; 2]) {
         let Some(index) = self.windows.focused() else { return };
         let window = &self.windows.list()[index];
         if let Some(client) = window.client() {

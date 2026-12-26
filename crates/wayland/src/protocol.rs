@@ -158,6 +158,26 @@ requests! { 'a
         destroy 0;
         1 CreateParameters(Id);
     }
+    RelativePointers {
+        destroy 0;
+        1 GetRelativePointer(Id, ());
+    }
+    RelativePointer {
+        destroy 0;
+    }
+    PointerConstraints {
+        destroy 0;
+        1 LockPointer(Id, Id);
+        2 ConfinePointer(Id);
+    }
+    PointerLock {
+        destroy 0;
+        ignore 1 2;
+    }
+    PointerConfinement {
+        destroy 0;
+        ignore 1;
+    }
     BufferParameters {
         destroy 0;
         1 AddPlane(u32, u32, u32, (), ());
@@ -238,5 +258,12 @@ events! {
     }
     buffer_parameters {
         1 failed();
+    }
+    relative_pointer {
+        0 motion(us_high: u32, us_low: u32, x: Fixed, y: Fixed, raw_x: Fixed, raw_y: Fixed);
+    }
+    pointer_lock {
+        0 locked();
+        1 unlocked();
     }
 }

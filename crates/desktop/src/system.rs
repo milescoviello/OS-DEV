@@ -105,6 +105,8 @@ pub trait Clients {
     fn set_client_under_pointer(&mut self, index: Option<usize>);
     fn pointer_left_client(&mut self);
     fn pointer_moved_in_client(&mut self, x: i32, y: i32);
+    fn holds_pointer(&self, client: usize) -> bool;
+    fn move_client_by(&mut self, movement: [i32; 2]);
     fn press_button_in_client(&mut self, x: i32, y: i32, button: u32, is_pressed: bool);
     fn turn_wheel_in_client(&mut self, x: i32, y: i32, down: i32);
     fn press_key_in_client(&mut self, code: u8, is_pressed: bool);

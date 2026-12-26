@@ -115,7 +115,10 @@ pub fn screen() -> (i32, i32) {
 pub fn put_at(x: i32, y: i32, buttons: i32) {
     let screen = screen();
     let mut mouse = MOUSE.lock();
+    let before = (mouse.x, mouse.y);
     mouse.put_at(x, y, screen);
+    mouse.moved.0 += mouse.x - before.0;
+    mouse.moved.1 += before.1 - mouse.y;
     mouse.buttons = buttons;
 }
 

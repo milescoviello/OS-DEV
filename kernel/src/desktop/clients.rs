@@ -56,6 +56,14 @@ impl Clients for Kernel {
         with_server(|server| server.move_pointer([x, y]));
     }
 
+    fn holds_pointer(&self, client: usize) -> bool {
+        with_server(|server| server.holds_pointer(client))
+    }
+
+    fn move_client_by(&mut self, movement: [i32; 2]) {
+        with_server(|server| server.move_by(movement));
+    }
+
     fn press_button_in_client(&mut self, x: i32, y: i32, button: u32, is_pressed: bool) {
         with_server(|server| server.press_button([x, y], LINUX_LEFT_BUTTON + (button >> 1), is_pressed));
     }
