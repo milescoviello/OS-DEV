@@ -210,6 +210,22 @@ fn a_frame_reads_as_it_was_built_and_damage_is_noticed() {
 }
 
 #[test]
+fn an_echo_comes_back_with_its_data() {
+    let route = Route { own_mac: OWN_MAC, own: OWN, mac: [2; 6], to: Address([10, 0, 2, 2]) };
+    let sent = [&[0x12, 0x34, 0, 7][..], &[0xAB; 56]].concat();
+    let mut request = Frame::echo_reply(&route, &sent).unwrap().bytes().to_vec();
+    request[34] = 8;
+    let sum = u16::from_be_bytes([request[36], request[37]]).checked_sub(0x0800).unwrap();
+    request[36..38].copy_from_slice(&sum.to_be_bytes());
+    let Some(Received::Ip(packet)) = parse(&request) else { panic!("the request was not read") };
+    assert_eq!(packet.content, Content::EchoRequest { sent: &sent });
+    let reply = Frame::echo_reply(&route, &sent).unwrap();
+    let Some(Received::Ip(packet)) = parse(reply.bytes()) else { panic!("the reply was not read") };
+    assert_eq!((packet.to, packet.content), (route.to, Content::EchoReply { id: 0x1234, sequence: 7 }));
+    assert!(Frame::echo_reply(&route, &[0; 1477]).is_none());
+}
+
+#[test]
 fn addresses_are_read_from_text() {
     assert_eq!(Address::parse(b"192.0.2.255"), Some(Address([192, 0, 2, 255])));
     for wrong in [&b"192.0.2"[..], b"192.0.2.256", b"192.0.2.1.", b"192.0..1", b"a.0.2.1", b"", b"192.0.2.1.5"] {
