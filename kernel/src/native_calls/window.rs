@@ -39,7 +39,8 @@ fn save_picture(a: &Arguments) -> Option<()> {
     let (width, height) = (size(2)?, size(3)?);
     let pixels = width.checked_mul(height).filter(|&pixels| pixels <= MOST_PIXELS)?;
     let path = a.path(0)?;
-    let picture = a.input(1, pixels * PIXEL)?.as_chunks().0;
+    let picture = a.input(1, pixels * PIXEL)?;
+    let picture = picture.as_chunks().0;
     display::save_picture(path.bytes(), [width, height], |x, y| u32::from_le_bytes(picture[y * width + x]))
 }
 
@@ -47,10 +48,12 @@ fn save_picture(a: &Arguments) -> Option<()> {
 fn load_picture(a: &Arguments) -> Option<c_int> {
     let (columns, rows) = (a.len(2) >> 16 & 0xFFFF, a.len(2) & 0xFFFF);
     let path = a.path(0).filter(|_| columns > 0 && rows > 0)?;
-    // SAFETY: every byte of a pixel is a plain number.
-    let (_, out, _) = unsafe { a.output(1, columns * rows * PIXEL)?.align_to_mut::<u32>() };
+    let mut out = a.output(1, columns * rows * PIXEL)?;
     a.can_write::<[c_int; 2]>(3)?;
-    let size = wallpaper::load_picture(path.bytes(), out, [columns, rows]);
+    // SAFETY: every byte of a pixel is a plain number.
+    let (_, pixels, _) = unsafe { out.align_to_mut::<u32>() };
+    let size = wallpaper::load_picture(path.bytes(), pixels, [columns, rows]);
+    out.give(columns * rows * PIXEL)?;
     a.write(3, size.unwrap_or_default().map(|size| size as c_int))?;
     size.map(|_| 0)
 }
@@ -58,11 +61,8 @@ fn load_picture(a: &Arguments) -> Option<c_int> {
 fn copy_from_clipboard(a: &Arguments) -> Option<usize> {
     let mut copy = [0; window::MOST_IN_CLIPBOARD];
     let len = window::read_clipboard(&mut copy);
-    let out = a.output(0, a.small_len(1)?)?;
-    let len = len.min(out.len().checked_sub(1)?);
-    out[..len].copy_from_slice(&copy[..len]);
-    out[len] = 0;
-    Some(len)
+    let len = len.min(a.small_len(1)?.checked_sub(1)?);
+    a.write_text(0, &copy[..len]).then_some(len)
 }
 
 fn copy_to_clipboard(a: &Arguments) -> Option<()> {

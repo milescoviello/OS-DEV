@@ -38,7 +38,7 @@ fn limit(a: &Arguments) -> Result<(), Errno> {
 
 fn random_bytes(a: &Arguments) -> Result<usize, Errno> {
     let len = usize::try_from(a.signed(1)).map_err(|_| EINVAL)?;
-    a.output(0, len)?;
+    a.can_fill(0, len)?;
     let mut bytes = Vec::new();
     bytes.try_reserve_exact(len).map_err(|_| ENOMEM)?;
     bytes.resize(len, 0);
@@ -48,11 +48,11 @@ fn random_bytes(a: &Arguments) -> Result<usize, Errno> {
 
 fn cpus(a: &Arguments) -> Result<usize, Errno> {
     let len = usize::try_from(a.signed(1)).ok().filter(|&len| len >= 8).ok_or(EINVAL)?;
-    let out = a.output(2, len)?;
-    out.fill(0);
+    let mut out = a.output(2, len)?;
     for cpu in 0..cpu::count().min(len * 8) {
         out[cpu / 8] |= 1 << (cpu % 8);
     }
+    out.give(len).ok_or(EFAULT)?;
     Ok(len)
 }
 

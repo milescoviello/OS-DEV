@@ -148,28 +148,30 @@ fn address_of_peer(a: &Arguments) -> Result<(), Errno> {
 
 fn set_option(a: &Arguments) -> Result<(), Errno> {
     let len = a.small_len(4).unwrap_or(0);
-    let value = if a.has(3) { a.input(3, len)? } else { &[] };
-    Errno::from_linux(own::set_option(a.int(0), a.int(1), a.int(2), value)).map(|_| ())
+    let value = a.input(3, if a.has(3) { len } else { 0 })?;
+    Errno::from_linux(own::set_option(a.int(0), a.int(1), a.int(2), &value)).map(|_| ())
 }
 
 fn option(a: &Arguments) -> Result<(), Errno> {
     let room = usize::try_from(a.read::<c_int>(4)?).map_err(|_| EINVAL)?;
     a.has(3).then_some(()).ok_or(EFAULT)?;
-    let out = a.output(3, room)?;
-    let len = Errno::from_linux(own::get_option(a.int(0), a.int(1), a.int(2), out))?;
+    let mut out = a.output(3, room)?;
+    let len = Errno::from_linux(own::get_option(a.int(0), a.int(1), a.int(2), &mut out))?;
+    out.give(len as usize).ok_or(EFAULT)?;
     a.write(4, len)
 }
 
 fn send(a: &Arguments) -> Result<usize, Errno> {
-    let data = a.input(1, length(a, 2)?)?;
+    let len = length(a, 2)?;
     if !a.has(4) {
-        return write_some(a.int(0), data);
+        return user::take_in_parts(a.word(1), len, |data, _| write_some(a.int(0), data));
     }
+    let data = a.input(1, len)?;
     let address = a.read::<[u8; 8]>(4)?;
     if address[..2] != INTERNET.to_le_bytes() {
         return Err(EAFNOSUPPORT);
     }
-    send_to(a.int(0), place(address), data)
+    send_to(a.int(0), place(address), &data)
 }
 
 pub fn send_to(number: c_int, to: Place, data: &[u8]) -> Result<usize, Errno> {
@@ -179,11 +181,15 @@ pub fn send_to(number: c_int, to: Place, data: &[u8]) -> Result<usize, Errno> {
 
 fn receive(a: &Arguments) -> Result<usize, Errno> {
     const DO_NOT_WAIT: u64 = 0x40;
-    let (out, waits) = (a.output(1, length(a, 2)?)?, !a.flag(3, DO_NOT_WAIT));
+    let (room, waits) = (length(a, 2)?, !a.flag(3, DO_NOT_WAIT));
     if !matches!(sort(a.int(0)), Some(Sort::Socket(State::Datagrams { .. }))) {
-        return Ok(if waits { transfer::read(a.int(0), out)? } else { transfer::read_now(a.int(0), out)? });
+        return user::fill_in_parts(a.word(1), room, |out, done| {
+            Ok(transfer::read_part(a.int(0), out, waits && done == 0)?)
+        });
     }
-    let (len, from) = own::receive_from(a.int(0), out, waits).ok_or(EAGAIN)?.map_err(|_| EAGAIN)?;
+    let mut out = a.output(1, room)?;
+    let (len, from) = own::receive_from(a.int(0), &mut out, waits).ok_or(EAGAIN)?.map_err(|_| EAGAIN)?;
+    out.give(len).ok_or(EFAULT)?;
     let room = if a.has(4) { a.read::<c_int>(5).unwrap_or(0) } else { 0 };
     if room >= INTERNET_SIZE as c_int {
         a.write(4, internet_address(from))?;

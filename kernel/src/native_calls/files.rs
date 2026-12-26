@@ -56,7 +56,7 @@ fn list_directory(a: &Arguments) -> Option<usize> {
     if is_whole {
         return Some(len);
     }
-    a.output(1, 1)?.fill(0);
+    a.write(1, 0u8)?;
     Some(0)
 }
 
@@ -170,16 +170,16 @@ fn wait_until_ready(a: &Arguments) -> Option<usize> {
 
 calls! {
     SYS_list RPATH |a| => list_directory(a)?;
-    SYS_getdents64 NOTHING |a| => { a.output(0, a.len(1))?; records::getdents64(a.word(0), a.word(1), a.int(2)) };
-    SYS_readfile RPATH |a| => files::read_once(a.path_to_read(0)?.bytes(), a.output(1, a.len(2))?);
-    SYS_writefile WPATH |a| => files::write(a.path_to_write(0)?.bytes(), a.input(1, a.len(2))?);
+    SYS_getdents64 NOTHING |a| => { a.can_fill(0, a.len(1))?; records::getdents64(a.word(0), a.word(1), a.int(2)) };
+    SYS_readfile RPATH |a| => a.fill(1, a.len(2), |out| files::read_once(a.path_to_read(0)?.bytes(), out).ok())?;
+    SYS_writefile WPATH |a| => files::write(a.path_to_write(0)?.bytes(), &a.input(1, a.len(2))?);
     SYS_delete WPATH |a| => files::remove(a.path_to_write(0)?.bytes());
     SYS_unlinkat WPATH |a| => files::remove(path_at_for(a, 0, 1, WRITE)?.bytes());
     SYS_mkdir WPATH |a| => make_directory(&a.path_to_write(0)?);
     SYS_mkdirat WPATH |a| => make_directory(&path_at_for(a, 0, 1, WRITE)?);
     SYS_chdir RPATH |a| => enter(a, &a.path(0)?)?;
     SYS_fchdir RPATH |a| => enter(a, &path_of(a.int(0))?)?;
-    SYS_getcwd RPATH |a| => crate::processes::write_directory(a.process?, a.output(0, a.len(1))?)?;
+    SYS_getcwd RPATH |a| => a.fill(0, a.len(1), |out| crate::processes::write_directory(a.process?, out))?;
     SYS_tree RPATH |a| => a.print(1, a.small_len(2)?, |out| boot_volume::print_whole_tree(out))?;
     SYS_find RPATH |a| => { let wanted = a.text(0)?; a.print(1, a.small_len(2)?, |out| boot_volume::print_found(out, &wanted))? };
     SYS_sha1 RPATH |a| => print_hash(a, sha1)?;
@@ -202,8 +202,8 @@ calls! {
     SYS_fchownat WPATH |a| => files::set_owner(path_at_for(a, 0, 1, WRITE)?.bytes(), a.signed(2), a.signed(3));
     SYS_symlink NOTHING |a| => files::make_link(a.path_to_write(0)?.bytes(), a.path(1)?.bytes());
     SYS_symlinkat WPATH |a| => files::make_link(path_at_for(a, 1, 2, WRITE)?.bytes(), a.path(0)?.bytes());
-    SYS_readlink RPATH |a| => files::read_link(a.path_to_read(0)?.bytes(), a.output(1, a.len(2))?);
-    SYS_readlinkat RPATH |a| => files::read_link(path_at_for(a, 0, 1, READ)?.bytes(), a.output(2, a.len(3))?);
+    SYS_readlink RPATH |a| => a.fill(1, a.len(2), |out| files::read_link(a.path_to_read(0)?.bytes(), out).ok())?;
+    SYS_readlinkat RPATH |a| => a.fill(2, a.len(3), |out| files::read_link(path_at_for(a, 0, 1, READ)?.bytes(), out).ok())?;
     SYS_link NOTHING |a| => files::add_name(a.path(0)?.bytes(), a.path_to_write(1)?.bytes());
     SYS_linkat WPATH |a| => files::add_name(path_at(a, 0, 1)?.bytes(), path_at_for(a, 2, 3, WRITE)?.bytes());
     SYS_rename NOTHING |a| => files::rename(a.path(0)?.bytes(), a.path_to_write(1)?.bytes(), 0);
@@ -212,13 +212,13 @@ calls! {
     SYS_copy_file_range WPATH |a| => copy_file(a)?;
     SYS_fallocate WPATH |a| => { (a.int(1) & 2 != 0).then_some(())?; files::punch(a.path(0)?.bytes(), a.word(2), a.word(3)) };
     SYS_fiemap RPATH |a| => print_runs(a)?;
-    SYS_setxattr WPATH |a| => files::set_attribute(a.path(0)?.bytes(), &a.text(1)?, a.input(2, a.len(3))?);
-    SYS_getxattr RPATH |a| => files::attribute(a.path(0)?.bytes(), &a.text(1)?, a.output(2, a.len(3))?);
-    SYS_listxattr RPATH |a| => files::list_attributes(a.path(0)?.bytes(), a.output(1, a.len(2))?);
+    SYS_setxattr WPATH |a| => files::set_attribute(a.path(0)?.bytes(), &a.text(1)?, &a.input(2, a.len(3))?);
+    SYS_getxattr RPATH |a| => a.fill(2, a.len(3), |out| files::attribute(a.path(0)?.bytes(), &a.text(1)?, out).ok())?;
+    SYS_listxattr RPATH |a| => a.fill(1, a.len(2), |out| files::list_attributes(a.path(0)?.bytes(), out).ok())?;
     SYS_removexattr WPATH |a| => files::remove_attribute(a.path(0)?.bytes(), &a.text(1)?);
-    SYS_fsetxattr WPATH |a| => files::set_attribute(path_of(a.int(0))?.bytes(), &a.text(1)?, a.input(2, a.len(3))?);
-    SYS_fgetxattr RPATH |a| => files::attribute(path_of(a.int(0))?.bytes(), &a.text(1)?, a.output(2, a.len(3))?);
-    SYS_flistxattr RPATH |a| => files::list_attributes(path_of(a.int(0))?.bytes(), a.output(1, a.len(2))?);
+    SYS_fsetxattr WPATH |a| => files::set_attribute(path_of(a.int(0))?.bytes(), &a.text(1)?, &a.input(2, a.len(3))?);
+    SYS_fgetxattr RPATH |a| => a.fill(2, a.len(3), |out| files::attribute(path_of(a.int(0))?.bytes(), &a.text(1)?, out).ok())?;
+    SYS_flistxattr RPATH |a| => a.fill(1, a.len(2), |out| files::list_attributes(path_of(a.int(0))?.bytes(), out).ok())?;
     SYS_fremovexattr WPATH |a| => files::remove_attribute(path_of(a.int(0))?.bytes(), &a.text(1)?);
     SYS_lsblk RPATH |a| => a.print(0, a.small_len(1)?, |out| list::print_all(out))?;
     SYS_mounts RPATH |a| => a.print(0, a.small_len(1)?, |out| mount::print_all(out))?;
@@ -229,13 +229,13 @@ calls! {
     SYS_fswait NOTHING waits |a| => wait_until_ready(a)?;
     SYS_fanotify_serve NOTHING |_a| => user_files::serve();
     SYS_fanotify_wait NOTHING |a| => wait_for_name(a)?;
-    SYS_fanotify_provide NOTHING |a| => user_files::answer(a.input(0, a.len(1))?);
+    SYS_fanotify_provide NOTHING |a| => user_files::answer(&a.input(0, a.len(1))?);
 }
 
 fn wait_for_name(a: &Arguments) -> Option<usize> {
     const LONGEST: usize = 80;
     let room = a.small_len(2).filter(|&room| room > 0)?;
-    a.output(1, room)?;
+    a.can_fill(1, room)?;
     let mut name = [0; LONGEST];
     let len = user_files::next_name(&mut name[..room.min(LONGEST)])?;
     crate::user::write(a.word(1), &name[..len]).then_some(len)

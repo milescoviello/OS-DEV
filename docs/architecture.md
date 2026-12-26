@@ -83,4 +83,5 @@ pages; the CPU refuses to run program pages in ring 0 (SMEP); native programs ca
 TLS trusts the root certificates that Mozilla trusts for web servers. `tools/update-roots.py` makes
 `crates/tls/src/roots.der` from that list; the version in use stands in `crates/tls/src/roots.rs`.
 
-Known gap: a program that unmaps memory while a system call uses it can stop the kernel (#187).
+System calls copy program memory (`kernel/src/user.rs`) and never keep a reference to it. When another thread takes a
+page away in the middle, the copy fails and the call answers `EFAULT`.

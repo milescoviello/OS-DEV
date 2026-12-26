@@ -3,6 +3,7 @@
 #include <errno.h>
 #include <fcntl.h>
 #include <poll.h>
+#include <pthread.h>
 #include <signal.h>
 #include <stdio.h>
 #include <string.h>
@@ -275,6 +276,52 @@ static void long_paths(void)
     close(file);
 }
 
+static char *contested;
+static volatile int is_contested;
+
+static void *contend(void *unused)
+{
+    int protection = PROT_READ | PROT_WRITE;
+    while (is_contested) {
+        munmap(contested, 8192);
+        mmap(contested, 8192, protection, MAP_PRIVATE | MAP_ANONYMOUS | MAP_FIXED, -1, 0);
+        mprotect(contested, 8192, PROT_READ);
+        mprotect(contested, 8192, protection);
+    }
+    return unused;
+}
+
+static void contested_memory(void)
+{
+    pthread_t other;
+    int ends[2], file = open(FILE_NAME, O_CREAT | O_RDWR, 0644), is_right = 1;
+    long moved = 0, refused = 0;
+    contested = mmap(NULL, 8192, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
+    is_contested = 1;
+    is_right &= ftruncate(file, 8192) == 0 && pipe2(ends, O_NONBLOCK) == 0;
+    is_right &= pthread_create(&other, NULL, contend, NULL) == 0;
+    for (time_t end = time(NULL) + 3; time(NULL) < end;) {
+        struct pollfd *wanted = (struct pollfd *)contested;
+        close(open(contested, O_RDONLY));
+        ssize_t results[] = {
+            pread(file, contested, 8192, 0),
+            pwrite(file, contested, 8192, 0),
+            write(ends[1], contested, 4096),
+            read(ends[0], contested, 4096),
+            poll(wanted, 8, 0),
+            syscall(SYS_getrandom, contested, 256, 0),
+        };
+        for (size_t at = 0; at < sizeof results / sizeof *results; at++) {
+            moved += results[at] > 0;
+            refused += results[at] < 0;
+        }
+    }
+    is_contested = 0;
+    pthread_join(other, NULL);
+    check(is_right && moved > 100 && refused > 0, "calls go on or answer EFAULT while a thread takes their memory away");
+    printf("LXCALLS: %ld calls moved bytes and %ld were refused\n", moved, refused);
+}
+
 int main(void)
 {
     struct sigaction action = { .sa_handler = handle };
@@ -292,6 +339,7 @@ int main(void)
     alarm_clocks();
     fixed_places();
     long_paths();
+    contested_memory();
     unlink(FILE_NAME);
     unlink(DIRECTORY "/link");
     rmdir(DIRECTORY);

@@ -268,8 +268,8 @@ fn run(node: &Node, argument: &Argument) -> Result<(), Errno> {
     if commands.address == 0 || commands.size == 0 {
         return Err(EINVAL);
     }
-    let bytes = user::slice(commands.address, commands.size as usize).ok_or(EFAULT)?;
-    virtio_gpu::submit(context, bytes).ok_or(EINVAL)?;
+    let bytes = user::input(commands.address, commands.size as usize).ok_or(EFAULT)?;
+    virtio_gpu::submit(context, &bytes).ok_or(EINVAL)?;
     if commands.fence >= 0 { argument.write(Commands { fence: NO_FENCE, ..commands }) } else { Ok(()) }
 }
 

@@ -9,6 +9,7 @@ use super::switch::{KERNEL_ROOT, STACK_MARK, exit, finish};
 use super::*;
 use crate::cpu::start;
 use crate::memory::{heap, stacks};
+use crate::user;
 
 const STACK_SIZE: u64 = 16 * 1024;
 const ANY_CPU: c_int = -1;
@@ -85,6 +86,8 @@ pub unsafe fn free(task: *mut Task) {
         }
         float_state::free((*task).fxbuf);
         heap::free((*task).sig_saved);
+        user::free_all((*task).copies);
+        user::free_all((*task).kept_copy);
         dealloc(task.cast(), Layout::new::<Task>());
     }
 }

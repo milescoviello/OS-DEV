@@ -1,9 +1,10 @@
 use core::ffi::c_int;
 
 use super::{Arguments, calls};
-use crate::descriptors::{socket_programs, wait_until_done};
+use crate::descriptors::{Outcome, Refusal, Step, code, socket_programs, wait_until_done};
 use crate::ipc::{queue, semaphore, shared_memory, socket, system_v};
 use crate::mappings::programs as mappings;
+use crate::user;
 use crate::wait::Wait;
 use abi::{mq_attr, sembuf};
 
@@ -22,28 +23,38 @@ fn change_semaphores(a: &Arguments) -> Option<c_int> {
 
 fn send_message(a: &Arguments) -> Option<c_int> {
     let len = a.small_len(2).filter(|&len| len <= LONGEST_MESSAGE)?;
-    let (kind, bytes) = a.input(1, KIND + len)?.split_first_chunk::<KIND>()?;
-    let mut copy = [0; LONGEST_MESSAGE];
-    copy[..len].copy_from_slice(bytes);
-    Some(system_v::send(a.int(0), i64::from_le_bytes(*kind), &copy[..len], a.int(3)))
+    let message = a.input(1, KIND + len)?;
+    let (kind, bytes) = message.split_first_chunk::<KIND>()?;
+    Some(system_v::send(a.int(0), i64::from_le_bytes(*kind), bytes, a.int(3)))
 }
 
 fn receive_message(a: &Arguments) -> Option<usize> {
     let room = a.small_len(2).filter(|&len| len <= LONGEST_MESSAGE)?;
-    a.output(1, KIND + room)?;
+    a.can_fill(1, KIND + room)?;
     let message = system_v::receive(a.int(0), a.signed(3), 0)?;
     let len = message.bytes.len().min(room);
-    let (kind, bytes) = a.output(1, KIND + room)?.split_at_mut(KIND);
-    kind.copy_from_slice(&message.kind.to_le_bytes());
-    bytes[..len].copy_from_slice(&message.bytes[..len]);
-    Some(len)
+    let is_written = user::write(a.word(1), &message.kind.to_le_bytes())
+        && user::write(a.word(1) + KIND as u64, &message.bytes[..len]);
+    is_written.then_some(len)
+}
+
+fn receive_locally(number: c_int, out: &mut [u8], waits: bool) -> Outcome {
+    if waits {
+        return wait_until_done(|| socket::receive(number, out, Wait::Join));
+    }
+    match socket::receive(number, out, Wait::GiveUp) {
+        Step::Done(outcome) => outcome,
+        _ => Err(Refusal::TryAgain),
+    }
 }
 
 fn receive_from_queue(a: &Arguments) -> Option<usize> {
     if a.has(3) {
         a.can_write::<c_int>(3)?;
     }
-    let (len, priority) = queue::receive(a.int(0), a.output(1, a.len(2))?)?;
+    let mut out = a.output(1, a.len(2))?;
+    let (len, priority) = queue::receive(a.int(0), &mut out)?;
+    out.give(len)?;
     a.write_if_wanted(3, priority.cast_signed())?;
     Some(len)
 }
@@ -77,7 +88,7 @@ fn wait_for_any(a: &Arguments) -> Option<usize> {
 calls! {
     SYS_mq_open STDIO |a| => queue::open(&a.text(0)?, a.int(1), a.int(2))?;
     SYS_mq_unlink STDIO |a| => queue::unlink(&a.text(0)?)?;
-    SYS_mq_send STDIO |a| => queue::send(a.int(0), a.input(1, a.len(2))?, a.word(3) as u32);
+    SYS_mq_send STDIO |a| => queue::send(a.int(0), &a.input(1, a.len(2))?, a.word(3) as u32);
     SYS_mq_receive STDIO |a| => receive_from_queue(a)?;
     SYS_mq_getattr STDIO |a| => { a.can_write::<mq_attr>(1)?; a.write(1, queue_settings(a.int(0))?)? };
     SYS_mq_setattr STDIO |a| => change_queue(a)?;
@@ -103,8 +114,8 @@ calls! {
     SYS_unix_listen STDIO |a| => socket::listen(a.path(0)?.bytes())?;
     SYS_unix_connect STDIO |a| => socket::connect(a.path(0)?.bytes())?;
     SYS_unix_accept STDIO |a| => socket::unix_accept(a.int(0));
-    SYS_unix_send STDIO |a| => { let data = a.input(1, a.len(2))?; wait_until_done(|| socket::send(a.int(0), data, Wait::Join)) };
-    SYS_unix_recv STDIO |a| => { let out = a.output(1, a.len(2))?; wait_until_done(|| socket::receive(a.int(0), out, Wait::Join)) };
+    SYS_unix_send STDIO |a| => { let data = a.input(1, a.len(2))?; wait_until_done(|| socket::send(a.int(0), &data, Wait::Join)) };
+    SYS_unix_recv STDIO |a| => code(user::fill_in_parts(a.word(1), a.len(2), |out, done| receive_locally(a.int(0), out, done == 0)));
     SYS_unix_close STDIO |a| => socket::close(a.int(0))?;
     SYS_unix_shutdown STDIO |a| => socket::unix_shutdown(a.int(0), a.int(1));
     SYS_unix_unlisten STDIO |a| => socket::unix_unlisten(a.int(0));

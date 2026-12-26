@@ -76,7 +76,7 @@ fn execute(a: &mut Arguments) -> Result<(), Errno> {
 
 fn wait_for_child(a: &Arguments) -> Result<c_int, Errno> {
     const RETURNS: u64 = 1;
-    const USAGE: usize = 144;
+    const USAGE_WORDS: usize = 18;
     if a.has(1) {
         a.can_write::<c_int>(1)?;
     }
@@ -84,9 +84,7 @@ fn wait_for_child(a: &Arguments) -> Result<c_int, Errno> {
     let wanted = wait::Wanted { id, can_wait: !a.flag(2, RETURNS), stays: false };
     let Some(ended) = wait::wait(a.process()?, &wanted).map_err(|_| ECHILD)? else { return Ok(0) };
     a.write_if_wanted(1, if ended.signal != 0 { ended.signal & 0x7F } else { (ended.code & 0xFF) << 8 })?;
-    if let Ok(usage) = a.output(3, USAGE) {
-        usage.fill(0);
-    }
+    a.write_if_wanted(3, [0u64; USAGE_WORDS])?;
     Ok(ended.id)
 }
 

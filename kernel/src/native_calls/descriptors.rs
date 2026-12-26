@@ -2,7 +2,7 @@ use core::ffi::c_int;
 
 use super::{Arguments, calls};
 use crate::descriptors::programs as own;
-use crate::descriptors::{code, transfer};
+use crate::descriptors::{Refusal, code, transfer};
 use crate::ipc::{file_lock, named_pipe, terminal};
 use crate::lock::with_interrupts;
 use crate::processes::end_if_killed;
@@ -17,20 +17,29 @@ const TO_READ: u32 = 1;
 const TO_WRITE: u32 = 4;
 
 fn write(a: &Arguments) -> Option<i64> {
-    let (process, number, data) = (a.process?, a.int(0), a.input(1, a.len(2))?);
+    let (process, number) = (a.process?, a.int(0));
     if own::leads_elsewhere(process, number) {
-        return Some(code(transfer::write(number, data)));
+        return Some(write_all(a));
     }
-    window::write(process, data);
+    let data = a.input(1, a.len(2))?;
+    window::write(process, &data);
     Some(data.len() as i64)
 }
 
 fn read(a: &Arguments) -> Option<i64> {
-    let (process, number, out) = (a.process?, a.int(0), a.output(1, a.len(2))?);
+    let (process, number) = (a.process?, a.int(0));
     if own::leads_elsewhere(process, number) {
-        return Some(code(transfer::read(number, out)));
+        return Some(read_all(a));
     }
-    Some(window::read(process, out) as i64)
+    a.fill(1, a.len(2), |out| Some(window::read(process, out))).map(|len| len as i64)
+}
+
+fn read_all(a: &Arguments) -> i64 {
+    code(user::fill_in_parts(a.word(1), a.len(2), |out, done| transfer::read_part(a.int(0), out, done == 0)))
+}
+
+fn write_all(a: &Arguments) -> i64 {
+    code(user::take_in_parts(a.word(1), a.len(2), |data, _| transfer::write(a.int(0), data)))
 }
 
 /// A part that moves only partly ends the call, like one that fails after others were moved.
@@ -38,7 +47,7 @@ fn move_parts(a: &Arguments, mut run: impl FnMut(u64, usize, i64) -> i64) -> Opt
     const MOST_PARTS: c_int = 16;
     const PART: usize = 16;
     let count = Some(a.int(2)).filter(|count| (1..=MOST_PARTS).contains(count))? as usize;
-    a.input(1, count * PART)?;
+    a.can_take(1, count * PART)?;
     let mut total = 0;
     for address in (a.word(1)..).step_by(PART).take(count) {
         let mut part = [0; 2];
@@ -58,20 +67,18 @@ fn move_parts(a: &Arguments, mut run: impl FnMut(u64, usize, i64) -> i64) -> Opt
     Some(total)
 }
 
-fn read_part(a: &Arguments, start: u64, len: usize, offset: Option<i64>) -> i64 {
-    let Some(out) = user::slice_mut(start, len) else { return -1 };
-    match offset {
-        Some(offset) => own::read_at(a.int(0), out, offset).unwrap_or(-1),
-        None => code(transfer::read(a.int(0), out)),
-    }
+fn read_part(a: &Arguments, start: u64, len: usize, offset: Option<i64>, waits: bool) -> i64 {
+    code(user::fill_in_parts(start, len, |out, done| match offset {
+        Some(offset) => own::read_at(a.int(0), out, offset.saturating_add(done as i64)).ok_or(Refusal::Failed),
+        None => transfer::read_part(a.int(0), out, waits && done == 0),
+    }))
 }
 
 fn write_part(a: &Arguments, start: u64, len: usize, offset: Option<i64>) -> i64 {
-    let Some(data) = user::slice(start, len) else { return -1 };
-    match offset {
-        Some(offset) => own::write_at(a.int(0), data, offset).unwrap_or(-1),
-        None => code(transfer::write(a.int(0), data)),
-    }
+    code(user::take_in_parts(start, len, |data, done| match offset {
+        Some(offset) => own::write_at(a.int(0), data, offset.saturating_add(done as i64)).ok_or(Refusal::Failed),
+        None => transfer::write(a.int(0), data),
+    }))
 }
 
 enum Ended<T> {
@@ -255,14 +262,14 @@ fn counted(a: &Arguments, is_write: bool, moved: i64) -> i64 {
 calls! {
     SYS_write STDIO |a| => write(a)?;
     SYS_read STDIO |a| => read(a)?;
-    SYS_fdread STDIO waits |a| => counted(a, false, code(transfer::read(a.int(0), a.output(1, a.len(2))?)));
-    SYS_fdwrite STDIO |a| => counted(a, true, code(transfer::write(a.int(0), a.input(1, a.len(2))?)));
-    SYS_pread STDIO |a| => own::read_at(a.int(0), a.output(1, a.len(2))?, a.signed(3))?;
-    SYS_pwrite STDIO |a| => own::write_at(a.int(0), a.input(1, a.len(2))?, a.signed(3))?;
-    SYS_readv STDIO |a| => move_parts(a, |start, len, _| read_part(a, start, len, None))?;
+    SYS_fdread STDIO waits |a| => counted(a, false, read_all(a));
+    SYS_fdwrite STDIO |a| => counted(a, true, write_all(a));
+    SYS_pread STDIO |a| => read_part(a, a.word(1), a.len(2), Some(a.signed(3)), true);
+    SYS_pwrite STDIO |a| => write_part(a, a.word(1), a.len(2), Some(a.signed(3)));
+    SYS_readv STDIO |a| => move_parts(a, |start, len, done| read_part(a, start, len, None, done == 0))?;
     SYS_writev STDIO |a| => move_parts(a, |start, len, _| write_part(a, start, len, None))?;
-    SYS_preadv STDIO |a| => move_parts(a, |start, len, done| read_part(a, start, len, Some(a.signed(3) + done)))?;
-    SYS_pwritev STDIO |a| => move_parts(a, |start, len, done| write_part(a, start, len, Some(a.signed(3) + done)))?;
+    SYS_preadv STDIO |a| => move_parts(a, |start, len, done| read_part(a, start, len, Some(a.signed(3).saturating_add(done)), true))?;
+    SYS_pwritev STDIO |a| => move_parts(a, |start, len, done| write_part(a, start, len, Some(a.signed(3).saturating_add(done))))?;
     SYS_fdclose STDIO |a| => own::close_own(a.int(0));
     SYS_dup STDIO |a| => own::control(a.int(0), 0, 0);
     SYS_dup2 STDIO |a| => own::dup2(a.int(0), a.int(1));
@@ -305,8 +312,8 @@ calls! {
     SYS_select NOTHING waits |a| => select(a)?;
     SYS_ptsname STDIO |a| => own::terminal_number(a.int(0))?;
     SYS_pty_open STDIO |_a| => terminal::open()?;
-    SYS_pty_read STDIO |a| => own::read_terminal(a.int(0), a.output(1, a.len(2))?)?;
-    SYS_pty_write STDIO |a| => terminal::write(a.int(0), a.input(1, a.len(2))?)?;
+    SYS_pty_read STDIO |a| => a.fill(1, a.len(2), |out| own::read_terminal(a.int(0), out))?;
+    SYS_pty_write STDIO |a| => terminal::write(a.int(0), &a.input(1, a.len(2))?)?;
     SYS_pty_close STDIO |a| => terminal::close(a.int(0)).then_some(())?;
     SYS_pty_ctl STDIO |a| => terminal::control(a.int(0), a.int(1), a.int(2));
 }

@@ -7,7 +7,7 @@ use crate::cpu::Registers;
 use crate::files::Path;
 use crate::native_calls::{Arguments as Words, Plain};
 use crate::processes::Process;
-use crate::user;
+use crate::user::{self, Input, Output};
 
 const LONGEST_NAME: usize = 4096;
 
@@ -52,11 +52,15 @@ impl<'a> Arguments<'a> {
         paths::translate_at(self.process()?, self.int(directory_at), &self.text(name_at)?)
     }
 
-    pub fn input(&self, at: usize, len: usize) -> Result<&[u8], Errno> {
+    pub fn input(&self, at: usize, len: usize) -> Result<Input, Errno> {
         self.0.input(at, len).ok_or(EFAULT)
     }
 
-    pub fn output(&self, at: usize, len: usize) -> Result<&mut [u8], Errno> {
+    pub fn can_fill(&self, at: usize, len: usize) -> Result<(), Errno> {
+        self.0.can_fill(at, len).ok_or(EFAULT)
+    }
+
+    pub fn output(&self, at: usize, len: usize) -> Result<Output, Errno> {
         self.0.output(at, len).ok_or(EFAULT)
     }
 
