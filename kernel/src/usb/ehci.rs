@@ -182,6 +182,8 @@ impl Ehci {
         self.write(STATUS, HAS_ADVANCED);
         self.write(COMMAND, self.read(COMMAND) | ASKS_FOR_ADVANCE);
         self.wait_for(STATUS, HAS_ADVANCED, true, 100);
+        // Some controllers do not go on with the list before this is confirmed.
+        self.write(STATUS, HAS_ADVANCED);
         self.schedule.write(QUEUE + NEXT, ENDS);
         self.schedule.write(QUEUE + TOKEN, HAS_STOPPED);
         fence(Release);

@@ -49,7 +49,7 @@ TESTAUDIOFLAGS := -device AC97,audiodev=snd0 -audiodev none,id=snd0
 HDAAUDIOFLAGS := -device intel-hda -device hda-output,audiodev=snd0 -audiodev $(AUDIODEV),id=snd0
 TESTHDAFLAGS := -device intel-hda -device hda-output,audiodev=snd0 -audiodev none,id=snd0
 
-.PHONY: all stackusagetest guestlogintest nodetest selfhosttest linuxabitest run run-rtl8139 run-virtio-net run-hda test rtl8139test virtionettest virtioblktest virtiorngtest virtioconsoletest nvmetest floppytest parttest blockdevtest raidtest nodisktest ahcitest atapitest atalba48test idedmatest virtiogputest rendernodetest svgatest firstkeystest usbstoragetest usbkbdtest ehcitest xhcitest desktoptest ipctest hdatest httpdtest lxinettest claudetest waylandtest firefoxtest firefoxpagetest lanreachabletest claudebashtest firefoxonscreentest faultvaddrtest readerstest check check-all clean
+.PHONY: all stackusagetest guestlogintest nodetest selfhosttest linuxabitest run run-rtl8139 run-virtio-net run-hda test rtl8139test virtionettest virtioblktest virtiorngtest virtioconsoletest nvmetest floppytest parttest blockdevtest raidtest nodisktest ahcitest atapitest atalba48test idedmatest virtiogputest rendernodetest svgatest firstkeystest usbstoragetest usbkbdtest ehcitest xhcitest usblatetest desktoptest ipctest hdatest httpdtest lxinettest claudetest waylandtest firefoxtest firefoxpagetest lanreachabletest claudebashtest firefoxonscreentest faultvaddrtest readerstest check check-all clean
 
 all: $(KERNEL) $(DISK)
 
@@ -587,7 +587,7 @@ $(LXROOT)/.tools-staged: tools/stage-linux-tool.sh $(LXROOT)/lxwl Makefile tools
 	@for t in echo cat ls; do tools/stage-linux-tool.sh $(LXROOT) $$t; done
 	@mkdir -p $(LXROOT)/bin && for t in echo cat ls; do cp -fp $(LXROOT)/usr/bin/$$t $(LXROOT)/bin/$$t 2>/dev/null || true; done
 	@if [ -n "$(CLAUDE_BIN)" ] && [ -f "$(CLAUDE_BIN)" ]; then 	    tools/stage-linux-tool.sh $(LXROOT) claude "$(CLAUDE_BIN)"; 	 else echo "  SKIP    claude (not installed; set CLAUDE_BIN=/path to stage it)"; fi
-	@if [ -d "$(FIREFOX_DIR)" ]; then 	    mkdir -p $(LXROOT)$(FIREFOX_DIR) && cp -a "$(FIREFOX_DIR)/." $(LXROOT)$(FIREFOX_DIR)/ && 	    echo "  STAGE   firefox <- $(FIREFOX_DIR) ($$(du -sh $(FIREFOX_DIR) | cut -f1))"; 	    tools/stage-linux-tool.sh $(LXROOT) libxul "$(FIREFOX_DIR)/libxul.so" >/dev/null 2>&1 || true; 	    n=0; for so in $$(ldd "$(FIREFOX_DIR)/libxul.so" 2>/dev/null | grep -oE '/[^ ]+\.so[^ ]*' | sort -u); do 	        r=$$(readlink -f "$$so" 2>/dev/null) || continue; [ -f "$$r" ] || continue; 	        mkdir -p $(LXROOT)$$(dirname "$$so") $(LXROOT)/usr/lib64; 	        cp -f "$$r" $(LXROOT)$$so; cp -f "$$r" $(LXROOT)/usr/lib64/$$(basename "$$so") 2>/dev/null || true; 	        n=$$((n+1)); done; 	    echo "  STAGE   libxul closure (+ $$n shared libs)"; 	 mkdir -p $(LXROOT)$(FIREFOX_DIR)/browser/defaults/preferences && cp -f tools/lx/osdev-firefox-prefs.js $(LXROOT)$(FIREFOX_DIR)/browser/defaults/preferences/osdev-prefs.js && echo "  STAGE   osdev-prefs.js (software WebRender: there is no EGL in this image)"; 	 for so in libsoftokn3.so libfreebl3.so libnssckbi.so libnssdbm3.so libnsssysinit.so; do for d in "$(FIREFOX_DIR)" /usr/lib64 /usr/lib; do if [ -f "$$d/$$so" ]; then cp -f "$$d/$$so" $(LXROOT)/usr/lib64/$$so; cp -f "$$d/$$so" $(LXROOT)$(FIREFOX_DIR)/$$so; break; fi; done; done; echo "  STAGE   NSS dlopen modules (softokn/freebl/nssckbi -- ldd cannot see these)"; 	 else echo "  SKIP    firefox (not installed; set FIREFOX_DIR=)"; fi
+	@if [ -d "$(FIREFOX_DIR)" ]; then 	    mkdir -p $(LXROOT)$(FIREFOX_DIR) && cp -a "$(FIREFOX_DIR)/." $(LXROOT)$(FIREFOX_DIR)/ && 	    echo "  STAGE   firefox <- $(FIREFOX_DIR) ($$(du -sh $(FIREFOX_DIR) | cut -f1))"; 	    tools/stage-linux-tool.sh $(LXROOT) libxul "$(FIREFOX_DIR)/libxul.so" >/dev/null 2>&1 || true; 	    n=0; for so in $$(ldd "$(FIREFOX_DIR)/libxul.so" 2>/dev/null | grep -oE '/[^ ]+\.so[^ ]*' | sort -u); do 	        r=$$(readlink -f "$$so" 2>/dev/null) || continue; [ -f "$$r" ] || continue; 	        mkdir -p $(LXROOT)$$(dirname "$$so") $(LXROOT)/usr/lib64; 	        cp -f "$$r" $(LXROOT)$$so; cp -f "$$r" $(LXROOT)/usr/lib64/$$(basename "$$so") 2>/dev/null || true; 	        n=$$((n+1)); done; 	    echo "  STAGE   libxul closure (+ $$n shared libs)"; 	 mkdir -p $(LXROOT)$(FIREFOX_DIR)/browser/defaults/preferences && cp -f tools/lx/osdev-firefox-prefs.js $(LXROOT)$(FIREFOX_DIR)/browser/defaults/preferences/osdev-prefs.js && echo "  STAGE   osdev-prefs.js (software WebRender: there is no EGL in this image)"; 	 for so in libsoftokn3.so libfreebl3.so libfreeblpriv3.so libnssckbi.so libnssdbm3.so libnsssysinit.so; do for d in "$(FIREFOX_DIR)" /usr/lib64 /usr/lib; do if [ -f "$$d/$$so" ]; then cp -f "$$d/$$so" $(LXROOT)/usr/lib64/$$so; cp -f "$$d/$$so" $(LXROOT)$(FIREFOX_DIR)/$$so; break; fi; done; done; echo "  STAGE   NSS dlopen modules (softokn/freebl/nssckbi -- ldd cannot see these)"; 	 else echo "  SKIP    firefox (not installed; set FIREFOX_DIR=)"; fi
 	@if [ -d /etc/fonts ]; then 	    mkdir -p $(LXROOT)/etc/fonts && cp -a /etc/fonts/. $(LXROOT)/etc/fonts/ && 	    echo "  STAGE   /etc/fonts"; fi
 	@if [ -d /usr/share/fontconfig ]; then 	    mkdir -p $(LXROOT)/usr/share/fontconfig && cp -a /usr/share/fontconfig/. $(LXROOT)/usr/share/fontconfig/; fi
 	@for f in dejavu liberation-fonts; do 	    if [ -d /usr/share/fonts/$$f ]; then mkdir -p $(LXROOT)/usr/share/fonts/$$f && 	      cp -a /usr/share/fonts/$$f/. $(LXROOT)/usr/share/fonts/$$f/ && 	      echo "  STAGE   fonts/$$f ($$(du -sh /usr/share/fonts/$$f | cut -f1))"; fi; done
@@ -851,6 +851,9 @@ ehcitest: $(KERNEL) $(DISK)
 xhcitest: $(KERNEL) $(DISK)
 	@tests/run-xhci-tests.sh
 
+usblatetest: $(KERNEL) $(DISK)
+	@tests/run-usb-late-tests.sh
+
 run-hda: $(KERNEL) $(DISK)
 	$(QEMU) $(QEMUFLAGS) $(ACCEL) -kernel $(KERNEL) $(DISKFLAGS) $(NICFLAGS) $(USBFLAGS) $(HDAAUDIOFLAGS) -serial stdio
 
@@ -995,7 +998,7 @@ HOST_SUITES := xkbtest ext2test programtest
 GUEST_SUITES := stackusagetest guestlogintest waylandtest lxinettest boottest featuretest kstacktest ustacktest wxtest smeptest smpthreadtest smpschedtest \
 	journalguesttest fatjournaltest netcontest gdbstubtest efitest rtl8139test virtionettest virtioblktest virtiorngtest \
 	virtioconsoletest nvmetest floppytest parttest blockdevtest raidtest nodisktest ahcitest atapitest atalba48test idedmatest \
-	virtiogputest rendernodetest svgatest firstkeystest usbstoragetest ehcitest xhcitest hdatest ipctest faultvaddrtest readerstest linuxabitest
+	virtiogputest rendernodetest svgatest firstkeystest usbstoragetest ehcitest xhcitest usblatetest hdatest ipctest faultvaddrtest readerstest linuxabitest
 
 programtest: $(USER_ELFS)
 	@$(CARGO_BUILD) run -p playback --release --target-dir $(CARGO_OUT) -- check tests/programs.txt $(BUILD) tests/recorded/programs.txt
