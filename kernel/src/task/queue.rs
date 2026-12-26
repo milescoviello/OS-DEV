@@ -86,6 +86,7 @@ impl Queue {
         let used = now - task.last_in;
         task.last_in = now;
         task.run_ms += used;
+        task.count_cycles();
         if task.is_floor == 0 {
             let weight = u64::from(if task.weight == 0 { NORMAL_WEIGHT } else { task.weight });
             let charged = task.vruntime + (used * u64::from(NORMAL_WEIGHT) / weight).max(1);

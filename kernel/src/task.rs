@@ -183,6 +183,23 @@ fn set_affinity(mask: u32) -> c_int {
     0
 }
 
+impl Task {
+    fn count_cycles(&mut self) {
+        let now = cpu::time_stamp();
+        self.run_cycles += now.saturating_sub(self.in_since_cycle);
+        self.in_since_cycle = now;
+    }
+
+    pub fn cycles_used(&self) -> u64 {
+        let since = if self.state == RUNNING { cpu::time_stamp().saturating_sub(self.in_since_cycle) } else { 0 };
+        self.run_cycles + since
+    }
+}
+
+pub fn cycles_used() -> u64 {
+    with_current(0, |task| task.cycles_used())
+}
+
 pub struct Usage {
     pub user_ms: u64,
     pub system_ms: u64,

@@ -2,7 +2,7 @@ use super::errors::*;
 use super::{Arguments, calls};
 use crate::descriptors::programs::{self as open_files, Sort};
 use crate::mappings::programs::{self as mappings, ANYWHERE, At};
-use crate::memory::PAGE;
+use crate::memory::{PAGE, flush};
 
 const SHARED: u64 = 0x1;
 const FIXED: u64 = 0x10;
@@ -72,7 +72,23 @@ fn resize(a: &Arguments) -> Result<u64, Errno> {
     Some(mappings::mremap(a.word(0), a.word(1), a.word(2), a.int(3))).filter(|&start| start != u64::MAX).ok_or(ENOMEM)
 }
 
+fn order_memory(command: u64) -> Result<i32, Errno> {
+    const QUERY: u64 = 0;
+    const ORDERS: u64 = 1 | 1 << 1 | 1 << 3;
+    const REGISTERS: u64 = 1 << 2 | 1 << 4;
+    match command {
+        QUERY => Ok((ORDERS | REGISTERS) as i32),
+        _ if command.is_power_of_two() && command & ORDERS != 0 => {
+            // Each of the other processors takes an interrupt for this, which orders everything before it.
+            if flush::others_forget() { Ok(0) } else { Err(EAGAIN) }
+        }
+        _ if command.is_power_of_two() && command & REGISTERS != 0 => Ok(0),
+        _ => Err(EINVAL),
+    }
+}
+
 calls! {
+    membarrier 324 |a| => order_memory(a.word(0))?;
     mmap 9 |a| => map(a)?;
     mprotect 10 |a| => done(mappings::mprotect(a.word(0), a.word(1), a.int(2)))?;
     munmap 11 |a| => done(mappings::munmap(a.word(0), a.word(1)))?;

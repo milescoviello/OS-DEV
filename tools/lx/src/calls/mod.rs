@@ -1,3 +1,4 @@
+mod clocks;
 mod contested;
 mod interrupted;
 mod names;
@@ -19,6 +20,7 @@ pub fn lxcalls(_: &[String]) -> i32 {
     places::check(&mut report);
     contested::check(&mut report);
     passed::check(&mut report);
+    clocks::check(&mut report);
     fs::remove_dir_all(FOLDER).expect(FOLDER);
     report.finish()
 }

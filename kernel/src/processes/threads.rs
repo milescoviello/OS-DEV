@@ -50,7 +50,10 @@ fn take_away(process: Process, thread: *mut Task) {
     if let Some(place) = find_place(process, thread) {
         set_place(process, place, null_mut());
         // SAFETY: it has ended, and nobody can find it any more.
-        unsafe { free(thread) };
+        unsafe {
+            process.0.cycles_of_ended_threads.fetch_add((*thread).cycles_used(), Relaxed);
+            free(thread);
+        }
     }
 }
 

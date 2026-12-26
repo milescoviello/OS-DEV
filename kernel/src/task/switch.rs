@@ -115,6 +115,7 @@ pub unsafe fn switch() {
         here.has_just_switched.store(true, Relaxed);
         queue.switches += 1;
         (*next).last_in = now;
+        (*next).in_since_cycle = cpu::time_stamp();
         (*next).nswitch += 1;
         drop(queue);
 
@@ -165,6 +166,7 @@ pub unsafe fn leave() {
         (*next).state = RUNNING;
         here.current.store(next, Release);
         (*next).last_in = timer::ms();
+        (*next).in_since_cycle = cpu::time_stamp();
         (*next).nswitch += 1;
         here.dying.store(dead, Release);
         drop(queue);

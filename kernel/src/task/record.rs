@@ -17,6 +17,8 @@ pub struct Task {
     pub name: [c_char; 16],
     pub run_ms: u64,
     pub last_in: u64,
+    pub run_cycles: u64,
+    pub in_since_cycle: u64,
     pub nswitch: u64,
     pub in_kernel: c_int,
     pub locks: c_int,

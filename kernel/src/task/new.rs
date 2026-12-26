@@ -135,6 +135,7 @@ fn own_task(root: u64) -> &'static mut Task {
     task.state = RUNNING;
     task.cr3 = root;
     task.last_in = timer::ms();
+    task.in_since_cycle = cpu::time_stamp();
     task.pin_core = cpu::this() as c_int;
     task
 }
