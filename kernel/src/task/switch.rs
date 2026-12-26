@@ -3,7 +3,7 @@ use core::arch::{asm, naked_asm};
 use super::queue::{QUEUE, remove};
 use super::*;
 use crate::cpu::segments;
-use crate::{cpu, log};
+use crate::{console, cpu, log};
 
 pub const STACK_MARK: u64 = 0x9E3B_8A7C_5D6F_1024;
 
@@ -208,7 +208,7 @@ pub fn tick() {
 }
 
 pub fn reschedule() {
-    if !this_cpu().current.load(Relaxed).is_null() {
+    if !this_cpu().current.load(Relaxed).is_null() && !console::is_held_by(id()) {
         stop::pause_if_asked();
         // SAFETY: called from interrupt handlers, where interrupts are off.
         unsafe { switch() };

@@ -101,7 +101,7 @@ pub fn ns() -> u64 {
 
 /// A virtual machine that stood still gets every tick it missed at once, which would end a wait that has just begun. The
 /// CPU's counter does not jump that way.
-fn time_limit(most_ms: u64, cycles_per_ms: u64) -> impl Fn() -> bool {
+pub fn time_limit(most_ms: u64, cycles_per_ms: u64) -> impl Fn() -> bool {
     let (clock, end): (fn() -> u64, u64) = match cycles_per_ms {
         0 => (ns, ns() + most_ms * NS_PER_MS),
         cycles => (time_stamp, time_stamp() + most_ms * cycles),

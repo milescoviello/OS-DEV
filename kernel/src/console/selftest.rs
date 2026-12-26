@@ -1,17 +1,17 @@
 use core::fmt;
-use core::sync::atomic::{AtomicBool, Ordering::*};
+use core::sync::atomic::{AtomicU32, Ordering::*};
 
-use super::{HOLDER, IS_HELD, IS_PANICKING, PANIC_LOCK_TRIES, Turn};
+use super::{HOLDER, IS_PANICKING, LOST_TURNS, PANIC_LOCK_TRIES, Turn, is_held_by};
+use crate::lock::NoInterrupts;
 use crate::log;
 use crate::task::{self, give_way, new::Plan};
 
 const LINES: usize = 24;
 const LINE_LEN: usize = 360;
-const MOST_WAITS: usize = 100_000;
 const ANOTHER_TASK: i32 = i32::MAX;
 
-static IS_OVER: AtomicBool = AtomicBool::new(false);
-static PEER_IS_DONE: AtomicBool = AtomicBool::new(false);
+static NEXT_LETTER: AtomicU32 = AtomicU32::new(0);
+static ENDED: AtomicU32 = AtomicU32::new(0);
 
 struct LongLine(char);
 
@@ -21,27 +21,31 @@ impl fmt::Display for LongLine {
     }
 }
 
-fn write_from_a_second_task() {
-    for _ in (0..LINES).take_while(|_| !IS_OVER.load(SeqCst)) {
-        log!("[cs] {}", LongLine('B'));
+fn write_with_interrupts_off() {
+    let letter = char::from(b'B' + (NEXT_LETTER.fetch_add(1, SeqCst) % 25) as u8);
+    for _ in 0..LINES {
+        let interrupts = NoInterrupts::new();
+        log!("[cs] {}", LongLine(letter));
+        drop(interrupts);
         give_way();
     }
-    PEER_IS_DONE.store(true, SeqCst);
+    ENDED.fetch_add(1, SeqCst);
 }
 
-pub fn write_from_two_tasks() {
-    IS_OVER.store(false, SeqCst);
-    PEER_IS_DONE.store(false, SeqCst);
-    if !task::new::spawn(write_from_a_second_task, Plan::KERNEL) {
-        return log!("[ ok ] console: log-splicing self-test skipped (no task slot)");
-    }
+/// More of them than CPUs wait with interrupts off, and the first task can be preempted while it prints.
+pub fn write_from_many_tasks() {
+    const TASKS: u32 = 7;
+    let lost_before = LOST_TURNS.load(Relaxed);
+    let started = (0..TASKS).filter(|_| task::new::spawn(write_with_interrupts_off, Plan::KERNEL)).count();
     for _ in 0..LINES {
         log!("[cs] {}", LongLine('A'));
+    }
+    while ENDED.load(SeqCst) < started as u32 {
         give_way();
     }
-    IS_OVER.store(true, SeqCst);
-    (0..MOST_WAITS).take_while(|_| !PEER_IS_DONE.load(SeqCst)).for_each(|_| give_way());
-    log!("[ ok ] console: emitted 48 long interleaved log lines from 2 tasks (host checks none were spliced)");
+    let lost = LOST_TURNS.load(Relaxed) - lost_before;
+    let result = if lost == 0 && started == TASKS as usize { "ok  " } else { "FAIL" };
+    log!("[conlock] {result} {started} tasks and this one printed {LINES} lines each, and {lost} gave up waiting");
 }
 
 pub fn print_while_another_task_holds_the_console() {
@@ -55,7 +59,7 @@ pub fn print_while_another_task_holds_the_console() {
     IS_PANICKING.store(true, Relaxed);
     log!("[conlock] a report-mode print issued with a FOREIGN lock holder");
     let is_refused = PANIC_LOCK_TRIES.load(Relaxed) > tries;
-    let is_untouched = IS_HELD.load(Relaxed) && HOLDER.load(Relaxed) == ANOTHER_TASK;
+    let is_untouched = is_held_by(ANOTHER_TASK);
     IS_PANICKING.store(false, Relaxed);
     HOLDER.store(task, Relaxed);
     drop(turn);
