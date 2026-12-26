@@ -2,6 +2,7 @@ mod intel;
 mod realtek;
 
 use core::ffi::CStr;
+use core::fmt::{self, Write};
 use core::sync::atomic::{AtomicU64, Ordering::Relaxed};
 
 use net::filter::Direction;
@@ -50,7 +51,28 @@ struct Known {
 static KNOWN: Once<Option<Known>> = Once::new();
 static SENDER: TaskLock<Option<Sender>> = TaskLock::new(None);
 static RECEIVER: Lock<Option<Receiver>> = Lock::new(None);
-static RECEIVED: AtomicU64 = AtomicU64::new(0);
+static RECEIVED: Traffic = Traffic::new();
+static SENT: Traffic = Traffic::new();
+
+struct Traffic {
+    frames: AtomicU64,
+    bytes: AtomicU64,
+}
+
+impl Traffic {
+    const fn new() -> Self {
+        Self { frames: AtomicU64::new(0), bytes: AtomicU64::new(0) }
+    }
+
+    fn add(&self, len: usize) {
+        self.frames.fetch_add(1, Relaxed);
+        self.bytes.fetch_add(len as u64, Relaxed);
+    }
+
+    fn counts(&self) -> [u64; 2] {
+        [&self.bytes, &self.frames].map(|count| count.load(Relaxed))
+    }
+}
 
 fn start() -> Option<Known> {
     let Card { name, address, sender, receiver } = intel::start().or_else(realtek::start).or_else(virtio::start)?;
@@ -84,6 +106,7 @@ pub fn send(frame: &[u8]) -> Option<()> {
     if !allows(Direction::Out, frame) {
         return Some(());
     }
+    SENT.add(frame.len());
     match SENDER.lock().as_mut()? {
         Sender::Intel(card) => card.send(frame),
         Sender::Realtek(card) => card.send(frame),
@@ -98,16 +121,29 @@ pub fn receive(out: &mut [u8]) -> Option<usize> {
             Receiver::Realtek(card) => card.receive(out),
             Receiver::Virtio(card) => card.receive(out),
         }?;
-        RECEIVED.fetch_add(1, Relaxed);
+        RECEIVED.add(len);
         if allows(Direction::In, &out[..len]) {
             return Some(len);
         }
     }
 }
 
+pub fn print_traffic(out: &mut impl Write) -> fmt::Result {
+    let ([received, frames], [sent, frames_sent]) = (RECEIVED.counts(), SENT.counts());
+    writeln!(out, "Inter-|   Receive                                                |  Transmit")?;
+    writeln!(
+        out,
+        " face |bytes    packets errs drop fifo frame compressed multicast|bytes    packets errs drop fifo colls carrier compressed"
+    )?;
+    writeln!(
+        out,
+        "  eth0: {received:7} {frames:7}    0    0    0     0          0         0 {sent:8} {frames_sent:7}    0    0    0     0       0          0"
+    )
+}
+
 pub fn report() {
     if let Some((interrupts, no_descriptor, no_buffer)) = intel::counts() {
-        let received = RECEIVED.load(Relaxed);
+        let [_, received] = RECEIVED.counts();
         log!(
             "[e1000] {interrupts} interrupts, {received} frames received, dropped by the card: {no_descriptor} \
              without a descriptor, {no_buffer} without a buffer"

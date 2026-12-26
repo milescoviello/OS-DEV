@@ -348,6 +348,37 @@ pub fn forget(task: *mut Task) {
     WAITING.lock().forget(task);
 }
 
+/// In the format of Linux, where an address is a word in the byte order of the machine.
+pub fn print_connections(out: &mut impl Write) -> fmt::Result {
+    const ESTABLISHED: u8 = 1;
+    const ASKING: u8 = 2;
+    const ENDING: u8 = 6;
+    let own = settings(|settings| settings.own);
+    let connections: Vec<_> = with(|network, _| {
+        let entries = network.connections.iter();
+        entries
+            .map(|Entry { route, own_port, port, connection, .. }| {
+                let state = match () {
+                    () if connection.is_asking() => ASKING,
+                    () if connection.end().is_some() => ENDING,
+                    () => ESTABLISHED,
+                };
+                (*own_port, route.to, *port, state, connection.unread())
+            })
+            .collect()
+    });
+    writeln!(out, "  sl  local_address rem_address   st tx_queue rx_queue tr tm->when retrnsmt   uid  timeout inode")?;
+    for (index, (own_port, to, port, state, unread)) in connections.into_iter().enumerate() {
+        let [own, to] = [own, to].map(|Address(bytes)| u32::from_le_bytes(bytes));
+        writeln!(
+            out,
+            "{index:4}: {own:08X}:{own_port:04X} {to:08X}:{port:04X} {state:02X} 00000000:{unread:08X} 00:00000000 \
+             00000000     0        0 0"
+        )?;
+    }
+    Ok(())
+}
+
 pub fn print(out: &mut impl Write) -> fmt::Result {
     let (own, gateway, name_server) = settings(|settings| (settings.own, settings.gateway, settings.name_server));
     writeln!(out, "iface    ip {own}  mac {}", ShownMac(mac()))?;

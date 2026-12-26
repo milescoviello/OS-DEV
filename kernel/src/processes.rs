@@ -71,6 +71,7 @@ struct Place {
     root: AtomicU64,
     heap_end: AtomicU64,
     entry: AtomicU64,
+    first_stack: AtomicU64,
     shown_in: AtomicPtr<c_void>,
 }
 
@@ -111,6 +112,7 @@ impl Place {
         root: AtomicU64::new(0),
         heap_end: AtomicU64::new(0),
         entry: AtomicU64::new(0),
+        first_stack: AtomicU64::new(0),
         shown_in: AtomicPtr::new(null_mut()),
     };
 
@@ -125,7 +127,7 @@ impl Place {
         for number in [&self.id, &self.group, &self.session] {
             number.store(id, Relaxed);
         }
-        for number in [&self.root, &self.heap_end, &self.entry] {
+        for number in [&self.root, &self.heap_end, &self.entry, &self.first_stack] {
             number.store(0, Relaxed);
         }
         self.shown_in.store(null_mut(), Relaxed);
@@ -301,6 +303,10 @@ impl Process {
 
     pub fn entry(self) -> u64 {
         self.0.entry.load(Relaxed)
+    }
+
+    pub fn first_stack(self) -> u64 {
+        self.0.first_stack.load(Relaxed)
     }
 
     pub fn end_signal(self) -> c_int {

@@ -89,6 +89,7 @@ fn set_up(process: Process, loaded: Loaded, plan: &Plan) -> Option<()> {
     process.0.parent.store(plan.caller.parent, Relaxed);
     process.0.shown_in.store(super::pointer(plan.caller.shown_in), Relaxed);
     process.0.entry.store(loaded.entry, Relaxed);
+    process.0.first_stack.store(loaded.stack, Relaxed);
     descriptors::start(process, is_linux);
     if let Some((promises, path)) = plan.jail {
         rights::jail(process, promises, path)?;

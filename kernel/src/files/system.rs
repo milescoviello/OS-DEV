@@ -5,7 +5,7 @@ mod process;
 mod tests;
 pub mod window;
 
-use alloc::string::String;
+use alloc::string::{String, ToString};
 use core::fmt::{self, Write};
 
 use process::Process;
@@ -17,11 +17,15 @@ use crate::signals;
 use super::{Entry, Error, FileSystem, Kind, Path, Result, Status, binds};
 use crate::cpu::{self, interrupt};
 use crate::ipc::{board, file_lock, queue, shared_memory, socket, system_v};
+use crate::lock::Lock;
 use crate::memory::{frames, heap, swap};
 use crate::native_calls;
 use crate::task::{account, new};
+use crate::text::Hex;
 use crate::timer::{self, clock_chip};
-use crate::{acpi, blobs, bpf, console, log, measure, module, net, parallel, profile, random, storage, symbols, trace};
+use crate::{
+    acpi, blobs, bpf, cards, console, log, measure, module, net, parallel, profile, random, storage, symbols, trace,
+};
 
 const MOST_FROM_A_DEVICE: usize = 4096;
 const DEVICES: [&[u8]; 8] = [b"null", b"zero", b"random", b"urandom", b"full", b"clipboard", b"kmsg", b"tty"];
@@ -29,7 +33,7 @@ const VERSION: &str = "OS-DEV version 1.0 (x86_64) - a from-scratch kernel\n";
 
 type Print = fn(&mut Window) -> fmt::Result;
 
-const FILES: [(&[u8], Print); 37] = [
+const FILES: [(&[u8], Print); 40] = [
     (b"meminfo", |out| kernel::memory(out, frames::bytes_of_ram(), frames::bytes_free())),
     (b"uptime", |out| kernel::uptime(out, timer::ms())),
     (b"cpuinfo", print_cpus),
@@ -53,6 +57,9 @@ const FILES: [(&[u8], Print); 37] = [
     (b"sched", print_schedule),
     (b"kallsyms", |out| symbols::print_all(out)),
     (b"net", |out| net::print(out)),
+    (b"net/dev", |out| cards::print_traffic(out)),
+    (b"net/tcp", |out| net::print_connections(out)),
+    (b"sys/kernel/random/boot_id", print_boot_id),
     (b"fsevents", |out| trace::print_changes(out)),
     (b"profile", |out| profile::print(out)),
     (b"ipc", |out| board::print_mailboxes(out)),
@@ -147,6 +154,24 @@ fn print_log(out: &mut Window) -> fmt::Result {
     console::recent(usize::MAX).try_for_each(|byte| out.add(&[byte]))
 }
 
+fn print_boot_id(out: &mut Window) -> fmt::Result {
+    static ID: Lock<Option<[u8; 16]>> = Lock::new(None);
+    let id = *ID.lock().get_or_insert_with(|| {
+        let mut id = [0; 16];
+        random::fill(&mut id);
+        (id[6], id[8]) = (id[6] & 0x0F | 0x40, id[8] & 0x3F | 0x80);
+        id
+    });
+    let [a, b, c, d, e] = [&id[..4], &id[4..6], &id[6..8], &id[8..10], &id[10..]].map(Hex);
+    writeln!(out, "{a}-{b}-{c}-{d}-{e}")
+}
+
+fn process_with_threads(directory: &[u8]) -> Option<processes::Process> {
+    let whose = directory.strip_prefix(b"/proc/")?.strip_suffix(b"/task")?;
+    let digits = || core::str::from_utf8(whose).ok()?.parse().ok();
+    if whose == b"self" { processes::Process::current() } else { processes::Process::find(digits()?) }
+}
+
 fn without_last_slash(path: &[u8]) -> &[u8] {
     path.strip_suffix(b"/").unwrap_or(path)
 }
@@ -159,7 +184,10 @@ pub fn owns(path: &[u8]) -> bool {
 
 fn find(path: &[u8]) -> Option<Node<'_>> {
     let directory = without_last_slash(path);
-    if matches!(directory, b"/proc" | b"/dev" | b"/dev/shm" | b"/dev/dri") || hardware::is_directory(directory) {
+    if matches!(directory, b"/proc" | b"/dev" | b"/dev/shm" | b"/dev/dri")
+        || hardware::is_directory(directory)
+        || process_with_threads(directory).is_some()
+    {
         return Some(Node::Directory);
     }
     if let Some(name) = path.strip_prefix(b"/proc/") {
@@ -305,12 +333,18 @@ impl FileSystem for System {
     }
 
     fn list(&self, path: &Path, show: &mut dyn FnMut(&Entry) -> bool) -> Result<()> {
+        if let Some(process) = process_with_threads(without_last_slash(path.bytes())) {
+            let mut ids = [0; 256];
+            let count = process.with_tasks(|tasks| ids.iter_mut().zip(tasks).map(|(id, task)| *id = task.id).count());
+            ids[..count].iter().all(|id| show(&Entry::new(id.to_string().as_bytes(), 0)));
+            return Ok(());
+        }
         let mut names = [None; FILES.len()];
         let mut add = |names_there: &mut dyn Iterator<Item = &'static [u8]>| {
             names.iter_mut().zip(names_there).for_each(|(place, name)| *place = Some(name));
         };
         match without_last_slash(path.bytes()) {
-            b"/proc" => add(&mut FILES.iter().map(|(name, _)| *name)),
+            b"/proc" => add(&mut FILES.iter().map(|(name, _)| *name).filter(|name| !name.contains(&b'/'))),
             b"/dev" => add(&mut hardware::has_graphics().then_some(&b"dri"[..]).into_iter().chain(DEVICES)),
             b"/dev/dri" => add(&mut hardware::has_graphics().then_some(hardware::GRAPHICS_NODE).into_iter()),
             _ => {}

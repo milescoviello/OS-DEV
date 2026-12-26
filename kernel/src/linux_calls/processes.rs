@@ -148,7 +148,7 @@ fn send_to_thread(a: &Arguments, process: c_int, thread: c_int, signal: c_int) -
 }
 
 fn compare(a: &Arguments) -> Result<c_int, Errno> {
-    use crate::descriptors::programs::{path_of, sort};
+    use crate::descriptors::programs::{is_same_opening, sort};
     const FILES: c_int = 0;
     const OTHER_RESOURCES: core::ops::RangeInclusive<c_int> = 1..=6;
     let own = a.process()?.id();
@@ -159,8 +159,7 @@ fn compare(a: &Arguments) -> Result<c_int, Errno> {
     match a.int(2) {
         FILES => {
             sort(first).and(sort(second)).ok_or(EBADF)?;
-            let is_same_path = || path_of(first).zip(path_of(second)).is_some_and(|(a, b)| a.bytes() == b.bytes());
-            Ok(if first == second || is_same_path() {
+            Ok(if first == second || is_same_opening(first, second) {
                 0
             } else if first < second {
                 1
