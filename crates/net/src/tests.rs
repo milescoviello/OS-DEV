@@ -7,7 +7,7 @@ use std::vec::Vec;
 use testkit::{Fold, Recording, Rng};
 
 use crate::filter::{Direction, Filter, Packet};
-use crate::tcp::{Flags, Segment, Sequence};
+use crate::tcp::{Flags, Options, Ranges, Segment, Sequence};
 use crate::wire::{Arp, Content, Frame, Received, Route, parse};
 use crate::{Address, Mac, dhcp, dns, put};
 
@@ -44,6 +44,7 @@ fn build(rng: &mut Rng, fold: &mut Fold, udp_number: &mut u16, bytes: &mut [u8])
         acknowledged: acknowledged_number,
         flags,
         window: 32_768,
+        options: Options::default(),
         data: data(rng),
     };
     fold.bytes(Frame::tcp(&route, number, &segment).bytes());
@@ -182,6 +183,59 @@ fn packets_are_the_same_as_from_the_c() {
     recording.finish();
 }
 
+fn any_options(rng: &mut Rng, flags: Flags, is_empty: bool) -> Options {
+    let mut range = || (Sequence(rng.next_u64() as u32), Sequence(rng.next_u64() as u32));
+    let mut ranges = Ranges::default();
+    let all = [range(), range(), range()];
+    let count = rng.below(4);
+    ranges.iter_mut().zip(all).take(count).for_each(|(to, range)| *to = Some(range));
+    if !flags.has(Flags::SYN) || !is_empty {
+        return Options { ranges, ..Options::default() };
+    }
+    Options {
+        window_shift: (rng.below(2) == 0).then(|| rng.byte()),
+        takes_ranges: rng.below(2) == 0,
+        ..Options::default()
+    }
+}
+
+#[test]
+fn options_that_make_no_sense_are_passed_over() {
+    let route = Route { own_mac: OWN_MAC, own: OWN, mac: [2; 6], to: Address([10, 0, 2, 2]) };
+    let read = |options: &[u8; 8]| {
+        let window_shift = Some(1);
+        let options_there = Options { window_shift, ..Options::default() };
+        let numbers = (Sequence(0), Sequence(0));
+        let segment = Segment {
+            from_port: 1,
+            to_port: 2,
+            sequence: numbers.0,
+            acknowledged: numbers.1,
+            flags: Flags(Flags::SYN),
+            window: 0,
+            options: options_there,
+            data: &[],
+        };
+        let mut frame = Frame::tcp(&route, 7, &segment).bytes().to_vec();
+        frame[54..62].copy_from_slice(options);
+        frame[50..52].fill(0);
+        let sum = crate::wire::checksum_with_ends(route.own, route.to, 6, &frame[34..]);
+        frame[50..52].copy_from_slice(&sum.to_be_bytes());
+        let Some(Received::Ip(packet)) = parse(&frame) else { panic!("{options:?} was not read") };
+        let Content::Tcp(segment) = packet.content else { panic!("{options:?} is no segment") };
+        segment.options
+    };
+    let shift = |shift| Options { window_shift: Some(shift), ..Options::default() };
+    assert_eq!(read(&[1, 1, 1, 3, 3, 7, 0, 0]), shift(7));
+    assert_eq!(read(&[8, 4, 9, 9, 1, 3, 3, 5]), shift(5));
+    for wrong in
+        [[3, 0, 3, 3, 7, 0, 0, 0], [3, 1, 3, 3, 7, 0, 0, 0], [8, 9, 3, 3, 7, 0, 0, 0], [0, 3, 3, 7, 0, 0, 0, 0]]
+    {
+        assert_eq!(read(&wrong), Options::default());
+    }
+    assert_eq!(read(&[3, 4, 7, 7, 5, 4, 1, 1]), Options::default());
+}
+
 #[test]
 fn a_frame_reads_as_it_was_built_and_damage_is_noticed() {
     let mut rng = Rng::new(46);
@@ -189,13 +243,15 @@ fn a_frame_reads_as_it_was_built_and_damage_is_noticed() {
         let route = Route { own_mac: OWN_MAC, own: OWN, mac: any_mac(&mut rng), to: any_address(&mut rng) };
         let len = rng.below(200);
         let data = any(&mut rng, len);
+        let flags = Flags(rng.byte() & 31);
         let segment = Segment {
             from_port: rng.next_u64() as u16,
             to_port: rng.next_u64() as u16,
             sequence: Sequence(rng.next_u64() as u32),
             acknowledged: Sequence(rng.next_u64() as u32),
-            flags: Flags(rng.byte() & 31),
+            flags,
             window: rng.next_u64() as u16,
+            options: any_options(&mut rng, flags, data.is_empty()),
             data: &data,
         };
         let mut frame = Frame::tcp(&route, 7, &segment).bytes().to_vec();

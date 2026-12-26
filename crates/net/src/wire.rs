@@ -1,4 +1,4 @@
-use crate::tcp::{Flags, Segment, Sequence};
+use crate::tcp::{Flags, Options, Ranges, Segment, Sequence};
 use crate::{Address, Mac, address_at, put, u16_at, u32_at};
 
 pub const LARGEST_FRAME: usize = 1514;
@@ -24,7 +24,15 @@ pub const IS_UDP: u8 = 17;
 const TIME_TO_LIVE: u8 = 64;
 const DO_NOT_SPLIT: u16 = 0x4000;
 const MORE_PARTS: u16 = 0x3FFF;
-const SEGMENT_SIZE_OPTION: [u8; 2] = [2, 4];
+
+const LONGEST_OPTIONS: usize = 40;
+const END_OF_OPTIONS: u8 = 0;
+const FILLER: u8 = 1;
+const SEGMENT_SIZE: u8 = 2;
+const WINDOW_SHIFT: u8 = 3;
+const TAKES_RANGES: u8 = 4;
+const RANGES: u8 = 5;
+const RANGE: usize = 8;
 
 pub struct Frame {
     bytes: [u8; LARGEST_FRAME],
@@ -126,27 +134,80 @@ impl Frame {
     }
 
     pub fn tcp(route: &Route, number: u16, segment: &Segment) -> Self {
-        let says_size = segment.flags.has(Flags::SYN) && segment.data.is_empty();
-        let options = if says_size { 4 } else { 0 };
-        let len = TCP + options + segment.data.len();
+        let (options, options_len) = write_options(segment);
+        let start = TCP + options_len;
+        let len = start + segment.data.len();
         let mut frame = Self::ip(route, IS_TCP, number, DO_NOT_SPLIT, len);
         let message = &mut frame.content()[IP..];
         put(message, 0, &segment.from_port.to_be_bytes());
         put(message, 2, &segment.to_port.to_be_bytes());
         put(message, 4, &segment.sequence.0.to_be_bytes());
         put(message, 8, &segment.acknowledged.0.to_be_bytes());
-        message[12] = (((TCP + options) / 4) << 4) as u8;
+        message[12] = ((start / 4) << 4) as u8;
         message[13] = segment.flags.0;
         put(message, 14, &segment.window.to_be_bytes());
-        if says_size {
-            put(message, TCP, &SEGMENT_SIZE_OPTION);
-            put(message, TCP + 2, &LARGEST_SEGMENT.to_be_bytes());
-        }
-        put(message, TCP + options, segment.data);
+        put(message, TCP, &options[..options_len]);
+        put(message, start, segment.data);
         let sum = checksum_with_ends(route.own, route.to, IS_TCP, message);
         put(message, 16, &sum.to_be_bytes());
         frame
     }
+}
+
+fn write_options(segment: &Segment) -> ([u8; LONGEST_OPTIONS], usize) {
+    let (mut all, mut len) = ([0; LONGEST_OPTIONS], 0);
+    let mut add = |option: &[u8]| {
+        put(&mut all, len, option);
+        len += option.len();
+    };
+    let Options { window_shift, takes_ranges, ranges } = segment.options;
+    if segment.flags.has(Flags::SYN) && segment.data.is_empty() {
+        let [high, low] = LARGEST_SEGMENT.to_be_bytes();
+        add(&[SEGMENT_SIZE, 4, high, low]);
+        if let Some(shift) = window_shift {
+            add(&[FILLER, WINDOW_SHIFT, 3, shift]);
+        }
+        if takes_ranges {
+            add(&[FILLER, FILLER, TAKES_RANGES, 2]);
+        }
+    }
+    let count = ranges.iter().flatten().count();
+    if count > 0 {
+        add(&[FILLER, FILLER, RANGES, (2 + count * RANGE) as u8]);
+        for (start, end) in ranges.into_iter().flatten() {
+            add(&start.0.to_be_bytes());
+            add(&end.0.to_be_bytes());
+        }
+    }
+    (all, len)
+}
+
+fn read_ranges(content: &[u8]) -> Ranges {
+    let mut ranges =
+        content.as_chunks::<RANGE>().0.iter().map(|range| (Sequence(u32_at(range, 0)), Sequence(u32_at(range, 4))));
+    core::array::from_fn(|_| ranges.next())
+}
+
+fn read_options(mut bytes: &[u8]) -> Options {
+    let mut options = Options::default();
+    while let [kind, rest @ ..] = bytes {
+        bytes = match *kind {
+            END_OF_OPTIONS => break,
+            FILLER => rest,
+            _ => {
+                let len = rest.first().map_or(0, |&len| usize::from(len));
+                let (Some(content), Some(after)) = (bytes.get(2..len), bytes.get(len..)) else { break };
+                match (*kind, content) {
+                    (WINDOW_SHIFT, &[shift]) => options.window_shift = Some(shift),
+                    (TAKES_RANGES, []) => options.takes_ranges = true,
+                    (RANGES, content) => options.ranges = read_ranges(content),
+                    _ => {}
+                }
+                after
+            }
+        };
+    }
+    options
 }
 
 #[derive(Clone, Copy)]
@@ -170,7 +231,7 @@ fn checksum(parts: &[&[u8]]) -> u16 {
     !(sum as u16)
 }
 
-fn checksum_with_ends(from: Address, to: Address, protocol: u8, message: &[u8]) -> u16 {
+pub(crate) fn checksum_with_ends(from: Address, to: Address, protocol: u8, message: &[u8]) -> u16 {
     let len = (message.len() as u16).to_be_bytes();
     checksum(&[&from.0, &to.0, &[0, protocol], &len, message])
 }
@@ -272,6 +333,7 @@ fn parse_tcp(from: Address, to: Address, message: &[u8]) -> Option<Segment<'_>> 
         acknowledged: Sequence(u32_at(header, 8)),
         flags: Flags(header[13]),
         window: u16_at(header, 14),
-        data: message.get(header_len..).filter(|_| header_len >= TCP)?,
+        options: read_options(message.get(TCP..header_len)?),
+        data: &message[header_len..],
     })
 }

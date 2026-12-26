@@ -28,6 +28,9 @@ const EEPROM: usize = 0x0014;
 const EEPROM_START: u32 = 1 << 0;
 const EEPROM_DONE: u32 = 1 << 4;
 const INTERRUPT_CAUSE: usize = 0x00C0;
+const INTERRUPT_GAP: usize = 0x00C4;
+const GAP_UNITS_PER_US: u32 = 4;
+const GAP_US: u32 = 50;
 const INTERRUPTS_ON: usize = 0x00D0;
 const INTERRUPTS_OFF: usize = 0x00D8;
 const HAS_RECEIVED: u32 = 1 << 7;
@@ -212,6 +215,7 @@ fn turn_on_interrupts(card: &Shared, device: Device) {
             None => return log!("[e1000] no interrupt, so it is asked for frames"),
         },
     }
+    card.write(INTERRUPT_GAP, GAP_US * GAP_UNITS_PER_US);
     card.write(INTERRUPTS_ON, HAS_RECEIVED | FEW_LEFT);
 }
 

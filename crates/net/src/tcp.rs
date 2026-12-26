@@ -3,15 +3,19 @@ mod sender;
 #[cfg(test)]
 mod tests;
 
+use alloc::collections::VecDeque;
+
 use receiver::{Answer, Receiver};
 use sender::{Acknowledged, Sender};
 
 pub const LARGEST_PART: usize = 1400;
-/// As much as fits into a frame. A peer with that much to send waits for this much room, not for what is sent from here.
-const LARGEST_PART_OF_PEER: usize = 1460;
 const HANDSHAKE_MS: u64 = 1200;
 const HANDSHAKES: u32 = 4;
-const LINGER_MS: u64 = 2000;
+const LINGER_MS: u64 = 10_000;
+/// One answer for a few segments is enough, but when a single one is lost, the peer must not wait for its timeout.
+const MOST_OWED: usize = 4;
+const OWN_SHIFT: u8 = 4;
+const MOST_SHIFT: u8 = 14;
 
 /// Wraps on purpose, so only the distance between two of them says which comes first.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -29,6 +33,21 @@ impl Sequence {
     fn is_after(self, other: Self) -> bool {
         self.since(other) > 0
     }
+
+    fn later(self, other: Self) -> Self {
+        if other.is_after(self) { other } else { self }
+    }
+}
+
+fn copy_out(bytes: &VecDeque<u8>, start: usize, out: &mut [u8]) -> usize {
+    let (front, back) = bytes.as_slices();
+    let front = front.get(start..).unwrap_or_default();
+    let back = back.get(start.saturating_sub(bytes.len() - back.len())..).unwrap_or_default();
+    let in_front = front.len().min(out.len());
+    let in_back = back.len().min(out.len() - in_front);
+    out[..in_front].copy_from_slice(&front[..in_front]);
+    out[in_front..in_front + in_back].copy_from_slice(&back[..in_back]);
+    in_front + in_back
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -50,6 +69,17 @@ impl Flags {
     }
 }
 
+/// The newest comes first, so a peer hears of every one of them even when there are more than three.
+pub type Ranges = [Option<(Sequence, Sequence)>; 3];
+
+/// The window shift is from RFC 7323, and the ranges are from RFC 2018.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct Options {
+    pub window_shift: Option<u8>,
+    pub takes_ranges: bool,
+    pub ranges: Ranges,
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Segment<'a> {
     pub from_port: u16,
@@ -58,6 +88,7 @@ pub struct Segment<'a> {
     pub acknowledged: Sequence,
     pub flags: Flags,
     pub window: u16,
+    pub options: Options,
     pub data: &'a [u8],
 }
 
@@ -94,9 +125,34 @@ pub enum Read {
     End,
 }
 
+/// Both sides have to offer an option in their first segment.
+#[derive(Clone, Copy, Default)]
+struct Agreed {
+    own_shift: u8,
+    shift: u8,
+    has_shifts: bool,
+    takes_ranges: bool,
+}
+
+impl Agreed {
+    fn with(offered: &Options) -> Self {
+        let takes_ranges = offered.takes_ranges;
+        match offered.window_shift {
+            Some(shift) => Self { own_shift: OWN_SHIFT, shift: shift.min(MOST_SHIFT), has_shifts: true, takes_ranges },
+            None => Self { takes_ranges, ..Self::default() },
+        }
+    }
+
+    fn receiver(self, next: Sequence) -> Receiver {
+        Receiver::new(next, usize::from(u16::MAX) << self.own_shift)
+    }
+}
+
 pub struct Connection {
     own_port: u16,
     port: u16,
+    agreed: Agreed,
+    answers_owed: usize,
     stage: Stage,
     sender: Sender,
     receiver: Receiver,
@@ -106,7 +162,9 @@ impl Connection {
     pub fn ask(own_port: u16, port: u16, first: Sequence, now: u64, send: &mut impl FnMut(&Segment)) -> Self {
         let stage = Stage::Asking { tries: 1, until: now + HANDSHAKE_MS };
         let sender = Sender::new(first.plus(1), 0);
-        let connection = Self { own_port, port, stage, sender, receiver: Receiver::new(Sequence(0)) };
+        let agreed = Agreed::with(&Options { window_shift: Some(0), takes_ranges: true, ..Options::default() });
+        let receiver = agreed.receiver(Sequence(0));
+        let mut connection = Self { own_port, port, agreed, answers_owed: 0, stage, sender, receiver };
         connection.shake_hands(send);
         connection
     }
@@ -114,8 +172,10 @@ impl Connection {
     pub fn answer(request: &Segment, first: Sequence, now: u64, send: &mut impl FnMut(&Segment)) -> Self {
         let stage = Stage::Answering { tries: 1, until: now + HANDSHAKE_MS };
         let sender = Sender::new(first.plus(1), request.window.into());
-        let receiver = Receiver::new(request.sequence.plus(1));
-        let connection = Self { own_port: request.to_port, port: request.from_port, stage, sender, receiver };
+        let agreed = Agreed::with(&request.options);
+        let receiver = agreed.receiver(request.sequence.plus(1));
+        let (own_port, port) = (request.to_port, request.from_port);
+        let mut connection = Self { own_port, port, agreed, answers_owed: 0, stage, sender, receiver };
         connection.shake_hands(send);
         connection
     }
@@ -164,19 +224,34 @@ impl Connection {
         self.receiver.stop();
     }
 
+    /// The window of a first segment is never shifted.
     fn segment<'a>(&self, sequence: Sequence, flags: u8, data: &'a [u8]) -> Segment<'a> {
+        let Agreed { own_shift, has_shifts, takes_ranges, .. } = self.agreed;
+        let is_first = flags & Flags::SYN != 0;
+        let shift = if is_first { 0 } else { own_shift };
+        let options = Options {
+            window_shift: (is_first && has_shifts).then_some(own_shift),
+            takes_ranges: is_first && takes_ranges,
+            ranges: if takes_ranges { self.receiver.ranges() } else { Ranges::default() },
+        };
         Segment {
             from_port: self.own_port,
             to_port: self.port,
             sequence,
             acknowledged: self.receiver.next(),
             flags: Flags(flags),
-            window: self.receiver.window(),
+            window: u16::try_from(self.receiver.window() >> shift).unwrap_or(u16::MAX),
+            options,
             data,
         }
     }
 
-    fn shake_hands(&self, send: &mut impl FnMut(&Segment)) {
+    fn note_answered(&mut self) {
+        self.answers_owed = 0;
+        self.receiver.note_told();
+    }
+
+    fn shake_hands(&mut self, send: &mut impl FnMut(&Segment)) {
         let first = Sequence(self.sender.first().0.wrapping_sub(1));
         match self.stage {
             Stage::Asking { .. } => {
@@ -184,17 +259,34 @@ impl Connection {
             }
             _ => send(&self.segment(first, Flags::SYN | Flags::ACK, &[])),
         }
+        self.note_answered();
     }
 
-    fn acknowledge(&self, send: &mut impl FnMut(&Segment)) {
+    fn acknowledge(&mut self, send: &mut impl FnMut(&Segment)) {
         send(&self.segment(self.sender.next(), Flags::ACK, &[]));
+        self.note_answered();
+    }
+
+    pub fn answer_if_owed(&mut self, send: &mut impl FnMut(&Segment)) {
+        if self.answers_owed > 0 && !self.is_over() {
+            self.acknowledge(send);
+        }
+    }
+
+    fn send_with(&mut self, run: impl FnOnce(&mut Sender, sender::Send), send: &mut impl FnMut(&Segment)) {
+        let template = self.segment(Sequence(0), 0, &[]);
+        let mut has_sent = false;
+        run(&mut self.sender, &mut |sequence, flags, data| {
+            has_sent = true;
+            send(&Segment { sequence, flags: Flags(flags), data, ..template });
+        });
+        if has_sent {
+            self.note_answered();
+        }
     }
 
     fn push(&mut self, now: u64, send: &mut impl FnMut(&Segment)) {
-        let template = self.segment(Sequence(0), 0, &[]);
-        self.sender.push(now, &mut |sequence, flags, data| {
-            send(&Segment { sequence, flags: Flags(flags), data, ..template });
-        });
+        self.send_with(|sender, send| sender.push(now, send), send);
     }
 
     pub fn receive(&mut self, segment: &Segment, now: u64, send: &mut impl FnMut(&Segment)) {
@@ -202,7 +294,10 @@ impl Connection {
             Stage::Asking { .. } => return self.receive_answer(segment, now, send),
             Stage::Answering { .. } if segment.flags.asks_for_a_connection() => return self.shake_hands(send),
             Stage::Over(_) => return,
-            Stage::Lingering { .. } if segment.flags.has(Flags::FIN) => return self.acknowledge(send),
+            Stage::Lingering { .. } if segment.flags.has(Flags::FIN) || !segment.data.is_empty() => {
+                self.stage = Stage::Lingering { until: now + LINGER_MS };
+                return self.acknowledge(send);
+            }
             Stage::Lingering { .. } => return,
             _ => {}
         }
@@ -213,15 +308,18 @@ impl Connection {
             return;
         }
         if segment.flags.has(Flags::ACK) {
-            if self.sender.acknowledge(segment, now) == Acknowledged::Something {
+            let window = usize::from(segment.window) << self.agreed.shift;
+            if self.sender.acknowledge(segment, window, now) == Acknowledged::Something {
                 self.stage = Stage::Open;
             }
-            if self.sender.has_to_repeat() {
-                self.repeat(now, send);
+            if self.sender.is_recovering() {
+                self.send_with(|sender, send| sender.repeat_lost(&segment.options.ranges, now, send), send);
             }
         }
-        if self.receiver.take(segment) == Answer::Acknowledge {
-            self.acknowledge(send);
+        match self.receiver.take(segment) {
+            Answer::None => {}
+            Answer::Soon if self.answers_owed + 1 < MOST_OWED => self.answers_owed += 1,
+            Answer::Soon | Answer::Now => self.acknowledge(send),
         }
         self.push(now, send);
         if self.sender.has_finished() && self.receiver.is_finished() {
@@ -237,7 +335,8 @@ impl Connection {
         if segment.flags.has(Flags::RST) {
             self.stage = Stage::Over(End::Refused);
         } else if segment.flags.has(Flags::SYN) {
-            self.receiver = Receiver::new(segment.sequence.plus(1));
+            self.agreed = Agreed::with(&segment.options);
+            self.receiver = self.agreed.receiver(segment.sequence.plus(1));
             self.sender = Sender::new(self.sender.first(), segment.window.into());
             self.stage = Stage::Open;
             self.acknowledge(send);
@@ -245,14 +344,8 @@ impl Connection {
         }
     }
 
-    fn repeat(&mut self, now: u64, send: &mut impl FnMut(&Segment)) {
-        let template = self.segment(Sequence(0), 0, &[]);
-        self.sender.repeat(now, &mut |sequence, flags, data| {
-            send(&Segment { sequence, flags: Flags(flags), data, ..template });
-        });
-    }
-
     pub fn tick(&mut self, now: u64, send: &mut impl FnMut(&Segment)) {
+        self.answer_if_owed(send);
         match &mut self.stage {
             Stage::Asking { tries, until } | Stage::Answering { tries, until } if now >= *until => {
                 if *tries == HANDSHAKES {
@@ -268,7 +361,7 @@ impl Connection {
                 if self.sender.gives_up() {
                     self.stage = Stage::Over(End::TimedOut);
                 } else {
-                    self.repeat(now, send);
+                    self.send_with(|sender, send| sender.start_again(now, send), send);
                 }
             }
             _ => {}
@@ -285,13 +378,11 @@ impl Connection {
     }
 
     pub fn read(&mut self, out: &mut [u8], send: &mut impl FnMut(&Segment)) -> Read {
-        let has_room = |receiver: &Receiver| usize::from(receiver.window()) >= LARGEST_PART_OF_PEER;
-        let had_room = has_room(&self.receiver);
         let len = self.receiver.read(out);
         if len == 0 {
             return if self.is_readable() { Read::End } else { Read::Nothing };
         }
-        if !had_room && has_room(&self.receiver) && self.is_open() {
+        if self.receiver.has_much_more_room() && self.is_open() {
             self.acknowledge(send);
         }
         Read::Data(len)

@@ -1,11 +1,12 @@
 use alloc::collections::VecDeque;
 use alloc::vec::Vec;
 
-use super::{Flags, Segment, Sequence};
+use super::{Flags, Ranges, Segment, Sequence, copy_out};
 
-const ROOM: usize = 65_535;
+/// As much as fits into a frame. A peer with that much to send waits for this much room, not for what is sent from here.
+const LARGEST_PART_OF_PEER: usize = 1460;
 /// Overlapping pieces could take far more memory than the window allows.
-const MOST_TOO_EARLY: usize = 128;
+const MOST_TOO_EARLY: usize = 2048;
 
 struct Piece {
     start: Sequence,
@@ -15,24 +16,31 @@ struct Piece {
 #[derive(PartialEq, Eq)]
 pub enum Answer {
     None,
-    Acknowledge,
+    Soon,
+    Now,
 }
 
 pub struct Receiver {
     next: Sequence,
+    room: usize,
+    told_end: Sequence,
     ready: VecDeque<u8>,
-    too_early: Vec<Piece>,
+    too_early: VecDeque<Piece>,
+    newest_early: Sequence,
     ends_at: Option<Sequence>,
     is_finished: bool,
     is_stopped: bool,
 }
 
 impl Receiver {
-    pub fn new(next: Sequence) -> Self {
+    pub fn new(next: Sequence, room: usize) -> Self {
         Self {
             next,
+            room,
+            told_end: next,
             ready: VecDeque::new(),
-            too_early: Vec::new(),
+            too_early: VecDeque::new(),
+            newest_early: next,
             ends_at: None,
             is_finished: false,
             is_stopped: false,
@@ -59,24 +67,53 @@ impl Receiver {
         self.is_finished || self.is_stopped
     }
 
-    pub fn window(&self) -> u16 {
-        (ROOM - self.ready.len()) as u16
+    pub fn window(&self) -> usize {
+        self.room - self.ready.len()
+    }
+
+    pub fn note_told(&mut self) {
+        self.told_end = self.next.plus(self.window());
+    }
+
+    pub fn has_much_more_room(&self) -> bool {
+        let told = usize::try_from(self.told_end.since(self.next)).unwrap_or(0);
+        self.window() >= LARGEST_PART_OF_PEER.max(2 * told)
+    }
+
+    pub fn ranges(&self) -> Ranges {
+        let mut found = Ranges::default();
+        let mut pieces =
+            self.too_early.iter().map(|piece| (piece.start, piece.start.plus(piece.data.len()))).peekable();
+        let mut others = 1;
+        while let Some((start, mut end)) = pieces.next() {
+            while let Some((_, further)) = pieces.next_if(|(next, _)| !next.is_after(end)) {
+                end = if further.is_after(end) { further } else { end };
+            }
+            let has_newest = !start.is_after(self.newest_early) && end.is_after(self.newest_early);
+            if has_newest {
+                found[0] = Some((start, end));
+            } else if others < found.len() {
+                found[others] = Some((start, end));
+                others += 1;
+            }
+        }
+        found
     }
 
     pub fn expects(&self, sequence: Sequence) -> bool {
-        (0..=i32::from(self.window())).contains(&sequence.since(self.next))
+        usize::try_from(sequence.since(self.next)).is_ok_and(|distance| distance <= self.window())
     }
 
     pub fn read(&mut self, out: &mut [u8]) -> usize {
-        let len = self.ready.len().min(out.len());
-        self.ready.drain(..len).zip(out).for_each(|(byte, to)| *to = byte);
+        let len = copy_out(&self.ready, 0, out);
+        self.ready.drain(..len);
         len
     }
 
     fn add_ready(&mut self, start: Sequence, data: &[u8]) {
         let known = usize::try_from(self.next.since(start)).unwrap_or(0);
         let Some(new) = data.get(known..) else { return };
-        let new = &new[..new.len().min(self.window().into())];
+        let new = &new[..new.len().min(self.window())];
         if self.ready.try_reserve(new.len()).is_ok() {
             self.ready.extend(new);
             self.next = self.next.plus(new.len());
@@ -90,7 +127,9 @@ impl Receiver {
             self.too_early.get(place).is_some_and(|piece| piece.start == start && piece.data.len() >= data.len());
         let mut copy = Vec::new();
         let is_full = self.too_early.len() == MOST_TOO_EARLY;
-        if is_full || end > self.window().into() || is_known || copy.try_reserve_exact(data.len()).is_err() {
+        let fits = usize::try_from(end).is_ok_and(|end| end <= self.window());
+        self.newest_early = start;
+        if is_full || !fits || is_known || copy.try_reserve_exact(data.len()).is_err() {
             return;
         }
         copy.extend_from_slice(data);
@@ -100,17 +139,18 @@ impl Receiver {
     }
 
     fn add_what_fits_now(&mut self) {
-        while self.too_early.first().is_some_and(|piece| !piece.start.is_after(self.next)) {
-            let piece = self.too_early.remove(0);
+        while let Some(piece) = self.too_early.pop_front_if(|piece| !piece.start.is_after(self.next)) {
             self.add_ready(piece.start, &piece.data);
         }
     }
 
+    /// A peer finds out about a gap from answers that it gets at once.
     pub fn take(&mut self, segment: &Segment) -> Answer {
         let end = segment.sequence.plus(segment.data.len());
         if segment.flags.has(Flags::FIN) {
             self.ends_at = Some(end);
         }
+        let (before, had_gap) = (self.next, !self.too_early.is_empty());
         if !segment.data.is_empty() && !self.is_finished {
             if segment.sequence.is_after(self.next) {
                 self.keep(segment.sequence, segment.data);
@@ -124,6 +164,10 @@ impl Receiver {
             self.next = self.next.plus(1);
         }
         let is_empty = segment.data.is_empty() && !segment.flags.has(Flags::FIN);
-        if is_empty && segment.sequence.since(self.next) >= 0 { Answer::None } else { Answer::Acknowledge }
+        match () {
+            () if is_empty && segment.sequence.since(self.next) >= 0 => Answer::None,
+            () if self.next.is_after(before) && !had_gap && !self.is_finished => Answer::Soon,
+            () => Answer::Now,
+        }
     }
 }
