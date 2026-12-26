@@ -27,7 +27,7 @@ use crate::usb::{ehci, keyboard as usb_keyboard, tablet, uhci, xhci};
 use crate::virtio::{block, console as virtio_console, entropy};
 use crate::{
     acpi, audio, bpf, cards, console, descriptors, desktop, ipc, linux_calls, log, mappings, measure, memory_files,
-    module, native_calls, net, nvidia, pci, processes, random, serial, speaker, storage, text_screen, window,
+    module, native_calls, net, nvidia, pci, processes, random, serial, speaker, storage, text_screen, wifi, window,
 };
 use loader::{Framebuffer, Report};
 use options::Options;
@@ -87,6 +87,7 @@ unsafe extern "C" fn start_kernel(info: u32, magic: u32) -> ! {
     }
     log!("[main] launching the desktop environment...");
     speaker::chime();
+    wifi::start();
     desktop::start();
     other_cpus::work()
 }
