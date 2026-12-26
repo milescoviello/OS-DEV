@@ -66,13 +66,16 @@ unsafe extern "C" fn start_kernel(info: u32, magic: u32) -> ! {
     task::new::spawn(storage::flush_regularly, Plan { stack_size: SMALL_STACK, ..Plan::KERNEL });
     block::start();
     virtio_gpu::prepare();
+    start_usb(&options);
+    if let Some(name) = options.root() {
+        storage::mount::use_as_root(name);
+    }
     if options.starts_linux() {
         linux::run_programs(&options);
     }
     show_boot_volume(&options);
     start_disks(&options);
     start_graphics(&options);
-    start_usb(&options);
     test_disks(&options);
     test_kernel(&options);
     budget::report("the desktop is taking over");

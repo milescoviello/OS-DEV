@@ -1,6 +1,5 @@
 use usb::Data;
 use usb::descriptor::Endpoint;
-use usb::mass_storage::MOST_DATA;
 use usb::request::Setup;
 
 use super::{Found, Host, Target, UHCI};
@@ -48,6 +47,7 @@ const PACKET: usize = 0x20;
 const SETUP: usize = 0x900;
 const MOST_PACKETS: usize = (SETUP - PACKETS) / PACKET;
 const DATA: usize = PAGE as usize;
+const MOST_DATA: usize = PAGE as usize;
 
 const IS_ACTIVE: u32 = 1 << 23;
 const HAS_FAILED: u32 = 0x76 << 16;
@@ -251,6 +251,8 @@ fn parts(len: usize, most: u16) -> impl Iterator<Item = (usize, usize)> {
 }
 
 impl Host for Uhci {
+    const MOST_DATA: usize = MOST_DATA;
+
     fn control(&mut self, target: Target, setup: &Setup, data: Data) -> Option<()> {
         let queue = &self.transfers;
         let kind = if data.is_from_device() { FROM_DEVICE } else { TO_DEVICE };

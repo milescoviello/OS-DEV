@@ -74,6 +74,10 @@ impl Options {
         self.values(b"run=")
     }
 
+    pub fn root(&self) -> Option<&[u8]> {
+        self.values(b"root=").last().filter(|name| !name.is_empty())
+    }
+
     pub fn console_key(&self) -> Option<&[u8]> {
         self.values(b"netkey=").last().filter(|key| !key.is_empty())
     }
@@ -135,6 +139,12 @@ mod tests {
     fn a_program_on_the_line_starts_linux() {
         let options = Options::parse(b"nonetdemo run=/bin/sh,/start.sh");
         assert!(options.starts_linux() && options.programs().eq([&b"/bin/sh,/start.sh"[..]]));
+    }
+
+    #[test]
+    fn a_root_has_a_name() {
+        assert_eq!(Options::parse(b"nodisk root=work").root(), Some(&b"work"[..]));
+        assert_eq!(Options::parse(b"nodisk root= notroot=x").root(), None);
     }
 
     #[test]

@@ -13,7 +13,8 @@ use usb::request::{self, Setup};
 use crate::lock::TaskLock;
 use crate::log;
 use crate::storage::check;
-use crate::task::sleep_ms;
+use crate::task::{give_way, sleep_ms};
+use crate::timer::poll;
 
 const DEVICE_DESCRIPTOR: usize = 18;
 const SMALLEST_PACKET: u16 = 8;
@@ -30,6 +31,8 @@ pub struct Target {
 }
 
 pub trait Host {
+    const MOST_DATA: usize;
+
     fn control(&mut self, target: Target, setup: &Setup, data: Data) -> Option<()>;
     fn bulk(&mut self, target: Target, endpoint: &mut Endpoint, data: Data) -> Option<usize>;
 
@@ -101,6 +104,8 @@ pub struct Wire<H: 'static> {
 }
 
 impl<H: Host> Pipe for Wire<H> {
+    const MOST_DATA: usize = H::MOST_DATA;
+
     fn send(&mut self, data: &[u8]) -> Option<usize> {
         self.host.lock().as_mut()?.bulk(self.target, &mut self.output, Data::ToDevice(data))
     }
@@ -202,6 +207,20 @@ impl<H: Host> disk::Disk for Bus<H> {
     fn write(&self, first: u64, data: &[u8]) -> Option<()> {
         Bus::write(self, first, data)
     }
+}
+
+/// A stick can be busy for a long time, and other tasks get the CPU meanwhile.
+fn wait<T>(most_ms: u64, mut look: impl FnMut() -> Option<T>) -> Option<T> {
+    const LOOKS_AT_ONCE: u32 = 64;
+    let mut looks = 0u32;
+    poll(most_ms, || {
+        let found = look();
+        looks = looks.wrapping_add(1);
+        if found.is_none() && looks.is_multiple_of(LOOKS_AT_ONCE) {
+            give_way();
+        }
+        found
+    })
 }
 
 /// After a reset of the controller, a device shows up within a tenth of a second, and one with USB 3 can take longer.

@@ -2,10 +2,9 @@ use core::sync::atomic::{Ordering::*, fence};
 
 use usb::Data;
 use usb::descriptor::{DISK, Endpoint};
-use usb::mass_storage::MOST_DATA;
 use usb::request::Setup;
 
-use super::{Found, Host, MOST_PORTS, Target, XHCI, firmware, wait_for_devices};
+use super::{Found, Host, MOST_PORTS, Target, XHCI, firmware, wait, wait_for_devices};
 use crate::lock::TaskLock;
 use crate::log;
 use crate::memory::PAGE;
@@ -86,7 +85,7 @@ const CAME_SHORT: u32 = 13;
 
 const CONTROL: usize = 1;
 const SETUP_LEN: u32 = 8;
-const DATA: usize = 0;
+const MOST_DATA: usize = 0x1_0000;
 const MOST_MS: u64 = 5000;
 const MOST_CONTEXTS: usize = 33;
 
@@ -127,6 +126,7 @@ pub struct Xhci {
     input: Buffer,
     device: Buffer,
     data: Buffer,
+    data_at: usize,
     port: usize,
     speed: u32,
     rings: [Option<Ring>; MOST_CONTEXTS],
@@ -230,6 +230,8 @@ impl Xhci {
         let (doorbells, runtime) = ((read(DOORBELLS) & !3) as usize, (read(RUNTIME) & !31) as usize);
         let event_list = Buffer::new(PAGE as usize)?;
         let page = || Buffer::new(PAGE as usize);
+        // One entry of a ring cannot cross 64 KiB.
+        let data = Buffer::new(2 * MOST_DATA)?;
         let mut host = Self {
             operations: registers.read::<u8>(0).into(),
             version: registers.read(VERSION),
@@ -243,7 +245,8 @@ impl Xhci {
             events: Ring::new()?,
             input: page()?,
             device: page()?,
-            data: Buffer::new(MOST_DATA)?,
+            data_at: data.address().next_multiple_of(MOST_DATA as u64) as usize - data.address() as usize,
+            data,
             port: 0,
             speed: 0,
             rings: [const { None }; MOST_CONTEXTS],
@@ -307,13 +310,17 @@ impl Xhci {
         Some(())
     }
 
+    fn data_address(&self) -> u64 {
+        self.data.address() + self.data_at as u64
+    }
+
     fn ring_doorbell(&self, slot: u8, context: usize) {
         fence(Release);
         self.registers.write(self.doorbells + usize::from(slot) * 4, context as u32);
     }
 
     fn wait_for_event(&mut self, is_wanted: impl Fn(&Event) -> bool) -> Option<Event> {
-        poll(MOST_MS, || {
+        wait(MOST_MS, || {
             if self.read(STATUS) & HAS_HOST_ERROR != 0 {
                 return Some(None);
             }
@@ -364,12 +371,18 @@ impl Xhci {
         self.write_context(1, &[self.speed << 20 | (last as u32) << 27, (self.port as u32 + 1) << 16]);
     }
 
-    fn fill_endpoint(&self, context: usize, kind: u32, max_packet: u16, ring: &Ring) {
+    fn fill_endpoint(&self, context: usize, kind: u32, [max_packet, burst]: [u16; 2], ring: &Ring) {
         let start = ring.start();
-        let max_packet = u32::from(max_packet);
+        let [max_packet, burst] = [max_packet, burst].map(u32::from);
         self.write_context(
             context + 1,
-            &[0, kind << 3 | THREE_TRIES | max_packet << 16, start as u32, (start >> 32) as u32, max_packet],
+            &[
+                0,
+                kind << 3 | THREE_TRIES | burst << 8 | max_packet << 16,
+                start as u32,
+                (start >> 32) as u32,
+                max_packet,
+            ],
         );
     }
 
@@ -399,12 +412,14 @@ impl Xhci {
 }
 
 impl Host for Xhci {
+    const MOST_DATA: usize = MOST_DATA;
+
     fn control(&mut self, target: Target, setup: &Setup, data: Data) -> Option<()> {
         if let Data::ToDevice(data) = data {
-            self.data.copy_from(DATA, data);
+            self.data.copy_from(self.data_at, data);
         }
         let (len, is_from_device) = (data.len(), data.is_from_device());
-        let data_address = self.data.address();
+        let data_address = self.data_address();
         let ring = self.rings[CONTROL].as_mut()?;
         let kind_of_data = match (len, is_from_device) {
             (0, _) => 0,
@@ -419,7 +434,7 @@ impl Host for Xhci {
         let last = ring.put(Kind::ControlEnd, 0, 0, direction | REPORTS_END);
         self.finish(target.address, CONTROL, last)?;
         if let Data::FromDevice(out) = data {
-            self.data.copy_to(DATA, out);
+            self.data.copy_to(self.data_at, out);
         }
         Some(())
     }
@@ -430,15 +445,15 @@ impl Host for Xhci {
             return None;
         }
         if let Data::ToDevice(data) = data {
-            self.data.copy_from(DATA, data);
+            self.data.copy_from(self.data_at, data);
         }
-        let (address, context) = (self.data.address(), context_of(endpoint));
+        let (address, context) = (self.data_address(), context_of(endpoint));
         let ring = self.rings[context].as_mut()?;
         let last = ring.put(Kind::Data, address, len as u32, REPORTS_SHORT | REPORTS_END);
         let missing = self.finish(target.address, context, last)?;
         let moved = len.saturating_sub(missing as usize);
         if let Data::FromDevice(out) = data {
-            self.data.copy_to(DATA, &mut out[..moved]);
+            self.data.copy_to(self.data_at, &mut out[..moved]);
         }
         Some(moved)
     }
@@ -460,7 +475,7 @@ impl Host for Xhci {
         self.device.copy_from(0, &[0; PAGE as usize]);
         self.devices.write(usize::from(slot) * 8, self.device.address());
         self.fill_input(CONTROL, 1 << CONTROL);
-        self.fill_endpoint(CONTROL, CONTROL_ENDPOINT, max_packet, &ring);
+        self.fill_endpoint(CONTROL, CONTROL_ENDPOINT, [max_packet, 0], &ring);
         self.rings[CONTROL] = Some(ring);
         self.command(Kind::SetAddress, self.input.address(), u32::from(slot) << 24)?;
         Some(Target { address: slot, max_packet })
@@ -474,7 +489,7 @@ impl Host for Xhci {
             let context = context_of(endpoint);
             let ring = self.empty_ring(context)?;
             let kind = if endpoint.is_from_device { BULK_IN } else { BULK_OUT };
-            self.fill_endpoint(context, kind, endpoint.max_packet, &ring);
+            self.fill_endpoint(context, kind, [endpoint.max_packet, endpoint.burst.into()], &ring);
             self.rings[context] = Some(ring);
         }
         self.command(Kind::ConfigureEndpoints, self.input.address(), u32::from(target.address) << 24)?;

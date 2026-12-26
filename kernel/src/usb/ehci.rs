@@ -2,10 +2,9 @@ use core::sync::atomic::{Ordering::*, fence};
 
 use usb::Data;
 use usb::descriptor::Endpoint;
-use usb::mass_storage::MOST_DATA;
 use usb::request::Setup;
 
-use super::{EHCI, Found, Host, Target, firmware, wait_for_devices};
+use super::{EHCI, Found, Host, Target, firmware, wait, wait_for_devices};
 use crate::lock::TaskLock;
 use crate::log;
 use crate::memory::PAGE;
@@ -77,6 +76,8 @@ const LENGTH: u32 = 0x7FFF;
 
 const SETUP: usize = 0;
 const DATA: usize = PAGE as usize;
+const PAGES_EACH: u32 = 4;
+const MOST_DATA: usize = PAGES_EACH as usize * PAGE as usize;
 const MOST_MS: u64 = 5000;
 
 struct Part {
@@ -208,9 +209,9 @@ impl Ehci {
             let at = TRANSFERS + index * TRANSFER;
             let next = if index + 1 < parts.len() { self.address(at + TRANSFER) } else { ENDS };
             let token = IS_ACTIVE | THREE_TRIES | part.kind | (part.len as u32) << 16 | u32::from(part.toggle) << 31;
-            for (word, value) in
-                [next, ENDS, token, self.data.address() as u32 + part.at as u32].into_iter().enumerate()
-            {
+            let data = self.data.address() as u32 + part.at as u32;
+            let pages = (1..PAGES_EACH).map(|page| (data & !(PAGE as u32 - 1)) + page * PAGE as u32);
+            for (word, value) in [next, ENDS, token, data].into_iter().chain(pages).enumerate() {
                 self.schedule.write(at + word * 4, value);
             }
         }
@@ -225,7 +226,7 @@ impl Ehci {
 
         let token = |index: usize| self.schedule.read::<u32>(TRANSFERS + index * TRANSFER + 8);
         let last = parts.len() - 1;
-        let result = poll(MOST_MS, || {
+        let result = wait(MOST_MS, || {
             let has_failed = (0..=last).any(|index| token(index) & HAS_FAILED != 0);
             if has_failed || self.read(STATUS) & IS_HALTED != 0 {
                 return Some(None);
@@ -241,6 +242,8 @@ impl Ehci {
 }
 
 impl Host for Ehci {
+    const MOST_DATA: usize = MOST_DATA;
+
     fn control(&mut self, target: Target, setup: &Setup, data: Data) -> Option<()> {
         let (len, is_from_device) = (data.len(), data.is_from_device());
         if let Data::ToDevice(data) = data {
