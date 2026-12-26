@@ -1,0 +1,6 @@
+user/** linguist-vendored
+tools/lx/gen/** linguist-generated
+tools/lx/*.c -linguist-detectable
+tools/lx/*.java -linguist-detectable
+disk/** -linguist-detectable
+crates/js/tests/** -linguist-detectable
