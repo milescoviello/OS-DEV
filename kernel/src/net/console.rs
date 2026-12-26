@@ -1,3 +1,4 @@
+use alloc::vec::Vec;
 use core::fmt::{self, Write};
 
 use net::tcp::Read;
@@ -5,9 +6,10 @@ use net::tcp::Read;
 use super::stream::Stream;
 use super::{ShownMac, lease, mac, server, settings, zeroed};
 use crate::memory::frames;
+use crate::once::Once;
 use crate::start::{next, trial};
 use crate::storage::cache;
-use crate::task::account;
+use crate::task::{account, sleep_ms};
 use crate::{acpi, cards, console, cpu, files, log, pci, timer};
 
 const PORT: u16 = 2323;
@@ -16,6 +18,15 @@ const IDLE_MS: u64 = 300_000;
 const LONGEST_LINE: usize = 1023;
 const LARGEST_SHOWN: usize = 64 * 1024 - 1;
 const PROMPT: &str = "netcon> ";
+const WRONG_KEY_MS: u64 = 1000;
+
+/// Whoever reaches the console can read every file and start another kernel.
+static KEY: Once<Vec<u8>> = Once::new();
+
+pub fn lock_with(key: &[u8]) {
+    KEY.get(|| key.to_vec());
+}
+
 const HELP: &str = "commands:\r
   help            this list\r
   dmesg           kernel log ring (klog)\r
@@ -167,7 +178,10 @@ fn run(out: &mut Output, line: &[u8]) -> fmt::Result {
 }
 
 fn serve(out: &mut Output) -> fmt::Result {
-    write!(out, "\r\nOS-DEV network debug console (netcon) — type 'help'\r\n{PROMPT}")?;
+    let key = KEY.done();
+    let mut is_open = key.is_none();
+    let greeting = if is_open { "type 'help'" } else { "the first line is the key" };
+    write!(out, "\r\nOS-DEV network debug console (netcon) — {greeting}\r\n{PROMPT}")?;
     let (mut line, mut len, mut received) = ([0; LONGEST_LINE], 0, [0; 2048]);
     let mut last = 0;
     loop {
@@ -180,7 +194,15 @@ fn serve(out: &mut Output) -> fmt::Result {
                 continue;
             }
             if matches!(byte, b'\n' | b'\r') {
-                run(out, &line[..core::mem::take(&mut len)])?;
+                let line = &line[..core::mem::take(&mut len)];
+                if is_open {
+                    run(out, line)?;
+                } else if key.is_some_and(|key| key == line) {
+                    is_open = true;
+                } else {
+                    sleep_ms(WRONG_KEY_MS);
+                    return out.write_str("wrong key\r\n").and_then(|()| out.send());
+                }
                 out.write_str(PROMPT)?;
             } else if len < line.len() {
                 line[len] = byte;

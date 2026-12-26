@@ -74,6 +74,10 @@ impl Options {
         self.values(b"run=")
     }
 
+    pub fn console_key(&self) -> Option<&[u8]> {
+        self.values(b"netkey=").last().filter(|key| !key.is_empty())
+    }
+
     pub fn trial(&self) -> Option<u64> {
         str::from_utf8(self.values(super::trial::OPTION).last()?).ok()?.parse().ok()
     }

@@ -234,6 +234,10 @@ impl Child {
         (id == self.0).then_some(ending)
     }
 
+    pub fn id(&self) -> i32 {
+        self.0
+    }
+
     pub fn signal(&self, signal: i32) -> Result<i32, i32> {
         // SAFETY: the child belongs to the probe.
         result(unsafe { kill(self.0, signal) })

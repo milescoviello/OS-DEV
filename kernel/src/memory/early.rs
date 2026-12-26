@@ -39,7 +39,7 @@ pub unsafe fn with<T>(range: &Range<u64>, read: impl FnOnce(&[u8]) -> T) -> Opti
     // two gibibytes.
     unsafe {
         *own = core::array::from_fn(|index| {
-            if index < count { first + index as u64 * HUGE_PAGE | PRESENT | WRITABLE | HUGE } else { 0 }
+            if index < count { (first + index as u64 * HUGE_PAGE) | PRESENT | WRITABLE | HUGE } else { 0 }
         });
         let gibibytes = low(low(tables::root()).add(index(PLACE, TOP_SHIFT)).read());
         for table in 0..TABLES {

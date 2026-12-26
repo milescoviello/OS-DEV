@@ -35,6 +35,9 @@ inspected:
 nc <address> 2323
 ```
 
+`netkey=WORD` on the command line makes the console ask for that word first. The console can read every file and start
+another kernel, and what is typed goes over the network as it is, so this only keeps out the curious.
+
 `help` lists the commands. `dmesg` shows the boot log, `pci` the devices, `reboot` restarts the machine.
 
 ## Another kernel without the firmware

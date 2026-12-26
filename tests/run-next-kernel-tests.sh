@@ -25,16 +25,16 @@ mke2fs -F -q -b 4096 -O ^resize_inode,^dir_index,^ext_attr,^has_journal,^extent 
 tools/pack-image.py "$FILES/linux.img" "$FILES/linux.packed"
 
 ask() {
-    python3 - "$PORT" "$1" <<'PY'
+    python3 - "$PORT" "$1" "${KEY:-letmein}" <<'PY'
 import socket, sys
 with socket.create_connection(('127.0.0.1', int(sys.argv[1])), timeout=10) as console:
-    console.settimeout(2)
     answer = b''
-    for line in (None, sys.argv[2]):
+    for line in (None, sys.argv[3], sys.argv[2]):
         if line: console.sendall(line.encode() + b'\n')
+        seen = len(answer)
         try:
-            while part := console.recv(4096): answer += part
-        except (TimeoutError, ConnectionError): pass
+            while b'netcon> ' not in answer[seen:] and (part := console.recv(4096)): answer += part
+        except (TimeoutError, ConnectionError): break
 print(answer.decode(errors='replace'))
 PY
 }
@@ -44,10 +44,11 @@ until_lines() {
     while [ "$(grep -acE "$1" "$LOG")" -lt "$2" ] && [ $left -gt 0 ]; do left=$((left - 1)); sleep 0.2; done
 }
 
-boot "nodisk netcon nonetdemo lxdesktop lxout run=/usr/bin/bash,/mark.sh" 60 "launching the desktop" -cpu max -m 1G -smp 6,sockets=2,cores=3 -action shutdown=poweroff \
+boot "nodisk netcon netkey=letmein nonetdemo lxdesktop lxout run=/usr/bin/bash,/mark.sh" 60 "launching the desktop" -cpu max -m 1G -smp 6,sockets=2,cores=3 -action shutdown=poweroff \
     -initrd "$DISK,$FILES/linux.packed" \
     -netdev user,id=net,hostfwd=tcp:127.0.0.1:$PORT-:2323 -device e1000,netdev=net
 case $(ask "boot /disk2/half.elf") in *"refused (NotAKernel)"*) echo "  ok: half a kernel is refused";; *) echo "  FAIL: half a kernel"; failed=1;; esac
+case $(KEY=wrong ask uptime) in *"wrong key"*) echo "  ok: the console wants its key first";; *) echo "  FAIL: the key"; failed=1;; esac
 case $(ask "boot /disk2/none.elf") in *"refused (File)"*) echo "  ok: a missing file is refused";; *) echo "  FAIL: a missing file"; failed=1;; esac
 
 until_lines "\[mark\] done" 1

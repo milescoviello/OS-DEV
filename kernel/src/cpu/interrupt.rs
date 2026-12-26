@@ -1,11 +1,12 @@
 use core::arch::asm;
-use core::sync::atomic::{AtomicPtr, AtomicU8, AtomicU32, AtomicU64, Ordering::*};
+use core::sync::atomic::{AtomicBool, AtomicPtr, AtomicU8, AtomicU32, AtomicU64, Ordering::*};
 
 use super::{MOST_CPUS, fault, io_apic, local_apic, pic, this, vectors};
 use crate::cpu::Registers;
 use crate::lock::NoInterrupts;
 use crate::memory::flush;
 use crate::signals::{self, timers};
+use crate::timer::pit;
 use crate::{acpi, native_calls, serial, task, timer};
 
 pub type Handler = Option<unsafe extern "C" fn(registers: *mut Registers)>;
@@ -57,6 +58,7 @@ impl Source {
 static LINE_SOURCES: [Source; LINES] = [const { Source::unused() }; LINES];
 static MESSAGE_SOURCES: [Source; MESSAGES] = [const { Source::unused() }; MESSAGES];
 static LINES_ON_IO_APIC: AtomicU32 = AtomicU32::new(0);
+static IS_LEAVING: AtomicBool = AtomicBool::new(false);
 static CPU_TICKS: [AtomicU8; MOST_CPUS] = [const { AtomicU8::new(0) }; MOST_CPUS];
 
 pub fn used_vectors() -> impl Iterator<Item = usize> {
@@ -129,6 +131,9 @@ pub unsafe extern "C" fn dispatch(registers: &mut Registers) {
         if vector == NON_MASKABLE && crate::console::is_panicking() {
             super::halt();
         }
+        if vector >= EXCEPTIONS && IS_LEAVING.load(Relaxed) {
+            return local_apic::acknowledge();
+        }
         if is_from_ring_3(registers)
             && let Some(task) = task::current().as_mut()
         {
@@ -163,6 +168,17 @@ pub unsafe extern "C" fn dispatch(registers: &mut Registers) {
 pub fn disable() {
     // SAFETY: the caller turns them on again or never needs them.
     unsafe { asm!("cli", options(nomem, nostack)) }
+}
+
+/// The next kernel would acknowledge an interrupt that is still pending at the other controller, and then get none of
+/// that priority any more.
+pub fn take_the_last() {
+    const LONG_ENOUGH_US: u32 = 100;
+    IS_LEAVING.store(true, Relaxed);
+    // SAFETY: from here on every interrupt is only acknowledged.
+    unsafe { asm!("sti", options(nomem, nostack)) };
+    pit::wait_us(LONG_ENOUGH_US);
+    disable();
 }
 
 #[derive(Clone, Copy)]

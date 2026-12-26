@@ -54,7 +54,12 @@ impl Part {
 }
 
 fn loaded(bytes: &[u8]) -> impl Iterator<Item = Part> {
-    bytes.chunks_exact(PART_HEADER).filter_map(Part::read).filter(|part| part.kind == LOADED && part.size > 0)
+    bytes
+        .as_chunks::<PART_HEADER>()
+        .0
+        .iter()
+        .filter_map(|part| Part::read(part))
+        .filter(|part| part.kind == LOADED && part.size > 0)
 }
 
 impl<'a> Kernel<'a> {

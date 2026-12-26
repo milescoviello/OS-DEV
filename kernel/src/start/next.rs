@@ -274,9 +274,9 @@ impl Prepared {
             tables.write_bytes(0, (2 + GIBIBYTES) * ENTRIES);
             let old = window::<u64>(crate::memory::tables::root());
             tables.add(UPPER_HALF).copy_from_nonoverlapping(old.add(UPPER_HALF), UPPER_HALF);
-            tables.add(TOP).write(TABLES + PAGE | PRESENT_WRITABLE);
+            tables.add(TOP).write((TABLES + PAGE) | PRESENT_WRITABLE);
             for index in 0..GIBIBYTES {
-                tables.add(SECOND + index).write(TABLES + (2 + index as u64) * PAGE | PRESENT_WRITABLE);
+                tables.add(SECOND + index).write((TABLES + (2 + index as u64) * PAGE) | PRESENT_WRITABLE);
             }
             for index in 0..GIBIBYTES * ENTRIES {
                 tables.add(THIRD + index).write((index as u64) << 21 | HUGE | PRESENT_WRITABLE);
@@ -359,9 +359,10 @@ pub fn start(prepared: &Prepared) -> Refused {
     serial::send_all_now();
     interrupt::disable();
     quiet_devices();
-    io_apic::mask_all();
     local_apic::park_others();
+    io_apic::mask_all();
     local_apic::stop_timer();
+    interrupt::take_the_last();
     // SAFETY: the others are parked, and interrupts are off.
     unsafe { prepared.enter(&hand_over) }
 }
@@ -377,7 +378,7 @@ mod tests {
         let kept = Kept {
             command_line: Vec::new(),
             memory: vec![0..0x9_F000, 0x10_0000..0x8000_0000, 1 << 32..5 << 30],
-            images: vec![0x4000_0000..0x4400_0000],
+            images: vec![0x4000_0000..0x4400_0000, 0x4800_0000..0x4800_0200],
             framebuffer: Some(screen),
             firmware_tables: Some(b"RSD PTR and so on".to_vec()),
             firmware_memory: 0x8000_0000..0x8000_4000,
@@ -387,7 +388,7 @@ mod tests {
         let report = Report::second_version(&tags);
         assert_eq!(report.command_line, b"netcon nodisk");
         assert_eq!(report.usable_memory(), kept.memory);
-        assert_eq!(report.disk_images(), [kept.images[0].clone(), table]);
+        assert_eq!(report.disk_images(), [&kept.images[..], &[table]].concat());
         assert_eq!(report.framebuffer, kept.framebuffer);
         assert_eq!(report.firmware_memory, kept.firmware_memory);
         assert_eq!(report.firmware_tables, kept.firmware_tables.as_deref());

@@ -66,6 +66,8 @@ fn check_fixed(report: &mut Report) {
 
 unsafe extern "C" {
     fn umask(mask: u32) -> u32;
+    fn write(file: i32, data: *const std::ffi::c_void, len: usize) -> isize;
+    fn statfs(path: *const std::ffi::c_char, space: *mut [u64; 15]) -> i32;
 }
 
 fn check_permissions(report: &mut Report) {
@@ -85,7 +87,63 @@ fn check_permissions(report: &mut Report) {
     report.check_eq(error.and_then(|error| error.raw_os_error()), Some(ENOENT), "...of a file that exists");
 }
 
+fn check_numbers(report: &mut Report) {
+    let child = in_child(|| {
+        close(0);
+        let first = duplicate(1, None, 0);
+        close(0);
+        let file = File::open("/dev/null").expect("/dev/null");
+        i32::from(first != Ok(0) || file.as_raw_fd() != 0)
+    });
+    report.check_eq(child.wait(), Exit(0), "a new descriptor has the lowest free number, down to 0");
+    let child = in_child(|| {
+        close(1);
+        let error = std::io::stdout().write_all(b"x\n").and_then(|()| std::io::stdout().flush());
+        // SAFETY: one byte is read.
+        let written = unsafe { write(1, b"x".as_ptr().cast(), 1) };
+        i32::from(error.is_err() || result(written as i32) != Err(EBADF))
+    });
+    report.check_eq(child.wait(), Exit(0), "a closed output is EBADF");
+}
+
+fn check_own_process(report: &mut Report) {
+    let id = std::process::id();
+    let directory = format!("/proc/{id}");
+    report.check(std::fs::metadata(&directory).is_ok_and(|status| status.is_dir()), "/proc has a folder for a process");
+    let stat = std::fs::read_to_string(format!("{directory}/stat")).unwrap_or_default();
+    report.check(stat.starts_with(&format!("{id} (")), "...whose stat begins with its number");
+    let names = |path: &str| std::fs::read_dir(path).map_or(0, |list| list.flatten().count());
+    let has = |path: &str, name: &str| {
+        std::fs::read_dir(path)
+            .is_ok_and(|mut list| list.any(|entry| entry.is_ok_and(|entry| entry.file_name() == name)))
+    };
+    report.check(has("/proc", &id.to_string()), "...and which is in the list of /proc");
+    report.check(names(&directory) > 10, "...with files in it");
+}
+
+fn check_space(report: &mut Report) {
+    let space = || {
+        let mut words = [0_u64; 15];
+        // SAFETY: the kernel writes the 120 bytes of the structure.
+        result(unsafe { statfs(c"/tmp".as_ptr(), &mut words) }).expect("statfs");
+        (words[1] * words[2], words[1] * words[3])
+    };
+    let (all, before) = space();
+    let name = format!("{FOLDER}/large");
+    std::fs::write(&name, vec![1; 4 << 20]).expect("4 MiB");
+    File::open(&name).and_then(|file| file.sync_all()).expect("fsync");
+    let after = space().1;
+    std::fs::remove_file(&name).expect("unlink");
+    report.check(
+        all > before && before > after,
+        format_args!("statfs counts what a file takes: {before}, {after} of {all}"),
+    );
+}
+
 pub fn check(report: &mut Report) {
+    check_numbers(report);
+    check_own_process(report);
+    check_space(report);
     check_permissions(report);
     check_protection(report);
     check_fixed(report);

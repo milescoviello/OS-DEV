@@ -225,6 +225,9 @@ fn start_network(options: &Options) {
         net::clock::set();
     }
     if options.netcon {
+        if let Some(key) = options.console_key() {
+            net::console::lock_with(key);
+        }
         task::new::spawn(net::console::serve_console, Plan { stack_size: SMALL_STACK, ..Plan::KERNEL });
     }
     if options.nonetdemo {
