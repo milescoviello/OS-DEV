@@ -156,3 +156,9 @@ fi
 pkill -KILL -P "$QPID" 2>/dev/null || true; kill -9 "$QPID" 2>/dev/null || true; wait "$QPID" 2>/dev/null || true; QPID=""
 [ $f -eq 0 ] || { echo "FAIL: Wayland compositor"; exit 1; }
 echo "PASS: PHASE 8 -- a real libwayland client's surface is DRAWN IN AN OS-DEV WINDOW, and it takes INPUT"
+
+echo "starting a Linux program with a window from the shell..."
+python3 tools/osdrive.py --cpu max --append "lxdesktop nonetdemo" --disk2 "$EXT2" --boot-timeout 120 --out "$TMP" \
+    -c 'wait-text Linux environment ready; sleep 2; type /lxwl; key ret; wait-text desktop window for client' >"$TMP/drive.log" 2>&1 || {
+    echo "FAIL: no window came"; tail -5 "$TMP/drive.log"; exit 1; }
+echo "PASS: with lxdesktop the shell starts a program that opens a window"

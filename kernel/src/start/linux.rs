@@ -254,6 +254,7 @@ pub fn run_programs(options: &Options) {
     show_root();
     prepare_files();
     if options.lxdesktop {
+        browser::start_display();
         return log!("[lxabi] Linux environment ready; skipping the test suite (lxdesktop)");
     }
     run_probes_with_files(options);

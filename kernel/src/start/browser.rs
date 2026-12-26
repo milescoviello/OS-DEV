@@ -200,12 +200,16 @@ fn watch() {
     log!("[page] the watch has ended; the desktop keeps running");
 }
 
-pub fn run_clients(options: &Options) {
+pub fn start_display() -> Option<()> {
     if let Err(files::Error::Exists) | Ok(()) = files::make_directory(b"/disk2/run") {
     } else {
         log!("[wl] could not make /disk2/run");
     }
-    if wayland::start().is_none() {
+    wayland::start()
+}
+
+pub fn run_clients(options: &Options) {
+    if start_display().is_none() {
         return;
     }
     start_client(options);
