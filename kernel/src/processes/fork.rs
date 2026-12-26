@@ -38,11 +38,12 @@ fn add_task(child: Process, start: Registers) -> Option<&'static mut Task> {
     // SAFETY: the running task stays while it runs.
     let own = unsafe { &*task::current() };
     (new.sig_blocked, new.fs_base, new.robust) = (own.sig_blocked, own.fs_base, own.robust);
+    (new.sig_alt_base, new.sig_alt_size) = (own.sig_alt_base, own.sig_alt_size);
     task::float_state::copy_own(new);
     Some(new)
 }
 
-fn fork(parent: Process, start: Registers, waits: bool) -> Option<c_long> {
+fn fork(parent: Process, start: Registers, waits_at: Option<u64>) -> Option<c_long> {
     let children = parent.children().filter(|child| !child.has_ended()).count() as u64;
     (children < limits::get(parent, Limit::Processes)).then_some(())?;
     let child = Process::claim()?;
@@ -52,14 +53,16 @@ fn fork(parent: Process, start: Registers, waits: bool) -> Option<c_long> {
         return None;
     };
     let id = child.id();
-    child.0.holds_parent.store(waits, Release);
+    child.0.stack_of_parent.store(waits_at.unwrap_or(0), Relaxed);
+    child.0.holds_parent.store(waits_at.is_some(), Release);
     child.live(task);
     waiting_windows::add(child);
-    if waits {
+    if waits_at.is_some() {
         const LOOK_AGAIN_MS: u64 = 1;
         while child.id() == id && !child.has_ended() && child.0.holds_parent.load(Acquire) {
             with_interrupts(|| task::sleep_ms(LOOK_AGAIN_MS));
         }
+        child.give_back_stack();
     }
     Some(id.into())
 }
@@ -69,5 +72,5 @@ pub fn fork_here(process: Process, caller: &Registers) -> Option<c_long> {
 }
 
 pub fn fork_at(process: Process, caller: &Registers, stack: u64, waits: bool) -> Option<c_long> {
-    fork(process, Registers { rax: 0, rsp: stack, ..*caller }, waits)
+    fork(process, Registers { rax: 0, rsp: stack, ..*caller }, waits.then_some(caller.rsp))
 }

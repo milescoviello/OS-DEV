@@ -9,6 +9,7 @@ const LONGEST_NAME: usize = 255;
 
 pub(super) const FILE_ENTRY: u8 = 1;
 pub(super) const DIRECTORY_ENTRY: u8 = 2;
+pub(super) const SOCKET_ENTRY: u8 = 6;
 pub(super) const SYMLINK_ENTRY: u8 = 7;
 
 #[derive(Clone)]

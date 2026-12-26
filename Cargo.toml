@@ -1,6 +1,6 @@
 [workspace]
 resolver = "3"
-members = ["kernel", "crates/*", "programs"]
+members = ["kernel", "crates/*", "programs", "tools/lx"]
 
 [workspace.package]
 version = "0.0.0"

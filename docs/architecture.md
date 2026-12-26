@@ -7,7 +7,7 @@
 | `kernel/` | The kernel: memory, tasks, drivers, filesystems, network, window manager, both system call layers |
 | `programs/` | Programs written for this system. Their library is `crates/ulib` |
 | `user/doom`, `user/quake` | Third-party programs in C. `crates/program-c` offers them the library |
-| `tools/` | Test drivers, and Linux programs that probe the Linux layer (`tools/lx`) |
+| `tools/` | Test drivers, and the Linux programs that probe the Linux layer (`tools/lx`) |
 | `disk/` | The files on the demo disk: pages, scripts, pictures, text |
 | `tests/` | Host suites and guest suites |
 

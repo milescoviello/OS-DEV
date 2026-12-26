@@ -104,7 +104,7 @@ impl Names {
     pub fn fork(&self, parent: &Self) {
         const LONGEST_KEPT: usize = 16;
         let title = parent.title.get();
-        self.change(&title[..title.len().min(LONGEST_KEPT)], b"?", &parent.argument.get());
+        self.change(&title[..title.len().min(LONGEST_KEPT)], &parent.path.get(), &parent.argument.get());
         let end = title.len().min(LONGEST_KEPT);
         for (place, &byte) in self.title.0[end..].iter().zip(b" (fork)") {
             place.store(byte, Relaxed);

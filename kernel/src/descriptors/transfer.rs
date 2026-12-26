@@ -15,7 +15,7 @@ use crate::processes::Process;
 use crate::wait::Wait;
 use crate::{ipc, log, task, timer};
 
-const LARGEST_DATAGRAM: usize = 1472;
+pub const LARGEST_DATAGRAM: usize = 1472;
 const DATAGRAM_WAIT_MS: u64 = 2000;
 const STREAM_WAIT_MS: u64 = 300_000;
 

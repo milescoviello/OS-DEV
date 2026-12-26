@@ -21,7 +21,7 @@ ok=0; inconclusive=0; times=""
 i=1
 while [ "$i" -le "$RUNS" ]; do
     VMID="$VMID" PVE_DIR="$PVE_DIR" NOBUILD=${NOBUILD:-1} \
-      APPEND="ffwl nonetdemo lxout noprobes" CORES=1 CAP="$CAP" \
+      APPEND="ffwl nonetdemo lxout" CORES=1 CAP="$CAP" \
       tools/pve-run.sh >/dev/null 2>&1 || true
     scp -q "root@$NODE:$PVE_DIR/boot.log" "$LOG" 2>/dev/null || true
     m=$(md5sum build/kernel32.elf 2>/dev/null | cut -d' ' -f1)

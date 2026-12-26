@@ -41,7 +41,8 @@ boot suites on every PR; full VM-boot and bare-metal results are separate eviden
 - **Recordings say what stays the same.** `tests/recorded/` changes only together with behaviour that is meant to
   change, and the PR says why.
 
-Third-party C stays C: DOOM and Quake. So do the probes in `tools/lx/`, which check what an ordinary Linux compiler and libc produce.
+Third-party C stays C: DOOM and Quake. So do four small Linux programs in `tools/lx/`: the one the system compiles
+itself, and the clients of `libwayland`, EGL and GTK.
 
 ## GitHub workflow
 

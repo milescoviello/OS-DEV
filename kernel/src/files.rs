@@ -97,6 +97,9 @@ pub trait FileSystem: Sync {
     fn make_link(&self, _: &Path, _target: &[u8]) -> Result<()> {
         Err(Error::Failed)
     }
+    fn make_socket(&self, _: &Path) -> Result<()> {
+        Err(Error::Unsupported)
+    }
     fn read_link(&self, _: &Path, _: &mut [u8]) -> Result<usize> {
         Err(Error::Failed)
     }
@@ -290,6 +293,10 @@ pub fn make_directory(name: &[u8]) -> Result<()> {
 
 pub fn make_link(name: &[u8], target: &[u8]) -> Result<()> {
     change(name, b'l', |system, path| system.make_link(path, target))
+}
+
+pub fn make_socket(name: &[u8]) -> Result<()> {
+    change(name, b'c', |system, path| system.make_socket(path))
 }
 
 pub fn read_link(name: &[u8], out: &mut [u8]) -> Result<usize> {

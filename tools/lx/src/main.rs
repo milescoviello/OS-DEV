@@ -1,0 +1,39 @@
+#![allow(clippy::exit)]
+
+mod calls;
+mod faults;
+mod files;
+mod hardware;
+mod linux;
+mod memory;
+mod network;
+mod processes;
+mod report;
+mod signals;
+mod waits;
+
+type Probe = fn(&[String]) -> i32;
+
+macro_rules! probes {
+    ($($part:ident: $($name:ident)*;)*) => { &[$($((stringify!($name), $part::$name)),*),*] };
+}
+
+const PROBES: &[(&str, Probe)] = probes! {
+    memory: lxmmap lxnone lxvmagap lxcage lxzero lxmadv lxcowprot lxcow lxpriv lxanon lxshcow lxmemfd lxfmap lxmapcmp lxwrite;
+    processes: lxsigctx lxsig lxtsig lxstress lxtls lxtlsmany lxthread lxstack lxlock lxblocked lxwait lxfutex lxtime lxbox;
+    files: lxfileio lxcwd lxlongname lxnbpipe lxpollout lxnread lxpty lxsockopt lxmsg lxscm lxepoll;
+    calls: lxcalls;
+    hardware: lxisa lxfault lxrelo lxwlraw lxdrm lxnvdrm;
+    network: lxport lxinet lxgai lxdns;
+};
+
+fn main() {
+    let arguments: Vec<String> = std::env::args().skip(1).collect();
+    let probe = arguments.first().and_then(|name| PROBES.iter().find(|(known, _)| known == name));
+    let Some((_, run)) = probe else {
+        println!("usage: lxprobes NAME [ARGUMENT...], with one of these names:");
+        PROBES.iter().for_each(|(name, _)| println!("  {name}"));
+        std::process::exit(2)
+    };
+    std::process::exit(run(&arguments[1..]))
+}

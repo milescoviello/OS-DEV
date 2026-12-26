@@ -1,0 +1,152 @@
+use std::collections::BTreeSet;
+use std::ffi::{CString, c_char, c_int};
+use std::io::{Read, Write};
+use std::net::{Ipv4Addr, SocketAddr, TcpStream, ToSocketAddrs, UdpSocket};
+use std::os::fd::AsRawFd;
+use std::sync::{Barrier, Mutex};
+use std::thread::{scope, sleep};
+use std::time::{Duration, Instant};
+
+use crate::report::Report;
+use crate::waits::{POLL_IN, POLL_OUT, state_of};
+
+const NAME: &str = "example.com";
+const WAIT_MS: i32 = 5000;
+
+/// A connected socket without data goes nowhere, so this address is never asked.
+const ELSEWHERE: &str = "192.0.2.1:53";
+
+fn connected() -> (UdpSocket, u16) {
+    let socket = UdpSocket::bind("0.0.0.0:0").expect("a socket");
+    socket.connect(ELSEWHERE).expect("connect");
+    let port = socket.local_addr().expect("getsockname").port();
+    (socket, port)
+}
+
+pub fn lxport(_: &[String]) -> i32 {
+    const THREADS: usize = 12;
+    const EACH: usize = 40;
+    const ROUNDS: usize = 400;
+    let mut report = Report::new("LXPORT");
+    let open = Mutex::new(Vec::new());
+    scope(|scope| {
+        for _ in 0..THREADS {
+            scope.spawn(|| (0..EACH).for_each(|_| open.lock().expect("the lock").push(connected())));
+        }
+    });
+    let ports: BTreeSet<u16> = open.into_inner().expect("the lock").iter().map(|(_, port)| *port).collect();
+    report.check(ports.len() == THREADS * EACH && !ports.contains(&0), "480 open sockets have 480 ports");
+    let (together, now) = (Barrier::new(THREADS), Mutex::new(BTreeSet::new()));
+    let doubled = Mutex::new(0);
+    scope(|scope| {
+        for _ in 0..THREADS {
+            scope.spawn(|| {
+                for _ in 0..ROUNDS {
+                    together.wait();
+                    let (_socket, port) = connected();
+                    now.lock().expect("the lock").insert(port);
+                    if together.wait().is_leader() {
+                        let ports = std::mem::take(&mut *now.lock().expect("the lock"));
+                        *doubled.lock().expect("the lock") += THREADS - ports.len();
+                    }
+                    together.wait();
+                }
+            });
+        }
+    });
+    report.check_eq(doubled.into_inner().ok(), Some(0), "sockets opened at the same moment never share a port");
+    report.finish()
+}
+
+fn question(name: &str) -> Vec<u8> {
+    let mut bytes = vec![0x12, 0x34, 1, 0, 0, 1, 0, 0, 0, 0, 0, 0];
+    for label in name.split('.') {
+        bytes.push(label.len() as u8);
+        bytes.extend(label.bytes());
+    }
+    bytes.extend([0, 0, 1, 0, 1]);
+    bytes
+}
+
+fn name_server() -> SocketAddr {
+    let text = std::fs::read_to_string("/etc/resolv.conf").unwrap_or_default();
+    let address = text.lines().find_map(|line| line.strip_prefix("nameserver")?.trim().parse::<Ipv4Addr>().ok());
+    SocketAddr::from((address.unwrap_or(Ipv4Addr::new(10, 0, 2, 3)), 53))
+}
+
+/// The address is the last thing in an answer with a single record, and its first record is as good as any.
+fn address_in(answer: &[u8]) -> Option<Ipv4Addr> {
+    let at = answer.windows(6).position(|bytes| bytes == [0, 1, 0, 1, 0xC0, 0x0C]).map_or(0, |at| at + 4);
+    let record = answer.get(at..)?;
+    let is_address = record.get(2..6)? == [0, 1, 0, 1];
+    let bytes: [u8; 4] = record.get(12..16)?.try_into().ok()?;
+    is_address.then(|| bytes.into())
+}
+
+pub fn lxinet(_: &[String]) -> i32 {
+    let mut report = Report::new("LXINET");
+    let socket = UdpSocket::bind("0.0.0.0:0").expect("a socket");
+    socket.send_to(&question(NAME), name_server()).expect("sendto");
+    report.check_eq(state_of(socket.as_raw_fd(), POLL_IN, WAIT_MS), POLL_IN, "poll sees the answer of the name server");
+    let mut answer = [0; 512];
+    let len = socket.recv(&mut answer).unwrap_or(0);
+    let Some(address) = address_in(&answer[..len]) else {
+        report.fail(format_args!("no address for {NAME} in {len} bytes"));
+        return report.finish();
+    };
+    let mut stream = TcpStream::connect((address, 80)).expect("connect");
+    report.check_eq(state_of(stream.as_raw_fd(), POLL_OUT, WAIT_MS), POLL_OUT, "poll sees the connection");
+    write!(stream, "GET / HTTP/1.1\r\nHost: {NAME}\r\nConnection: close\r\n\r\n").expect("a request");
+    report.check(state_of(stream.as_raw_fd(), POLL_IN, WAIT_MS) & POLL_IN != 0, "poll sees the response");
+    let mut text = Vec::new();
+    stream.read_to_end(&mut text).expect("a response");
+    report.check(text.starts_with(b"HTTP/1.1 200"), format_args!("{NAME} answers with a page of {} bytes", text.len()));
+    report.finish()
+}
+
+unsafe extern "C" {
+    fn res_query(name: *const c_char, class: c_int, kind: c_int, answer: *mut u8, room: c_int) -> c_int;
+}
+
+pub fn lxgai(_: &[String]) -> i32 {
+    let mut report = Report::new("LXGAI");
+    let found: Vec<SocketAddr> = (NAME, 80).to_socket_addrs().map(Iterator::collect).unwrap_or_default();
+    report.check(found.iter().any(SocketAddr::is_ipv4), format_args!("getaddrinfo finds {NAME}"));
+    let name = CString::new(NAME).expect("a name without a zero");
+    let mut answer = [0; 1024];
+    // SAFETY: the name ends with a zero, and the library writes at most 1024 bytes.
+    let len = unsafe { res_query(name.as_ptr(), 1, 1, answer.as_mut_ptr(), 1024) };
+    report.check(len > 12, format_args!("res_query has an answer of {len} bytes"));
+    report.finish()
+}
+
+/// Looks up names again and again: `lxdns [THREADS [TIMES [PAUSE_MS]]]`.
+pub fn lxdns(arguments: &[String]) -> i32 {
+    const NAMES: [&str; 4] = [NAME, "cloudflare.com", "github.com", "wikipedia.org"];
+    const SLOW: Duration = Duration::from_secs(2);
+    let number = |at: usize, usual: usize| arguments.get(at).and_then(|text| text.parse().ok()).unwrap_or(usual);
+    let (threads, times, pause) = (number(0, 1), number(1, 200), number(2, 50));
+    let mut report = Report::new("LXDNS");
+    let took = Mutex::new(Vec::new());
+    let failed = Mutex::new(0);
+    scope(|scope| {
+        for thread in 0..threads {
+            let (took, failed) = (&took, &failed);
+            scope.spawn(move || {
+                for at in 0..times {
+                    let start = Instant::now();
+                    let is_found = (NAMES[(at + thread) % NAMES.len()], 443).to_socket_addrs().is_ok();
+                    took.lock().expect("the lock").push(start.elapsed());
+                    *failed.lock().expect("the lock") += usize::from(!is_found);
+                    sleep(Duration::from_millis(pause as u64));
+                }
+            });
+        }
+    });
+    let took = took.into_inner().expect("the lock");
+    let slow = took.iter().filter(|&&time| time >= SLOW).count();
+    let mean = took.iter().sum::<Duration>() / took.len().max(1) as u32;
+    report.say(format_args!("{} lookups, {mean:?} each, the longest {:?}", took.len(), took.iter().max()));
+    report.check_eq((failed.into_inner().ok(), slow), (Some(0), 0), "every name is found, and none after two seconds");
+    report.finish()
+}

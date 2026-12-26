@@ -21,6 +21,7 @@ pub mod trace;
 pub mod wait;
 pub mod waiting_windows;
 
+use alloc::vec::Vec;
 use core::ffi::{c_int, c_void};
 use core::ptr::null_mut;
 use core::sync::atomic::{AtomicBool, AtomicI32, AtomicPtr, AtomicU8, AtomicU64, Ordering::*};
@@ -29,6 +30,7 @@ use crate::files::directory;
 use crate::lock::Lock;
 use crate::signals;
 use crate::task::{self, Task};
+use crate::user;
 
 pub use activity::{activity, count_linux_call, count_transfer};
 pub use end::{end_by_fault, end_if_killed};
@@ -73,6 +75,8 @@ struct Place {
     entry: AtomicU64,
     first_stack: AtomicU64,
     shown_in: AtomicPtr<c_void>,
+    stack_of_parent: AtomicU64,
+    left_there: Lock<Vec<u8>>,
 }
 
 static PLACES: [Place; MOST] = [const { Place::EMPTY }; MOST];
@@ -114,6 +118,8 @@ impl Place {
         entry: AtomicU64::new(0),
         first_stack: AtomicU64::new(0),
         shown_in: AtomicPtr::new(null_mut()),
+        stack_of_parent: AtomicU64::new(0),
+        left_there: Lock::new(Vec::new()),
     };
 
     fn reset(&self, id: c_int) {
@@ -127,7 +133,7 @@ impl Place {
         for number in [&self.id, &self.group, &self.session] {
             number.store(id, Relaxed);
         }
-        for number in [&self.root, &self.heap_end, &self.entry, &self.first_stack] {
+        for number in [&self.root, &self.heap_end, &self.entry, &self.first_stack, &self.stack_of_parent] {
             number.store(0, Relaxed);
         }
         self.shown_in.store(null_mut(), Relaxed);
@@ -192,6 +198,29 @@ impl Process {
         self.0.main.store(main, Release);
         self.set_stage(Stage::Alive);
         task::resume(main);
+    }
+
+    /// A child that asked to share the memory of its parent has a copy of it. `posix_spawn` finds an error on the stack of
+    /// the waiting parent when the program did not start, so what the child left there goes back.
+    fn keep_stack_of_parent(self) {
+        const FRAME: usize = 2048;
+        let start = self.0.stack_of_parent.load(Relaxed);
+        if start == 0 || !self.0.holds_parent.load(Acquire) {
+            return;
+        }
+        let mut frame = [0; FRAME];
+        let mut left = Vec::new();
+        if user::read(start, &mut frame) && left.try_reserve_exact(FRAME).is_ok() {
+            left.extend_from_slice(&frame);
+            *self.0.left_there.lock() = left;
+        }
+    }
+
+    fn give_back_stack(self) {
+        let bytes = core::mem::take(&mut *self.0.left_there.lock());
+        if !bytes.is_empty() {
+            user::write(self.0.stack_of_parent.load(Relaxed), &bytes);
+        }
     }
 
     fn release_parent(self) {

@@ -1,0 +1,224 @@
+use std::io::{Read, Write, pipe};
+use std::os::fd::AsRawFd;
+use std::os::unix::net::UnixStream;
+use std::process::{Command, Stdio};
+use std::sync::Mutex;
+use std::sync::atomic::{AtomicU32, Ordering::SeqCst};
+use std::thread::{scope, sleep, spawn};
+use std::time::{Duration, Instant};
+
+use crate::linux::Ending::Exit;
+use crate::linux::*;
+use crate::memory::PAGE;
+use crate::report::Report;
+use crate::waits::*;
+
+/// Asks again and again for up to ten seconds.
+pub fn soon(is_done: impl Fn() -> bool) -> bool {
+    let start = Instant::now();
+    while !is_done() {
+        if start.elapsed() > Duration::from_secs(10) {
+            return false;
+        }
+        sleep(Duration::from_millis(2));
+    }
+    true
+}
+
+pub fn lxwait(_: &[String]) -> i32 {
+    const CHILDREN: i32 = 40;
+    let mut report = Report::new("LXWAIT");
+    let right = (0..CHILDREN).filter(|_| in_child(|| 7).wait() == Exit(7)).count();
+    report.check_eq(right, CHILDREN as usize, "children end one after another");
+    let child = in_child(|| {
+        spawn(|| leave(23));
+        loop {
+            sleep(Duration::from_secs(1));
+        }
+    });
+    report.check_eq(child.wait(), Exit(23), "a thread that is not the first ends its process");
+    let child = in_child(|| {
+        sleep(Duration::from_millis(300));
+        11
+    });
+    report.check_eq(child.look(), None, "WNOHANG does not wait");
+    let ending = std::cell::Cell::new(None);
+    soon(|| {
+        ending.set(child.look());
+        ending.get().is_some()
+    });
+    report.check_eq(ending.get(), Some(Exit(11)), "...and finds the child when it has ended");
+    report.check_eq(wait_for_any(), Err(ECHILD), "without children there is ECHILD");
+    report.finish()
+}
+
+/// Threads that wait forever in eight ways must not keep an ending process, nor its memory.
+pub fn lxblocked(_: &[String]) -> i32 {
+    static LOCKED: Mutex<()> = Mutex::new(());
+    let (mut quiet, writer) = pipe().expect("a pipe");
+    let (mut socket, other_end) = UnixStream::pair().expect("a pair of sockets");
+    let event = event_file(0).expect("eventfd");
+    let watched = Watch::new().expect("epoll_create1");
+    watched.add(event.as_raw_fd(), POLL_IN, 0).expect("epoll_ctl");
+    let mut child_reads = quiet.try_clone().expect("dup");
+    let writer_number = writer.as_raw_fd();
+    let _child = in_child(|| {
+        close(writer_number);
+        i32::from(child_reads.read(&mut [0]).is_err())
+    });
+    let _guard = LOCKED.lock();
+    let quiet_number = quiet.as_raw_fd();
+    let event_number = event.as_raw_fd();
+    spawn(|| drop(LOCKED.lock()));
+    spawn(move || quiet.read(&mut [0]));
+    spawn(move || socket.read(&mut [0]));
+    spawn(move || read(event_number, &mut [0; 8]));
+    spawn(move || poll(&mut [Wanted { file: quiet_number, wanted: POLL_IN as i16, found: 0 }], None));
+    spawn(move || watched.wait(None).len());
+    spawn(wait_for_any);
+    spawn(std::thread::park);
+    sleep(Duration::from_millis(50));
+    _ = &other_end;
+    std::process::exit(0)
+}
+
+pub fn lxfutex(_: &[String]) -> i32 {
+    let mut report = Report::new("LXFUTEX");
+    let map = Map::anonymous(PAGE);
+    let place = map.address();
+    for (forks, what) in ["a wake reaches a waiting thread", "...also after a fork moved its page", "...and after two"]
+        .into_iter()
+        .enumerate()
+    {
+        let state = AtomicU32::new(0);
+        scope(|scope| {
+            scope.spawn(|| {
+                state.store(1, SeqCst);
+                futex_wait(place, 0, None).ok();
+                state.store(2, SeqCst);
+            });
+            soon(|| state.load(SeqCst) == 1);
+            sleep(Duration::from_millis(100));
+            for _ in 0..forks {
+                in_child(|| 0).wait();
+                map.set(4, 0x5AFE_u32);
+            }
+            let woken = futex_wake(place, 1);
+            report.check(soon(|| state.load(SeqCst) == 2) && woken == Ok(1), what);
+            futex_wake(place, 1).ok();
+        });
+    }
+    report.finish()
+}
+
+fn wait_with_a_deadline(report: &mut Report, what: &str, wait: impl Fn(Duration) -> Result<(), i32>) {
+    const WAIT: Duration = Duration::from_millis(120);
+    let start = Instant::now();
+    let answer = wait(WAIT);
+    let spent = start.elapsed();
+    let is_right = (WAIT..WAIT * 4).contains(&spent);
+    report.check(is_right && matches!(answer, Ok(()) | Err(ETIMEDOUT)), format_args!("{what} ends at its deadline"));
+}
+
+pub fn lxtime(_: &[String]) -> i32 {
+    let mut report = Report::new("LXTIME");
+    let word = AtomicU32::new(0);
+    let place = word.as_ptr().addr();
+    wait_with_a_deadline(&mut report, "FUTEX_WAIT", |wait| futex_wait(place, 0, Some(wait)).map(drop));
+    wait_with_a_deadline(&mut report, "FUTEX_WAIT_BITSET until a time of the monotonic clock", |wait| {
+        futex_wait_until(place, 0, now(MONOTONIC) + wait, false).map(drop)
+    });
+    wait_with_a_deadline(&mut report, "FUTEX_WAIT_BITSET until a time of day", |wait| {
+        futex_wait_until(place, 0, now(REAL_TIME) + wait, true).map(drop)
+    });
+    wait_with_a_deadline(&mut report, "clock_nanosleep until a time", |wait| {
+        sleep_until(MONOTONIC, now(MONOTONIC) + wait)
+    });
+    let past = Instant::now();
+    sleep_until(MONOTONIC, Duration::ZERO).ok();
+    report.check(past.elapsed() < Duration::from_millis(50), "a deadline that has passed does not wait");
+    let times: Vec<_> = (0..200_000).map(|_| now(MONOTONIC)).collect();
+    report.check(times.is_sorted(), "the clock never goes back");
+    let steps = times.windows(2).map(|pair| pair[1].saturating_sub(pair[0])).filter(|step| !step.is_zero());
+    let step = steps.min().unwrap_or(Duration::MAX);
+    report.check(step < Duration::from_millis(1), "it moves in steps below a millisecond");
+    report.check(step_of_clock(MONOTONIC) <= step * 4, "clock_getres does not promise less than that");
+    let drift = (now(MONOTONIC), now(REAL_TIME));
+    sleep(Duration::from_millis(300));
+    let passed = (now(MONOTONIC) - drift.0, now(REAL_TIME) - drift.1);
+    report.check(passed.0.abs_diff(passed.1) < Duration::from_millis(20), "both clocks run at the same speed");
+    report.finish()
+}
+
+pub fn lxbox(arguments: &[String]) -> i32 {
+    match arguments {
+        [part, words @ ..] if part == "echo" => {
+            words.iter().for_each(|word| println!("{word}"));
+            return 0;
+        }
+        [part] if part == "wc" => return std::io::stdin().lines().count() as i32,
+        _ => {}
+    }
+    let mut report = Report::new("LXBOX");
+    let out = duplicate(1, None, 0).expect("dup");
+    report.check_eq(duplicate(out, Some(30), O_CLOEXEC), Ok(30), "dup3 to a number");
+    report.check_eq(control(30, F_GETFD, 0), Ok(1), "...with O_CLOEXEC sets FD_CLOEXEC");
+    report.check_eq(duplicate(out, Some(31), 0), Ok(31), "dup3 without it");
+    report.check_eq(control(31, F_GETFD, 0), Ok(0), "...leaves FD_CLOEXEC clear");
+    report.check_eq(duplicate(out, Some(out), 0), Err(EINVAL), "dup3 of a descriptor to itself is refused");
+    [out, 30, 31].into_iter().for_each(close);
+    let error = Command::new("/tmp/no-such-program").spawn().map_err(|error| error.kind()).err();
+    report.check_eq(error, Some(std::io::ErrorKind::NotFound), "starting a program that is not there is an error");
+    let run = |words: &[&str], input: Stdio, output: Stdio| {
+        let mut command = Command::new("/proc/self/exe");
+        command.arg("lxbox").args(words).stdin(input).stdout(output).spawn().expect("a child")
+    };
+    let mut writer = run(&["echo", "one", "two", "three", "four"], Stdio::null(), Stdio::piped());
+    let between = writer.stdout.take().expect("a pipe");
+    let counted = run(&["wc"], between.into(), Stdio::inherit()).wait().expect("wait4").code();
+    let written = writer.wait().expect("wait4").code();
+    report.check_eq((counted, written), (Some(4), Some(0)), "one program counts the lines of another through a pipe");
+    report.finish()
+}
+
+pub fn lxstress(_: &[String]) -> i32 {
+    const THREADS: usize = 8;
+    let mut report = Report::new("LXSTRESS");
+    let churn = |seed: usize| {
+        for round in 0..120 {
+            let len = [PAGE, 16 * PAGE, 2 << 20, (2 << 20) + PAGE, 1 << 20][(round + seed) % 5];
+            let map = Map::anonymous(len);
+            [0, len / 2, len - 1].into_iter().for_each(|at| map.set(at, round as u8));
+            if round % 4 == 0 {
+                map.protect(0, PAGE, READ).expect("mprotect");
+            }
+            if round % 8 == 0 && len > 2 * PAGE {
+                map.cut(PAGE, PAGE).expect("munmap");
+            }
+            if let Ok(file) = std::fs::File::open("/proc/self/exe") {
+                let part = Map::new(PAGE, READ, PRIVATE, Some((std::os::fd::AsFd::as_fd(&file), round % 16 * PAGE)));
+                std::hint::black_box(part.expect("a mapped file").get::<u8>(0));
+            }
+        }
+    };
+    let word = AtomicU32::new(0);
+    for generation in 0..2 {
+        scope(|scope| {
+            for seed in 0..THREADS {
+                let word = &word;
+                scope.spawn(move || {
+                    churn(seed);
+                    for _ in 0..60 {
+                        let place = word.as_ptr().addr();
+                        let value = word.fetch_add(1, SeqCst) + 1;
+                        futex_wake(place, 2).ok();
+                        futex_wait(place, value, Some(Duration::from_millis(5))).ok();
+                    }
+                });
+            }
+        });
+        report.check(true, format_args!("generation {generation} of {THREADS} threads maps, splits, waits and ends"));
+    }
+    std::io::stdout().flush().ok();
+    report.finish()
+}

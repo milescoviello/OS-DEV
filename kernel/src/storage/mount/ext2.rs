@@ -97,6 +97,10 @@ impl Files<'_> {
         self.change(|volume, now| volume.make_symlink(path.bytes(), target, now))
     }
 
+    pub fn make_socket(self, path: &Path) -> Result<()> {
+        self.change(|volume, now| volume.make_socket(path.bytes(), now))
+    }
+
     pub fn read_link(self, path: &Path, out: &mut [u8]) -> Result<usize> {
         let link = self.volume.find_link(path.bytes())?;
         let target = self.volume.target(&link.inode)?;

@@ -120,58 +120,6 @@ GUEST_OPTIONS := login=$(if $(CLAUDE_CREDS),yes,no) mesa=$(if $(MESA_SRC),yes,no
 $(BUILD)/guest-options: FORCE
 	@mkdir -p $(BUILD)
 	@[ "$$(cat $@ 2>/dev/null)" = "$(GUEST_OPTIONS)" ] || echo "$(GUEST_OPTIONS)" > $@
-LXFLAGS := -static-pie -nostdlib -nostartfiles -fno-stack-protector \
-           -fno-asynchronous-unwind-tables -O2
-$(LXROOT)/hellofree: tools/lx/hellofree.c
-	@mkdir -p $(LXROOT)
-	$(CC) $(LXFLAGS) -o $@ $<
-	@echo "  HOSTCC  $@ (a real Linux static-PIE binary)"
-
-$(LXROOT)/hellolibc: tools/lx/hellolibc.c
-	@mkdir -p $(LXROOT)
-	$(CC) -static-pie -O2 -o $@ $<
-	@echo "  HOSTCC  $@ (a real static-PIE LIBC binary)"
-
-$(LXROOT)/lxfault: tools/lx/lxfault.c
-	@mkdir -p $(LXROOT)
-	$(CC) -static-pie -O2 -o $@ $<
-	@echo "  HOSTCC  $@ (stops at an invalid instruction)"
-
-$(LXROOT)/lxfileio: tools/lx/lxfileio.c
-	@mkdir -p $(LXROOT)
-	$(CC) -static-pie -O2 -o $@ $<
-	@echo "  HOSTCC  $@ (glibc file I/O + directory listing)"
-
-$(LXROOT)/lxbox: tools/lx/lxbox.c
-	@mkdir -p $(LXROOT)
-	$(CC) -static-pie -O2 -o $@ $<
-	@echo "  HOSTCC  $@ (busybox-shaped multi-call binary: fork/execve/pipe)"
-
-$(LXROOT)/lxcowprot: tools/lx/lxcowprot.c
-	@mkdir -p $(LXROOT)
-	$(CC) -static-pie -O2 -o $@ $<
-	@echo "  HOSTCC  $@ (mprotect must not break copy-on-write, or forget a dirty page)"
-
-$(LXROOT)/lxnone: tools/lx/lxnone.c
-	@mkdir -p $(LXROOT)
-	$(CC) -static-pie -O2 -o $@ $<
-	@echo "  HOSTCC  $@ (PROT_NONE must FAULT, and must not discard what it protects)"
-
-$(LXROOT)/lxsigctx: tools/lx/lxsigctx.c
-	@mkdir -p $(LXROOT)
-	$(CC) -static-pie -O2 -o $@ $<
-	@echo "  HOSTCC  $@ (a handler must be able to MOVE THE PC -- how HotSpot does null checks)"
-
-$(LXROOT)/lxmmap: tools/lx/lxmmap.c
-	@mkdir -p $(LXROOT)
-	$(CC) -static-pie -O2 -o $@ $<
-	@echo "  HOSTCC  $@ (MAP_FIXED mmap)"
-
-$(LXROOT)/lxwlraw: tools/lx/lxwlraw.c
-	@mkdir -p $(LXROOT)
-	$(CC) -static-pie -O2 -o $@ $<
-	@echo "  HOSTCC  $@ (the Wayland handshake by hand, with a hexdump)"
-
 tools/lx/gen/xdg-shell-client-protocol.h tools/lx/gen/xdg-shell-protocol.c:
 	@mkdir -p tools/lx/gen
 	@if command -v wayland-scanner >/dev/null 2>&1 && [ -f $(XDG_SHELL_XML) ]; then 	    wayland-scanner client-header $(XDG_SHELL_XML) tools/lx/gen/xdg-shell-client-protocol.h && 	    wayland-scanner private-code  $(XDG_SHELL_XML) tools/lx/gen/xdg-shell-protocol.c && 	    echo "  SCANNER tools/lx/gen/xdg-shell-*  (from $(XDG_SHELL_XML))"; 	 else echo "  SKIP    xdg-shell bindings (wayland-scanner or the XML is missing)"; fi
@@ -182,259 +130,42 @@ $(LXROOT)/lxwl: tools/lx/lxwl.c tools/lx/gen/xdg-shell-client-protocol.h tools/l
 	@mkdir -p $(LXROOT)
 	@if [ -f tools/lx/gen/xdg-shell-protocol.c ]; then 	    $(CC) -O2 -Itools/lx/gen -o $@ $< tools/lx/gen/xdg-shell-protocol.c -lwayland-client -lwayland-cursor -lxkbcommon -lpthread && 	    echo "  HOSTCC  $@ (a REAL libwayland client + xdg-shell -- the same path Firefox uses)"; 	 else echo "  SKIP    $@ (no xdg-shell bindings)"; fi
 
-$(LXROOT)/lxstress: tools/lx/lxstress.c
-	@mkdir -p $(LXROOT)
-	$(CC) -O2 -o $@ $< -lpthread
-	@echo "  HOSTCC  $@ (mmap/thread/futex/signal churn: the shape Firefox dies in)"
-
-$(LXROOT)/lxisa: tools/lx/lxisa.c
-	@mkdir -p $(LXROOT)
-	$(CC) -static-pie -O0 -o $@ $<
-	@echo "  HOSTCC  $@ (which vector ISAs can actually execute under us)"
-
-$(LXROOT)/lxtime: tools/lx/lxtime.c
-	@mkdir -p $(LXROOT)
-	$(CC) -static-pie -O2 -o $@ $< -lpthread
-	@echo "  HOSTCC  $@ (absolute deadlines: a timed wait is neither a hang nor a spin)"
-
-$(LXROOT)/lxnbpipe: tools/lx/lxnbpipe.c
-	@mkdir -p $(LXROOT)
-	$(CC) -static-pie -O2 -o $@ $<
-	@echo "  HOSTCC  $@ (O_NONBLOCK on a pipe: the self-pipe drain every event loop runs)"
-
-$(LXROOT)/lxcalls: tools/lx/lxcalls.c
-	@mkdir -p $(LXROOT)
-	$(CC) -static-pie -O2 -o $@ $<
-	@echo "  HOSTCC  $@"
-
-$(LXROOT)/lxpollout: tools/lx/lxpollout.c
-	@mkdir -p $(LXROOT)
-	$(CC) -static-pie -O2 -o $@ $<
-	@echo "  HOSTCC  $@ (POLLOUT on a FULL socket: poll promised what the write refused)"
-
-$(LXROOT)/lxpty: tools/lx/lxpty.c
-	@mkdir -p $(LXROOT)
-	$(CC) -static-pie -O2 -o $@ $< -lutil
-	@echo "  HOSTCC  $@ (openpty from a Linux binary, and a full pty that reports what it took)"
-
-$(LXROOT)/lxshcow: tools/lx/lxshcow.c
-	@mkdir -p $(LXROOT)
-	$(CC) -static-pie -O2 -o $@ $<
-	@echo "  HOSTCC  $@ (a fork must not copy-on-write a MAP_SHARED page)"
-
-$(LXROOT)/lxwait: tools/lx/lxwait.c
-	@mkdir -p $(LXROOT)
-	$(CC) -static-pie -O2 -o $@ $< -lpthread
-	@echo "  HOSTCC  $@ (fork/wait4/WNOHANG: the subprocess lifecycle Claude Code hung on)"
-
-$(LXROOT)/lxsig: tools/lx/lxsig.c
-	@mkdir -p $(LXROOT)
-	$(CC) -static-pie -O2 -o $@ $<
-	@echo "  HOSTCC  $@ (rt_sigaction/rt_sigprocmask honoured, not acknowledged)"
-
-$(LXROOT)/lxfutex: tools/lx/lxfutex.c
-	@mkdir -p $(LXROOT)
-	$(CC) -static-pie -O2 -o $@ $< -lpthread
-	@echo "  HOSTCC  $@ (a futex keyed by its PAGE stops working when fork moves the page)"
-
-$(LXROOT)/lxzero: tools/lx/lxzero.c
-	@mkdir -p $(LXROOT)
-	$(CC) -static-pie -O2 -o $@ $<
-	@echo "  HOSTCC  $@ (anonymous memory must be zero every time it is handed over)"
-
-$(LXROOT)/lxstack: tools/lx/lxstack.c
-	@mkdir -p $(LXROOT)
-	$(CC) -static-pie -O2 -o $@ $< -lpthread
-	@echo "  HOSTCC  $@ (a thread must be able to find its own stack: GC roots depend on it)"
-
-$(LXROOT)/lxtsig: tools/lx/lxtsig.c
-	@mkdir -p $(LXROOT)
-	$(CC) -static-pie -O2 -o $@ $< -lpthread
-	@echo "  HOSTCC  $@ (a signal sent to a thread must arrive at THAT thread)"
-
-$(LXROOT)/lxtls: tools/lx/lxtls.c
-	@mkdir -p $(LXROOT)
-	$(CC) -static-pie -O2 -o $@ $< -lpthread
-	@echo "  HOSTCC  $@ (every thread must see its own TLS, and a forked child must keep it)"
-
-$(LXROOT)/lxblocked: tools/lx/lxblocked.c
-	@mkdir -p $(LXROOT)
-	$(CC) -static-pie -O2 -o $@ $<
-	@echo "  HOSTCC  $@ (threads that wait in 8 ways when their program ends)"
-
-$(LXROOT)/lxlock: tools/lx/lxlock.c
-	@mkdir -p $(LXROOT)
-	$(CC) -static-pie -O2 -o $@ $<
-	@echo "  HOSTCC  $@ (fcntl record locks + flock(2): both existed, neither was wired)"
-
-$(LXROOT)/lxmsg: tools/lx/lxmsg.c
-	@mkdir -p $(LXROOT)
-	$(CC) -static-pie -O2 -o $@ $<
-	@echo "  HOSTCC  $@ (sendmsg reported ENETUNREACH -- on a Unix socket -- for six different failures)"
-
-$(LXROOT)/lxtlsmany: tools/lx/lxtlsmany.c
-	@mkdir -p $(LXROOT)
-	$(CC) -static-pie -O2 -o $@ $< -lpthread
-	@echo "  HOSTCC  $@ (120 threads reading %fs:0x28 -- the scale Firefox dies at)"
-
-$(LXROOT)/lxsockopt: tools/lx/lxsockopt.c
-	@mkdir -p $(LXROOT)
-	$(CC) -static-pie -O2 -o $@ $<
-	@echo "  HOSTCC  $@ (getsockopt answered a confident ZERO to every option ever asked)"
-
-$(LXROOT)/lxmadv: tools/lx/lxmadv.c
-	@mkdir -p $(LXROOT)
-	$(CC) -static-pie -O2 -o $@ $<
-	@echo "  HOSTCC  $@ (MADV_DONTNEED kept every fork-shared page and returned success)"
-
-$(LXROOT)/lxnread: tools/lx/lxnread.c
-	@mkdir -p $(LXROOT)
-	$(CC) -static-pie -O2 -o $@ $<
-	@echo "  HOSTCC  $@ (FIONREAD was answered 'that descriptor is not a terminal')"
-
-$(LXROOT)/lxrelolib.so: tools/lx/lxrelolib.c
-	@mkdir -p $(LXROOT)
-	$(CC) -shared -fPIC -O2 -o $@ $<
-	@echo "  HOSTCC  $@ (4096 R_X86_64_RELATIVE pointers in .data.rel.ro, for ld.so to relocate)"
-
-$(LXROOT)/lxrelo: tools/lx/lxrelo.c $(LXROOT)/lxrelolib.so
-	@mkdir -p $(LXROOT)
-	$(CC) -O2 -o $@ $< -L$(LXROOT) -l:lxrelolib.so -Wl,-rpath,/
-	@echo "  HOSTCC  $@ (DYNAMIC on purpose: this tests ld.so's relocation arithmetic)"
-
-$(LXROOT)/lxwrite: tools/lx/lxwrite.c
-	@mkdir -p $(LXROOT)
-	$(CC) -static-pie -O2 -o $@ $<
-	@echo "  HOSTCC  $@ (the kernel half of Claude Code's Edit tool: openat/write/fsync/rename on ext2)"
-
-$(LXROOT)/lxmapcmp: tools/lx/lxmapcmp.c
-	@mkdir -p $(LXROOT)
-	$(CC) -static-pie -O2 -o $@ $<
-	@echo "  HOSTCC  $@ (a whole mapped library must equal its own file, both ways round)"
-
-$(LXROOT)/lxpriv: tools/lx/lxpriv.c
-	@mkdir -p $(LXROOT)
-	$(CC) -static-pie -O2 -o $@ $<
-	@echo "  HOSTCC  $@ (a MAP_PRIVATE file mapping must be private ACROSS PROCESSES)"
-
-$(LXROOT)/lxcow: tools/lx/lxcow.c
-	@mkdir -p $(LXROOT)
-	$(CC) -static-pie -O2 -o $@ $< -lpthread
-	@echo "  HOSTCC  $@ (concurrent COW breaks after fork must not lose writes)"
-
-$(LXROOT)/lxlongname: tools/lx/lxlongname.c
-	@mkdir -p $(LXROOT)
-	$(CC) -static-pie -O2 -o $@ $<
-	@echo "  HOSTCC  $@ (a directory listing must give back the name that is there, to 255 chars)"
-
-$(LXROOT)/lxepoll: tools/lx/lxepoll.c
-	@mkdir -p $(LXROOT)
-	$(CC) -static-pie -O2 -o $@ $<
-	@echo "  HOSTCC  $@ (edge-triggered epoll must not lose an edge across an unobserved drain)"
-
-$(LXROOT)/lxanon: tools/lx/lxanon.c
-	@mkdir -p $(LXROOT)
-	$(CC) -static-pie -O2 -o $@ $<
-	@echo "  HOSTCC  $@ (the anonymous shared file every Wayland client makes)"
-
-$(LXROOT)/lxcage: tools/lx/lxcage.c
-	@mkdir -p $(LXROOT)
-	$(CC) -static-pie -O2 -o $@ $<
-	@echo "  HOSTCC  $@ (reserve, align, trim, and then USE it: JSC's pointer cage)"
-
-$(LXROOT)/lxcwd: tools/lx/lxcwd.c
-	@mkdir -p $(LXROOT)
-	$(CC) -static-pie -O2 -o $@ $<
-	@echo "  HOSTCC  $@ (every way a runtime can ask whether / exists)"
-
 $(LXROOT)/lxgl: tools/lx/lxgl.c
 	@mkdir -p $(LXROOT)
 	$(CC) -O2 -I/usr/include/libdrm -o $@ $< -lEGL -lGLESv2 -ldrm -lwayland-client
 	@echo "  HOSTCC  $@ (eight links from a GL call to the host iGPU)"
 
-$(LXROOT)/lxnvdrm: tools/lx/lxnvdrm.c
+$(LXROOT)/lxprobes: FORCE
 	@mkdir -p $(LXROOT)
-	$(CC) -O2 -I/usr/include/libdrm -o $@ $< -ldrm -lgbm
-	@echo "  HOSTCC  $@ (what Mesa's nvc0 asks OS-DEV's nouveau render node)"
+	@$(CARGO_BUILD) build -p lxprobes --bin lxprobes --release --target x86_64-unknown-linux-gnu --target-dir $(CARGO_OUT)
+	@cmp -s $(PROGRAMS_OUT)/lxprobes $@ || cp $(PROGRAMS_OUT)/lxprobes $@
 
-$(LXROOT)/lxdrm: tools/lx/lxdrm.c
+SHAPE := rustc --edition 2024 -O -C strip=symbols
+$(LXROOT)/lxdyn: tools/lx/shape.rs
 	@mkdir -p $(LXROOT)
-	$(CC) -static-pie -O2 -o $@ $<
-	@echo "  HOSTCC  $@ (the four questions Mesa asks a render node)"
+	$(SHAPE) -o $@ $<
 
-$(LXROOT)/lxmemfd: tools/lx/lxmemfd.c
+$(LXROOT)/lxstatic: tools/lx/shape.rs
 	@mkdir -p $(LXROOT)
-	$(CC) -static-pie -O2 -o $@ $<
-	@echo "  HOSTCC  $@ (who owns the pages behind a memfd mapping)"
+	$(SHAPE) -C target-feature=+crt-static -o $@ $<
 
-$(LXROOT)/lxscm: tools/lx/lxscm.c
+$(LXROOT)/lxnopie: tools/lx/shape.rs
 	@mkdir -p $(LXROOT)
-	$(CC) -static-pie -O2 -o $@ $<
-	@echo "  HOSTCC  $@ (memfd + SCM_RIGHTS + MAP_SHARED: the wl_shm foundation)"
+	$(SHAPE) -C target-feature=+crt-static -C relocation-model=static -o $@ $<
 
-$(LXROOT)/lxnopiedyn: tools/lx/lxnopiedyn.c
+$(LXROOT)/lxnopiedyn: tools/lx/shape.rs
 	@mkdir -p $(LXROOT)
-	$(CC) -no-pie -O2 -o $@ $<
-	@echo "  HOSTCC  $@ (NON-PIE + DYNAMIC: Claude Code's exact ELF shape)"
+	$(SHAPE) -C relocation-model=static -o $@ $<
 
-$(LXROOT)/lxnopie: tools/lx/lxnopie.c
+$(LXROOT)/lxrelolib.so: tools/lx/lxrelolib.rs
 	@mkdir -p $(LXROOT)
-	$(CC) -no-pie -static -O2 -o $@ $<
-	@echo "  HOSTCC  $@ (NON-PIE ET_EXEC: needs the low 1 GiB to belong to the process)"
+	$(SHAPE) -o $@ $<
 
-$(LXROOT)/lxinet: tools/lx/lxinet.c
+$(LXROOT)/hellofree: tools/lx/hellofree.rs
 	@mkdir -p $(LXROOT)
-	$(CC) -static-pie -O2 -o $@ $<
-	@echo "  HOSTCC  $@ (AF_INET sockets: DNS over UDP + HTTP over TCP, poll-driven)"
+	$(SHAPE) -C panic=abort -C link-arg=-nostartfiles -C link-arg=-nostdlib -C target-feature=+crt-static -o $@ $<
 
-$(LXROOT)/lxgai: tools/lx/lxgai.c
-	@mkdir -p $(LXROOT)/lib64 $(LXROOT)/usr/lib64
-	$(CC) -O2 -o $@ $< -lresolv
-	@for so in $$(ldd $@ 2>/dev/null | grep -oE '/[^ ]+\.so[^ ]*'); do \
-	   d=$(LXROOT)$$(dirname $$so); mkdir -p $$d; cp -f $$so $$d/ 2>/dev/null || true; \
-	 done
-	@echo "  HOSTCC  $@ (glibc getaddrinfo: nsswitch -> libnss_dns -> resolv.conf)"
-
-$(LXROOT)/lxport: tools/lx/lxport.c
-	@mkdir -p $(LXROOT)
-	$(CC) -O2 -static-pie -o $@ $<
-	@echo "  HOSTCC  $@ (480 live datagram sockets: are any two on the same local port?)"
-
-$(LXROOT)/lxdns: tools/lx/lxdns.c
-	@mkdir -p $(LXROOT)/lib64 $(LXROOT)/usr/lib64
-	$(CC) -O2 -o $@ $< -lresolv
-	@for so in $$(ldd $@ 2>/dev/null | grep -oE '/[^ ]+\.so[^ ]*'); do \
-	   d=$(LXROOT)$$(dirname $$so); mkdir -p $$d; cp -f $$so $$d/ 2>/dev/null || true; \
-	 done
-	@echo "  HOSTCC  $@ (200 getaddrinfo lookups: sample the intermittent EAI_AGAIN)"
-
-$(LXROOT)/lxvmagap: tools/lx/lxvmagap.c
-	@mkdir -p $(LXROOT)
-	$(CC) -static-pie -O2 -o $@ $<
-	@echo "  HOSTCC  $@ (big-mmap VMA overlap regression)"
-
-$(LXROOT)/lxfmap: tools/lx/lxfmap.c
-	@mkdir -p $(LXROOT)
-	$(CC) -static-pie -O2 -o $@ $<
-	@echo "  HOSTCC  $@ (file-backed mmap at an offset)"
-
-$(LXROOT)/lxthread: tools/lx/lxthread.c
-	@mkdir -p $(LXROOT)
-	$(CC) -O2 -o $@ $< -lpthread
-	@for so in $$(ldd $@ 2>/dev/null | grep -oE '/[^ ]+\.so[^ ]*'); do \
-	   d=$(LXROOT)$$(dirname $$so); mkdir -p $$d; cp -f $$so $$d/ 2>/dev/null || true; \
-	 done
-	@echo "  HOSTCC  $@ (REAL pthreads: clone/futex/TLS)"
-
-$(LXROOT)/lxdyn: tools/lx/lxdyn.c
-	@mkdir -p $(LXROOT)/lib64 $(LXROOT)/usr/lib64
-	$(CC) -O2 -o $@ $<
-	@for so in $$(ldd $@ 2>/dev/null | grep -oE '/[^ ]+\.so[^ ]*'); do \
-	   d=$(LXROOT)$$(dirname $$so); mkdir -p $$d; cp -f $$so $$d/ 2>/dev/null || true; \
-	 done
-	@echo "  HOSTCC  $@ (DYNAMICALLY linked, + its ld.so/libc staged)"
-
-LXBINS := $(LXROOT)/lxcalls $(LXROOT)/lxfault $(LXROOT)/lxthread $(LXROOT)/lxdyn $(LXROOT)/hellofree $(LXROOT)/hellolibc $(LXROOT)/lxfileio $(LXROOT)/lxbox $(LXROOT)/lxmmap $(LXROOT)/lxnone $(LXROOT)/lxsigctx $(LXROOT)/lxcowprot $(LXROOT)/lxfmap $(LXROOT)/lxvmagap $(LXROOT)/lxinet $(LXROOT)/lxnopie $(LXROOT)/lxnopiedyn $(LXROOT)/lxscm $(LXROOT)/lxmemfd $(LXROOT)/lxcwd $(LXROOT)/lxcage $(LXROOT)/lxanon $(LXROOT)/lxnbpipe $(LXROOT)/lxpollout $(LXROOT)/lxpty $(LXROOT)/lxshcow $(LXROOT)/lxwait $(LXROOT)/lxepoll $(LXROOT)/lxlongname $(LXROOT)/lxsig $(LXROOT)/lxfutex $(LXROOT)/lxzero $(LXROOT)/lxstack $(LXROOT)/lxtsig $(LXROOT)/lxtls $(LXROOT)/lxlock $(LXROOT)/lxblocked $(LXROOT)/lxnread $(LXROOT)/lxmadv $(LXROOT)/lxsockopt $(LXROOT)/lxtlsmany $(LXROOT)/lxmsg $(LXROOT)/lxcow $(LXROOT)/lxpriv $(LXROOT)/lxmapcmp $(LXROOT)/lxwrite $(LXROOT)/lxrelo $(LXROOT)/lxtime $(LXROOT)/lxisa $(LXROOT)/lxstress $(LXROOT)/lxwl $(LXROOT)/lxwlraw $(LXROOT)/lxgai $(LXROOT)/lxdns $(LXROOT)/lxport $(LXROOT)/lxdrm $(LXROOT)/lxnvdrm $(LXROOT)/lxgl $(LXROOT)/lxgtk3
+LXBINS := $(addprefix $(LXROOT)/,lxprobes lxdyn lxstatic lxnopie lxnopiedyn lxrelolib.so hellofree lxwl lxgl lxgtk3)
 
 LXTOOLS := as ld objcopy bash git grep sed awk find ps wc head tail cut sort uniq xargs tr env
 
@@ -450,7 +181,7 @@ $(LXROOT)/hello.c: tools/lx/hello.c
 
 $(LXROOT)/.src-staged: linker.ld
 	@rm -rf $(LXROOT)/src && mkdir -p $(LXROOT)/src
-	@cp -rp kernel crates linker.ld Cargo.toml Cargo.lock $(LXROOT)/src/
+	@git ls-files kernel crates programs tools/lx/Cargo.toml tools/lx/src linker.ld Cargo.toml Cargo.lock | tar cf - -T - | tar xf - -C $(LXROOT)/src
 	@cd $(LXROOT)/src && git init -q -b main && git add -A && \
 	   git -c user.name='OS-DEV' -c user.email='osdev@localhost' -c commit.gpgsign=false commit -q \
 	       -m 'OS-DEV kernel source as staged into the guest volume' && git repack -adq
@@ -469,7 +200,7 @@ $(SELF)/disk.img: $(KERNEL) tools/lx/build-kernel.sh tools/stage-linux-tool.sh
 	    xargs cp -Lt $(SELF)/root/usr/lib64
 	@for target in x86_64-unknown-none x86_64-unknown-linux-gnu; do \
 	    cp -r $(RUST_HOME)/lib/rustlib/$$target $(SELF)/root/opt/rust/lib/rustlib/; done
-	@git ls-files kernel crates programs tests/recorded tools/gen_ksyms.sh tools/lx/build-kernel.sh linker.ld Cargo.toml Cargo.lock | \
+	@git ls-files kernel crates programs tools/lx/Cargo.toml tools/lx/src tests/recorded tools/gen_ksyms.sh tools/lx/build-kernel.sh linker.ld Cargo.toml Cargo.lock | \
 	    tar cf - -T - | tar xf - -C $(SELF)/root/src
 	@cp $(USER_ELFS) $(SELF)/root/src/build/
 	@truncate -s 3G $@ && mke2fs $(MKE2FS_FLAGS) -d $(SELF)/root $@
@@ -564,7 +295,7 @@ $(LXROOT)/.tools-staged: tools/stage-linux-tool.sh $(LXROOT)/lxwl Makefile tools
 	@if [ -d /usr/lib/locale ]; then mkdir -p $(LXROOT)/usr/lib/locale && 	    cp -a /usr/lib/locale/. $(LXROOT)/usr/lib/locale/ 2>/dev/null || true; fi
 	@for d in /usr/share/mime /usr/share/icons/hicolor /usr/share/X11/locale; do 	    if [ -d $$d ]; then mkdir -p $(LXROOT)$$d && cp -a $$d/. $(LXROOT)$$d/ 2>/dev/null || true; fi; done
 	@mkdir -p $(LXROOT)/bin && cp -f $(LXROOT)/usr/bin/bash $(LXROOT)/bin/sh
-	@if [ -x $(LXROOT)/lxmapcmp ]; then 	    $(LXROOT)/lxmapcmp --gen /usr/lib64/firefox/libxul.so /usr/lib64/libgtk-3.so.0 	        /usr/lib64/libc.so.6 /ffpage.html=$(LXROOT)/ffpage.html $(FIREFOX_DIR)/browser/defaults/preferences/osdev-prefs.js=tools/lx/osdev-firefox-prefs.js > $(LXROOT)/lxmapcmp.manifest 2>/dev/null || true; 	    echo "  STAGE   lxmapcmp.manifest ($$(wc -l < $(LXROOT)/lxmapcmp.manifest) host-computed hashes)"; fi
+	@if [ -x $(LXROOT)/lxprobes ]; then 	    $(LXROOT)/lxprobes lxmapcmp --gen /usr/lib64/firefox/libxul.so /usr/lib64/libgtk-3.so.0 	        /usr/lib64/libc.so.6 /ffpage.html=$(LXROOT)/ffpage.html $(FIREFOX_DIR)/browser/defaults/preferences/osdev-prefs.js=tools/lx/osdev-firefox-prefs.js > $(LXROOT)/lxmapcmp.manifest 2>/dev/null || true; 	    echo "  STAGE   lxmapcmp.manifest ($$(wc -l < $(LXROOT)/lxmapcmp.manifest) host-computed hashes)"; fi
 	@touch $@
 
 GP108_FW_SRC := /lib/firmware/nvidia/gp108

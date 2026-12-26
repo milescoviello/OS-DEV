@@ -65,6 +65,9 @@ pub fn translate(process: Process, name: &[u8]) -> Result<Path, Errno> {
             let directory = directory.bytes();
             return join(&[directory.strip_suffix(b"/").unwrap_or(directory), rest]);
         }
+        if in_own_proc(process.id(), name) == Some(b"exe") {
+            return join(&[&names(process).path.get()]);
+        }
         if is_made_by_the_kernel(name) {
             return join(&[name]);
         }

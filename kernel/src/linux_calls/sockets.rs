@@ -9,7 +9,7 @@ use super::{Arguments, calls, paths};
 use crate::descriptors::programs::{Sort, State, sort};
 use crate::descriptors::socket_programs::NoPort;
 use crate::descriptors::{socket_programs as own, transfer};
-use crate::files::Path;
+use crate::files::{self, Path};
 use crate::{log, user};
 use abi::{EALREADY, EINPROGRESS, SO_ERROR, SOL_SOCKET};
 
@@ -53,6 +53,16 @@ fn local_path(a: &Arguments) -> Result<Path, Errno> {
     paths::translate(a.process()?, &name)
 }
 
+fn bind_local(a: &Arguments) -> Result<(), Errno> {
+    let path = local_path(a)?;
+    files::make_socket(path.bytes()).map_err(|error| match error {
+        files::Error::Exists => EADDRINUSE,
+        files::Error::Unsupported => EPERM,
+        files::Error::Failed => ENOENT,
+    })?;
+    own::bind_local(a.int(0), path.bytes()).ok_or(EINVAL)
+}
+
 fn bind(a: &Arguments) -> Result<(), Errno> {
     match family(a)? {
         INTERNET => match own::bind(a.int(0), place(a.read(1)?).1) {
@@ -60,7 +70,7 @@ fn bind(a: &Arguments) -> Result<(), Errno> {
             Err(NoPort::Unavailable) => Err(EINVAL),
             Ok(_) => Ok(()),
         },
-        LOCAL => own::bind_local(a.int(0), local_path(a)?.bytes()).ok_or(EADDRINUSE),
+        LOCAL => bind_local(a),
         _ => Err(EAFNOSUPPORT),
     }
 }
@@ -175,6 +185,9 @@ fn send(a: &Arguments) -> Result<usize, Errno> {
 }
 
 pub fn send_to(number: c_int, to: Place, data: &[u8]) -> Result<usize, Errno> {
+    if data.len() > transfer::LARGEST_DATAGRAM {
+        return Err(EMSGSIZE);
+    }
     let port = own::port_to_send_from(number).ok_or(ENETUNREACH)?;
     transfer::send_to(port, to, data).map_err(|_| ENETUNREACH)
 }

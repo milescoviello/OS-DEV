@@ -172,6 +172,15 @@ fn process_with_threads(directory: &[u8]) -> Option<processes::Process> {
     if whose == b"self" { processes::Process::current() } else { processes::Process::find(digits()?) }
 }
 
+fn is_thread(directory: &[u8]) -> bool {
+    let Some(slash) = directory.iter().rposition(|&byte| byte == b'/') else { return false };
+    let id: Option<i32> = core::str::from_utf8(&directory[slash + 1..]).ok().and_then(|digits| digits.parse().ok());
+    let process = process_with_threads(&directory[..slash]);
+    process
+        .zip(id)
+        .is_some_and(|(process, id)| process.with_tasks(|mut tasks| Iterator::any(&mut tasks, |task| task.id == id)))
+}
+
 fn without_last_slash(path: &[u8]) -> &[u8] {
     path.strip_suffix(b"/").unwrap_or(path)
 }
@@ -187,6 +196,7 @@ fn find(path: &[u8]) -> Option<Node<'_>> {
     if matches!(directory, b"/proc" | b"/dev" | b"/dev/shm" | b"/dev/dri")
         || hardware::is_directory(directory)
         || process_with_threads(directory).is_some()
+        || is_thread(directory)
     {
         return Some(Node::Directory);
     }
