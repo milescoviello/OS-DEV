@@ -203,7 +203,7 @@ $(SELF)/disk.img: $(KERNEL) tools/lx/build-kernel.sh tools/stage-linux-tool.sh
 	@git ls-files kernel crates programs tools/lx/Cargo.toml tools/lx/src tests/recorded tools/gen_ksyms.sh tools/lx/build-kernel.sh linker.ld Cargo.toml Cargo.lock | \
 	    tar cf - -T - | tar xf - -C $(SELF)/root/src
 	@cp $(USER_ELFS) $(SELF)/root/src/build/
-	@truncate -s 3G $@ && mke2fs $(MKE2FS_FLAGS) -d $(SELF)/root $@
+	@truncate -s 3G $@ && tools/make-ext2.sh $(SELF)/root $@ $(MKE2FS_FLAGS)
 	@rm -r $(SELF)/root
 	@echo "Built $@ (the kernel's source and the Rust toolchain)"
 
@@ -333,7 +333,7 @@ $(BUILD)/ext2.img: $(EXT2_DEPS)
 	@[ -n "$(MESA_SRC)" ] || echo "  SKIP    mesa, so no OpenGL in the guest (MESA_SRC= names a source tarball)"
 	@mkdir -p $(BUILD)
 	@rm -f $@ && truncate -s $(EXT2SIZE) $@
-	@mke2fs $(MKE2FS_FLAGS) -d $(LXROOT) $@ >/dev/null 2>&1
+	@tools/make-ext2.sh $(LXROOT) $@ $(MKE2FS_FLAGS)
 	@echo "  MKE2FS  $@ ($(EXT2SIZE), 4K blocks, classic ext2, Linux binaries staged in)"
 	@python3 -c "import struct,sys; f=open('$@','rb'); f.seek(1024); sb=f.read(1024); 	 tb,fb=struct.unpack_from('<I',sb,4)[0],struct.unpack_from('<I',sb,12)[0]; 	 ti,fi=struct.unpack_from('<I',sb,0)[0],struct.unpack_from('<I',sb,16)[0]; 	 mb=fb*4096//1048576; 	 print('  SPACE   %d MB free (%.1f%%), %d inodes free' % (mb, 100.0*fb/tb, fi)); 	 sys.exit(0 if mb >= 500 else 1)" || 	  { echo '  FATAL   the image is nearly full before the guest has written a byte.'; 	    echo '          Raise EXT2SIZE in the Makefile -- a full ext2 makes every'; 	    echo '          runtime mkdir/write fail, which presents as a hung desktop.'; exit 1; }
 

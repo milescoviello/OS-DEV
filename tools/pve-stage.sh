@@ -33,15 +33,12 @@ $SSH bash -s -- "$STAGE" "$MIRROR" "$PVE_DIR" "$SIZE" "${VMID:-none}" "$FLAGS" <
 set -e -o pipefail
 STAGE=$1 MIRROR=$2 DIR=$3 SIZE=$4 VMID=$5; shift 5; FLAGS=$*
 cp -f "$STAGE/kernel32.elf" "$STAGE/fat.img" "$DIR/"
-# Counted with %i so a DELETION counts too ("*deleting"); a bare directory
-# timestamp update (".d") is the only line that is not a content change.
+# With %i a deletion counts too, and only a directory's new timestamp (".d") is no change.
 L=$(mktemp); trap 'rm -f "$L"' EXIT
-rsync -aH --delete --chown=1000:1000 --out-format='%i %n' "$STAGE/lxroot/" "$MIRROR/" >"$L" \
+rsync -aH --delete --chown=0:0 --out-format='%i %n' "$STAGE/lxroot/" "$MIRROR/" >"$L" \
     || { echo "FATAL: TrueNAS -> node mirror failed (rsync exit $?)" >&2; exit 1; }
 N=$(grep -vc '^\.d' "$L" || true)
-# NEVER BUILD FROM A MIRROR THAT CANNOT BE THE ROOT FILESYSTEM. An empty
-# mirror makes a perfectly valid, perfectly empty ext2 -- which boots, and
-# fails later as "Firefox not found", nowhere near the cause.
+# An empty mirror makes a valid image that boots and only fails later, as "Firefox not found".
 NF=$(find "$MIRROR" -xdev -type f | wc -l)
 if [ ! -d "$MIRROR/usr/bin" ] || [ "$NF" -lt 1000 ]; then
     echo "FATAL: the mirror holds $NF files and no usable /usr/bin -- refusing to build an image from it" >&2
@@ -58,8 +55,6 @@ rm -f "$DIR/.ext2-built" "$DIR/ext2.img.new"
 T0=$(date +%s)
 truncate -s "$SIZE" "$DIR/ext2.img.new"
 mke2fs $FLAGS -d "$MIRROR" "$DIR/ext2.img.new" >/dev/null
-# A FULL IMAGE MUST SAY SO AT BUILD TIME (M2305) -- the same guard the
-# Makefile applies, because this is now where the image is made.
 FREE=$(dumpe2fs -h "$DIR/ext2.img.new" 2>/dev/null | awk -F: '/^Free blocks/{gsub(/ /,"",$2); print $2}')
 MB=$(( FREE * 4096 / 1048576 ))
 if [ "$MB" -lt 500 ]; then
