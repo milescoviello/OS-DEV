@@ -72,6 +72,8 @@ unsafe impl Plain for Stat {}
 // SAFETY: as above.
 unsafe impl Plain for Statx {}
 
+const TERMINAL_BLOCK: u64 = 1024;
+
 const fn device_number([major, minor]: [u32; 2]) -> u64 {
     (major as u64) << 8 | minor as u64
 }
@@ -86,6 +88,9 @@ impl Status {
     }
 
     pub fn of_path(path: &[u8], follows: bool) -> Result<Self, Errno> {
+        if let Some(index) = open_files::terminal_in_path(path) {
+            return Ok(Self::of_terminal(index.cast_unsigned()));
+        }
         let found = files::shown_status(path, follows).ok_or(ENOENT)?;
         let is_directory = found.stx_mode & KIND == DIRECTORY;
         let usual = if is_directory { DIRECTORY | 0o755 } else { REGULAR | 0o644 };
@@ -100,21 +105,25 @@ impl Status {
         })
     }
 
+    /// The same through its path and through an open descriptor, because programs compare the two to find its name.
+    fn of_terminal(index: u32) -> Self {
+        const PROGRAM_SIDE: u32 = 136;
+        const INODE: u64 = 0x5000;
+        let numbers = device_number([PROGRAM_SIDE, index]);
+        let made_up = Self::made_up(CHARACTERS | 0o620, INODE + u64::from(index));
+        Self { device: numbers, block: TERMINAL_BLOCK, ..made_up }
+    }
+
     pub fn of_open(number: i32) -> Result<Self, Errno> {
-        const TERMINAL_BLOCK: u64 = 1024;
         const GRAPHICS: [u32; 2] = [226, 128];
         const CONSOLE: [u32; 2] = [5, 1];
         const NEW_TERMINALS: [u32; 2] = [5, 2];
-        const FIRST_TERMINAL: [u32; 2] = [136, 0];
         let device = |numbers, permissions, inode| Self {
             device: device_number(numbers),
             ..Self::made_up(CHARACTERS | permissions, inode)
         };
         let terminal = |numbers, inode| Self { block: TERMINAL_BLOCK, ..device(numbers, 0o620, inode) };
         let own = u64::from(number.unsigned_abs());
-        if (0..=2).contains(&number) {
-            return Ok(terminal(CONSOLE, 0));
-        }
         Ok(match open_files::sort(number).ok_or(EBADF)? {
             Sort::File => {
                 let path = open_files::path_of(number).ok_or(EBADF)?;
@@ -124,11 +133,12 @@ impl Status {
                 let size = open_files::memory_size(number).ok_or(EBADF)?;
                 Self { size, ..Self::made_up(REGULAR | 0o600, 0x2000 + own) }
             }
+            Sort::Console => terminal(CONSOLE, 0),
             Sort::Node => device(GRAPHICS, 0o666, 0x3000),
-            Sort::Terminal => {
-                let is_window_side = open_files::terminal_number(number).is_some();
-                terminal(if is_window_side { NEW_TERMINALS } else { FIRST_TERMINAL }, 0x3000 + own)
-            }
+            Sort::Terminal => match open_files::number_on_program_side(number) {
+                Some(index) => Self::of_terminal(index.cast_unsigned()),
+                None => terminal(NEW_TERMINALS, 0x3000 + own),
+            },
             _ => Self::made_up(PIPE | 0o600, 0x1000 + own),
         })
     }

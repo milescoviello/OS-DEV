@@ -5,6 +5,7 @@ use std::net::{SocketAddr, UdpSocket};
 use std::os::fd::{AsFd, AsRawFd, BorrowedFd, FromRawFd, OwnedFd, RawFd};
 use std::os::unix::net::{UnixListener, UnixStream};
 use std::ptr::null_mut;
+use std::time::Instant;
 
 use crate::linux::Ending::Exit;
 use crate::linux::*;
@@ -285,6 +286,48 @@ pub fn lxscm(_: &[String]) -> i32 {
     report.check_eq(child.wait(), Exit(0), "...reads the answer, and sees the memory of a passed memfd");
     let changed = [0, 2 * PAGE, LEN - 1].map(|at| mine.get::<u8>(at));
     report.check_eq((changed, mine.get::<u8>(1)), ([0x11; 3], 0xA7), "its writes to that memory arrive here");
+    report.finish()
+}
+
+type Set = [u64; 16];
+
+unsafe extern "C" {
+    fn select(count: i32, reads: *mut Set, writes: *mut Set, others: *mut Set, time: *mut [i64; 2]) -> i32;
+}
+
+fn set_of(numbers: &[i32]) -> Set {
+    let mut set = [0; 16];
+    numbers.iter().for_each(|&number| set[number as usize / 64] |= 1 << (number % 64));
+    set
+}
+
+pub fn lxselect(_: &[String]) -> i32 {
+    const MS: i64 = 1000;
+    let mut report = Report::new("LXSELECT");
+    let ask = |reads: &mut Set, writes: &mut Set, ms: i64| {
+        let mut time = [ms / 1000, ms % 1000 * MS];
+        // SAFETY: the sets are as large as `count` says, and there is no third one.
+        let answer = unsafe { select(1024, reads, writes, std::ptr::null_mut(), &mut time) };
+        (result(answer), time[0] * 1000 + time[1] / MS)
+    };
+    let (mut reader, mut writer) = std::io::pipe().expect("a pipe");
+    let far = duplicate(reader.as_raw_fd(), Some(700), 0).expect("dup3");
+    let (from, to) = (reader.as_raw_fd(), writer.as_raw_fd());
+    let (mut reads, mut writes) = (set_of(&[from, far]), set_of(&[to]));
+    report.check_eq(ask(&mut reads, &mut writes, 1000).0, Ok(1), "an empty pipe can only be written");
+    report.check_eq((reads, writes), (set_of(&[]), set_of(&[to])), "...and only that stays in the sets");
+    writer.write_all(b"x").expect("a byte");
+    let (mut reads, mut writes) = (set_of(&[from, far]), set_of(&[to]));
+    report.check_eq(ask(&mut reads, &mut writes, 1000).0, Ok(3), "each descriptor that is ready counts");
+    report.check_eq(reads, set_of(&[from, far]), "...up to large numbers");
+    reader.read_exact(&mut [0]).expect("the byte");
+    let start = Instant::now();
+    let (answer, left) = ask(&mut set_of(&[from]), &mut set_of(&[]), 60);
+    let waited = start.elapsed().as_millis();
+    report.check_eq((answer, left), (Ok(0), 0), "nothing is ready when the time is over");
+    report.check((50..500).contains(&waited), format_args!("...after {waited} ms"));
+    close(far);
+    report.check_eq(ask(&mut set_of(&[far]), &mut set_of(&[]), 0).0, Err(EBADF), "a closed descriptor is EBADF");
     report.finish()
 }
 

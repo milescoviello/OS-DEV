@@ -3,7 +3,6 @@ use core::ffi::c_int;
 use super::errors::*;
 use super::files::{APPEND, CLOSE_AT_EXEC, DO_NOT_WAIT, READ_AND_WRITE, WRITE_ONLY};
 use super::{Arguments, calls};
-use crate::descriptors::handles;
 use crate::descriptors::programs::{self as open_files, Sort, State, set_ends_at_exec, set_waits, sort};
 use crate::descriptors::{Refusal, transfer};
 use crate::ipc::file_lock::{self, Range};
@@ -25,15 +24,7 @@ impl From<Refusal> for Errno {
     }
 }
 
-fn is_console_that_was_closed(number: c_int) -> bool {
-    (1..=2).contains(&number) && sort(number).is_none()
-}
-
-pub fn write(a: &Arguments, number: c_int, data: &[u8]) -> Result<usize, Errno> {
-    if is_console_that_was_closed(number) {
-        handles::print(a.process()?, data);
-        return Ok(data.len());
-    }
+pub fn write(number: c_int, data: &[u8]) -> Result<usize, Errno> {
     write_some(number, data, true)
 }
 
@@ -48,11 +39,7 @@ pub fn length(a: &Arguments, at: usize) -> Result<usize, Errno> {
 }
 
 fn read_all(a: &Arguments) -> Result<usize, Errno> {
-    const INPUT: c_int = 0;
     let len = length(a, 2)?;
-    if a.int(0) == INPUT && sort(INPUT).is_none() && a.process()?.shown_in().is_none() {
-        return Ok(0);
-    }
     user::fill_in_parts(a.word(1), len, |out, done| Ok(transfer::read_part(a.int(0), out, done == 0)?))
 }
 
@@ -97,7 +84,7 @@ fn write_parts(a: &Arguments, offset: Option<i64>) -> Result<usize, Errno> {
     move_parts(a, |start, len, before| {
         user::take_in_parts(start, len, |data, done| match offset.filter(|&offset| offset >= 0) {
             Some(offset) => write_at(number, data, offset.saturating_add((before + done) as i64)),
-            None => write(a, number, data),
+            None => write(number, data),
         })
     })
 }
@@ -131,7 +118,7 @@ fn close(a: &Arguments) -> Result<(), Errno> {
     let close = || open_files::close_own(a.int(0)).is_some();
     let is_socket = matches!(sort(a.int(0)), Some(Sort::Socket(_)));
     let is_closed = if is_socket { with_interrupts(close) } else { close() };
-    if is_closed || (0..=2).contains(&a.int(0)) { Ok(()) } else { Err(EBADF) }
+    is_closed.then_some(()).ok_or(EBADF)
 }
 
 fn duplicate_to(a: &Arguments) -> Result<c_int, Errno> {
@@ -284,7 +271,7 @@ fn flush(a: &Arguments) -> Result<(), Errno> {
 
 calls! {
     read 0 |a| => read_all(a)?;
-    write 1 |a| => user::take_in_parts(a.word(1), length(a, 2)?, |data, _| write(a, a.int(0), data))?;
+    write 1 |a| => user::take_in_parts(a.word(1), length(a, 2)?, |data, _| write(a.int(0), data))?;
     close 3 |a| => close(a)?;
     lseek 8 |a| => open_files::seek(a.int(0), a.signed(1), a.int(2)).ok_or_else(|| missing(a.int(0), ESPIPE))?;
     pread64 17 |a| => read_at(a)?;

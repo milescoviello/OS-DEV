@@ -3,7 +3,7 @@ use core::ffi::c_int;
 use super::errors::*;
 use super::{Arguments, calls};
 use crate::signals::{self, Signal, settings};
-use crate::task;
+use crate::{task, user};
 
 const SET: c_int = 2;
 const CHANGE_NOTHING: c_int = 3;
@@ -88,10 +88,21 @@ pub fn with_mask<T>(
     mask_at: usize,
     wait: impl FnOnce(&Arguments) -> Result<T, Errno>,
 ) -> Result<T, Errno> {
-    if !a.has(mask_at) {
+    let address = a.word(mask_at);
+    with_mask_from(a, address, wait)
+}
+
+pub fn with_mask_from<T>(
+    a: &mut Arguments,
+    address: u64,
+    wait: impl FnOnce(&Arguments) -> Result<T, Errno>,
+) -> Result<T, Errno> {
+    if address == 0 {
         return wait(a);
     }
-    let before = settings::change_mask(SET, own_mask(a.read::<u64>(mask_at)?));
+    let mut mask = [0; 8];
+    user::read(address, &mut mask).then_some(()).ok_or(EFAULT)?;
+    let before = settings::change_mask(SET, own_mask(u64::from_le_bytes(mask)));
     let result = wait(a);
     if matches!(result, Err(EINTR)) {
         signals::deliver_then_mask(a.registers(), before);

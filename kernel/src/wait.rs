@@ -71,7 +71,7 @@ pub fn wait<T, R>(state: &Lock<T>, mut attempt: impl FnMut(&mut T) -> Option<R>)
     }
 }
 
-fn is_interrupted() -> bool {
+pub fn is_interrupted() -> bool {
     signals::is_any_deliverable() || Process::current().is_none_or(Process::is_ending)
 }
 

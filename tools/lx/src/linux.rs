@@ -19,9 +19,11 @@ pub const EINTR: i32 = 4;
 pub const ECHILD: i32 = 10;
 pub const ESRCH: i32 = 3;
 pub const EBADF: i32 = 9;
+pub const ENOENT: i32 = 2;
 pub const EFAULT: i32 = 14;
 pub const ENOTTY: i32 = 25;
 pub const EPIPE: i32 = 32;
+pub const ENOEXEC: i32 = 8;
 pub const ENAMETOOLONG: i32 = 36;
 pub const EAGAIN: i32 = 11;
 pub const EEXIST: i32 = 17;
@@ -230,6 +232,10 @@ impl Child {
         const DO_NOT_WAIT: i32 = 1;
         let (id, ending) = wait_for(self.0, DO_NOT_WAIT).expect("wait4");
         (id == self.0).then_some(ending)
+    }
+
+    pub fn id(&self) -> i32 {
+        self.0
     }
 
     pub fn signal(&self, signal: i32) -> Result<i32, i32> {

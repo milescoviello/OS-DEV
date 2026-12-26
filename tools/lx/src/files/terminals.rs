@@ -1,10 +1,14 @@
-use std::ffi::{c_char, c_int, c_void};
+use std::ffi::{CStr, c_char, c_int, c_void};
 use std::fs::File;
 use std::io::{Read, Write};
 use std::os::fd::{AsRawFd, FromRawFd};
+use std::path::PathBuf;
 use std::ptr::null_mut;
+use std::thread::sleep;
+use std::time::Duration;
 
-use crate::linux::{F_SETFL, O_NONBLOCK, control, result};
+use crate::linux::Ending::{Exit, Signal};
+use crate::linux::{F_SETFL, O_NONBLOCK, control, in_child, result};
 use crate::report::Report;
 use crate::waits::{POLL_OUT, state_of};
 
@@ -19,6 +23,12 @@ unsafe extern "C" {
     fn tcgetattr(file: c_int, settings: *mut [u32; 15]) -> c_int;
     fn cfmakeraw(settings: *mut [u32; 15]);
     fn tcsetattr(file: c_int, when: c_int, settings: *const [u32; 15]) -> c_int;
+    fn ptsname(master: c_int) -> *const c_char;
+    fn ttyname(file: c_int) -> *const c_char;
+    fn setsid() -> c_int;
+    fn setpgid(process: c_int, group: c_int) -> c_int;
+    fn tcsetpgrp(file: c_int, group: c_int) -> c_int;
+    fn tcgetpgrp(file: c_int) -> c_int;
 }
 
 fn open_terminal() -> [File; 2] {
@@ -44,6 +54,49 @@ fn count(run: impl FnMut() -> std::io::Result<usize>) -> usize {
     std::iter::from_fn(|| run().ok().filter(|&len| len > 0)).sum()
 }
 
+fn name_of(name: *const c_char) -> Option<PathBuf> {
+    // SAFETY: the C library answers with null or a text of its own, which is copied before the next call.
+    (!name.is_null()).then(|| unsafe { CStr::from_ptr(name) }.to_string_lossy().into_owned().into())
+}
+
+/// What a login does with a terminal, up to a key that interrupts the program in front.
+fn check_session(report: &mut Report) {
+    const INTERRUPT: i32 = 2;
+    let (mut master, mut slave) = (0, 0);
+    // SAFETY: as in `open_terminal`.
+    let mut master = unsafe {
+        result(openpty(&mut master, &mut slave, null_mut(), null_mut(), null_mut())).expect("openpty");
+        File::from_raw_fd(master)
+    };
+    // SAFETY: both only look at the descriptor.
+    let names = unsafe { [name_of(ptsname(master.as_raw_fd())), name_of(ttyname(slave))] };
+    report.check(names[0].is_some() && names[0] == names[1], format_args!("both sides know its name: {names:?}"));
+    let name = names[0].clone().expect("a name");
+    let login = in_child(|| {
+        // SAFETY: this child is not the leader of a group yet, and starts a session of its own.
+        unsafe { setsid() };
+        let own = File::options().read(true).write(true).open(&name).expect("the terminal");
+        let mut same = File::options().write(true).open("/dev/tty").expect("/dev/tty");
+        let in_front = in_child(|| {
+            sleep(Duration::from_secs(20));
+            1
+        });
+        // SAFETY: the child is this one's own, and the terminal belongs to its session.
+        let (is_set, group) = unsafe {
+            setpgid(in_front.id(), in_front.id());
+            (tcsetpgrp(own.as_raw_fd(), in_front.id()), tcgetpgrp(own.as_raw_fd()))
+        };
+        let is_right = is_set == 0 && group == in_front.id();
+        same.write_all(b"ready").expect("the terminal");
+        let ending = in_front.wait();
+        if !is_right { 3 } else { i32::from(ending != Signal(INTERRUPT)) }
+    });
+    let mut ready = [0; 5];
+    master.read_exact(&mut ready).expect("the login");
+    master.write_all(&[3]).expect("a key");
+    report.check_eq(login.wait(), Exit(0), "Ctrl-C ends the program in front, and not the login behind it");
+}
+
 pub fn lxpty(_: &[String]) -> i32 {
     let mut report = Report::new("LXPTY");
     let [mut master, mut slave] = open_terminal();
@@ -59,5 +112,6 @@ pub fn lxpty(_: &[String]) -> i32 {
     let read = count(|| slave.read(&mut [0; 4096]));
     report.check_eq(read, written, "the slave reads every byte the master was told it wrote");
     report.check_eq(state_of(master.as_raw_fd(), POLL_OUT, 0), POLL_OUT, "...and there is room again");
+    check_session(&mut report);
     report.finish()
 }

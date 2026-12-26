@@ -3,6 +3,7 @@ use alloc::vec::Vec;
 use core::ffi::c_int;
 
 use super::Process;
+use crate::descriptors;
 use crate::lock::Lock;
 
 const MOST_PAGES: usize = 3;
@@ -39,8 +40,11 @@ impl Waiting {
     }
 }
 
+/// A program that was started from a remote login writes to that, and its window would stay empty.
 pub fn add(process: Process) {
-    WAITING.lock().add(process);
+    if !process.is_linux() || descriptors::has_console(process) {
+        WAITING.lock().add(process);
+    }
 }
 
 pub fn open_page(address: &[u8]) {

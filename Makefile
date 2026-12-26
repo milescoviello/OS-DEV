@@ -49,7 +49,7 @@ TESTAUDIOFLAGS := -device AC97,audiodev=snd0 -audiodev none,id=snd0
 HDAAUDIOFLAGS := -device intel-hda -device hda-output,audiodev=snd0 -audiodev $(AUDIODEV),id=snd0
 TESTHDAFLAGS := -device intel-hda -device hda-output,audiodev=snd0 -audiodev none,id=snd0
 
-.PHONY: all usb loadeddisktest stackusagetest guestlogintest nodetest selfhosttest linuxabitest run run-rtl8139 run-virtio-net run-hda test rtl8139test virtionettest virtioblktest virtiorngtest virtioconsoletest nvmetest floppytest parttest blockdevtest raidtest nodisktest ahcitest atapitest atalba48test idedmatest virtiogputest rendernodetest svgatest firstkeystest usbstoragetest usbkbdtest ehcitest xhcitest usblatetest desktoptest ipctest hdatest httpdtest lxinettest claudetest waylandtest firefoxtest firefoxpagetest lanreachabletest claudebashtest firefoxonscreentest faultvaddrtest readerstest check check-all clean
+.PHONY: all usb loadeddisktest nextkerneltest stackusagetest guestlogintest nodetest selfhosttest linuxabitest run run-rtl8139 run-virtio-net run-hda test rtl8139test virtionettest virtioblktest virtiorngtest virtioconsoletest nvmetest floppytest parttest blockdevtest raidtest nodisktest ahcitest atapitest atalba48test idedmatest virtiogputest rendernodetest svgatest firstkeystest usbstoragetest usbkbdtest ehcitest xhcitest usblatetest desktoptest ipctest hdatest httpdtest lxinettest claudetest waylandtest firefoxtest firefoxpagetest lanreachabletest claudebashtest firefoxonscreentest faultvaddrtest readerstest check check-all clean
 
 all: $(KERNEL) $(DISK)
 
@@ -599,6 +599,9 @@ usb: $(KERNEL) $(DISK) $(LINUX_IMG)
 	    "boot/grub/grub.cfg=$(BUILD)/grub-usb.cfg" "boot/kernel32.elf=$(KERNEL)"
 	@echo "Built $(USB) — copy what is in it to a FAT-formatted USB stick"
 
+nextkerneltest: $(KERNEL) $(DISK)
+	@tests/run-next-kernel-tests.sh
+
 loadeddisktest: $(KERNEL) $(DISK)
 	@tests/run-loaded-disk-tests.sh
 
@@ -663,7 +666,7 @@ firefoxconsistencytest:
 
 HOST_SUITES := xkbtest ext2test programtest
 GUEST_SUITES := stackusagetest guestlogintest waylandtest browsertest gfxtest desktoptest httpdtest usbkbdtest lxinettest boottest featuretest kstacktest ustacktest wxtest smeptest smpthreadtest smpschedtest \
-	journalguesttest fatjournaltest netcontest gdbstubtest loadeddisktest efitest rtl8139test virtionettest virtioblktest virtiorngtest \
+	journalguesttest fatjournaltest netcontest gdbstubtest loadeddisktest nextkerneltest efitest rtl8139test virtionettest virtioblktest virtiorngtest \
 	virtioconsoletest nvmetest floppytest parttest blockdevtest raidtest nodisktest ahcitest atapitest atalba48test idedmatest \
 	virtiogputest rendernodetest svgatest firstkeystest usbstoragetest ehcitest xhcitest usblatetest hdatest ipctest faultvaddrtest readerstest linuxabitest
 

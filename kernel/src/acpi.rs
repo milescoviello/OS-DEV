@@ -39,7 +39,13 @@ fn bytes(start: u64, len: usize) -> &'static [u8] {
     unsafe { physical(start, len) }
 }
 
+/// UEFI tells the boot loader where the tables are, and the old places can be empty.
+static ROOT_FROM_LOADER: Once<Option<Root>> = Once::new();
+
 fn root() -> Option<Root> {
+    if let Some(root) = ROOT_FROM_LOADER.done().copied().flatten() {
+        return Some(root);
+    }
     let segment = u16::from_le_bytes(*bytes(EXTENDED_BIOS_SEGMENT, 2).first_chunk()?);
     let extended = u64::from(segment) << 4;
     let places = [(segment != 0).then_some(extended..extended + EXTENDED_BIOS_SIZE), Some(BIOS)];
@@ -178,6 +184,10 @@ pub fn restart() -> ! {
         storage::flush_all();
     }
     serial::send_all_now();
+    restart_now()
+}
+
+pub fn restart_now() -> ! {
     let write = |port, value| {
         // SAFETY: the firmware, the chipset or the keyboard controller restarts the machine through this port.
         unsafe { Port::<u8>::new(port) }.write(value);
@@ -242,6 +252,7 @@ pub fn acpi_reboot() {
     restart()
 }
 
-pub fn start() {
+pub fn start(root: Option<&[u8]>) {
+    ROOT_FROM_LOADER.get(|| Root::parse(root?));
     firmware();
 }

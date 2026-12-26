@@ -154,6 +154,11 @@ impl Device {
         self.write(COMMAND, self.read(COMMAND) | features);
     }
 
+    pub fn stop_bus_master(self) {
+        const BUS_MASTER: u32 = 1 << 2;
+        self.write(COMMAND, self.read(COMMAND) & !BUS_MASTER);
+    }
+
     pub fn enable_memory(self) {
         self.enable(MEMORY_AND_BUS_MASTER);
     }

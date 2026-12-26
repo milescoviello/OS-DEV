@@ -5,7 +5,7 @@ use super::ring::Ring;
 #[cfg(test)]
 use super::tests::send_to_group;
 use crate::descriptors::{FAILED, Step};
-use crate::linux_calls::processes::CLAUDE_STARTED_MS;
+use crate::linux_calls::execute::CLAUDE_STARTED_MS;
 use crate::lock::Lock;
 use crate::processes::Process;
 use crate::signals::Signal;
@@ -16,7 +16,7 @@ use crate::wait::{Wait, Waiters};
 use crate::window::watch_for_full_screen;
 use crate::{log, timer};
 
-const TERMINALS: usize = 8;
+const TERMINALS: usize = 16;
 const ROOM: usize = 1023;
 
 const RAISES_SIGNALS: u32 = 0x001;
@@ -39,6 +39,7 @@ pub const SET_GROUP: c_int = 1;
 pub const SET_SIZE: c_int = 2;
 pub const GET_SIZE: c_int = 3;
 pub const GET_MODES: c_int = 4;
+pub const GET_GROUP: c_int = 5;
 
 static LOST: AtomicU64 = AtomicU64::new(0);
 
@@ -289,6 +290,7 @@ pub fn control(number: c_int, command: c_int, value: c_int) -> c_int {
             }
             GET_SIZE => return terminal.size.cast_signed(),
             GET_MODES => return terminal.modes.cast_signed(),
+            GET_GROUP => return terminal.group,
             _ => return -1,
         }
         0
@@ -306,6 +308,10 @@ pub fn open_program_side(terminal: usize) -> Option<c_int> {
             number
         })
     })
+}
+
+pub fn exists(terminal: usize) -> bool {
+    ALL.lock().get(terminal).is_some_and(Option::is_some)
 }
 
 /// Otherwise the terminal would end with the program that opened it, while others still use it.

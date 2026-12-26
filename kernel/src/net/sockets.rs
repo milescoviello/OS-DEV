@@ -174,7 +174,8 @@ pub fn unread(index: c_int) -> Option<usize> {
 
 pub fn own_place(index: c_int) -> Option<(Address, u16)> {
     let stream = on(index, |socket| socket.stream)?;
-    Some((own_address(), stream.map_or(0, Stream::own_port)))
+    let is_inside = stream.and_then(Stream::peer).is_some_and(|(address, _)| address.is_inside());
+    Some((if is_inside { Address::THIS_COMPUTER } else { own_address() }, stream.map_or(0, Stream::own_port)))
 }
 
 pub fn peer(index: c_int) -> Option<(Address, u16)> {

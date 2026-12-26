@@ -55,6 +55,9 @@ enum Stage {
     Zombie,
 }
 
+const USUAL_UMASK: u64 = 0o22;
+const NO_TERMINAL: c_int = -1;
+
 struct Place {
     stage: AtomicU8,
     is_killed: AtomicBool,
@@ -65,6 +68,7 @@ struct Place {
     parent: AtomicI32,
     group: AtomicI32,
     session: AtomicI32,
+    terminal: AtomicI32,
     namespace: AtomicI32,
     exit_code: AtomicI32,
     end_signal: AtomicI32,
@@ -78,6 +82,7 @@ struct Place {
     shown_in: AtomicPtr<c_void>,
     stack_of_parent: AtomicU64,
     cycles_of_ended_threads: AtomicU64,
+    umask: AtomicU64,
     left_there: Lock<Vec<u8>>,
 }
 
@@ -110,6 +115,7 @@ impl Place {
         parent: AtomicI32::new(0),
         group: AtomicI32::new(0),
         session: AtomicI32::new(0),
+        terminal: AtomicI32::new(NO_TERMINAL),
         namespace: AtomicI32::new(0),
         exit_code: AtomicI32::new(0),
         end_signal: AtomicI32::new(0),
@@ -123,6 +129,7 @@ impl Place {
         shown_in: AtomicPtr::new(null_mut()),
         stack_of_parent: AtomicU64::new(0),
         cycles_of_ended_threads: AtomicU64::new(0),
+        umask: AtomicU64::new(USUAL_UMASK),
         left_there: Lock::new(Vec::new()),
     };
 
@@ -189,6 +196,8 @@ impl Process {
     /// Another process had this place before.
     fn start_anew(self) {
         self.0.cycles_of_ended_threads.store(0, Relaxed);
+        self.0.umask.store(USUAL_UMASK, Relaxed);
+        self.0.terminal.store(NO_TERMINAL, Relaxed);
         limits::start(self);
         rights::start(self);
         trace::start(self);
@@ -292,7 +301,18 @@ impl Process {
 
     pub fn start_session(self) {
         self.0.session.store(self.id(), Relaxed);
+        self.0.terminal.store(NO_TERMINAL, Relaxed);
         self.join_group(self.id());
+    }
+
+    /// A session keeps its first terminal, which only the process that started the session can choose.
+    pub fn adopt_terminal(self, terminal: c_int) -> bool {
+        let place = &self.0.terminal;
+        self.session() == self.id() && place.compare_exchange(NO_TERMINAL, terminal, Relaxed, Relaxed).is_ok()
+    }
+
+    pub fn terminal(self) -> Option<usize> {
+        usize::try_from(self.0.terminal.load(Relaxed)).ok()
     }
 
     pub fn namespace(self) -> c_int {
@@ -359,6 +379,14 @@ impl Process {
 
     pub fn threads(self) -> impl Iterator<Item = *mut Task> {
         self.0.threads.iter().map(|place| place.load(Acquire)).filter(|task| !task.is_null())
+    }
+
+    pub fn umask(self) -> u64 {
+        self.0.umask.load(Relaxed)
+    }
+
+    pub fn change_umask(self, umask: u64) -> u64 {
+        self.0.umask.swap(umask, Relaxed)
     }
 
     pub fn cycles_used(self) -> u64 {

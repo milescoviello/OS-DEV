@@ -105,6 +105,7 @@ calls! {
     getresuid 118 |a| => no_ids(a);
     getresgid 120 |a| => no_ids(a);
     capget 125 |a| => a.write_if_wanted(1, [0i32; 3])?;
+    personality 135 |_a| => ();
     getpriority 140 |_a| => 20;
     setpriority 141 |_a| => ();
     sched_setparam 142 |_a| => ();

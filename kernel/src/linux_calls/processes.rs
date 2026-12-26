@@ -1,19 +1,15 @@
-use alloc::vec::Vec;
 use core::ffi::c_int;
-use core::sync::atomic::{AtomicU64, Ordering::Relaxed};
 
 use super::errors::*;
 use super::record::{self, Of};
 use super::{Arguments, backtrace, calls};
 use crate::processes::threads::{self, NewThread};
-use crate::processes::{Process, exec, fork, wait};
+use crate::processes::{Process, fork, wait};
 use crate::signals::{Outcome, Signal, groups, send};
-use crate::{log, task, timer, user};
+use crate::{log, task};
 
 const SHARE_MEMORY: u64 = 0x100;
 const THREAD: u64 = 0x1_0000;
-
-pub static CLAUDE_STARTED_MS: AtomicU64 = AtomicU64::new(0);
 
 fn start(a: &Arguments, new: NewThread) -> Result<i64, Errno> {
     let process = a.process()?;
@@ -40,38 +36,8 @@ fn clone_with_structure(a: &Arguments) -> Result<i64, Errno> {
     start(a, NewThread { flags, stack, id_for_parent, id_for_child, thread_pointer })
 }
 
-fn texts(mut address: u64) -> Result<Vec<Vec<u8>>, Errno> {
-    const MOST: usize = 512;
-    const LONGEST: usize = 131_072;
-    const ROOM: usize = MOST * 256;
-    let mut texts = Vec::new();
-    let mut room = ROOM;
-    while address != 0 && texts.len() < MOST {
-        let mut pointer = [0];
-        if !user::read_words(address, &mut pointer) || pointer[0] == 0 {
-            break;
-        }
-        let Some(text) = user::text(pointer[0], LONGEST) else { break };
-        room = room.checked_sub(text.len() + 1).ok_or(E2BIG)?;
-        texts.try_reserve(1).map_err(|_| ENOMEM)?;
-        texts.push(text);
-        address += size_of::<u64>() as u64;
-    }
-    Ok(texts)
-}
-
-fn execute(a: &mut Arguments) -> Result<(), Errno> {
-    let (process, path) = (a.process()?, a.path(0)?);
-    let (arguments, variables) = (texts(a.word(1))?, texts(a.word(2))?);
-    let shown = path.bytes().escape_ascii();
-    if path.bytes().windows(6).any(|part| part == b"claude") {
-        CLAUDE_STARTED_MS.store(timer::ms(), Relaxed);
-    }
-    log!("[exec] pid {} -> {shown} ({} arguments)", process.id(), arguments.len());
-    exec::linux(process, path.bytes(), arguments, variables, a.registers()).ok_or_else(|| {
-        log!("[linux] pid {} could not run {shown}", process.id());
-        ENOENT
-    })
+fn known(id: c_int) -> Result<c_int, Errno> {
+    Some(id).filter(|&id| id >= 0).ok_or(ESRCH)
 }
 
 fn wait_for_child(a: &Arguments) -> Result<c_int, Errno> {
@@ -180,13 +146,15 @@ calls! {
     clone 56 |a| => clone(a)?;
     fork 57 |a| => fork::fork_here(a.process()?, a.registers).ok_or(EAGAIN)?;
     vfork 58 |a| => fork::fork_here(a.process()?, a.registers).ok_or(EAGAIN)?;
-    execve 59 |a| => { execute(a)?; a.registers.rax };
     exit 60 |a| => end_thread(a)?;
     wait4 61 |a| => wait_for_child(a)?;
     kill 62 |a| => send_to(a, a.int(0), a.int(1))?;
+    setpgid 109 |a| => known(groups::setpgid(a.int(0), a.int(1)))?;
     getppid 110 |a| => a.process()?.parent();
     getpgrp 111 |a| => a.process()?.group();
     setsid 112 |_a| => groups::setsid();
+    getpgid 121 |a| => known(groups::getpgid(a.int(0)))?;
+    getsid 124 |a| => known(groups::getsid(a.int(0)))?;
     gettid 186 |_a| => task::id();
     tkill 200 |a| => send_to_thread(a, 0, a.int(0), a.int(1))?;
     set_tid_address 218 |a| => threads::set_tid_address(a.word(0));

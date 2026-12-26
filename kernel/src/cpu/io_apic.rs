@@ -55,6 +55,12 @@ pub fn route(input: u32, vector: u8, is_active_low: bool, is_level: bool) {
     }
 }
 
+pub fn mask_all() {
+    if let Some(io_apic) = &*IO_APIC.lock() {
+        (0..io_apic.inputs).for_each(|index| io_apic.route(io_apic.first_input + index, MASKED));
+    }
+}
+
 pub fn start() {
     let Some((address, first_input)) = acpi::io_apic() else {
         return log!("[ioapic] no I/O APIC in the ACPI MADT (interrupts stay on the 8259 PIC).\n");

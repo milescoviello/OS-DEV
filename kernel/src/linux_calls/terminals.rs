@@ -11,6 +11,7 @@ use abi::{ECHO, ICANON, ISIG};
 
 const GET_SETTINGS: u64 = 0x5401;
 const SET_SETTINGS: core::ops::RangeInclusive<u64> = 0x5402..=0x5404;
+const BECOME_OWN: u64 = 0x540E;
 const GET_GROUP: u64 = 0x540F;
 const SET_GROUP: u64 = 0x5410;
 const GET_SIZE: u64 = 0x5413;
@@ -31,10 +32,7 @@ type Settings = [u8; SETTINGS_SIZE];
 type SettingsAndSpeed = [u8; SETTINGS_AND_SPEED_SIZE];
 
 fn is_console(number: c_int) -> bool {
-    match sort(number) {
-        Some(sort) => matches!(sort, Sort::Console),
-        None => (0..=2).contains(&number),
-    }
+    matches!(sort(number), Some(Sort::Console))
 }
 
 fn unread(a: &Arguments) -> Result<(), Errno> {
@@ -108,6 +106,16 @@ fn terminal_settings(number: c_int) -> Settings {
     settings
 }
 
+fn become_own(a: &Arguments, number: c_int) -> Result<(), Errno> {
+    let process = a.process()?;
+    let index = open_files::number_on_program_side(a.int(0)).ok_or(ENOTTY)?;
+    if process.terminal() != Some(index as usize) && !process.adopt_terminal(index) {
+        return Err(EPERM);
+    }
+    terminal::control(number, terminal::SET_GROUP, process.group());
+    Ok(())
+}
+
 fn control_terminal(a: &Arguments, request: u64, number: c_int) -> Result<(), Errno> {
     match request {
         GET_SIZE => {
@@ -131,7 +139,8 @@ fn control_terminal(a: &Arguments, request: u64, number: c_int) -> Result<(), Er
             terminal::control(number, terminal::SET_MODES, local & MODES as c_int);
             Ok(())
         }
-        GET_GROUP => write_own_group(a),
+        GET_GROUP => a.write(2, terminal::control(number, terminal::GET_GROUP, 0)),
+        BECOME_OWN => become_own(a, number),
         SET_GROUP => {
             if a.has(2) {
                 terminal::control(number, terminal::SET_GROUP, a.read(2)?);

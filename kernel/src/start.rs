@@ -4,10 +4,12 @@ mod demos;
 mod guards;
 mod linux;
 mod loader;
+pub mod next;
 mod options;
 mod processors;
 mod steps;
 mod tools;
+pub mod trial;
 
 use core::sync::atomic::Ordering::Relaxed;
 
@@ -110,12 +112,13 @@ fn start_machine(report: &Report) {
     timer::calibrate();
     serial::receive_by_interrupt();
     // SAFETY: only the kernel's image and what the boot loader left are in the memory, and the report was copied.
-    unsafe { frames::start(report.usable_memory(), report.disk_images()) };
+    unsafe { frames::start(report.usable_memory(), report.disk_images(), &report.firmware_memory) };
     space::start();
     heap::start();
     // SAFETY: the frames of these images are kept above.
     unsafe { storage::memory::keep_loaded(report.disk_images()) };
-    acpi::start();
+    next::keep(report);
+    acpi::start(report.firmware_tables);
     hpet::start();
     other_cpus::start_others();
     io_apic::start();
@@ -132,6 +135,9 @@ fn start_machine(report: &Report) {
 }
 
 fn stop_for_debugging(options: &Options) {
+    if let Some(seconds) = options.trial() {
+        trial::begin(seconds);
+    }
     if options.watchdog {
         fault::restart_after_panic();
     }
@@ -215,7 +221,13 @@ fn start_network(options: &Options) {
         log!("[net] {name} up, IP = {} ({source})", net::own_address());
     }
     task::new::spawn(net::serve, Plan { stack_size: SMALL_STACK, ..Plan::KERNEL });
+    if has_card && !options.nonetdemo {
+        net::clock::set();
+    }
     if options.netcon {
+        if let Some(key) = options.console_key() {
+            net::console::lock_with(key);
+        }
         task::new::spawn(net::console::serve_console, Plan { stack_size: SMALL_STACK, ..Plan::KERNEL });
     }
     if options.nonetdemo {

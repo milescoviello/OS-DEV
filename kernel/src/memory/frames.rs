@@ -1,5 +1,7 @@
 use super::tables::HUGE_PAGE;
-use super::{PAGE, window};
+use super::{PAGE, early, window};
+use disk::sparse::Table;
+
 use crate::lock::Lock;
 use crate::log;
 use core::ops::Range;
@@ -64,6 +66,12 @@ impl Frames {
         Some(frame)
     }
 
+    fn take_from(&mut self, start: u64) -> Option<u64> {
+        let frame = self.first_free(self.next.max(start), self.total).or_else(|| self.first_free(start, self.total))?;
+        self.take(frame);
+        Some(frame)
+    }
+
     fn take_run(&mut self, len: u64, align: u64) -> Option<u64> {
         let last = self.total.checked_sub(len)?;
         let is_free = |start: &u64| (*start..*start + len).all(|frame| !self.is_used(frame));
@@ -84,6 +92,13 @@ impl Frame {
     pub fn zeroed() -> Option<Self> {
         let frame = Self::new()?;
         // SAFETY: nobody else knows about this frame yet.
+        unsafe { window::<u8>(frame.0).write_bytes(0, PAGE as usize) };
+        Some(frame)
+    }
+
+    pub fn zeroed_from(start: u64) -> Option<Self> {
+        let frame = Self(FRAMES.lock().take_from(start / PAGE)? * PAGE);
+        // SAFETY: as in `zeroed`.
         unsafe { window::<u8>(frame.0).write_bytes(0, PAGE as usize) };
         Some(frame)
     }
@@ -185,6 +200,19 @@ pub fn bytes_of_ram() -> u64 {
     FRAMES.lock().ram * PAGE
 }
 
+#[cfg(test)]
+pub fn end_of_image() -> u64 {
+    0
+}
+
+#[cfg(not(test))]
+pub fn end_of_image() -> u64 {
+    unsafe extern "C" {
+        static kernel_end: u8;
+    }
+    ((&raw const kernel_end).addr() - super::KERNEL_IMAGE).next_multiple_of(PAGE as usize) as u64
+}
+
 /// The boot loader can put its images right behind the kernel.
 fn place_outside(kept: &[Range<u64>], mut start: u64, len: u64) -> u64 {
     while let Some(range) = kept.iter().find(|range| range.start < start + len && start < range.end) {
@@ -194,17 +222,17 @@ fn place_outside(kept: &[Range<u64>], mut start: u64, len: u64) -> u64 {
 }
 
 /// # Safety
-/// Nothing uses the memory behind the kernel's image yet, except for the ranges that are kept.
-pub unsafe fn start(memory: &[Range<u64>], kept: &[Range<u64>]) {
+/// Nothing uses the memory behind the kernel's image yet, except for the ranges that are kept. This CPU is the only one
+/// that runs, with the tables of the boot code.
+pub unsafe fn start(memory: &[Range<u64>], kept: &[Range<u64>], firmware: &Range<u64>) {
     const MAPPED: u64 = 1 << 30;
     unsafe extern "C" {
         static mut kernel_end: u8;
     }
-    let total = memory.iter().map(|range| range.end / PAGE).max().unwrap_or(0);
+    let total = memory.iter().chain([firmware]).map(|range| range.end / PAGE).max().unwrap_or(0);
     let words = total.div_ceil(WORD) as usize;
     let len = (words * size_of::<u64>()) as u64;
-    let image_end = ((&raw const kernel_end).addr() - super::KERNEL_IMAGE).next_multiple_of(PAGE as usize) as u64;
-    let start = place_outside(kept, image_end, len);
+    let start = place_outside(kept, end_of_image(), len);
     let end = start + len;
     assert!(end <= MAPPED, "the boot loader's images leave no room for the map of the memory");
     let map = (&raw mut kernel_end).with_addr(super::KERNEL_IMAGE + start as usize);
@@ -220,6 +248,14 @@ pub unsafe fn start(memory: &[Range<u64>], kept: &[Range<u64>]) {
     (0..end.div_ceil(PAGE)).for_each(|frame| frames.take(frame));
     for range in kept {
         (range.start / PAGE..range.end.div_ceil(PAGE)).for_each(|frame| frames.take(frame));
+        let take_pages = |image: &[u8]| {
+            let table = Table::parse(image);
+            table.iter().flat_map(Table::entries).for_each(|(_, frame)| frames.take(frame.into()));
+        };
+        // SAFETY: passed on to the caller. The boot loader or the kernel before this one put an image there.
+        if unsafe { early::with(range, take_pages) }.is_none() {
+            log!("[pmm] an image of {} MiB is too large to look into", (range.end - range.start) >> 20);
+        }
     }
     *FRAMES.lock() = frames;
 }

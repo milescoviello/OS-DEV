@@ -4,13 +4,14 @@ use super::files::{CLOSE_AT_EXEC, DO_NOT_WAIT};
 use super::{Arguments, calls};
 use crate::descriptors::programs as open_files;
 use crate::processes::Process;
-use crate::signals::{self, timers};
+use crate::signals::timers;
 use crate::task::{self, Task};
 use crate::timer::{self, clock_chip};
+use crate::wait::is_interrupted;
 
 const REAL_TIME: i32 = 0;
-const MS_PER_SECOND: i64 = 1000;
-const NS_PER_MS: i64 = 1_000_000;
+pub const MS_PER_SECOND: i64 = 1000;
+pub const NS_PER_MS: i64 = 1_000_000;
 const NS_PER_SECOND: i64 = 1_000_000_000;
 const US_PER_SECOND: i64 = 1_000_000;
 const US_PER_TICK: u64 = US_PER_SECOND as u64 / timer::HZ;
@@ -80,7 +81,7 @@ fn sleep(a: &Arguments, clock: i32, is_absolute: bool, times_at: usize) -> Resul
         if left == 0 {
             return Ok(());
         }
-        if signals::is_any_deliverable() {
+        if is_interrupted() {
             if !is_absolute {
                 a.write_if_wanted(times_at + 1, time_of(left.cast_signed()))?;
             }
@@ -164,6 +165,14 @@ fn show_timer(a: &Arguments) -> Result<(), Errno> {
     a.write(1, timer_times(a.int(0)).ok_or(EBADF)?)
 }
 
+fn set_clock(clock: i32, [seconds, _]: Time) -> Result<(), Errno> {
+    if clock != REAL_TIME {
+        return Err(EINVAL);
+    }
+    clock_chip::set(u32::try_from(seconds).map_err(|_| EINVAL)?);
+    Ok(())
+}
+
 fn usage(a: &Arguments) -> Result<(), Errno> {
     const CHILDREN: i32 = -1;
     const THREAD: i32 = 1;
@@ -187,6 +196,8 @@ calls! {
     gettimeofday 96 |a| => a.write_if_wanted(0, [now_seconds(), timer::ms().cast_signed() % MS_PER_SECOND * 1000])?;
     getrusage 98 |a| => usage(a)?;
     time 201 |a| => { a.write_if_wanted(0, now_seconds())?; now_seconds() };
+    settimeofday 164 |a| => if a.has(0) { set_clock(REAL_TIME, a.read::<Time>(0)?)? };
+    clock_settime 227 |a| => set_clock(a.int(0), a.read::<Time>(1)?)?;
     clock_gettime 228 |a| => a.write(1, now(a.process()?, a.int(0))?)?;
     clock_getres 229 |a| => a.write_if_wanted(1, [0, timer::resolution_ns().cast_signed()])?;
     clock_nanosleep 230 waits |a| => sleep(a, a.int(0), a.flag(1, 1), 2)?;

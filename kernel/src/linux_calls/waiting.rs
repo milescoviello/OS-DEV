@@ -7,10 +7,11 @@ use super::signals::with_mask;
 use super::time::{Time, ms_of, ms_rounded_up, now_ms};
 use super::{Arguments, calls};
 use crate::descriptors::{listing, programs as open_files};
-use crate::{futex, log, signals, task, timer, user};
+use crate::wait::is_interrupted;
+use crate::{futex, log, task, timer, user};
 use abi::epoll_event;
 
-const FOREVER: i64 = -1;
+pub const FOREVER: i64 = -1;
 const NAPPERS: usize = 64;
 
 pub static LOGS_POLLS: AtomicBool = AtomicBool::new(false);
@@ -57,7 +58,7 @@ fn nap(looks: u32) {
     }
 }
 
-fn look_until<T>(most_ms: i64, mut look: impl FnMut() -> Option<T>, report: impl Fn()) -> Result<Option<T>, Errno> {
+pub fn look_until<T>(most_ms: i64, mut look: impl FnMut() -> Option<T>, report: impl Fn()) -> Result<Option<T>, Errno> {
     const LONG_MS: i64 = 3000;
     let start = timer::ms();
     let mut looks = 0;
@@ -70,7 +71,7 @@ fn look_until<T>(most_ms: i64, mut look: impl FnMut() -> Option<T>, report: impl
         if most_ms >= 0 && waited >= most_ms {
             return Ok(None);
         }
-        if signals::is_any_deliverable() {
+        if is_interrupted() {
             return Err(EINTR);
         }
         if waited > LONG_MS && !is_reported {

@@ -47,7 +47,8 @@ pub fn own_descriptor(id: i32, name: &[u8]) -> Option<(i32, &[u8])> {
 }
 
 fn is_made_by_the_kernel(name: &[u8]) -> bool {
-    [&b"/proc/"[..], b"/dev/", b"/sys/"].iter().any(|start| name.starts_with(start))
+    let below = |directory: &[u8]| name.strip_prefix(directory).is_some_and(|rest| rest.is_empty() || rest[0] == b'/');
+    [&b"/proc"[..], b"/dev", b"/sys"].into_iter().any(below)
 }
 
 fn without_dots(mut name: &[u8]) -> &[u8] {

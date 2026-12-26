@@ -45,7 +45,27 @@ fn mark(bitmap: &mut [u8], bits: Range<u32>, is_used: bool) {
     }
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Space {
+    pub block_size: usize,
+    pub blocks: u32,
+    pub free_blocks: u32,
+    pub inodes: u32,
+    pub free_inodes: u32,
+}
+
 impl<D: Disk> Volume<D> {
+    pub fn space(&self) -> Result<Space> {
+        let superblock = self.read_sector(self.start + SUPERBLOCK)?;
+        Ok(Space {
+            block_size: self.block_size,
+            blocks: self.blocks,
+            free_blocks: u32_at(&superblock, BLOCKS.free_in_all),
+            inodes: u32_at(&superblock, 0),
+            free_inodes: u32_at(&superblock, INODES.free_in_all),
+        })
+    }
+
     fn groups(&self) -> u32 {
         (self.blocks - self.first_block).div_ceil(self.blocks_per_group)
     }

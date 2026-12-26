@@ -112,6 +112,16 @@ pub fn stop_others() {
     send(0, NON_MASKABLE | ASSERT | ALL_OTHERS);
 }
 
+pub fn park_others() {
+    write(COMMAND, START_AGAIN | ALL_OTHERS);
+    wait_until_sent(MOST_POLLS);
+    pit::wait_us(10_000);
+}
+
+pub fn stop_timer() {
+    write(TIMER_START, 0);
+}
+
 /// One interrupt is enough until the CPU takes it, however many tasks become ready meanwhile.
 pub fn poke(cpu: usize) -> bool {
     if !is_on() || cpu == this() || count() <= 1 || IS_POKED[cpu].swap(true, AcqRel) {

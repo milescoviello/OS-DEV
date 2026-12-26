@@ -35,7 +35,17 @@ inspected:
 nc <address> 2323
 ```
 
+`netkey=WORD` on the command line makes the console ask for that word first. The console can read every file and start
+another kernel, and what is typed goes over the network as it is, so this only keeps out the curious.
+
 `help` lists the commands. `dmesg` shows the boot log, `pci` the devices, `reboot` restarts the machine.
+
+## Another kernel without the firmware
+
+`boot <path> [options]` in the console starts the kernel in that file instead of the running one. The images stay in
+memory, and the command line stays the same except for what is added. With `trial=120` among the options, the machine
+restarts after 120 seconds unless someone sends `keep`, and then the boot loader starts its own kernel again. `watchdog`
+restarts it after a panic. A kernel that hangs before its timer runs is not caught.
 
 ## Hardware
 

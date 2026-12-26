@@ -1,0 +1,29 @@
+FROM debian:12-slim
+ENV DEBIAN_FRONTEND=noninteractive
+RUN apt-get update -qq && apt-get install -y -qq --no-install-recommends \
+        ca-certificates curl xz-utils dropbear-bin openssh-sftp-server openssh-client git rsync python3 \
+        gcc libc6-dev binutils make nasm nano less procps strace file e2fsprogs dosfstools mtools netcat-openbsd \
+        libgtk-3-0 libdbus-1-3 libasound2 libx11-xcb1 libxt6 libxtst6 libpci3 fontconfig fonts-dejavu-core \
+        fonts-liberation adwaita-icon-theme \
+    && rm -rf /var/lib/apt/lists/* /var/cache/apt/* /usr/share/doc/* /usr/share/man/* /usr/share/locale/*
+
+ARG FIREFOX=162.0.1
+RUN url=https://ftp.mozilla.org/pub/firefox/releases/$FIREFOX && name=linux-x86_64/en-US/firefox-$FIREFOX.tar.xz \
+    && curl -fsSL -o /tmp/firefox.tar.xz $url/$name \
+    && curl -fsSL $url/SHA256SUMS | awk -v name=$name '$2 == name { print $1 "  /tmp/firefox.tar.xz" }' | sha256sum -c \
+    && mkdir -p /usr/lib64/firefox && tar -xJf /tmp/firefox.tar.xz -C /usr/lib64/firefox --strip-components=1 \
+    && rm /tmp/firefox.tar.xz && ln -s /usr/lib64/firefox/firefox /usr/bin/firefox
+
+ARG RUST
+ENV RUSTUP_HOME=/opt/rustup CARGO_HOME=/opt/cargo
+RUN curl -fsSL https://sh.rustup.rs | sh -s -- -y -q --profile minimal --default-toolchain $RUST -c rustfmt -c clippy \
+        -t x86_64-unknown-none -t x86_64-unknown-linux-gnu \
+    && ln -s /opt/cargo/bin/* /usr/local/bin/
+
+COPY start.sh /etc/osdev/start.sh
+COPY osboot /usr/local/sbin/osboot
+COPY xkb /usr/share/X11/xkb
+COPY firefox-prefs.js /usr/lib64/firefox/browser/defaults/preferences/osdev-prefs.js
+COPY profile.sh /etc/profile.d/osdev.sh
+RUN mkdir -p /root/.ssh /etc/dropbear /run /src /etc/openal && chmod 700 /root/.ssh \
+    && printf '[general]\ndrivers = oss\n' > /etc/openal/alsoft.conf
