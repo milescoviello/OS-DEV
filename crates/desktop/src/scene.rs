@@ -54,6 +54,11 @@ fn draw_program<S: System>(
 ) {
     let Area { x, y, width, height } = window.canvas();
     if let Some(size) = system.picture_size(program) {
+        let room = window.picture_room();
+        system.set_room(program, room);
+        if system.follows_window(program) {
+            return system.draw_picture(program, &mut surface.part(Rect::new(x, y, room[0], room[1])), x, y, 1);
+        }
         return system.draw_picture(program, surface, x, y, picture_scale(size));
     }
     system.set_text_size(program, [width / LETTER, height / LINE]);

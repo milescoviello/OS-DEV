@@ -95,10 +95,12 @@ calls! {
     SYS_clip_set GFX |a| => copy_to_clipboard(a)?;
     SYS_gfx_init GFX |a| => screen::gfx_init(a.int(0), a.int(1));
     SYS_gfx_blit GFX |a| => screen::show(a.process?, a.word(0))?;
+    SYS_gfx_room GFX |_a| => screen::room();
     SYS_setkbmode STDIO |a| => screen::set_rawkb(a.int(0));
     SYS_getkbevent STDIO |_a| => screen::next_key_event();
     SYS_mouse STDIO |_a| => screen::get_mouse();
     SYS_mouse_rel STDIO |_a| => screen::get_mouse_rel();
+    SYS_wheel STDIO |_a| => screen::take_wheel_turns();
     SYS_browse INET |a| => waiting_windows::open_page(&a.text(0)?);
     SYS_font GFX |a| => glyphs(a)?;
     SYS_loadimg GFX |a| => load_picture(a)?;

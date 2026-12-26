@@ -53,6 +53,9 @@ pub struct Program {
     wants_key_events: bool,
     text_size: [i32; 2],
     is_shown_in_first: bool,
+    pub follows_window: bool,
+    pub room: [i32; 2],
+    pub turned: i32,
 }
 
 #[derive(Clone, Copy, Default)]
@@ -228,6 +231,18 @@ impl Programs for Machine {
 
     fn picture_size(&self, program: usize) -> Option<[i32; 2]> {
         Some(self.programs[program].size).filter(|size| size[0] > 0)
+    }
+
+    fn follows_window(&self, program: usize) -> bool {
+        self.programs[program].follows_window
+    }
+
+    fn set_room(&mut self, program: usize, size: [i32; 2]) {
+        self.programs[program].room = size;
+    }
+
+    fn turn_wheel(&mut self, program: usize, turns: i32) {
+        self.programs[program].turned += turns;
     }
 
     fn draw_picture(&self, program: usize, surface: &mut Surface, x: i32, y: i32, scale: i32) {

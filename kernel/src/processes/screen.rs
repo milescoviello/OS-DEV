@@ -8,10 +8,9 @@ use draw::Surface;
 use super::{MOST, Process};
 use crate::lock::{Lock, TaskLock};
 use crate::signals::{self, INTERRUPT};
-use crate::{user, window};
+use crate::{display, user, window};
 
-const MOST_COLUMNS: c_int = 1024;
-const MOST_ROWS: c_int = 768;
+const LEAST_LIMIT: [usize; 2] = [1024, 768];
 const MOST_KEYS: usize = 63;
 
 struct Picture {
@@ -26,10 +25,13 @@ struct Mouse {
     y: c_int,
     buttons: c_int,
     moved: (c_int, c_int),
+    turned: c_int,
 }
 
 struct Screen {
     picture: TaskLock<Picture>,
+    room: Lock<Option<[u16; 2]>>,
+    follows_window: AtomicBool,
     has_changed: AtomicBool,
     wants_raw_keys: AtomicBool,
     raw_keys: Lock<VecDeque<u16>>,
@@ -70,17 +72,24 @@ impl Screen {
     const fn new() -> Self {
         Self {
             picture: TaskLock::new(Picture::NONE),
+            room: Lock::new(None),
+            follows_window: AtomicBool::new(false),
             has_changed: AtomicBool::new(false),
             wants_raw_keys: AtomicBool::new(false),
             raw_keys: Lock::new(VecDeque::new()),
-            mouse: Lock::new(Mouse { x: 0, y: 0, buttons: 0, moved: (0, 0) }),
+            mouse: Lock::new(Mouse { x: 0, y: 0, buttons: 0, moved: (0, 0), turned: 0 }),
         }
     }
 
     fn start_picture(&self, columns: c_int, rows: c_int) -> Option<()> {
-        let is_right = (1..=MOST_COLUMNS).contains(&columns) && (1..=MOST_ROWS).contains(&rows);
-        is_right.then_some(())?;
-        self.picture.lock().resize(columns as usize, rows as usize)?;
+        let size = [usize::try_from(columns).ok()?, usize::try_from(rows).ok()?];
+        let shown = display::size();
+        let fits = (0..2).all(|side| (1..=shown[side].max(LEAST_LIMIT[side])).contains(&size[side]));
+        fits.then_some(())?;
+        if !self.follows_window.load(Relaxed) {
+            *self.room.lock() = None;
+        }
+        self.picture.lock().resize(size[0], size[1])?;
         self.has_changed.store(true, Relaxed);
         Some(())
     }
@@ -106,6 +115,8 @@ pub fn forget(process: Process) {
     let screen = screen(process);
     let before = core::mem::replace(&mut *screen.picture.lock(), Picture::NONE);
     drop(before);
+    *screen.room.lock() = None;
+    screen.follows_window.store(false, Relaxed);
     screen.has_changed.store(false, Relaxed);
     screen.wants_raw_keys.store(false, Relaxed);
     screen.raw_keys.lock().clear();
@@ -156,6 +167,31 @@ pub fn get_mouse() -> c_long {
 pub fn get_mouse_rel() -> c_long {
     let (right, down) = own().map_or((0, 0), |screen| core::mem::take(&mut screen.mouse.lock().moved));
     c_long::from(down) << 32 | c_long::from(right.cast_unsigned())
+}
+
+pub fn take_wheel_turns() -> c_long {
+    own().map_or(0, |screen| core::mem::take(&mut screen.mouse.lock().turned)).cast_unsigned().into()
+}
+
+pub fn turn_wheel(process: Process, turns: i32) {
+    let turned = &mut screen(process).mouse.lock().turned;
+    *turned = turned.saturating_add(turns);
+}
+
+/// A program that asks for the room will fit its picture to it, so its window no longer has to fit the picture.
+pub fn room() -> c_long {
+    let Some(screen) = own() else { return -1 };
+    let Some([width, height]) = *screen.room.lock() else { return -1 };
+    screen.follows_window.store(true, Relaxed);
+    c_long::from(width) << 16 | c_long::from(height)
+}
+
+pub fn set_room(process: Process, size: [i32; 2]) {
+    *screen(process).room.lock() = Some(size.map(|side| u16::try_from(side).unwrap_or(1).max(1)));
+}
+
+pub fn follows_window(process: Process) -> bool {
+    screen(process).follows_window.load(Relaxed)
 }
 
 pub fn take_change(process: Process) -> bool {

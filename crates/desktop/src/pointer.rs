@@ -129,7 +129,8 @@ impl<S: System> Desktop<S> {
         }
         let Some(program) = window.program() else { return };
         let Some(size) = self.system.picture_size(program) else { return };
-        let (canvas, scale) = (window.canvas(), picture_scale(size));
+        let (canvas, scale) =
+            (window.canvas(), if self.system.follows_window(program) { 1 } else { picture_scale(size) });
         let place = [(pointer.x - canvas.x) / scale, (pointer.y - canvas.y) / scale];
         let is_inside = Area::new(0, 0, size[0], size[1]).has(place);
         self.system.point(program, is_inside.then_some(place), pointer.buttons);
@@ -183,7 +184,7 @@ impl<S: System> Desktop<S> {
         }
         let Some(program) = window.program() else { return };
         if self.system.picture_size(program).is_some() {
-            return;
+            return self.system.turn_wheel(program, turns);
         }
         let is_up = turns > 0;
         let (key, count) = if self.system.hides_caret(program) {
@@ -396,8 +397,8 @@ impl<S: System> Desktop<S> {
     fn resize(&mut self, [x, y]: [i32; 2]) {
         let Held::Corner(window) = self.mouse.held else { return };
         let window = &mut self.windows.list_mut()[window];
-        let picture = window.program().and_then(|program| self.system.picture_size(program));
-        let least = match picture {
+        let fixed = window.program().filter(|&program| !self.system.follows_window(program));
+        let least = match fixed.and_then(|program| self.system.picture_size(program)) {
             Some(size) => {
                 let scale = picture_scale(size);
                 [size[0] * scale + 14, size[1] * scale + TITLE_HEIGHT + 14]

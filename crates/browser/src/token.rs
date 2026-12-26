@@ -141,7 +141,7 @@ impl Page {
 }
 
 pub fn frame(style: &crate::style::Style, more: &BoxStyle) -> Option<Frame> {
-    let is_needed = more.max_width > 0
+    let is_needed = style.max_width > 0
         || style.width > 0
         || style.auto_margins.any()
         || style.padding != Padding::default()
@@ -152,7 +152,7 @@ pub fn frame(style: &crate::style::Style, more: &BoxStyle) -> Option<Frame> {
         || more.clear.any();
     is_needed.then_some(Frame {
         width: style.width,
-        max_width: more.max_width,
+        max_width: style.max_width,
         auto_margins: style.auto_margins,
         is_border_box: more.is_border_box,
         clear: more.clear,

@@ -11,10 +11,10 @@ use js::Message;
 use programs::https::{How, fetch};
 use tls::https::Body;
 use tls::{Peer, Problem};
-use ulib::keys::Clicks;
+use ulib::keys::{self, Mouse};
 use ulib::lock::Lock;
 use ulib::time::{self, Date, Time};
-use ulib::{Canvas, canvas, files, network, poll_key, process, program, sleep_ms, thread, uptime_ms};
+use ulib::{Canvas, canvas, clipboard, files, network, poll_key, process, program, sleep_ms, thread, uptime_ms};
 
 const SIZE: [u16; 2] = [960, 720];
 const LARGEST_RESPONSE: usize = 1 << 20;
@@ -165,6 +165,33 @@ fn pass_on(browser: &mut Browser<Machine>, work: &Lock<Work>) {
     });
 }
 
+fn pass_on_mouse(browser: &mut Browser<Machine>, before: Mouse) -> Mouse {
+    const MOST_PASTED: usize = 4096;
+    let now = keys::mouse();
+    let is_inside = now.x >= 0;
+    let turns = keys::wheel_turns_up();
+    if turns != 0 {
+        browser.turn_wheel(turns);
+    }
+    let copied = match (now.is_left_down, before.is_left_down) {
+        (true, false) if is_inside => browser.press(now.x, now.y),
+        (true, true) if is_inside && [now.x, now.y] != [before.x, before.y] => {
+            browser.drag(now.x, now.y);
+            None
+        }
+        (false, true) => browser.release(),
+        _ if is_inside && now.is_right_down && !before.is_right_down => browser.copy_link(now.x, now.y),
+        _ => None,
+    };
+    if let Some(copied) = copied {
+        clipboard::copy(&copied);
+    }
+    if is_inside && now.is_middle_down && !before.is_middle_down {
+        browser.paste(clipboard::paste(&mut [0; MOST_PASTED]));
+    }
+    now
+}
+
 fn run() -> Result<(), canvas::Error> {
     const LOADER_STACK: usize = 256 << 10;
     let mut canvas = Canvas::new(SIZE[0], SIZE[1])?;
@@ -174,18 +201,18 @@ fn run() -> Result<(), canvas::Error> {
     let loader = Arc::clone(&work);
     thread::spawn(LOADER_STACK, move || load_pages(&loader));
     process::promise_only("stdio rpath wpath inet gfx thread");
-    let mut clicks = Clicks::default();
+    let mut mouse = Mouse::default();
     loop {
         pass_on(&mut browser, &work);
         browser.poll();
-        browser.render(&mut Surface::new(canvas.pixels_mut(), SIZE[0].into()));
+        canvas.follow_window()?;
+        let width = canvas.size()[0];
+        browser.render(&mut Surface::new(canvas.pixels_mut(), width));
         canvas.show();
         if let Some(key) = poll_key() {
             browser.key(key);
         }
-        if let Some([x, y]) = clicks.poll() {
-            browser.click(x, y);
-        }
+        mouse = pass_on_mouse(&mut browser, mouse);
         sleep_ms(25);
     }
 }

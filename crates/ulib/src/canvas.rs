@@ -3,7 +3,7 @@ use alloc::vec::Vec;
 use draw::Surface;
 
 use crate::calls::{ask, call};
-use abi::{SYS_gfx_blit, SYS_gfx_init};
+use abi::{SYS_gfx_blit, SYS_gfx_init, SYS_gfx_room};
 
 #[derive(Debug)]
 pub enum Error {
@@ -28,8 +28,21 @@ impl Canvas {
         Ok(Self { pixels, width: width.into() })
     }
 
+    pub fn follow_window(&mut self) -> Result<(), Error> {
+        let room = ask(SYS_gfx_room, []);
+        let (width, height) = ((room >> 16) as u16, room as u16);
+        if room > 0 && [usize::from(width), usize::from(height)] != self.size() {
+            *self = Self::new(width, height)?;
+        }
+        Ok(())
+    }
+
+    pub fn size(&self) -> [usize; 2] {
+        [self.width, self.pixels.len() / self.width]
+    }
+
     pub fn surface(&mut self) -> Surface<'_> {
-        let size = [self.width, self.pixels.len() / self.width];
+        let size = self.size();
         Surface::new(&mut self.pixels, size, self.width).expect("a surface of the size of its pixels")
     }
 

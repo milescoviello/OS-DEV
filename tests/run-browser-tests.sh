@@ -86,3 +86,32 @@ if ! shot_until shows_page; then
     grep -a "fault\]" "$SLOG" | head -3; tail -3 "$TMP/server.err"; exit 1
 fi
 echo "PASS: in-guest browser (page loaded over TLS)"
+
+pkill -KILL -P "$QPID" 2>/dev/null || true; kill -9 "$QPID" 2>/dev/null || true; wait "$QPID" 2>/dev/null || true; QPID=""
+echo "using the mouse in the browser: wheel, a selection, paste, and the corner of the window..."
+python3 tools/osdrive.py --boot-timeout 120 --out "$TMP" -c 'sleep 2; key f9; sleep 1; key ret; sleep 5; shot start.ppm;
+    wheel 800 500 -2; sleep 1; shot wheel.ppm; wheel 800 500 5; sleep 1; press 340 236; sleep 0.3; move 600 236; sleep 0.3;
+    release 640 236; sleep 1; shot selected.ppm; mclick 800 500; sleep 1; shot pasted.ppm; key esc;
+    press 1270 848; sleep 0.3; move 1100 760; sleep 0.3; release 1000 700; sleep 2; shot small.ppm' >"$TMP/drive.log" 2>&1
+python3 - "$TMP" <<'EOF'
+import sys
+
+def picture(name):
+    data = open(f'{sys.argv[1]}/{name}.ppm', 'rb').read()
+    pixels = data[-1280 * 960 * 3:]
+    return lambda left, top, right, bottom: b''.join(pixels[(y * 1280 + left) * 3:(y * 1280 + right) * 3] for y in range(top, bottom))
+
+start, wheel, selected, pasted, small = map(picture, ('start', 'wheel', 'selected', 'pasted', 'small'))
+page, address, corner = (320, 170, 1260, 840), (370, 136, 1180, 150), (1010, 720, 1260, 840)
+marked = selected(*page).count(b'\xa8\xcc\xff')
+results = {
+    'the wheel scrolls the page': start(*page) != wheel(*page),
+    f'a drag marks words ({marked} pixels)': marked > 1500,
+    'a middle click pastes into the address': selected(*address) != pasted(*address),
+    'the window gets smaller at its corner': small(*corner).count(b'\xff\xff\xff') < 100 < start(*corner).count(b'\xff\xff\xff'),
+}
+for what, is_right in results.items():
+    print('  ok:' if is_right else 'FAIL:', what)
+sys.exit(not all(results.values()))
+EOF
+echo "PASS: the browser follows the mouse"

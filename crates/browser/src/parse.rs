@@ -366,7 +366,10 @@ impl<'a, P: Platform> Parser<'a, P> {
             b"svg" => self.is_in_svg = !tag.is_closing,
             b"title" if !self.is_in_svg => self.is_in_title = !tag.is_closing,
             b"head" => self.is_in_head = !tag.is_closing,
-            b"body" => (self.is_in_head, self.is_in_title) = (false, false),
+            b"body" => {
+                (self.is_in_head, self.is_in_title) = (false, false);
+                self.now.paint.align = self.page.sheet.root().align.or(self.now.paint.align);
+            }
             _ if is_outside => {}
             b"pre" => {
                 self.is_in_pre = !tag.is_closing;
