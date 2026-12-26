@@ -357,10 +357,7 @@ pub fn wake_waiting() {
 }
 
 fn join_waiting() {
-    let mut waiting = WAITING.lock();
-    if !waiting.is_full() {
-        waiting.join();
-    }
+    WAITING.lock().join();
 }
 
 fn with<T>(run: impl FnOnce(&mut Network, u64) -> T) -> T {

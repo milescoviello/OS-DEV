@@ -12,6 +12,7 @@ const INTERRUPT_GATE: u64 = 0x8E;
 const RING_3_MAY_CALL: u64 = 0x60;
 const DOUBLE_FAULT: usize = 8;
 const DOUBLE_FAULT_STACK: u64 = 1;
+const NON_MASKABLE_STACK: u64 = 2;
 
 static GATES: [[AtomicU64; 2]; VECTORS] = [const { [const { AtomicU64::new(0) }; 2] }; VECTORS];
 
@@ -116,7 +117,11 @@ pub fn fill() {
     for vector in interrupt::used_vectors() {
         let handler = (&raw const vector_stubs).addr() + vector * STUB_SIZE;
         let kind = if vector == interrupt::SYSTEM_CALL { INTERRUPT_GATE | RING_3_MAY_CALL } else { INTERRUPT_GATE };
-        let stack = if vector == DOUBLE_FAULT { DOUBLE_FAULT_STACK } else { 0 };
+        let stack = match vector {
+            DOUBLE_FAULT => DOUBLE_FAULT_STACK,
+            interrupt::NON_MASKABLE => NON_MASKABLE_STACK,
+            _ => 0,
+        };
         for (half, value) in GATES[vector].iter().zip(gate(handler as u64, kind, stack)) {
             half.store(value, Relaxed);
         }

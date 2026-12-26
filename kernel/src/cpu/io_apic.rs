@@ -13,6 +13,7 @@ const LEVEL: u32 = 1 << 15;
 const MASKED: u32 = 1 << 16;
 const MOST_INPUTS: u32 = 240;
 const USUAL_INPUTS: u32 = 24;
+const FIRST_FOR_PCI: u32 = 16;
 
 struct IoApic {
     registers: Shared,
@@ -52,6 +53,24 @@ pub fn route(input: u32, vector: u8, is_active_low: bool, is_level: bool) {
         let polarity = if is_active_low { ACTIVE_LOW } else { 0 };
         let trigger = if is_level { LEVEL } else { 0 };
         io_apic.route(input, u32::from(vector) | polarity | trigger);
+    }
+}
+
+/// The highest input is the least likely to have a device.
+pub fn unused_input(choice: u32) -> Option<u32> {
+    let io_apic = IO_APIC.lock();
+    let io_apic = io_apic.as_ref()?;
+    let is_unused = |input: &u32| {
+        let index = input.checked_sub(io_apic.first_input).filter(|&index| index < io_apic.inputs);
+        index.is_some_and(|index| io_apic.read(FIRST_ENTRY + 2 * index) & MASKED != 0)
+    };
+    (FIRST_FOR_PCI..32).rev().filter(|input| choice >> input & 1 != 0).find(is_unused)
+}
+
+pub fn route_as_non_maskable(input: u32) {
+    const NON_MASKABLE: u32 = 4 << 8;
+    if let Some(io_apic) = &*IO_APIC.lock() {
+        io_apic.route(input, NON_MASKABLE);
     }
 }
 

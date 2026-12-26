@@ -1,6 +1,7 @@
 use core::arch::asm;
 use core::sync::atomic::{AtomicBool, AtomicPtr, AtomicU8, AtomicU32, AtomicU64, Ordering::*};
 
+use super::lockup::{self, Look};
 use super::{MOST_CPUS, fault, io_apic, local_apic, pic, this, vectors};
 use crate::cpu::Registers;
 use crate::lock::NoInterrupts;
@@ -17,7 +18,7 @@ pub const FLUSH_MAPPINGS: usize = 0x41;
 pub const CPU_TIMER: usize = 0x42;
 pub const RESCHEDULE: usize = 0x43;
 pub const SPURIOUS: usize = 0xFF;
-const NON_MASKABLE: usize = 2;
+pub const NON_MASKABLE: usize = 2;
 
 const EXCEPTIONS: usize = 32;
 const LINES: usize = 16;
@@ -128,8 +129,15 @@ pub unsafe extern "C" fn dispatch(registers: &mut Registers) {
     let vector = registers.int_no as usize;
     // SAFETY: each call is the C handler for this vector, and `registers` are what the interrupt returns to.
     unsafe {
-        if vector == NON_MASKABLE && crate::console::is_panicking() {
-            super::halt();
+        if vector == NON_MASKABLE {
+            if crate::console::is_panicking() {
+                super::halt();
+            }
+            match lockup::look() {
+                Look::Ticks => return,
+                Look::IsStuck => fault::in_kernel(registers),
+                Look::IsOff => {}
+            }
         }
         if vector >= EXCEPTIONS && IS_LEAVING.load(Relaxed) {
             return local_apic::acknowledge();

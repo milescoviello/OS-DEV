@@ -6,6 +6,7 @@ mod guards;
 pub mod interrupt;
 pub mod io_apic;
 pub mod local_apic;
+pub mod lockup;
 pub mod msi;
 mod pic;
 mod registers;

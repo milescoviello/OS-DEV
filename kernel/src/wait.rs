@@ -1,3 +1,4 @@
+use alloc::vec::Vec;
 use core::ptr::null_mut;
 
 use crate::lock::Lock;
@@ -5,30 +6,39 @@ use crate::processes::Process;
 use crate::signals;
 use crate::task::{self, Task};
 
-const MOST: usize = 8;
+const USUAL: usize = 8;
 
 /// A task that waits here is taken off when it is woken, when it stops waiting and when it ends, so no wake-up ever
 /// reaches it later, while it waits for something else.
-#[derive(Clone, Copy)]
-pub struct Waiters([*mut Task; MOST]);
+pub struct Waiters {
+    usual: [*mut Task; USUAL],
+    more: Vec<*mut Task>,
+}
 
 // SAFETY: the tasks are only used to wake them, which any CPU may do.
 unsafe impl Send for Waiters {}
 
 impl Waiters {
     pub const fn new() -> Self {
-        Self([null_mut(); MOST])
+        Self { usual: [null_mut(); USUAL], more: Vec::new() }
     }
 
-    /// Without room the task is woken again at once and tries anew, instead of waiting for a wake-up that skips it.
+    fn places(&mut self) -> impl Iterator<Item = &mut *mut Task> {
+        self.usual.iter_mut().chain(&mut self.more)
+    }
+
+    /// Without memory the task looks again a little later, instead of waiting for a wake-up that skips it.
     pub fn join(&mut self) {
         let task = task::current();
-        if self.0.contains(&task) {
+        if self.places().any(|place| *place == task) {
             return;
         }
-        match self.0.iter_mut().find(|slot| slot.is_null()) {
-            Some(slot) => *slot = task,
-            None => task::do_not_wait(),
+        if let Some(place) = self.places().find(|place| place.is_null()) {
+            *place = task;
+        } else if self.more.try_reserve(1).is_ok() {
+            self.more.push(task);
+        } else {
+            task::wait_only_shortly();
         }
     }
 
@@ -38,20 +48,17 @@ impl Waiters {
         }
     }
 
-    pub fn is_full(&self) -> bool {
-        !self.0.contains(&null_mut())
-    }
-
     pub fn leave(&mut self) {
         self.forget(task::current());
     }
 
     pub fn forget(&mut self, task: *mut Task) {
-        self.0.iter_mut().filter(|slot| **slot == task).for_each(|slot| *slot = null_mut());
+        self.places().filter(|place| **place == task).for_each(|place| *place = null_mut());
     }
 
     pub fn wake(&mut self) {
-        for task in core::mem::replace(self, Self::new()).0 {
+        let Self { usual, more } = core::mem::replace(self, Self::new());
+        for task in usual.into_iter().chain(more) {
             if !task.is_null() {
                 // SAFETY: a task leaves every list before it is freed.
                 unsafe { task::wake(task) };

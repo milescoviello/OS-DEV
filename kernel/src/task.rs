@@ -22,7 +22,7 @@ pub use new::adopt_this_cpu;
 pub use record::Task;
 #[cfg(test)]
 pub use sleep::WouldWait;
-pub use sleep::{do_not_wait, forget_wake, sleep_ms, sleep_until_woken, wait as block, wake, wake_sleepers};
+pub use sleep::{forget_wake, sleep_ms, sleep_until_woken, wait as block, wait_only_shortly, wake, wake_sleepers};
 pub use stop::{enter_kernel, free_gone, is_gone, leave_kernel, pause, report, resume, stop};
 pub use switch::{change_tables, exit, give_way, give_way_to_all, reschedule, tick};
 pub use thread_pointer::{REPAIRS, repair as repair_thread_pointer};

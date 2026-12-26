@@ -2,8 +2,8 @@ use core::fmt;
 use core::hint::black_box;
 use core::sync::atomic::{AtomicBool, AtomicI32, AtomicU32, AtomicU64, Ordering::*};
 
-use super::interrupt::{self, is_from_ring_3};
-use super::{faulting_address, gdb, gfni, halt, local_apic, time_stamp};
+use super::interrupt::{self, NON_MASKABLE, is_from_ring_3};
+use super::{faulting_address, gdb, gfni, halt, local_apic, lockup, time_stamp};
 use crate::cpu::Registers;
 use crate::linux_calls::backtrace;
 use crate::linux_calls::record::{self, Of};
@@ -191,7 +191,7 @@ fn in_program(registers: &mut Registers) {
     end_by_fault(registers);
 }
 
-fn in_kernel(registers: &Registers) -> ! {
+pub fn in_kernel(registers: &Registers) -> ! {
     let vector = registers.int_no as usize;
     let (name, error) = (NAMES[vector], registers.err_code);
     interrupt::disable();
@@ -203,6 +203,9 @@ fn in_kernel(registers: &Registers) -> ! {
     local_apic::stop_others();
     log!("\n*** KERNEL PANIC: CPU EXCEPTION ***");
     log!("  {name} (vector {vector})   error_code={error:#x}");
+    if vector == NON_MASKABLE && lockup::is_on() {
+        log!("  >>> LOCKUP: no tick for {} s, and interrupts are off <<<", lockup::MOST_S);
+    }
     if vector == PAGE_FAULT {
         let address = faulting_address();
         log!("  faulting address (CR2) = {address:#018x}");
@@ -255,5 +258,5 @@ pub fn handle(registers: &mut Registers) {
 
 pub fn restart_after_panic() {
     RESTARTS_AFTER_PANIC.store(true, Relaxed);
-    log!("[ ok ] panic-auto-reboot armed — a crash self-heals via PXE (no HW watchdog).");
+    log!("[ ok ] the machine restarts after a panic");
 }

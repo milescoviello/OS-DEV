@@ -26,9 +26,34 @@ pub fn soon(is_done: impl Fn() -> bool) -> bool {
     true
 }
 
+fn check_crowd(report: &mut Report) {
+    const READERS: usize = 40;
+    const OF_PROCESS: i32 = 2;
+    let (reader, mut writer) = pipe().expect("a pipe");
+    let served = AtomicU32::new(0);
+    scope(|scope| {
+        for _ in 0..READERS {
+            let mut reader = reader.try_clone().expect("dup");
+            let served = &served;
+            scope.spawn(move || {
+                let len = reader.read(&mut [0]).unwrap_or(0);
+                served.fetch_add(len as u32, SeqCst);
+            });
+        }
+        sleep(Duration::from_millis(200));
+        let before = now(OF_PROCESS);
+        sleep(Duration::from_millis(300));
+        let used = now(OF_PROCESS) - before;
+        report.check(used < Duration::from_millis(60), format_args!("{READERS} readers of one pipe sleep: {used:?}"));
+        writer.write_all(&[7; READERS]).expect("the readers wait");
+        report.check(soon(|| served.load(SeqCst) == READERS as u32), "...and each gets its byte");
+    });
+}
+
 pub fn lxwait(_: &[String]) -> i32 {
     const CHILDREN: i32 = 40;
     let mut report = Report::new("LXWAIT");
+    check_crowd(&mut report);
     let right = (0..CHILDREN).filter(|_| in_child(|| 7).wait() == Exit(7)).count();
     report.check_eq(right, CHILDREN as usize, "children end one after another");
     let child = in_child(|| {
