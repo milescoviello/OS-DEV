@@ -20,7 +20,7 @@ pub struct File {
 }
 
 #[derive(Clone)]
-pub struct Shared(Rc<File>);
+pub struct Shared(Rc<File>, bool);
 
 #[derive(Default)]
 pub struct Connection {
@@ -63,6 +63,10 @@ impl Memory for Shared {
 
     fn fetch(&self, _: &Layout) {
         self.0.fetches.set(self.0.fetches.get() + 1);
+    }
+
+    fn is_a_copy(&self) -> bool {
+        self.1
     }
 }
 
@@ -145,11 +149,11 @@ impl Host for Machine {
 
     fn take_memory(&mut self, end: End) -> Option<Shared> {
         let file = self.ends[end as usize].files.pop_front()?;
-        Some(Shared(self.files[file].clone()))
+        Some(Shared(self.files[file].clone(), false))
     }
 
     fn take_graphics_buffer(&mut self, end: End) -> Option<Shared> {
-        self.take_memory(end)
+        self.take_memory(end).map(|Shared(file, _)| Shared(file, true))
     }
 
     fn give_memory(&mut self, end: End, name: &str, bytes: &[u8]) -> bool {

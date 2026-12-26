@@ -2,11 +2,13 @@ use alloc::boxed::Box;
 use alloc::vec::Vec;
 
 use crate::host::Memory;
+use crate::popup::Positioner;
 use crate::protocol::Interface;
 use crate::text::Title;
 use crate::wire::{Id, NO_OBJECT};
 
 const MOST: usize = 512;
+const DEEPEST: usize = 4;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Role {
@@ -37,7 +39,7 @@ pub struct Content<M> {
     pub layout: Layout,
 }
 
-#[derive(Clone, Copy)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct Area {
     pub x: i32,
     pub y: i32,
@@ -56,11 +58,15 @@ pub struct Surface<M> {
     pub content: Option<Content<M>>,
     pub attached: Id,
     pub is_newly_attached: bool,
+    /// The client gets this buffer back when another one takes its place. It would draw into the shown picture before.
+    pub shown_buffer: Id,
+    pub damage: Area,
     pub role: Option<Role>,
     pub role_object: Id,
     pub frame: Id,
     pub parent: Id,
     pub place: [i32; 2],
+    pub width_of_shadow: [i32; 2],
     pub input: Input,
 }
 
@@ -85,9 +91,9 @@ pub enum Kind<M> {
     PointerLock { surface: Id, is_active: bool },
     XdgSurface { surface: Id },
     Toplevel { xdg_surface: Id, title: Title },
-    Popup { xdg_surface: Id },
+    Popup { xdg_surface: Id, order: u32, is_told_to_close: bool },
     Subsurface { surface: Id },
-    Positioner { size: [u32; 2] },
+    Positioner(Box<Positioner>),
     Region(Option<Area>),
 }
 
@@ -101,6 +107,23 @@ pub struct Object<M> {
 pub struct Objects<M>(Vec<Option<Object<M>>>);
 
 impl Area {
+    pub const EMPTY: Self = Self { x: 0, y: 0, width: 0, height: 0 };
+
+    pub fn is_empty(self) -> bool {
+        self.width <= 0 || self.height <= 0
+    }
+
+    pub fn and(self, other: Self) -> Self {
+        let (x, y) = (self.x.max(other.x), self.y.max(other.y));
+        let right = self.x.saturating_add(self.width).min(other.x.saturating_add(other.width));
+        let bottom = self.y.saturating_add(self.height).min(other.y.saturating_add(other.height));
+        Self { x, y, width: right.saturating_sub(x).max(0), height: bottom.saturating_sub(y).max(0) }
+    }
+
+    pub fn moved_by(self, [right, down]: [i32; 2]) -> Self {
+        Self { x: self.x.wrapping_add(right), y: self.y.wrapping_add(down), ..self }
+    }
+
     pub fn has(self, x: i32, y: i32) -> bool {
         x >= self.x && y >= self.y && x < self.x.wrapping_add(self.width) && y < self.y.wrapping_add(self.height)
     }
@@ -119,13 +142,25 @@ impl<M> Surface<M> {
             content: None,
             attached: NO_OBJECT,
             is_newly_attached: false,
+            shown_buffer: NO_OBJECT,
+            damage: Area::EMPTY,
             role: None,
             role_object: NO_OBJECT,
             frame: NO_OBJECT,
             parent: NO_OBJECT,
             place: [0, 0],
+            width_of_shadow: [0, 0],
             input: Input::Everywhere,
         }
+    }
+
+    pub fn size(&self) -> Option<[u32; 2]> {
+        self.content.as_ref().map(|content| [content.layout.width, content.layout.height])
+    }
+
+    fn place_on_parent(&self) -> [i32; 2] {
+        let shadow = if self.role == Some(Role::Popup) { self.width_of_shadow } else { [0, 0] };
+        [0, 1].map(|axis| self.place[axis].wrapping_sub(shadow[axis]))
     }
 }
 
@@ -143,7 +178,7 @@ impl<M> Kind<M> {
             Self::Toplevel { .. } => Interface::Toplevel,
             Self::Popup { .. } => Interface::Popup,
             Self::Subsurface { .. } => Interface::Subsurface,
-            Self::Positioner { .. } => Interface::Positioner,
+            Self::Positioner(_) => Interface::Positioner,
             Self::Region(_) => Interface::Region,
         }
     }
@@ -151,7 +186,7 @@ impl<M> Kind<M> {
     fn link(&mut self) -> Option<&mut Id> {
         match self {
             Self::XdgSurface { surface: link } | Self::Subsurface { surface: link } => Some(link),
-            Self::Toplevel { xdg_surface: link, .. } | Self::Popup { xdg_surface: link } => Some(link),
+            Self::Toplevel { xdg_surface: link, .. } | Self::Popup { xdg_surface: link, .. } => Some(link),
             _ => None,
         }
     }
@@ -222,7 +257,7 @@ impl<M: Memory> Objects<M> {
         };
         let id = match kind {
             Kind::XdgSurface { surface } | Kind::Subsurface { surface } => Some(*surface),
-            Kind::Toplevel { xdg_surface, .. } | Kind::Popup { xdg_surface } => of_xdg(*xdg_surface),
+            Kind::Toplevel { xdg_surface, .. } | Kind::Popup { xdg_surface, .. } => of_xdg(*xdg_surface),
             _ => None,
         };
         id.filter(|&id| self.surface(id).is_some())
@@ -239,18 +274,68 @@ impl<M: Memory> Objects<M> {
         }
     }
 
-    pub fn visit_from_back<'a>(&'a self, root: Id, mut visit: impl FnMut(Id, &'a Surface<M>, [i32; 2]) -> bool) {
-        const DEEPEST: usize = 4;
-        const MOST_PARENTS: usize = 16;
-        if self.surface(root).is_some_and(|surface| !visit(root, surface, [0, 0])) {
-            return;
+    fn next_popup(&self, before: u32) -> Option<(u32, Id)> {
+        let popups = self.iter().filter_map(|object| match object.kind {
+            Kind::Popup { order, .. } if order > before => Some((order, self.surface_with_role(&object.kind)?)),
+            _ => None,
+        });
+        popups.min()
+    }
+
+    pub fn take_newest_open_popup(&mut self) -> Option<Id> {
+        let open = self.iter_mut().filter_map(|object| match &mut object.kind {
+            Kind::Popup { order, is_told_to_close, .. } if !*is_told_to_close => {
+                Some((*order, object.id, is_told_to_close))
+            }
+            _ => None,
+        });
+        let (_, id, is_told_to_close) = open.max_by_key(|(order, ..)| *order)?;
+        *is_told_to_close = true;
+        Some(id)
+    }
+
+    pub fn place_in(&self, window: Id, id: Id) -> Option<[i32; 2]> {
+        const MOST_PARENTS: usize = 2 * DEEPEST;
+        let (mut at, mut place) = (id, [0_i32; 2]);
+        for _ in 0..=MOST_PARENTS {
+            if at == window {
+                return Some(place);
+            }
+            let surface = self.surface(at)?;
+            let [x, y] = surface.place_on_parent();
+            (at, place) = (surface.parent, [place[0].wrapping_add(x), place[1].wrapping_add(y)]);
         }
-        let mut parents = [(root, [0_i32; 2]); MOST_PARENTS];
+        None
+    }
+
+    pub fn visit_from_back<'a>(&'a self, window: Id, mut visit: impl FnMut(Id, &'a Surface<M>, [i32; 2]) -> bool) {
+        let mut goes_on = self.visit_without_popups(window, [0, 0], &mut visit);
+        let mut before = 0;
+        while goes_on && let Some((order, popup)) = self.next_popup(before) {
+            before = order;
+            if let Some(place) = self.place_in(window, popup).filter(|_| popup != window) {
+                goes_on = self.visit_without_popups(popup, place, &mut visit);
+            }
+        }
+    }
+
+    pub fn visit_without_popups<'a>(
+        &'a self,
+        root: Id,
+        place: [i32; 2],
+        mut visit: impl FnMut(Id, &'a Surface<M>, [i32; 2]) -> bool,
+    ) -> bool {
+        const MOST_PARENTS: usize = 16;
+        if self.surface(root).is_some_and(|surface| !visit(root, surface, place)) {
+            return false;
+        }
+        let mut parents = [(root, place); MOST_PARENTS];
         let mut count = 1;
         for _ in 0..DEEPEST {
             let mut children = [(NO_OBJECT, [0, 0]); MOST_PARENTS];
             let mut found = 0;
-            for (id, surface) in self.surfaces().filter(|(_, surface)| surface.parent != NO_OBJECT) {
+            let is_child = |surface: &Surface<M>| surface.parent != NO_OBJECT && surface.role != Some(Role::Popup);
+            for (id, surface) in self.surfaces().filter(|(_, surface)| is_child(surface)) {
                 let parent = parents[..count].iter().find(|(parent, _)| *parent == surface.parent);
                 let Some(&(_, [x, y])) = parent else { continue };
                 let place = [x.wrapping_add(surface.place[0]), y.wrapping_add(surface.place[1])];
@@ -259,11 +344,12 @@ impl<M: Memory> Objects<M> {
                     found += 1;
                 }
                 if !visit(id, surface, place) {
-                    return;
+                    return false;
                 }
             }
             (parents, count) = (children, found);
         }
+        true
     }
 
     fn has_content_below(&self, id: Id) -> bool {

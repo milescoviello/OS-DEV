@@ -41,6 +41,10 @@ impl Memory for Pixels {
         }
     }
 
+    fn is_a_copy(&self) -> bool {
+        self.drawn_by_card.is_some()
+    }
+
     fn bytes(&self) -> usize {
         let info = self.file.file().info();
         (if info.size > 0 { info.size } else { info.room }) as usize

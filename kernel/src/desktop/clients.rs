@@ -1,5 +1,5 @@
 use desktop::Line;
-use desktop::system::{Client, Clients};
+use desktop::system::{Change, Client, Clients, Wish};
 use draw::Surface;
 
 use super::Kernel;
@@ -36,8 +36,24 @@ impl Clients for Kernel {
         })
     }
 
-    fn take_client_change(&mut self) -> bool {
-        with_server(|server| server.take_change())
+    fn take_client_change(&mut self, index: usize) -> Option<Change> {
+        Some(match with_server(|server| server.take_change(index))? {
+            wayland::Change::Window => Change::Window,
+            wayland::Change::Part(wayland::Area { x, y, width, height }) => {
+                Change::Part { place: [x, y], size: [width, height] }
+            }
+        })
+    }
+
+    fn take_client_wish(&mut self, index: usize) -> Option<Wish> {
+        Some(match with_server(|server| server.take_wish(index))? {
+            wayland::Wish::Fill => Wish::Fill,
+            wayland::Wish::Restore => Wish::Restore,
+        })
+    }
+
+    fn resize_client(&mut self, index: usize, size: [i32; 2], is_filled: bool) {
+        with_server(|server| server.set_size(index, size.map(|size| size.max(1).cast_unsigned()), is_filled));
     }
 
     fn focus_client(&mut self, index: usize) {

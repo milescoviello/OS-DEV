@@ -79,6 +79,24 @@ fn over(above: u32, below: u32) -> u32 {
     })
 }
 
+fn draw_over(row: &mut [u32], source: &[u32]) {
+    const BLOCK: usize = 8;
+    const OPAQUE: u32 = 0xFF << 24;
+    let len = row.len().min(source.len());
+    let (blocks, last) = row[..len].as_chunks_mut::<BLOCK>();
+    let (sources, last_source) = source[..len].as_chunks::<BLOCK>();
+    for (pixels, colors) in blocks.iter_mut().zip(sources) {
+        let least = colors.iter().fold(OPAQUE, |least, color| least & color);
+        let most = colors.iter().fold(0, |most, color| most | color);
+        if least == OPAQUE {
+            *pixels = colors.map(|color| color & RGB);
+        } else if most & OPAQUE != 0 {
+            pixels.iter_mut().zip(colors).for_each(|(pixel, &color)| *pixel = over(color, *pixel));
+        }
+    }
+    last.iter_mut().zip(last_source).for_each(|(pixel, &color)| *pixel = over(color, *pixel));
+}
+
 pub struct Surface<'a> {
     pixels: &'a mut [u32],
     row: usize,
@@ -233,8 +251,10 @@ impl<'a> Surface<'a> {
         let rows = layer.pixels.chunks(layer.row.max(1)).skip(skipped_rows);
         for (row, source) in self.rows(shown).zip(rows) {
             let source = source.get(skipped_columns..).unwrap_or_default();
-            for (pixel, &color) in row.iter_mut().zip(source) {
-                *pixel = if layer.has_alpha { over(color, *pixel) } else { color & RGB };
+            if layer.has_alpha {
+                draw_over(row, source);
+            } else {
+                row.iter_mut().zip(source).for_each(|(pixel, color)| *pixel = color & RGB);
             }
         }
     }
@@ -294,5 +314,28 @@ impl<'a> Surface<'a> {
         let [across, down] = [whole[0] / size[0].max(1), whole[1] / size[1].max(1)];
         let (pixels, row) = (&*self.pixels, self.row);
         (size, move |x, y| pixels[y * down * row + x * across])
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_row_is_like_its_pixels() {
+        let alphas = [255, 255, 255, 255, 0, 0, 0, 0, 128, 0, 255, 1];
+        let above: [u32; 48] = core::array::from_fn(|index| {
+            let alpha = alphas[index / 4];
+            alpha << 24 | (alpha / 2) << 16 | (index as u32).min(alpha) << 8 | (alpha / 3)
+        });
+        let below: [u32; 48] = core::array::from_fn(|index| index as u32 * 0x01_0305);
+        for (start, end) in (0..9).flat_map(|start| (30..=48).map(move |end| (start, end))) {
+            let mut row = below;
+            draw_over(&mut row[start..end], &above[start..end]);
+            for index in 0..48 {
+                let is_drawn = (start..end).contains(&index);
+                assert_eq!(row[index], if is_drawn { over(above[index], below[index]) } else { below[index] });
+            }
+        }
     }
 }

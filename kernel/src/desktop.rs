@@ -105,8 +105,8 @@ impl System for Kernel {
         mouse::draw(surface, x, y);
     }
 
-    fn copy_wallpaper(&self, scene: &mut [u32]) {
-        wallpaper::copy_to(scene);
+    fn copy_wallpaper(&self, scene: &mut Surface, part: Rect) {
+        wallpaper::copy_to(scene, part);
     }
 
     fn set_wallpaper(&mut self, path: &[u8]) -> bool {

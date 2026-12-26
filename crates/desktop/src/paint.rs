@@ -50,6 +50,20 @@ impl Area {
         self.x < other.right() && other.x < self.right() && self.y < other.bottom() && other.y < self.bottom()
     }
 
+    pub fn holds(self, other: Self) -> bool {
+        self.and(other) == other
+    }
+
+    pub fn and(self, other: Self) -> Self {
+        let (x, y) = (self.x.max(other.x), self.y.max(other.y));
+        let (right, bottom) = (self.right().min(other.right()), self.bottom().min(other.bottom()));
+        Self { x, y, width: (right - x).max(0), height: (bottom - y).max(0) }
+    }
+
+    pub fn is_empty(self) -> bool {
+        self.width <= 0 || self.height <= 0
+    }
+
     pub fn grown(self, by: i32) -> Self {
         Self::new(self.x - by, self.y - by, self.width + 2 * by, self.height + 2 * by)
     }

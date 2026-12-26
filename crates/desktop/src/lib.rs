@@ -32,12 +32,11 @@ use draw::Surface;
 
 use files::{Files, Folder};
 use keyboard::Modifiers;
-use layout::{Half, Layout, TASKBAR};
+use layout::{Half, Layout};
 use overlays::Overlays;
 use pages::MachinePage;
 use paint::{Area, color};
 use pointer::Mouse;
-use scene::draw_clock;
 use statistics::Statistics;
 use system::System;
 pub use text::{Line, Path, Text};
@@ -63,6 +62,7 @@ pub struct Desktop<S: System> {
     next_screenshot: u32,
     second: Option<u64>,
     needs_drawing: bool,
+    changed: Vec<Area>,
     statistics: Statistics,
 }
 
@@ -94,6 +94,7 @@ impl<S: System> Desktop<S> {
             next_screenshot: 0,
             second: None,
             needs_drawing: false,
+            changed: Vec::new(),
             statistics: Statistics::default(),
         };
         desktop.open_first_windows();
@@ -118,26 +119,45 @@ impl<S: System> Desktop<S> {
 
     pub fn step(&mut self) {
         self.needs_drawing = false;
+        self.changed.clear();
         self.meet_programs();
-        let has_client_drawn = self.meet_clients();
+        self.meet_clients();
         self.meet_pages();
         self.fit_pictures();
         self.read_key_events();
         self.read_keys();
         self.read_pointer();
         self.remove_ended_windows();
-        self.show(has_client_drawn);
+        self.show();
+    }
+
+    fn note_change(&mut self, area: Area) {
+        if self.changed.try_reserve(1).is_ok() {
+            self.changed.push(area);
+        } else {
+            self.needs_drawing = true;
+        }
+    }
+
+    fn note_window(&mut self, index: usize) {
+        let Some(window) = self.windows.list().get(index) else { return };
+        if !window.is_hidden {
+            self.note_change(window.area);
+        }
+        if let Some(chip) = self.layout.chip(index) {
+            self.note_change(chip);
+        }
     }
 
     fn remove_ended_windows(&mut self) {
-        let (system, before) = (&mut self.system, self.windows.len());
+        let (system, before) = (&mut self.system, self.windows.everywhere().count());
         self.windows.remove_everywhere(|window| match window.content {
             Content::Program(program) => !system.is_alive(program) && system.clean_up(program),
             Content::Client(index) => !system.client(index).is_some_and(|client| client.has_window),
             _ => false,
         });
         self.has_client_window = self.windows.everywhere().any(|window| window.client().is_some());
-        if self.windows.len() < before {
+        if self.windows.everywhere().count() < before {
             self.mouse.release();
             self.overlays.context = None;
             self.needs_drawing = true;
@@ -151,23 +171,28 @@ impl<S: System> Desktop<S> {
         }
     }
 
-    fn show(&mut self, has_client_drawn: bool) {
+    fn show(&mut self) {
         let second = self.system.ms() / 1000;
         let is_new_second = self.second.replace(second) != Some(second);
         self.needs_drawing |= self.system.take_wallpaper_change();
         let has_moved = self.mouse.has_changed();
         self.needs_drawing |= has_moved && self.mouse.moves_window();
+        if let Some(context) = self.overlays.context.as_ref().filter(|_| has_moved) {
+            self.note_change(context.area);
+        }
         let front = self.windows.front().and_then(Window::program);
-        self.needs_drawing |= is_new_second && front.is_some_and(|program| self.system.has_caret(program));
+        if is_new_second && front.is_some_and(|program| self.system.has_caret(program)) {
+            self.note_window(self.windows.len() - 1);
+        }
         if self.needs_drawing {
             self.show_everything();
-        } else if has_client_drawn {
-            self.show_clients();
-        }
-        if !self.needs_drawing && is_new_second {
-            self.show_clock(has_moved);
-        } else if !self.needs_drawing && has_moved {
-            self.show_cursor();
+        } else {
+            if is_new_second {
+                self.note_change(self.layout.clock());
+            }
+            if !self.changed.is_empty() || has_moved {
+                self.show_changes();
+            }
         }
         self.mouse.keep();
     }
@@ -184,39 +209,30 @@ impl<S: System> Desktop<S> {
         self.statistics.add_whole([drawn - start, self.system.cycles() - drawn], &self.system);
     }
 
-    fn show_clients(&mut self) {
+    fn show_changes(&mut self) {
+        let mut changed = core::mem::take(&mut self.changed);
         let start = self.system.cycles();
         self.on_scene(|desktop, surface| {
-            for index in 0..desktop.windows.len() {
-                let list = desktop.windows.list();
-                let covers = |below: &Window<S::Program>| {
-                    below.client().is_some() && !below.is_hidden && below.area.overlaps(list[index].area)
-                };
-                let is_drawn = list[index].client().is_some() || list[..index].iter().any(covers);
-                if is_drawn && !list[index].is_hidden {
-                    desktop.draw_window(surface, index);
-                }
+            for &area in &changed {
+                desktop.draw_part(surface, area);
             }
         });
         let drawn = self.system.cycles();
-        self.show_scene();
-        self.statistics.add_part([drawn - start, self.system.cycles() - drawn], &self.system);
-    }
-
-    fn show_clock(&mut self, has_moved: bool) {
-        let clock = self.layout.clock();
-        let area = Area { y: self.layout.taskbar_top(), height: TASKBAR, ..clock };
         let [width, height] = S::CURSOR_SIZE;
-        if area.overlaps(Area::new(self.cursor[0], self.cursor[1], width, height)) {
-            self.draw_scene();
-            return self.show_scene();
+        let cursor_area = |[x, y]: [i32; 2]| Area::new(x, y, width, height);
+        let before = cursor_area(self.cursor);
+        changed.iter().for_each(|&area| self.copy_to_back(area));
+        self.copy_to_back(before);
+        self.draw_cursor();
+        let now = cursor_area(self.cursor);
+        for area in changed.iter().copied().chain([before, now].into_iter().take(if before == now { 1 } else { 2 })) {
+            self.system.show_part(&self.back, area.into());
         }
-        self.on_scene(|desktop, surface| draw_clock(surface, &desktop.layout, desktop.system.date()));
-        self.copy_to_back(area);
-        self.system.show_part(&self.back, area.into());
-        if has_moved {
-            self.show_cursor();
+        if !changed.is_empty() {
+            self.statistics.add_part([drawn - start, self.system.cycles() - drawn], &self.system);
         }
+        changed.clear();
+        self.changed = changed;
     }
 
     fn copy_to_back(&mut self, area: Area) {
@@ -239,15 +255,5 @@ impl<S: System> Desktop<S> {
         self.back.copy_from_slice(&self.scene);
         self.draw_cursor();
         self.system.show(&self.back);
-    }
-
-    fn show_cursor(&mut self) {
-        let [width, height] = S::CURSOR_SIZE;
-        let area = |[x, y]: [i32; 2]| Area::new(x, y, width, height);
-        let before = area(self.cursor);
-        self.copy_to_back(before);
-        self.draw_cursor();
-        self.system.show_part(&self.back, before.into());
-        self.system.show_part(&self.back, area(self.cursor).into());
     }
 }

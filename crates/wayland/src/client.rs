@@ -1,8 +1,10 @@
 use alloc::boxed::Box;
 use alloc::vec::Vec;
 
+use crate::changes::Changes;
 use crate::host::{End, Host, Memory};
 use crate::objects::{Area, Content, Format, Input, Kind, Layout, Objects, Plane, Pool, Role, Surface};
+use crate::popup::Positioner;
 use crate::protocol::{self as event, Interface, Request};
 use crate::text::Title;
 use crate::wire::{Event, Id, NO_OBJECT, Token};
@@ -41,6 +43,19 @@ pub struct Commit {
     pub size: [u32; 2],
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Wish {
+    Fill,
+    Restore,
+}
+
+#[derive(Clone, Copy, Default, PartialEq, Eq)]
+struct Shape {
+    size: [u32; 2],
+    is_maximized: bool,
+    is_fullscreen: bool,
+}
+
 pub struct Client<M> {
     pub end: End,
     pub incoming: Vec<u8>,
@@ -60,6 +75,12 @@ pub struct Client<M> {
     pub has_keyboard: bool,
     title: Title,
     logged_commits: u32,
+    pub changes: Changes,
+    waiting_frames: Vec<Id>,
+    shape: Shape,
+    was_maximized: bool,
+    pub wish: Option<Wish>,
+    popups_opened: u32,
 }
 
 pub struct Tokens(pub u32);
@@ -96,6 +117,12 @@ impl<M: Memory> Client<M> {
             has_keyboard: false,
             title: Title::EMPTY,
             logged_commits: 0,
+            changes: Changes::NONE,
+            waiting_frames: Vec::new(),
+            shape: Shape::default(),
+            was_maximized: false,
+            wish: None,
+            popups_opened: 0,
         })
     }
 
@@ -149,15 +176,21 @@ impl<M: Memory> Client<M> {
         self.delete_id(host, frame);
     }
 
-    fn take_frame(&mut self) -> Option<Id> {
-        let mut frames = self.objects.surfaces_mut().map(|surface| &mut surface.frame);
-        frames.find(|frame| **frame != NO_OBJECT).map(|frame| core::mem::replace(frame, NO_OBJECT))
+    fn wait_until_shown(&mut self, host: &mut impl Host, frame: Id) {
+        if self.waiting_frames.try_reserve(1).is_ok() {
+            self.waiting_frames.push(frame);
+        } else {
+            self.answer_frame(host, frame, host.ms());
+        }
     }
 
+    /// A client that gets this answer at once draws more pictures than anybody can see.
     pub fn answer_frames(&mut self, host: &mut impl Host) {
-        let ms = host.ms();
-        while let Some(frame) = self.take_frame() {
-            self.answer_frame(host, frame, ms);
+        if self.changes.is_empty() {
+            let ms = host.ms();
+            for frame in core::mem::take(&mut self.waiting_frames) {
+                self.answer_frame(host, frame, ms);
+            }
         }
     }
 
@@ -211,6 +244,9 @@ impl<M: Memory> Client<M> {
             Request::CreateLater => self.send(host, event::buffer_parameters::failed(object)),
             Request::Resize(bytes) => self.resize_pool(host, object, bytes as usize),
             Request::Attach(buffer) => self.attach(object, buffer),
+            Request::Damage(x, y, width, height) | Request::DamageBuffer(x, y, width, height) => {
+                self.damage(object, Area { x, y, width, height });
+            }
             Request::Frame(callback) => self.wait_for_frame(object, callback),
             Request::SetInputRegion(region) => self.set_input_region(object, region),
             Request::Commit => return self.commit(host, object),
@@ -226,14 +262,37 @@ impl<M: Memory> Client<M> {
             Request::SetCursor((), surface) => self.give_role(host, surface, Role::Cursor, object),
             Request::CreateDataSource(id) => self.add_stateless(id, Interface::DataSource),
             Request::GetDataDevice(id, ()) => self.add_stateless(id, Interface::DataDevice),
-            Request::CreatePositioner(id) => drop(self.objects.add(id, Kind::Positioner { size: [0, 0] })),
+            Request::CreatePositioner(id) => drop(self.objects.add(id, Kind::Positioner(Box::default()))),
             Request::GetXdgSurface(id, surface) => drop(self.objects.add(id, Kind::XdgSurface { surface })),
-            Request::SetSize(width, height) => self.set_positioner(object, [width, height]),
+            Request::SetSize(width, height) => self.set_positioner(object, |it| it.size = [width, height]),
+            Request::SetAnchorArea(x, y, width, height) => {
+                self.set_positioner(object, |it| it.anchor_area = Area { x, y, width, height });
+            }
+            Request::SetAnchor(edges) => self.set_positioner(object, |it| it.anchor = edges),
+            Request::SetGravity(edges) => self.set_positioner(object, |it| it.gravity = edges),
+            Request::SetAdjustment(ways) => self.set_positioner(object, |it| it.adjustment = ways),
+            Request::SetOffset(x, y) => self.set_positioner(object, |it| it.offset = [x, y]),
+            Request::SetWindowArea(x, y, (), ()) => self.set_shadow(object, [x, y]),
             Request::GetToplevel(id) => self.create_toplevel(host, object, id),
-            Request::GetPopup(id, (), positioner) => self.create_popup(host, object, id, positioner),
+            Request::GetPopup(id, parent, positioner) => self.create_popup(host, object, id, parent, positioner),
+            Request::Reposition(positioner, token) => {
+                self.send(host, event::popup::repositioned(object, token));
+                self.place_popup(host, object, positioner);
+            }
             Request::SetTitle(title) => self.set_title(host, object, title),
-            Request::SetMaximized => self.configure_maximized(host, object, true),
-            Request::UnsetMaximized => self.configure_maximized(host, object, false),
+            Request::SetMaximized => self.wish = Some(Wish::Fill),
+            Request::UnsetMaximized => self.wish = Some(Wish::Restore),
+            Request::SetFullscreen(()) => {
+                self.was_maximized = self.shape.is_maximized;
+                self.shape.is_fullscreen = true;
+                self.wish = Some(Wish::Fill);
+                self.tell_shape(host);
+            }
+            Request::UnsetFullscreen => {
+                self.shape.is_fullscreen = false;
+                self.wish = (!self.was_maximized).then_some(Wish::Restore);
+                self.tell_shape(host);
+            }
             Request::GetToken(id) => self.add_stateless(id, Interface::ActivationToken),
             Request::Activate(()) => self.enter_keyboard(host),
             Request::CommitToken => self.send_token(host, tokens, object),
@@ -380,8 +439,10 @@ impl<M: Memory> Client<M> {
 
     fn move_subsurface(&mut self, id: Id, place: [i32; 2]) {
         let Some(&Kind::Subsurface { surface }) = self.objects.get(id) else { return };
-        if let Some(surface) = self.objects.surface_mut(surface) {
-            surface.place = place;
+        if let Some(surface) = self.objects.surface_mut(surface)
+            && core::mem::replace(&mut surface.place, place) != place
+        {
+            self.changes.add_window();
         }
     }
 
@@ -451,34 +512,67 @@ impl<M: Memory> Client<M> {
         }
     }
 
+    fn damage(&mut self, id: Id, area: Area) {
+        const FAR: i32 = 1 << 24;
+        const EVERYWHERE: Area = Area { x: -FAR, y: -FAR, width: 2 * FAR, height: 2 * FAR };
+        if let Some(surface) = self.objects.surface_mut(id) {
+            let area = area.and(EVERYWHERE);
+            let before = surface.damage;
+            surface.damage = if before.is_empty() { area } else { before.around(area) };
+        }
+    }
+
+    fn give_back(&mut self, host: &mut impl Host, buffer: Id) {
+        let is_buffer = matches!(self.objects.get(buffer), Some(Kind::Buffer(_)));
+        if is_buffer && !self.objects.surfaces().any(|(_, surface)| surface.shown_buffer == buffer) {
+            self.send(host, event::buffer::release(buffer));
+        }
+    }
+
     fn commit(&mut self, host: &mut impl Host, id: Id) -> Option<Commit> {
-        let attached = self.objects.surface(id)?.attached;
-        let buffer = match self.objects.get(attached) {
-            Some(Kind::Buffer(content)) => Some(content.clone()),
-            _ => None,
-        };
         let surface = self.objects.surface_mut(id)?;
-        let is_new = core::mem::replace(&mut surface.is_newly_attached, false);
         let frame = core::mem::replace(&mut surface.frame, NO_OBJECT);
-        let mut commit = None;
-        match buffer {
-            Some(Some(content)) => {
-                commit = Some(Commit { surface: id, size: [content.layout.width, content.layout.height] });
-                if is_new {
-                    content.memory.fetch(&content.layout);
-                }
-                self.log_commit(host, id, &content);
-                self.objects.surface_mut(id)?.content = Some(content);
-                self.send(host, event::buffer::release(attached));
-            }
-            None if is_new && attached == NO_OBJECT => surface.content = None,
-            _ if is_new => host.log(format_args!("[wl] commit: surface {id} has no usable buffer {attached}")),
-            _ => {}
+        let damage = core::mem::replace(&mut surface.damage, Area::EMPTY);
+        let size_before = surface.size();
+        if core::mem::replace(&mut surface.is_newly_attached, false) {
+            self.show_attached(host, id);
         }
         if frame != NO_OBJECT {
-            self.answer_frame(host, frame, host.ms() / 10 * 10);
+            self.wait_until_shown(host, frame);
         }
-        commit
+        let size = self.objects.surface(id)?.size();
+        let place = self.objects.window().and_then(|window| self.objects.place_in(window, id));
+        if size != size_before {
+            self.changes.add_window();
+        } else if let Some((place, [width, height])) = place.zip(size) {
+            let whole = Area { x: 0, y: 0, width: width as i32, height: height as i32 };
+            self.changes.add(damage.and(whole).moved_by(place));
+        }
+        size.map(|size| Commit { surface: id, size })
+    }
+
+    fn show_attached(&mut self, host: &mut impl Host, id: Id) {
+        let Some(surface) = self.objects.surface(id) else { return };
+        let attached = surface.attached;
+        let content = match self.objects.get(attached) {
+            Some(Kind::Buffer(Some(content))) => Some(content.clone()),
+            _ if attached == NO_OBJECT => None,
+            _ => return host.log(format_args!("[wl] commit: surface {id} has no usable buffer {attached}")),
+        };
+        let is_copied = content.as_ref().is_some_and(|content| content.memory.is_a_copy());
+        if let Some(content) = &content {
+            content.memory.fetch(&content.layout);
+            self.log_commit(host, id, content);
+        }
+        let Some(surface) = self.objects.surface_mut(id) else { return };
+        surface.content = content;
+        let before = core::mem::replace(&mut surface.shown_buffer, if is_copied { NO_OBJECT } else { attached });
+        if before != attached {
+            self.give_back(host, before);
+        }
+        if is_copied {
+            self.give_back(host, attached);
+        }
     }
 
     fn log_commit(&mut self, host: &mut impl Host, id: Id, content: &Content<M>) {
@@ -517,24 +611,30 @@ impl<M: Memory> Client<M> {
         }
     }
 
-    fn set_positioner(&mut self, id: Id, wanted: [u32; 2]) {
-        if let Some(Kind::Positioner { size }) = self.objects.get_mut(id) {
-            *size = wanted;
+    fn set_positioner(&mut self, id: Id, set: impl FnOnce(&mut Positioner)) {
+        if let Some(Kind::Positioner(positioner)) = self.objects.get_mut(id) {
+            set(positioner);
         }
     }
 
-    fn configure_toplevel(
-        &mut self,
-        host: &mut impl Host,
-        id: Id,
-        xdg_surface: Id,
-        size: [u32; 2],
-        is_maximized: bool,
-    ) {
+    fn set_shadow(&mut self, xdg_surface: Id, width: [i32; 2]) {
+        let Some(&Kind::XdgSurface { surface }) = self.objects.get(xdg_surface) else { return };
+        if let Some(surface) = self.objects.surface_mut(surface) {
+            surface.width_of_shadow = width;
+        }
+    }
+
+    fn configure_toplevel(&mut self, host: &mut impl Host, id: Id, xdg_surface: Id) {
         const MAXIMIZED: u32 = 1;
+        const FULLSCREEN: u32 = 2;
         const ACTIVATED: u32 = 4;
-        let states: &[u32] = if is_maximized { &[MAXIMIZED, ACTIVATED] } else { &[ACTIVATED] };
-        self.send(host, event::toplevel::configure(id, size[0], size[1], states));
+        let Shape { size: [width, height], is_maximized, is_fullscreen } = self.shape;
+        let states: &[u32] = match (is_maximized, is_fullscreen) {
+            (_, true) => &[FULLSCREEN, ACTIVATED],
+            (true, false) => &[MAXIMIZED, ACTIVATED],
+            (false, false) => &[ACTIVATED],
+        };
+        self.send(host, event::toplevel::configure(id, width, height, states));
         let serial = self.next_serial();
         self.send(host, event::xdg_surface::configure(xdg_surface, serial));
     }
@@ -548,28 +648,75 @@ impl<M: Memory> Client<M> {
             self.has_pointer = false;
             self.has_keyboard = false;
         }
-        self.configure_toplevel(host, id, xdg_surface, [0, 0], false);
+        self.shape = Shape::default();
+        self.configure_toplevel(host, id, xdg_surface);
     }
 
-    fn configure_maximized(&mut self, host: &mut impl Host, id: Id, is_maximized: bool) {
-        let Some(&Kind::Toplevel { xdg_surface, .. }) = self.objects.get(id) else { return };
-        let is_there = matches!(self.objects.get(xdg_surface), Some(Kind::XdgSurface { .. }));
-        let size = if is_maximized { host.screen_size() } else { [0, 0] };
-        self.configure_toplevel(host, id, if is_there { xdg_surface } else { id }, size, is_maximized);
-    }
-
-    fn create_popup(&mut self, host: &mut impl Host, xdg_surface: Id, id: Id, positioner: Id) {
-        let Some(&Kind::XdgSurface { surface }) = self.objects.get(xdg_surface) else { return };
-        let size = match self.objects.get(positioner) {
-            Some(Kind::Positioner { size }) => size.map(|size| size.max(1)),
-            _ => [1, 1],
-        };
-        if self.objects.add(id, Kind::Popup { xdg_surface }) {
-            self.give_role(host, surface, Role::Popup, id);
+    fn tell_shape(&mut self, host: &mut impl Host) {
+        let Some(window) = self.objects.window() else { return };
+        let Some(id) = self.objects.surface(window).map(|surface| surface.role_object) else { return };
+        if let Some(&Kind::Toplevel { xdg_surface, .. }) = self.objects.get(id) {
+            self.configure_toplevel(host, id, xdg_surface);
         }
-        self.send(host, event::popup::configure(id, 0, 0, size[0], size[1]));
+    }
+
+    pub fn set_size(&mut self, host: &mut impl Host, size: [u32; 2], is_maximized: bool) {
+        let shape = Shape { size, is_maximized, ..self.shape };
+        if core::mem::replace(&mut self.shape, shape) != shape {
+            self.tell_shape(host);
+        }
+    }
+
+    fn create_popup(&mut self, host: &mut impl Host, xdg_surface: Id, id: Id, parent: Id, positioner: Id) {
+        let Some(&Kind::XdgSurface { surface }) = self.objects.get(xdg_surface) else { return };
+        self.popups_opened += 1;
+        if !self.objects.add(id, Kind::Popup { xdg_surface, order: self.popups_opened, is_told_to_close: false }) {
+            return;
+        }
+        self.give_role(host, surface, Role::Popup, id);
+        let parent = match self.objects.get(parent) {
+            Some(&Kind::XdgSurface { surface }) => surface,
+            _ => NO_OBJECT,
+        };
+        if let Some(popup) = self.objects.surface_mut(surface).filter(|popup| popup.role == Some(Role::Popup)) {
+            popup.parent = parent;
+        }
+        self.place_popup(host, id, positioner);
+    }
+
+    fn room_around(&self, parent: Id) -> Option<Area> {
+        let window = self.objects.window()?;
+        let [width, height] = self.objects.surface(window)?.size()?;
+        let [x, y] = self.objects.place_in(window, parent)?;
+        let [left, top] = self.objects.surface(parent)?.width_of_shadow;
+        let whole = Area { x: 0, y: 0, width: width as i32, height: height as i32 };
+        Some(whole.moved_by([x, y].map(i32::wrapping_neg)).moved_by([left, top].map(i32::wrapping_neg)))
+    }
+
+    fn place_popup(&mut self, host: &mut impl Host, id: Id, positioner: Id) {
+        let Some(&Kind::Popup { xdg_surface, .. }) = self.objects.get(id) else { return };
+        let Some(&Kind::XdgSurface { surface }) = self.objects.get(xdg_surface) else { return };
+        let positioner = match self.objects.get(positioner) {
+            Some(Kind::Positioner(positioner)) => **positioner,
+            _ => Positioner::default(),
+        };
+        let parent = self.objects.surface(surface).map_or(NO_OBJECT, |popup| popup.parent);
+        let room = self.room_around(parent).unwrap_or(positioner.anchor_area);
+        let Area { x, y, width, height } = positioner.place_in(room);
+        let [left, top] = self.objects.surface(parent).map_or([0, 0], |parent| parent.width_of_shadow);
+        if let Some(popup) = self.objects.surface_mut(surface) {
+            popup.place = [x.wrapping_add(left), y.wrapping_add(top)];
+        }
+        self.changes.add_window();
+        self.send(host, event::popup::configure(id, [x, y], [width, height]));
         let serial = self.next_serial();
         self.send(host, event::xdg_surface::configure(xdg_surface, serial));
+    }
+
+    pub fn close_popups(&mut self, host: &mut impl Host) {
+        while let Some(popup) = self.objects.take_newest_open_popup() {
+            self.send(host, event::popup::popup_done(popup));
+        }
     }
 
     fn set_title(&mut self, host: &mut impl Host, id: Id, text: &[u8]) {
@@ -578,6 +725,7 @@ impl<M: Memory> Client<M> {
         if let Some(Kind::Toplevel { title, .. }) = self.objects.get_mut(id) {
             *title = self.title;
         }
+        self.changes.add_window();
         host.log(format_args!("[wl] toplevel title: \"{}\"", self.title.get().escape_ascii()));
     }
 
@@ -590,7 +738,7 @@ impl<M: Memory> Client<M> {
         let Some(kind) = self.objects.get(id) else { return };
         let with_role = self.objects.surface_with_role(kind);
         match kind.interface() {
-            Interface::Surface => self.forget_surface(id),
+            Interface::Surface => self.forget_surface(host, id),
             Interface::Buffer => self.forget_buffer(id),
             Interface::Pointer => {
                 self.pointers.retain(|pointer| pointer.id != id);
@@ -608,12 +756,20 @@ impl<M: Memory> Client<M> {
                 surface.role_object = NO_OBJECT;
             }
             surface.content = None;
+            let buffer = core::mem::replace(&mut surface.shown_buffer, NO_OBJECT);
+            self.give_back(host, buffer);
+            self.changes.add_window();
         }
         self.objects.remove(id);
         self.delete_id(host, id);
     }
 
-    fn forget_surface(&mut self, id: Id) {
+    fn forget_surface(&mut self, host: &mut impl Host, id: Id) {
+        if let Some(surface) = self.objects.surface_mut(id) {
+            let buffer = core::mem::replace(&mut surface.shown_buffer, NO_OBJECT);
+            self.give_back(host, buffer);
+            self.changes.add_window();
+        }
         if self.window == id {
             self.window = NO_OBJECT;
             self.has_pointer = false;
@@ -629,9 +785,14 @@ impl<M: Memory> Client<M> {
     }
 
     fn forget_buffer(&mut self, id: Id) {
-        for surface in self.objects.surfaces_mut().filter(|surface| surface.attached == id) {
-            surface.attached = NO_OBJECT;
-            surface.is_newly_attached = false;
+        for surface in self.objects.surfaces_mut() {
+            if surface.attached == id {
+                surface.attached = NO_OBJECT;
+                surface.is_newly_attached = false;
+            }
+            if surface.shown_buffer == id {
+                surface.shown_buffer = NO_OBJECT;
+            }
         }
     }
 }

@@ -1,5 +1,3 @@
-use alloc::vec::Vec;
-
 use draw::{Rect, Surface};
 
 use crate::icons;
@@ -28,7 +26,7 @@ fn title<S: System>(window: &Window<S::Program>, system: &S) -> Line {
     }
 }
 
-pub fn draw_clock(surface: &mut Surface, layout: &Layout, date: Date) {
+fn draw_clock(surface: &mut Surface, layout: &Layout, date: Date) {
     let area = layout.clock();
     let Date { year, month, day, hour, minute, second } = date;
     let text = Line::format(format_args!("{year:04}-{month:02}-{day:02}  {hour:02}:{minute:02}:{second:02}"));
@@ -80,7 +78,7 @@ impl<S: System> Desktop<S> {
         }
     }
 
-    pub fn draw_window(&mut self, surface: &mut Surface, index: usize) {
+    fn draw_window(&mut self, surface: &mut Surface, index: usize) {
         let is_focused = index + 1 == self.windows.len();
         let area = self.windows.list()[index].area;
         let Area { x, y, width, height } = area;
@@ -238,23 +236,40 @@ impl<S: System> Desktop<S> {
     }
 
     pub fn draw_scene(&mut self) {
-        let mut scene: Vec<u32> = core::mem::take(&mut self.scene);
-        self.system.copy_wallpaper(&mut scene);
-        self.scene = scene;
-        self.on_scene(|desktop, surface| {
-            for index in 0..desktop.windows.len() {
-                if !desktop.windows.list()[index].is_hidden {
-                    desktop.draw_window(surface, index);
-                }
+        let screen = Area::new(0, 0, self.layout.width, self.layout.height);
+        self.on_scene(|desktop, surface| desktop.draw_part(surface, screen));
+    }
+
+    fn is_covered(&self, index: usize, part: Area) -> bool {
+        const FRAME: i32 = 2;
+        let windows = self.windows.list();
+        let seen = windows[index].area.grown(FRAME).and(part);
+        seen.is_empty() || windows[index + 1..].iter().any(|above| !above.is_hidden && above.area.holds(seen))
+    }
+
+    pub fn draw_part(&mut self, surface: &mut Surface, part: Area) {
+        let part = part.and(Area::new(0, 0, self.layout.width, self.layout.height));
+        if part.is_empty() {
+            return;
+        }
+        if !self.windows.list().iter().any(|window| !window.is_hidden && window.area.holds(part)) {
+            self.system.copy_wallpaper(surface, part.into());
+        }
+        let surface = &mut surface.part(part.into());
+        for index in 0..self.windows.len() {
+            if !self.windows.list()[index].is_hidden && !self.is_covered(index, part) {
+                self.draw_window(surface, index);
             }
-            if let Some(half) = desktop.snaps_to {
-                let area = desktop.layout.half(half);
-                surface.change(area.into(), |color| mix(color, color::MAGENTA, 22, 100));
-                surface.outline(area, 2, color::MAGENTA);
-                surface.corners(area, 22);
-            }
-            desktop.draw_taskbar(surface);
-            desktop.draw_overlays(surface);
-        });
+        }
+        if let Some(half) = self.snaps_to {
+            let area = self.layout.half(half);
+            surface.change(area.into(), |color| mix(color, color::MAGENTA, 22, 100));
+            surface.outline(area, 2, color::MAGENTA);
+            surface.corners(area, 22);
+        }
+        if part.bottom() > self.layout.taskbar_top() {
+            self.draw_taskbar(surface);
+        }
+        self.draw_overlays(surface);
     }
 }
