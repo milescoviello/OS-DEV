@@ -180,6 +180,7 @@ pub fn run_programs(options: &Options) {
     prepare_files();
     if options.lxdesktop {
         browser::start_display();
+        options.programs().for_each(start_program);
         return log!("[lxabi] Linux environment ready; skipping the test suite (lxdesktop)");
     }
     if options.lxabitest && start::linux(b"/disk2/hellofree", &[]).is_none() {
