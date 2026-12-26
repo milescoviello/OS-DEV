@@ -42,7 +42,7 @@ calls! {
     SYS_aslr STDIO |a| => own::aslr_base(a.int(0));
     SYS_uffd_register VM |a| => own::uffd_register(a.word(0), a.word(1));
     SYS_uffd_read VM waits |_a| => own::uffd_read();
-    SYS_uffd_copy VM |a| => mappings::supply(a.word(0), a.input(1, a.len(2))?)?;
+    SYS_uffd_copy VM |a| => mappings::supply(a.word(0), &a.input(1, a.len(2))?)?;
     SYS_futex STDIO |a| => futex::futex(a.word(0), a.int(1), a.int(2), a.signed(3));
     SYS_oom STDIO |a| => memory_use::oom(a.int(0), a.int(1));
 }

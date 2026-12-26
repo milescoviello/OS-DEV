@@ -1,11 +1,12 @@
 use alloc::vec::Vec;
 use core::ffi::c_int;
 use core::fmt::{self, Write};
+use core::mem::MaybeUninit;
 
 use crate::cpu::Registers;
 use crate::files::Path;
 use crate::processes::{Process, rights};
-use crate::user;
+use crate::user::{self, Input, Output};
 use abi::{
     epoll_event, fiemap_extent, flock, mq_attr, rlimit, rusage, sembuf, siginfo, statvfs, statx, termios, tms, utsname,
 };
@@ -86,9 +87,12 @@ plain! {
 }
 
 pub fn read_plain<T: Plain>(address: u64) -> Option<T> {
-    let bytes = user::slice(address, size_of::<T>())?;
-    // SAFETY: the bytes are as many as the type has, and it can hold any.
-    Some(unsafe { bytes.as_ptr().cast::<T>().read_unaligned() })
+    let mut value = MaybeUninit::<T>::zeroed();
+    // SAFETY: the bytes are those of the value, and the type can hold any.
+    unsafe {
+        let bytes = core::slice::from_raw_parts_mut(value.as_mut_ptr().cast::<u8>(), size_of::<T>());
+        user::read(address, bytes).then(|| value.assume_init())
+    }
 }
 
 pub fn write_plain<T: Plain>(address: u64, value: T) -> Option<()> {
@@ -171,12 +175,36 @@ impl<'a> Arguments<'a> {
         self.process.is_none_or(|process| rights::may_open(process, path.bytes(), access))
     }
 
-    pub fn input(&self, at: usize, len: usize) -> Option<&[u8]> {
-        user::slice(self.word(at), len)
+    pub fn input(&self, at: usize, len: usize) -> Option<Input> {
+        user::input(self.word(at), len)
     }
 
-    pub fn output(&self, at: usize, len: usize) -> Option<&mut [u8]> {
-        user::slice_mut(self.word(at), len)
+    pub fn can_fill(&self, at: usize, len: usize) -> Option<()> {
+        user::prepare_write(self.word(at), len as u64).then_some(())
+    }
+
+    pub fn can_take(&self, at: usize, len: usize) -> Option<()> {
+        user::is_range_ready(self.word(at), len as u64).then_some(())
+    }
+
+    pub fn write_text(&self, at: usize, text: &[u8]) -> bool {
+        user::write(self.word(at), text) && user::write(self.word(at) + text.len() as u64, &[0])
+    }
+
+    pub fn output(&self, at: usize, len: usize) -> Option<Output> {
+        user::output(self.word(at), len)
+    }
+
+    pub fn fill<L: Copy + TryInto<usize>>(
+        &self,
+        at: usize,
+        len: usize,
+        run: impl FnOnce(&mut [u8]) -> Option<L>,
+    ) -> Option<L> {
+        let mut out = self.output(at, len)?;
+        let answer = run(&mut out)?;
+        out.give(answer.try_into().unwrap_or(0))?;
+        Some(answer)
     }
 
     pub fn read<T: Plain>(&self, at: usize) -> Option<T> {
@@ -206,13 +234,10 @@ impl<'a> Arguments<'a> {
 
     /// What prints can hold a lock, and the program's memory may have to be read from a disk first.
     pub fn print(&self, at: usize, room: usize, print: impl FnOnce(&mut dyn Write) -> fmt::Result) -> Option<usize> {
-        let out = self.output(at, room).filter(|out| !out.is_empty())?;
+        self.can_fill(at, room).filter(|()| room > 0)?;
         let mut printed = Printed { text: Vec::new(), most: room - 1 };
         // What does not fit is cut off.
         _ = print(&mut printed);
-        let len = printed.text.len();
-        out[..len].copy_from_slice(&printed.text);
-        out[len] = 0;
-        Some(len)
+        self.write_text(at, &printed.text).then_some(printed.text.len())
     }
 }

@@ -150,6 +150,10 @@ pub fn read_now(number: c_int, out: &mut [u8]) -> Outcome {
     read_unless(number, out, true)
 }
 
+pub fn read_part(number: c_int, out: &mut [u8], waits: bool) -> Outcome {
+    if waits { read(number, out) } else { read_now(number, out) }
+}
+
 fn read_unless(number: c_int, out: &mut [u8], gives_up: bool) -> Outcome {
     let slice = core::cell::RefCell::new(out);
     let outcome = run(

@@ -8,8 +8,8 @@ use super::time::now_seconds;
 use super::{Arguments, calls};
 use crate::descriptors::programs::{self as open_files, Sort, set_ends_at_exec, set_waits};
 use crate::files::{self, Path, binds, directory};
-use crate::log;
 use crate::processes::{enter_directory, names};
+use crate::{log, user};
 
 const NO_FOLLOW: u64 = 0x100;
 const EMPTY_NAME: u64 = 0x1000;
@@ -128,10 +128,7 @@ fn print_directory(a: &Arguments) -> Result<usize, Errno> {
     if len > room {
         return Err(ERANGE);
     }
-    let out = a.output(0, len)?;
-    out[..len - 1].copy_from_slice(seen);
-    out[len - 1] = 0;
-    Ok(len)
+    if a.write_text(0, seen) { Ok(len) } else { Err(EFAULT) }
 }
 
 fn status_at(a: &Arguments, flags_at: usize) -> Result<Status, Errno> {
@@ -194,8 +191,7 @@ fn read_link(a: &Arguments, directory: c_int, name_at: usize) -> Result<usize, E
         return Err(ENOENT);
     }
     let len = seen.len().min(a.len(name_at + 2));
-    a.output(name_at + 1, len)?.copy_from_slice(&seen[..len]);
-    Ok(len)
+    if user::write(a.word(name_at + 1), &seen[..len]) { Ok(len) } else { Err(EFAULT) }
 }
 
 fn open_again(a: &Arguments, name: &[u8], flags: u64) -> Option<Result<c_int, Errno>> {
@@ -262,10 +258,9 @@ fn open(a: &Arguments, directory: i32, name_at: usize) -> Result<c_int, Errno> {
 
 fn list(a: &Arguments) -> Result<usize, Errno> {
     let room = Some(a.signed(2)).filter(|&room| room > 0).ok_or(EINVAL)? as usize;
-    let out = a.output(1, room)?;
+    a.can_fill(1, room)?;
     let records = open_files::next_records(a.int(0), room).ok_or(EBADF)?.ok_or(ENOTDIR)?;
-    out[..records.len()].copy_from_slice(&records);
-    Ok(records.len())
+    if user::write(a.word(1), &records) { Ok(records.len()) } else { Err(EFAULT) }
 }
 
 fn volume_status(a: &Arguments) -> Result<(), Errno> {

@@ -112,11 +112,8 @@ fn give_up_paths(a: &Arguments) -> Option<()> {
 
 fn own_argument(a: &Arguments) -> Option<usize> {
     let argument = names(a.process?).argument.get();
-    let out = a.output(0, a.small_len(1)?)?;
-    let len = argument.len().min(out.len().checked_sub(1)?);
-    out[..len].copy_from_slice(&argument[..len]);
-    out[len] = 0;
-    Some(len)
+    let len = argument.len().min(a.small_len(1)?.checked_sub(1)?);
+    a.write_text(0, &argument[..len]).then_some(len)
 }
 
 calls! {
@@ -165,11 +162,11 @@ calls! {
     SYS_pledge NOTHING |a| => rights::promise(a.process?, rights::parse_promises(&a.text(0)?)?)?;
     SYS_unveil NOTHING |a| => give_up_paths(a)?;
     SYS_seccomp NOTHING |a| => trace::watch_calls_of(a.int(0));
-    SYS_seccomp_filter NOTHING |a| => rights::install_filter(a.process?, a.input(0, a.len(1))?)?;
+    SYS_seccomp_filter NOTHING |a| => rights::install_filter(a.process?, &a.input(0, a.len(1))?)?;
     SYS_seccomp_wait NOTHING |a| => { a.can_write::<[u64; 4]>(1)?; trace::wait_for_call(a.int(0))?.map_or(Some(0), |call| a.write(1, call).map(|()| 1))? };
     SYS_seccomp_reply NOTHING |a| => trace::answer_call(a.int(0), a.int(1), a.signed(2));
     SYS_singlestep NOTHING |a| => trace::start_steps(a.process?, a.registers, a.int(0));
     SYS_ptrace PROC |a| => trace::ptrace(a.signed(0), a.int(1), a.word(2), a.word(3));
-    SYS_process_vm_read PROC |a| => { a.output(2, a.len(3))?; trace::process_vm_read(a.int(0), a.word(1), a.word(2), a.word(3)) };
-    SYS_process_vm_write PROC |a| => { a.input(2, a.len(3))?; trace::process_vm_write(a.int(0), a.word(1), a.word(2), a.word(3)) };
+    SYS_process_vm_read PROC |a| => { a.can_fill(2, a.len(3))?; trace::process_vm_read(a.int(0), a.word(1), a.word(2), a.word(3)) };
+    SYS_process_vm_write PROC |a| => { a.can_take(2, a.len(3))?; trace::process_vm_write(a.int(0), a.word(1), a.word(2), a.word(3)) };
 }

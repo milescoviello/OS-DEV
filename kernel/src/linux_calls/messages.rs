@@ -61,7 +61,8 @@ impl Header {
         if self.name == 0 || self.name_len < ADDRESS_LEAST {
             return None;
         }
-        Some(place(*user::slice(self.name, ADDRESS_LEAST as usize)?.first_chunk()?))
+        let mut address = [0; 8];
+        user::read(self.name, &mut address).then(|| place(address))
     }
 }
 
@@ -79,16 +80,16 @@ fn gather(header: &Header, is_datagram: bool) -> Result<Vec<u8>, Errno> {
     data.try_reserve_exact(LARGEST).map_err(|_| ENOMEM)?;
     for part in header.all_parts() {
         let [start, len] = part?;
-        let part = user::slice(start, len as usize).ok_or(EFAULT)?;
-        let room = LARGEST - data.len();
-        if part.len() > room {
-            if is_datagram {
-                return Err(EMSGSIZE);
-            }
-            data.extend_from_slice(&part[..room]);
+        let before = data.len();
+        let room = LARGEST - before;
+        if len as usize > room && is_datagram {
+            return Err(EMSGSIZE);
+        }
+        data.resize(before + room.min(len as usize), 0);
+        user::read(start, &mut data[before..]).then_some(()).ok_or(EFAULT)?;
+        if len as usize > room {
             break;
         }
-        data.extend_from_slice(part);
     }
     Ok(data)
 }
@@ -131,7 +132,6 @@ fn send_one(number: c_int, header: &Header) -> Result<usize, Errno> {
     }
 }
 
-/// Only the first part waits, and no memory is held meanwhile, because a program can end while it waits here.
 fn read_parts(number: c_int, header: &Header, waits: bool) -> Result<usize, Errno> {
     let mut total = 0;
     for part in header.all_parts() {
@@ -139,16 +139,17 @@ fn read_parts(number: c_int, header: &Header, waits: bool) -> Result<usize, Errn
         if len == 0 {
             continue;
         }
-        let out = user::slice_mut(start, len as usize).ok_or(EFAULT)?;
-        let read = if waits && total == 0 { transfer::read(number, out) } else { transfer::read_now(number, out) };
+        let read = user::fill_in_parts(start, len as usize, |out, done| {
+            Ok(transfer::read_part(number, out, waits && total + done == 0)?)
+        });
         match read {
-            Ok(len) => {
-                total += len;
-                if len < out.len() {
+            Ok(moved) => {
+                total += moved;
+                if (moved as u64) < len {
                     break;
                 }
             }
-            Err(refusal) if total == 0 => return Err(refusal.into()),
+            Err(error) if total == 0 => return Err(error),
             Err(_) => break,
         }
     }

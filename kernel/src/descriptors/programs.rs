@@ -294,14 +294,14 @@ pub fn path_of(number: c_int) -> Option<Path> {
     on_file(number, |file| Path::new(&[file.path().to_bytes()]).ok()).flatten()
 }
 
-pub fn read_at(number: c_int, out: &mut [u8], offset: c_long) -> Option<c_long> {
+pub fn read_at(number: c_int, out: &mut [u8], offset: c_long) -> Option<usize> {
     let offset = u64::try_from(offset).ok()?;
-    on_file(number, |file| file.read_at(offset, out)).flatten().map(|len| len as c_long)
+    on_file(number, |file| file.read_at(offset, out)).flatten()
 }
 
-pub fn write_at(number: c_int, data: &[u8], offset: c_long) -> Option<c_long> {
+pub fn write_at(number: c_int, data: &[u8], offset: c_long) -> Option<usize> {
     let (process, offset) = (Process::current()?, u64::try_from(offset).ok()?);
-    on_file(number, |file| file.write_at(process, offset, data)).flatten().map(|len| len as c_long)
+    on_file(number, |file| file.write_at(process, offset, data)).flatten()
 }
 
 pub fn send_file(to: c_int, from: c_int, offset: Option<&mut u64>, most: usize) -> Option<c_long> {

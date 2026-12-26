@@ -67,4 +67,6 @@ pub struct Task {
     pub lx_fault_valid: c_int,
     pub lx_frame_mask: u64,
     pub lx_frame_mask_set: c_int,
+    pub copies: *mut crate::user::Copy,
+    pub kept_copy: *mut crate::user::Copy,
 }

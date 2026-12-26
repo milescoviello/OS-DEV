@@ -1,3 +1,4 @@
+use core::cell::RefCell;
 use core::ffi::c_int;
 use core::sync::atomic::{AtomicBool, AtomicI32, AtomicU64, Ordering::Relaxed};
 
@@ -89,11 +90,12 @@ fn poll(a: &Arguments, most_ms: i64) -> Result<usize, Errno> {
     if count > MOST {
         return Err(EINVAL);
     }
-    a.output(0, count * ENTRY)?;
-    let entries = || user::slice_mut(a.word(0), count * ENTRY).unwrap_or_default().as_chunks_mut::<ENTRY>().0;
+    let mut entries = a.output(0, count * ENTRY)?;
+    user::read(a.word(0), &mut entries).then_some(()).ok_or(EFAULT)?;
+    let entries = RefCell::new(entries);
     let look = || {
         let mut ready_count = 0;
-        for [n0, n1, n2, n3, w0, w1, found @ ..] in entries() {
+        for [n0, n1, n2, n3, w0, w1, found @ ..] in entries.borrow_mut().as_chunks_mut::<ENTRY>().0 {
             let number = c_int::from_le_bytes([*n0, *n1, *n2, *n3]);
             let wanted = i16::from_le_bytes([*w0, *w1]);
             let ready =
@@ -104,11 +106,13 @@ fn poll(a: &Arguments, most_ms: i64) -> Result<usize, Errno> {
         (ready_count > 0).then_some(ready_count)
     };
     let report = || {
-        for [n0, n1, n2, n3, ..] in entries() {
+        for [n0, n1, n2, n3, ..] in entries.borrow().as_chunks::<ENTRY>().0 {
             listing::report_one(c_int::from_le_bytes([*n0, *n1, *n2, *n3]));
         }
     };
-    Ok(look_until(most_ms, look, report)?.unwrap_or(0))
+    let count_ready = look_until(most_ms, look, report)?.unwrap_or(0);
+    entries.into_inner().give(count * ENTRY).ok_or(EFAULT)?;
+    Ok(count_ready)
 }
 
 fn timeout(a: &Arguments, at: usize) -> Result<i64, Errno> {
@@ -128,7 +132,7 @@ fn wait_for_events(a: &Arguments, most_ms: i64) -> Result<usize, Errno> {
     const MOST: usize = 64;
     const SIZE: usize = 12;
     let most = usize::try_from(a.signed(2)).ok().filter(|&most| most > 0).ok_or(EINVAL)?.min(MOST);
-    a.output(1, most * SIZE)?;
+    a.can_fill(1, most * SIZE)?;
     let mut events = [epoll_event { events: 0, data: 0 }; MOST];
     let look = || Some(open_files::epoll_events(a.int(0), &mut events[..most])).filter(|&count| count != 0);
     let found = look_until(most_ms, look, || listing::report_one(a.int(0)))?.unwrap_or(0);

@@ -185,13 +185,13 @@ fn entropy(a: &Arguments) -> Option<()> {
 
 fn store_blob(a: &Arguments) -> Option<()> {
     a.can_write::<[u8; 32]>(2)?;
-    let (hash, is_stored) = blobs::store(a.input(0, a.word(1) as u32 as usize)?);
+    let (hash, is_stored) = blobs::store(&a.input(0, a.word(1) as u32 as usize)?);
     a.write(2, hash)?;
     is_stored.then_some(())
 }
 
 fn trace_calls(a: &Arguments) -> Option<()> {
-    bpf::load_trace_of(a.input(0, a.len(1))?).then_some(())
+    bpf::load_trace_of(&a.input(0, a.len(1))?).then_some(())
 }
 
 calls! {
@@ -210,7 +210,7 @@ calls! {
     SYS_getrandom STDIO |a| => { a.has(1).then_some(())?; random_bytes(a, a.len(1))? };
     SYS_getentropy STDIO |a| => entropy(a)?;
     SYS_cas_store WPATH |a| => store_blob(a)?;
-    SYS_cas_fetch RPATH |a| => blobs::fetch(&a.read::<[u8; 32]>(0)?, a.output(1, a.word(2) as u32 as usize)?)?;
+    SYS_cas_fetch RPATH |a| => a.fill(1, a.word(2) as u32 as usize, |out| blobs::fetch(&a.read::<[u8; 32]>(0)?, out))?;
     SYS_bpf_trace NOTHING |a| => trace_calls(a)?;
     SYS_bpf_map_get NOTHING |a| => bpf::bpf_map_get(a.word(0) as u32);
     SYS_io_uring_enter STDIO |a| => call_ring::io_uring_enter(a.word(0));

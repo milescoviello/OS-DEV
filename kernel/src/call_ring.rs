@@ -1,7 +1,7 @@
 use core::ffi::c_long;
 use core::mem::offset_of;
 
-use crate::descriptors::{code, transfer};
+use crate::descriptors::{Refusal, code, transfer};
 use crate::files::{self, Path};
 use crate::net::programs::ping_gateway;
 use crate::processes::{Process, rights};
@@ -41,19 +41,27 @@ fn run(entry: &io_sqe, process: Process) -> Option<i64> {
     };
     Some(match entry.op {
         NOTHING => 0,
-        READ_FILE => files::read_at(&path(rights::READ)?, 0, user::slice_mut(entry.b, len)?).ok()? as i64,
-        WRITE_FILE => files::write(&path(rights::WRITE)?, user::slice(entry.b, len)?).ok()? as i64,
+        READ_FILE => {
+            let path = path(rights::READ)?;
+            let read = |out: &mut [u8], done| files::read_at(&path, done as u64, out).map_err(|_| Refusal::Failed);
+            user::fill_in_parts(entry.b, len, read).ok()? as i64
+        }
+        WRITE_FILE => files::write(&path(rights::WRITE)?, &user::input(entry.b, len)?).ok()? as i64,
         PING => ping_gateway()? as i64,
         SLEEP => {
             task::sleep_ms((entry.a / timer::TICK_MS + 1) * timer::TICK_MS);
             0
         }
         RANDOM if len > 0 => {
-            random::fill(user::slice_mut(entry.b, len)?);
+            let mut out = user::output(entry.b, len)?;
+            random::fill(&mut out);
+            out.give_all()?;
             entry.c.cast_signed()
         }
-        READ => code(transfer::read(entry.a as i32, user::slice_mut(entry.b, len)?)),
-        WRITE => code(transfer::write(entry.a as i32, user::slice(entry.b, len)?)),
+        READ => {
+            code(user::fill_in_parts(entry.b, len, |out, done| transfer::read_part(entry.a as i32, out, done == 0)))
+        }
+        WRITE => code(user::take_in_parts(entry.b, len, |data, _| transfer::write(entry.a as i32, data))),
         _ => return None,
     })
 }

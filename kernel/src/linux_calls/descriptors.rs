@@ -49,17 +49,17 @@ pub fn length(a: &Arguments, at: usize) -> Result<usize, Errno> {
 
 fn read_all(a: &Arguments) -> Result<usize, Errno> {
     const INPUT: c_int = 0;
-    let out = a.output(1, length(a, 2)?)?;
+    let len = length(a, 2)?;
     if a.int(0) == INPUT && sort(INPUT).is_none() && a.process()?.shown_in().is_none() {
         return Ok(0);
     }
-    Ok(transfer::read(a.int(0), out)?)
+    user::fill_in_parts(a.word(1), len, |out, done| Ok(transfer::read_part(a.int(0), out, done == 0)?))
 }
 
 fn move_parts(a: &Arguments, mut run: impl FnMut(u64, usize, usize) -> Result<usize, Errno>) -> Result<usize, Errno> {
     const MOST_PARTS: usize = 1024;
     let count = length(a, 2).ok().filter(|&count| count <= MOST_PARTS).ok_or(EINVAL)?;
-    a.input(1, count * size_of::<[u64; 2]>())?;
+    user::is_range_ready(a.word(1), (count * size_of::<[u64; 2]>()) as u64).then_some(()).ok_or(EFAULT)?;
     let mut total = 0;
     for index in 0..count {
         let [start, len] = a.read_nth::<[u64; 2]>(1, index).ok_or(EFAULT)?;
@@ -82,43 +82,43 @@ fn move_parts(a: &Arguments, mut run: impl FnMut(u64, usize, usize) -> Result<us
 
 fn read_parts(a: &Arguments, offset: Option<i64>) -> Result<usize, Errno> {
     let number = a.int(0);
-    move_parts(a, |start, len, done| {
-        let out = user::slice_mut(start, len).ok_or(EFAULT)?;
-        match offset.filter(|&offset| offset >= 0) {
-            Some(offset) => open_files::read_at(number, out, offset.saturating_add(done as i64))
-                .map(|len| len as usize)
-                .ok_or(EBADF),
-            None => Ok(transfer::read(number, out)?),
-        }
+    move_parts(a, |start, len, before| {
+        user::fill_in_parts(start, len, |out, done| match offset.filter(|&offset| offset >= 0) {
+            Some(offset) => {
+                open_files::read_at(number, out, offset.saturating_add((before + done) as i64)).ok_or(EBADF)
+            }
+            None => Ok(transfer::read_part(number, out, before + done == 0)?),
+        })
     })
 }
 
 fn write_parts(a: &Arguments, offset: Option<i64>) -> Result<usize, Errno> {
     let number = a.int(0);
-    move_parts(a, |start, len, done| {
-        let data = user::slice(start, len).ok_or(EFAULT)?;
-        match offset.filter(|&offset| offset >= 0) {
-            Some(offset) => write_at(number, data, offset.saturating_add(done as i64)),
+    move_parts(a, |start, len, before| {
+        user::take_in_parts(start, len, |data, done| match offset.filter(|&offset| offset >= 0) {
+            Some(offset) => write_at(number, data, offset.saturating_add((before + done) as i64)),
             None => write(a, number, data),
-        }
+        })
     })
 }
 
 fn read_at(a: &Arguments) -> Result<usize, Errno> {
-    let out = a.output(1, length(a, 2)?)?;
-    let (number, offset) = (a.int(0), a.signed(3));
-    match sort(number).ok_or(EBADF)? {
-        Sort::File => open_files::read_at(number, out, offset).map(|len| len as usize).ok_or(EIO),
-        Sort::Memory => {
-            open_files::read_memory_at(number, out, u64::try_from(offset).map_err(|_| EINVAL)?).ok_or(EBADF)
+    let (number, start) = (a.int(0), a.signed(3));
+    user::fill_in_parts(a.word(1), length(a, 2)?, |out, done| {
+        let offset = start.saturating_add(done as i64);
+        match sort(number).ok_or(EBADF)? {
+            Sort::File => open_files::read_at(number, out, offset).ok_or(EIO),
+            Sort::Memory => {
+                open_files::read_memory_at(number, out, u64::try_from(offset).map_err(|_| EINVAL)?).ok_or(EBADF)
+            }
+            _ => Err(ESPIPE),
         }
-        _ => Err(ESPIPE),
-    }
+    })
 }
 
 fn write_at(number: c_int, data: &[u8], offset: i64) -> Result<usize, Errno> {
     match sort(number).ok_or(EBADF)? {
-        Sort::File => open_files::write_at(number, data, offset).map(|len| len as usize).ok_or(EIO),
+        Sort::File => open_files::write_at(number, data, offset).ok_or(EIO),
         Sort::Memory => {
             let offset = u64::try_from(offset).map_err(|_| EINVAL)?;
             open_files::write_memory_at(number, data, offset).map(|()| data.len()).ok_or(EBADF)
@@ -279,11 +279,11 @@ fn new_watches(a: &Arguments) -> Result<c_int, Errno> {
 
 calls! {
     read 0 |a| => read_all(a)?;
-    write 1 |a| => write(a, a.int(0), a.input(1, length(a, 2)?)?)?;
+    write 1 |a| => user::take_in_parts(a.word(1), length(a, 2)?, |data, _| write(a, a.int(0), data))?;
     close 3 |a| => close(a)?;
     lseek 8 |a| => open_files::seek(a.int(0), a.signed(1), a.int(2)).ok_or_else(|| missing(a.int(0), ESPIPE))?;
     pread64 17 |a| => read_at(a)?;
-    pwrite64 18 |a| => write_at(a.int(0), a.input(1, length(a, 2)?)?, a.signed(3))?;
+    pwrite64 18 |a| => user::take_in_parts(a.word(1), length(a, 2)?, |data, done| write_at(a.int(0), data, a.signed(3) + done as i64))?;
     readv 19 |a| => read_parts(a, None)?;
     writev 20 |a| => write_parts(a, None)?;
     pipe 22 |a| => open_pipe(a, 0)?;

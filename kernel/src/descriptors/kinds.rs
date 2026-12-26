@@ -10,6 +10,7 @@ use super::sockets::Socket;
 use super::transfer::Slow;
 use crate::processes::Process;
 use crate::render_node::Node;
+use crate::user::NotMapped;
 use crate::wait::Wait;
 
 pub type Outcome = Result<usize, Refusal>;
@@ -46,6 +47,12 @@ pub struct Caller {
 pub enum NoCount {
     NotKept,
     NotConnected,
+}
+
+impl From<NotMapped> for Refusal {
+    fn from(_: NotMapped) -> Self {
+        Self::Failed
+    }
 }
 
 impl Refusal {
