@@ -1,3 +1,4 @@
+use std::arch::asm;
 use std::cell::Cell;
 use std::ffi::{c_int, c_void};
 use std::hint::black_box;
@@ -7,8 +8,9 @@ use std::thread::{scope, sleep, yield_now};
 use std::time::Duration;
 
 use crate::linux::Ending::Exit;
-use crate::linux::in_child;
+use crate::linux::{EPERM, in_child, result};
 use crate::report::Report;
+use crate::waits::syscall;
 
 thread_local! {
     static MINE: Cell<u64> = const { Cell::new(0) };
@@ -70,8 +72,59 @@ fn storage(report: &mut Report, threads: usize, rounds: usize, pause: impl Fn(us
     report.check_eq(wrong.into_inner(), 0, "...and each finds its own storage");
 }
 
+fn second_register() -> u64 {
+    let first: u64;
+    // SAFETY: the caller points the register at a number.
+    unsafe { asm!("mov {}, gs:[0]", out(reg) first, options(readonly, nostack, preserves_flags)) };
+    first
+}
+
+/// Firefox reads the memory of its sandboxed libraries through GS.
+fn check_second_register(report: &mut Report) {
+    const CALL: i64 = 158;
+    const SET_GS: u64 = 0x1001;
+    const SET_FS: u64 = 0x1002;
+    const GET_GS: u64 = 0x1004;
+    // SAFETY: this only changes GS, which nothing else here uses, and addresses that Linux refuses.
+    let ask = |command: u64, address: u64| result(unsafe { syscall(CALL, command, address) } as i32);
+    let wrong = AtomicUsize::new(0);
+    scope(|scope| {
+        for number in 1..=8_u64 {
+            let wrong = &wrong;
+            scope.spawn(move || {
+                let own = black_box(number);
+                let is_set = ask(SET_GS, (&raw const own).addr() as u64).is_ok();
+                let is_kept = is_set
+                    && (0..500).all(|_| {
+                        yield_now();
+                        second_register() == number
+                    });
+                wrong.fetch_add((!is_kept).into(), Relaxed);
+                ask(SET_GS, 0).expect("arch_prctl");
+            });
+        }
+    });
+    report.check_eq(wrong.into_inner(), 0, "each of eight threads keeps its own GS");
+    let own = 77_u64;
+    let address = (&raw const own).addr() as u64;
+    ask(SET_GS, address).expect("arch_prctl");
+    let mut answer = 0_u64;
+    ask(GET_GS, (&raw mut answer).addr() as u64).expect("arch_prctl");
+    report.check_eq(answer, address, "GS can be read back");
+    report.check_eq(in_child(|| i32::from(second_register() != 77)).wait(), Exit(0), "a forked child has it, too");
+    ask(SET_GS, 0).expect("arch_prctl");
+    for (command, name) in [(SET_FS, "FS"), (SET_GS, "GS")] {
+        report.check_eq(
+            ask(command, 1 << 63).err(),
+            Some(EPERM),
+            format_args!("{name} takes no address of the kernel"),
+        );
+    }
+}
+
 pub fn lxtls(_: &[String]) -> i32 {
     let mut report = Report::new("LXTLS");
+    check_second_register(&mut report);
     storage(&mut report, 8, 200, |_| sleep(Duration::from_millis(1)));
     let child = std::thread::spawn(|| {
         MINE.set(0xDEAD_BEEF);

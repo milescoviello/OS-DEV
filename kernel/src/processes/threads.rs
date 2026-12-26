@@ -7,6 +7,7 @@ use super::{Process, TASKS_STAY};
 use crate::cpu::Registers;
 use crate::lock::{TaskLock, with_interrupts};
 use crate::task::new::{Plan, create, free};
+use crate::task::thread_pointer;
 use crate::task::{self, Task};
 use crate::{futex, log, user};
 
@@ -242,7 +243,9 @@ pub fn start_linux(process: Process, caller: &Registers, new: &NewThread) -> Opt
     const CLEAR_AT_EXIT: u64 = 0x20_0000;
     const TELL_CHILD: u64 = 0x100_0000;
     let has = |flag| new.flags & flag != 0;
+    thread_pointer::is_allowed(new.thread_pointer).then_some(())?;
     start(process, Registers { rsp: new.stack, ..*caller }, |task| {
+        task.gs_base = running().gs_base;
         task.fs_base = if has(SET_THREAD_POINTER) { new.thread_pointer } else { running().fs_base };
         task.clear_child_tid = if has(CLEAR_AT_EXIT) { new.id_for_child } else { 0 };
         for (flag, address) in [(TELL_CHILD, new.id_for_child), (TELL_PARENT, new.id_for_parent)] {

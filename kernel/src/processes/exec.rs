@@ -48,6 +48,7 @@ fn replace(process: Process, loaded: Loaded, caller: &mut Registers) -> Option<(
     process.release_parent();
     signals::start(process);
     signals::start_task();
+    task::thread_pointer::change_second(0)?;
     screen::forget(process);
     descriptors::end_at_exec(process);
     window::clear(process);

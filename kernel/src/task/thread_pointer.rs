@@ -6,6 +6,8 @@ use crate::cpu::{read_register, write_register};
 use crate::log;
 
 const FS_BASE: u32 = 0xC000_0100;
+const GS_BASE: u32 = 0xC000_0101;
+const END_OF_PROGRAMS: u64 = 1 << 47;
 const NOBODY: c_int = -1;
 
 /// Kept for the report of a fault, which has to say who loaded a wrong thread pointer.
@@ -18,6 +20,7 @@ struct Loaded {
 static LOADED: [Loaded; MOST_CPUS] =
     [const { Loaded { address: AtomicU64::new(0), task: AtomicI32::new(0), load: AtomicU64::new(0) } }; MOST_CPUS];
 static LOADS: AtomicU64 = AtomicU64::new(0);
+static SECOND: [AtomicU64; MOST_CPUS] = [const { AtomicU64::new(0) }; MOST_CPUS];
 
 pub fn load(address: u64) {
     let _interrupts = NoInterrupts::new();
@@ -34,6 +37,16 @@ pub fn load(address: u64) {
     loaded.address.store(address, Relaxed);
     loaded.task.store(task, Relaxed);
     loaded.load.store(load, Relaxed);
+}
+
+/// A program can clear the register behind the back of the kernel, so only two zeros in a row save the load.
+pub fn load_second(address: u64) {
+    let _interrupts = NoInterrupts::new();
+    let before = SECOND[cpu::this()].swap(address, Relaxed);
+    if address | before != 0 {
+        // SAFETY: only programs use this register.
+        unsafe { write_register(GS_BASE, address) };
+    }
 }
 
 fn live() -> u64 {
@@ -79,9 +92,27 @@ pub fn saved() -> u64 {
     with_current(0, |task| task.fs_base)
 }
 
-pub fn change(address: u64) {
+/// Loading an address that has a hole in its upper bits stops the kernel.
+pub fn is_allowed(address: u64) -> bool {
+    address < END_OF_PROGRAMS
+}
+
+pub fn change(address: u64) -> Option<()> {
+    is_allowed(address).then_some(())?;
     with_current((), |task| task.fs_base = address);
     load(address);
+    Some(())
+}
+
+pub fn saved_second() -> u64 {
+    with_current(0, |task| task.gs_base)
+}
+
+pub fn change_second(address: u64) -> Option<()> {
+    is_allowed(address).then_some(())?;
+    with_current((), |task| task.gs_base = address);
+    load_second(address);
+    Some(())
 }
 
 pub struct Facts {
