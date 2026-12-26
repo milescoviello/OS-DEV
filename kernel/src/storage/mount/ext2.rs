@@ -6,7 +6,7 @@ use disk::ext2::{self, Node, Volume};
 
 use super::{Mount, Source};
 use crate::files::{self, Entry, Kind, Path, Run, Status};
-use crate::lock::TaskLock;
+use crate::lock::{TaskGuard, TaskLock};
 use crate::storage::paths;
 use crate::timer::clock_chip;
 
@@ -48,13 +48,18 @@ fn status_of(node: &Node) -> Status {
     }
 }
 
+static TURN: TaskLock<()> = TaskLock::new(());
+
+pub fn stop_changes() -> TaskGuard<'static, ()> {
+    TURN.lock()
+}
+
 impl Files<'_> {
     fn find(self, path: &Path) -> Result<Node> {
         Ok(paths::find(self.mount.index, self.volume, path.bytes())?)
     }
 
     fn change<T>(self, change: impl FnOnce(&Volume<Source>, u32) -> ext2::Result<T>) -> Result<T> {
-        static TURN: TaskLock<()> = TaskLock::new(());
         let _turn = TURN.lock();
         Ok(change(self.volume, clock_chip::seconds())?)
     }

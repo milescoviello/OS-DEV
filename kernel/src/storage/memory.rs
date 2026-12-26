@@ -4,14 +4,17 @@ use core::ops::Range;
 use core::ptr::null_mut;
 use core::sync::atomic::{AtomicPtr, Ordering::*};
 
-use disk::sparse::{PAGE, Packed};
+use disk::sparse::{PAGE, Packed, TABLE_ENTRY, TABLE_HEADER, Table};
 use disk::{Disk, SECTOR};
 
 use crate::memory::frames::Frame;
 use crate::memory::window;
 use crate::once::Once;
 
-pub const MOST_LOADED: usize = 4;
+/// Two disks can each bring a table along.
+pub const MOST_LOADED: usize = 8;
+/// The next kernel and its map of the memory go below this.
+pub const LOWEST_NEW_PAGE: u64 = 64 << 20;
 
 static LOADED: Once<[Option<Memory>; MOST_LOADED]> = Once::new();
 
@@ -39,31 +42,55 @@ impl Whole {
     }
 }
 
-pub struct Sparse(Vec<AtomicPtr<u8>>);
+pub struct Sparse {
+    pages: Vec<AtomicPtr<u8>>,
+    image: u64,
+}
 
 impl Sparse {
-    /// # Safety
-    /// As for `Memory::new`.
-    unsafe fn new(start: *mut u8, packed: &Packed) -> Option<Self> {
+    fn new(image: u64, count: usize, stored: impl Iterator<Item = (usize, *mut u8)>) -> Option<Self> {
         let mut pages = Vec::new();
-        pages.try_reserve_exact(packed.pages()).ok()?;
-        pages.resize_with(packed.pages(), || AtomicPtr::new(null_mut()));
-        packed.stored().for_each(|(index, place)| pages[index] = AtomicPtr::new(start.wrapping_add(place.start)));
-        Some(Self(pages))
+        pages.try_reserve_exact(count).ok()?;
+        pages.resize_with(count, || AtomicPtr::new(null_mut()));
+        stored.for_each(|(index, page)| pages[index] = AtomicPtr::new(page));
+        Some(Self { pages, image })
+    }
+
+    pub fn table_size(&self) -> u64 {
+        (TABLE_HEADER + self.pages.len() * TABLE_ENTRY) as u64
+    }
+
+    /// # Safety
+    /// There is room for `table_size`, and nobody writes to the disk any more.
+    pub unsafe fn write_table(&self, to: u64) {
+        let mut stored = 0;
+        for (index, page) in self.pages.iter().enumerate() {
+            let page = page.load(Acquire);
+            if !page.is_null() {
+                let frame = (address_of(page) / PAGE as u64) as u32;
+                let place = window::<[u8; TABLE_ENTRY]>(to + (TABLE_HEADER + stored * TABLE_ENTRY) as u64);
+                // SAFETY: passed on to the caller, as there are no more entries than pages.
+                unsafe { place.write_unaligned(Table::entry(index, frame)) };
+                stored += 1;
+            }
+        }
+        // SAFETY: as above.
+        unsafe { window::<[u8; TABLE_HEADER]>(to).write(Table::header(self.pages.len(), stored, self.image)) };
     }
 
     fn has(&self, first: u64, len: usize) -> bool {
-        first.checked_add((len / SECTOR) as u64).is_some_and(|end| end <= (self.0.len() * (PAGE / SECTOR)) as u64)
+        let end = first.checked_add((len / SECTOR) as u64);
+        end.is_some_and(|end| end <= (self.pages.len() * (PAGE / SECTOR)) as u64)
     }
 
     fn page_to_write(&self, index: usize) -> Option<*mut u8> {
-        let page = self.0[index].load(Acquire);
+        let page = self.pages[index].load(Acquire);
         if !page.is_null() {
             return Some(page);
         }
-        let frame = Frame::zeroed()?;
+        let frame = Frame::zeroed_from(LOWEST_NEW_PAGE)?;
         let new = window::<u8>(frame.address());
-        if let Err(other) = self.0[index].compare_exchange(null_mut(), new, AcqRel, Acquire) {
+        if let Err(other) = self.pages[index].compare_exchange(null_mut(), new, AcqRel, Acquire) {
             return Some(other);
         }
         _ = frame.into_address();
@@ -76,7 +103,7 @@ impl Sparse {
         let mut rest = out;
         while !rest.is_empty() {
             let (part, after) = rest.split_at_mut((PAGE - at % PAGE).min(rest.len()));
-            let page = self.0[at / PAGE].load(Acquire);
+            let page = self.pages[at / PAGE].load(Acquire);
             if page.is_null() {
                 part.fill(0);
             } else {
@@ -110,14 +137,7 @@ impl Memory {
     /// # Safety
     /// Nobody else uses these bytes any more, for as long as a copy of the disk exists.
     pub unsafe fn new(start: *mut u8, len: usize) -> Self {
-        // SAFETY: passed on to the caller. The bytes are only read here.
-        let packed = Packed::parse(unsafe { core::slice::from_raw_parts(start, len) });
-        // SAFETY: passed on to the caller.
-        let sparse = packed.and_then(|packed| unsafe { Sparse::new(start, &packed) });
-        match sparse {
-            Some(sparse) => Self::Sparse(Box::leak(Box::new(sparse))),
-            None => Self::Whole(Whole { start, sectors: (len / SECTOR) as u64 }),
-        }
+        Self::Whole(Whole { start, sectors: (len / SECTOR) as u64 })
     }
 }
 
@@ -145,16 +165,53 @@ impl Disk for Memory {
     }
 }
 
+fn address_of(page: *mut u8) -> u64 {
+    (page.addr() - window::<u8>(0).addr()) as u64
+}
+
 /// # Safety
-/// The boot loader put disk images into these ranges, and the memory's frames are never given out.
+/// An image is there and stays as it is while this is used.
+unsafe fn bytes_of<'a>(image: &Range<u64>) -> &'a [u8] {
+    // SAFETY: passed on to the caller.
+    unsafe { core::slice::from_raw_parts(window(image.start), (image.end - image.start) as usize) }
+}
+
+fn sparse_disk(image: &Range<u64>, bytes: &[u8], tables: &[Option<Table>]) -> Option<Sparse> {
+    if let Some(table) = tables.iter().flatten().find(|table| table.image() == image.start) {
+        let pages = table.entries().map(|(index, frame)| (index, window(u64::from(frame) * PAGE as u64)));
+        return Sparse::new(image.start, table.pages(), pages);
+    }
+    let packed = Packed::parse(bytes)?;
+    let pages = packed.stored().map(|(index, place)| (index, window(image.start + place.start as u64)));
+    Sparse::new(image.start, packed.pages(), pages)
+}
+
+/// # Safety
+/// The boot loader, or the kernel before this one, put images into these ranges, and the memory's frames are never given
+/// out.
 pub unsafe fn keep_loaded(images: &[Range<u64>]) {
-    LOADED.get(|| {
-        core::array::from_fn(|index| {
-            let image = images.get(index)?;
-            // SAFETY: passed on to the caller.
-            Some(unsafe { Memory::new(window(image.start), (image.end - image.start) as usize) })
-        })
-    });
+    let disk = |index: usize| {
+        // SAFETY: passed on to the caller. Nothing is written to a disk yet.
+        let bytes = |image: &Range<u64>| unsafe { bytes_of(image) };
+        let tables: [Option<Table>; MOST_LOADED] =
+            core::array::from_fn(|other| images.get(other).and_then(|image| Table::parse(bytes(image))));
+        let image = images.get(index).filter(|_| tables[index].is_none())?;
+        if let Some(sparse) = sparse_disk(image, bytes(image), &tables) {
+            return Some(Memory::Sparse(Box::leak(Box::new(sparse))));
+        }
+        // SAFETY: passed on to the caller.
+        Some(unsafe { Memory::new(window(image.start), (image.end - image.start) as usize) })
+    };
+    LOADED.get(|| core::array::from_fn(disk));
+}
+
+pub fn is_table(image: &Range<u64>) -> bool {
+    // SAFETY: only images are asked about, and the start of one never changes.
+    Table::parse(unsafe { bytes_of(image) }).is_some()
+}
+
+pub fn sparse_disks() -> impl Iterator<Item = &'static Sparse> {
+    loaded().filter_map(|disk| if let Memory::Sparse(sparse) = disk { Some(sparse) } else { None })
 }
 
 pub fn loaded() -> impl Iterator<Item = Memory> {

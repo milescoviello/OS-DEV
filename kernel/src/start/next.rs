@@ -8,6 +8,9 @@ use super::loader::{Framebuffer, MULTIBOOT_2, Report, USABLE};
 use crate::cpu::{self, interrupt, io_apic, local_apic};
 use crate::memory::{PAGE, frames, window};
 use crate::once::Once;
+use crate::storage::boot_volume;
+use crate::storage::memory::{LOWEST_NEW_PAGE, is_table, sparse_disks};
+use crate::storage::mount::ext2;
 use crate::{files, log, pci, serial, storage, task};
 
 // The first megabyte belongs to the kernel, and these places in it have no other use.
@@ -16,7 +19,10 @@ const TABLES: u64 = 0x2_0000;
 const CODE: u64 = 0x2_6000;
 const END: u64 = CODE + PAGE;
 
+/// The next kernel reads the tables before it maps more than this.
+const ONE_GIB: u64 = 1 << 30;
 const FOUR_GIB: u64 = 1 << 32;
+const ROOM_FOR_THE_MAP: u64 = 16 << 20;
 const LARGEST_FILE: u64 = 64 << 20;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -39,7 +45,7 @@ pub fn keep(report: &Report) {
     KEPT.get(|| Kept {
         command_line: report.command_line.to_vec(),
         memory: report.usable_memory().to_vec(),
-        images: report.disk_images().to_vec(),
+        images: report.disk_images().iter().filter(|image| !is_table(image)).cloned().collect(),
         framebuffer: report.framebuffer,
     });
 }
@@ -74,7 +80,7 @@ impl Tags {
 
 impl Kept {
     /// The same list that GRUB makes, so that a kernel cannot tell the two apart.
-    fn tags(&self, command_line: &[u8]) -> Vec<u8> {
+    fn tags(&self, command_line: &[u8], tables: &[Range<u64>]) -> Vec<u8> {
         const COMMAND_LINE: u32 = 1;
         const MODULE: u32 = 3;
         const MEMORY_MAP: u32 = 6;
@@ -83,7 +89,7 @@ impl Kept {
         const TRUE_COLOUR: u8 = 1;
         let mut tags = Tags::new();
         tags.add(COMMAND_LINE, command_line.iter().copied().chain([0]));
-        for image in &self.images {
+        for image in self.images.iter().chain(tables) {
             tags.add(MODULE, numbers(&[image.start as u32, image.end as u32]).chain([0]));
         }
         let entry = |range: &Range<u64>| {
@@ -167,6 +173,7 @@ unsafe extern "C" {
 
 struct Prepared {
     pages: Range<u64>,
+    tables: Runs,
     memory: Range<u64>,
     entry: u32,
     tags: Vec<u8>,
@@ -186,15 +193,15 @@ impl Drop for Runs {
     }
 }
 
-fn run_away_from(memory: &Range<u64>) -> Option<Range<u64>> {
+fn run_away_from(memory: &Range<u64>, size: u64, end: u64) -> Option<Range<u64>> {
     const TRIES: usize = 8;
-    let pages = (memory.end - memory.start).div_ceil(PAGE);
+    let pages = size.div_ceil(PAGE);
     let mut unusable = Runs(Vec::new());
     unusable.0.try_reserve_exact(TRIES).ok()?;
     for _ in 0..TRIES {
         let start = frames::zeroed_run(pages)?;
         let run = start..start + pages * PAGE;
-        if (run.end <= memory.start || memory.end <= run.start) && run.end <= FOUR_GIB {
+        if (run.end <= memory.start || memory.end <= run.start) && run.end <= end {
             return Some(run);
         }
         unusable.0.push(run);
@@ -209,11 +216,18 @@ impl Prepared {
         let memory = kernel.memory();
         let is_there = kept.memory.iter().any(|range| range.start <= memory.start && memory.end <= range.end);
         let is_free = kept.images.iter().all(|image| image.end <= memory.start || memory.end <= image.start);
-        let tags = kept.tags(command_line);
-        if !is_there || !is_free || tags.len() as u64 > TABLES - REPORT {
+        if !is_there || !is_free || memory.end > LOWEST_NEW_PAGE - ROOM_FOR_THE_MAP {
             return Err(Refused::Memory);
         }
-        let pages = run_away_from(&memory).ok_or(Refused::Memory)?;
+        let mut tables = Runs(Vec::new());
+        for disk in sparse_disks() {
+            tables.0.push(run_away_from(&memory, disk.table_size(), ONE_GIB).ok_or(Refused::Memory)?);
+        }
+        let tags = kept.tags(command_line, &tables.0);
+        if tags.len() as u64 > TABLES - REPORT {
+            return Err(Refused::Memory);
+        }
+        let pages = run_away_from(&memory, memory.end - memory.start, FOUR_GIB).ok_or(Refused::Memory)?;
         for (place, data) in kernel.parts() {
             // SAFETY: the run is as long as the kernel's memory, which holds all of its parts, and nobody else has it.
             unsafe {
@@ -221,7 +235,7 @@ impl Prepared {
                 to.copy_from_nonoverlapping(data.as_ptr(), data.len());
             }
         }
-        Ok(Self { pages, memory, entry: kernel.entry(), tags })
+        Ok(Self { pages, tables, memory, entry: kernel.entry(), tags })
     }
 
     /// # Safety
@@ -248,6 +262,9 @@ impl Prepared {
             }
             for index in 0..GIBIBYTES * ENTRIES {
                 tables.add(THIRD + index).write((index as u64) << 21 | HUGE | PRESENT_WRITABLE);
+            }
+            for (disk, table) in sparse_disks().zip(&self.tables.0) {
+                disk.write_table(table.start);
             }
             window::<u8>(REPORT).copy_from_nonoverlapping(self.tags.as_ptr(), self.tags.len());
             let (start, end) = (&raw const next_start, &raw const next_end);
@@ -312,6 +329,8 @@ pub fn start(path: &[u8], more_options: &[u8]) -> Refused {
     }
     log!("[next] starting {} instead of this kernel", path.escape_ascii());
     storage::flush_all();
+    // Another CPU that is parked in the middle of a change would leave half of it.
+    let _still = (ext2::stop_changes(), boot_volume::stop_changes());
     serial::send_all_now();
     interrupt::disable();
     quiet_devices();
@@ -333,14 +352,15 @@ mod tests {
         let kept = Kept {
             command_line: Vec::new(),
             memory: vec![0..0x9_F000, 0x10_0000..0x8000_0000, 1 << 32..5 << 30],
-            images: vec![0x4000_0000..0x4400_0000, 0x5000_0000..0x5000_0200],
+            images: vec![0x4000_0000..0x4400_0000],
             framebuffer: Some(screen),
         };
-        let tags = kept.tags(b"netcon nodisk");
+        let table = 0x5000_0000..0x5000_0200;
+        let tags = kept.tags(b"netcon nodisk", core::slice::from_ref(&table));
         let report = Report::second_version(&tags);
         assert_eq!(report.command_line, b"netcon nodisk");
         assert_eq!(report.usable_memory(), kept.memory);
-        assert_eq!(report.disk_images(), kept.images);
+        assert_eq!(report.disk_images(), [kept.images[0].clone(), table]);
         assert_eq!(report.framebuffer, kept.framebuffer);
         assert!(kept.has_low_memory());
     }

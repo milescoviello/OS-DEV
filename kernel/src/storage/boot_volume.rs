@@ -7,7 +7,7 @@ use disk::{Disk, SECTOR};
 use super::ata::Drive;
 use super::memory::{Memory, loaded};
 use crate::files::{self, Entry, Error, FileSystem, Kind, Path, Result, Status};
-use crate::lock::TaskLock;
+use crate::lock::{TaskGuard, TaskLock};
 use crate::log;
 use crate::once::Once;
 use crate::timer::clock_chip;
@@ -66,6 +66,10 @@ pub fn mount(may_use_drives: bool) -> Option<impl fmt::Display> {
     let (journal, _) = Journal::open(source, volume.end())?;
     *WRITER.lock() = Some(Writer::new(Volume::open(journal, 0)?));
     Some(source)
+}
+
+pub fn stop_changes() -> TaskGuard<'static, impl Sized> {
+    WRITER.lock()
 }
 
 fn volume() -> Option<&'static Volume<Source>> {

@@ -1,5 +1,7 @@
 use super::tables::HUGE_PAGE;
 use super::{PAGE, window};
+use disk::sparse::Table;
+
 use crate::lock::Lock;
 use crate::log;
 use core::ops::Range;
@@ -64,6 +66,12 @@ impl Frames {
         Some(frame)
     }
 
+    fn take_from(&mut self, start: u64) -> Option<u64> {
+        let frame = self.first_free(self.next.max(start), self.total).or_else(|| self.first_free(start, self.total))?;
+        self.take(frame);
+        Some(frame)
+    }
+
     fn take_run(&mut self, len: u64, align: u64) -> Option<u64> {
         let last = self.total.checked_sub(len)?;
         let is_free = |start: &u64| (*start..*start + len).all(|frame| !self.is_used(frame));
@@ -84,6 +92,13 @@ impl Frame {
     pub fn zeroed() -> Option<Self> {
         let frame = Self::new()?;
         // SAFETY: nobody else knows about this frame yet.
+        unsafe { window::<u8>(frame.0).write_bytes(0, PAGE as usize) };
+        Some(frame)
+    }
+
+    pub fn zeroed_from(start: u64) -> Option<Self> {
+        let frame = Self(FRAMES.lock().take_from(start / PAGE)? * PAGE);
+        // SAFETY: as in `zeroed`.
         unsafe { window::<u8>(frame.0).write_bytes(0, PAGE as usize) };
         Some(frame)
     }
@@ -220,6 +235,13 @@ pub unsafe fn start(memory: &[Range<u64>], kept: &[Range<u64>]) {
     (0..end.div_ceil(PAGE)).for_each(|frame| frames.take(frame));
     for range in kept {
         (range.start / PAGE..range.end.div_ceil(PAGE)).for_each(|frame| frames.take(frame));
+        if range.end <= MAPPED {
+            let place = map.with_addr(super::KERNEL_IMAGE + range.start as usize);
+            // SAFETY: this memory is mapped, and the boot loader or the kernel before this one put an image there.
+            let image = unsafe { core::slice::from_raw_parts(place, (range.end - range.start) as usize) };
+            let table = Table::parse(image);
+            table.iter().flat_map(Table::entries).for_each(|(_, frame)| frames.take(frame.into()));
+        }
     }
     *FRAMES.lock() = frames;
 }
