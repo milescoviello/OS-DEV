@@ -7,8 +7,7 @@ use super::tables::{self, ADDRESS, ENTRIES, HUGE, HUGE_PAGE, PRESENT, WRITABLE};
 const TABLES: usize = 2;
 const TOP_SHIFT: u32 = 39;
 const GIBIBYTE_SHIFT: u32 = 30;
-/// The two gibibytes below the kernel's image, in the table that the boot code made for it.
-const PLACE: usize = KERNEL_IMAGE - (TABLES << GIBIBYTE_SHIFT);
+const BELOW_IMAGE: usize = KERNEL_IMAGE - (TABLES << GIBIBYTE_SHIFT);
 
 #[repr(C, align(4096))]
 struct Entries(UnsafeCell<[u64; TABLES * ENTRIES]>);
@@ -41,17 +40,17 @@ pub unsafe fn with<T>(range: &Range<u64>, read: impl FnOnce(&[u8]) -> T) -> Opti
         *own = core::array::from_fn(|index| {
             if index < count { (first + index as u64 * HUGE_PAGE) | PRESENT | WRITABLE | HUGE } else { 0 }
         });
-        let gibibytes = low(low(tables::root()).add(index(PLACE, TOP_SHIFT)).read());
+        let gibibytes = low(low(tables::root()).add(index(BELOW_IMAGE, TOP_SHIFT)).read());
         for table in 0..TABLES {
             let address = (own.addr() - KERNEL_IMAGE + table * size_of::<[u64; ENTRIES]>()) as u64;
-            gibibytes.add(index(PLACE, GIBIBYTE_SHIFT) + table).write(address | PRESENT | WRITABLE);
+            gibibytes.add(index(BELOW_IMAGE, GIBIBYTE_SHIFT) + table).write(address | PRESENT | WRITABLE);
         }
         tables::forget_all();
-        let start = PLACE + (range.start - first) as usize;
+        let start = BELOW_IMAGE + (range.start - first) as usize;
         let bytes =
             core::slice::from_raw_parts(core::ptr::with_exposed_provenance(start), (range.end - range.start) as usize);
         let result = read(bytes);
-        (0..TABLES).for_each(|table| gibibytes.add(index(PLACE, GIBIBYTE_SHIFT) + table).write(0));
+        (0..TABLES).for_each(|table| gibibytes.add(index(BELOW_IMAGE, GIBIBYTE_SHIFT) + table).write(0));
         tables::forget_all();
         Some(result)
     }
