@@ -65,8 +65,10 @@ impl Networks {
         &self.0
     }
 
+    /// One name can stand for several senders with different kinds of security.
     pub fn best_named(&self, name: &[u8]) -> Option<&Network> {
-        self.0.iter().filter(|network| network.name == name).max_by_key(|network| network.signal)
+        let named = self.0.iter().filter(|network| network.name == name);
+        named.max_by_key(|network| (network.security != Security::Other, network.signal))
     }
 }
 
@@ -98,6 +100,9 @@ mod tests {
         assert_eq!(all, [(2, -40), (1, -50), (3, -90)]);
         assert_eq!(networks.best_named(b"home").map(|network| network.channel), Some(36));
         assert_eq!(networks.best_named(b"other"), None);
+        let frame = beacon([4; 6], b"home", 0x11, &[]);
+        networks.add(&Announcement::read(&frame).unwrap(), 1, -10).unwrap();
+        assert_eq!(networks.best_named(b"home").map(|network| network.channel), Some(36), "not the unknown kind");
     }
 
     #[test]
