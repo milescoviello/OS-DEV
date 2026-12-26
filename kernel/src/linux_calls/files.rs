@@ -20,6 +20,7 @@ const CREATE: u64 = 0o100;
 const ONLY_NEW: u64 = 0o200;
 const TRUNCATE: u64 = 0o1000;
 pub const APPEND: u64 = 0o2000;
+pub const FLUSHED: u64 = 0o10000;
 pub const DO_NOT_WAIT: u64 = 0o4000;
 const DIRECTORY: u64 = 0o200_000;
 const REFUSE_LINKS: u64 = 0o400_000;
@@ -203,7 +204,7 @@ fn open_again(a: &Arguments, name: &[u8], flags: u64) -> Option<Result<c_int, Er
             Some(open_files::control(number, DUPLICATE, 0).ok_or(EMFILE))
         }
         Sort::File => {
-            let kept = flags & (WRITE_ONLY | READ_AND_WRITE | TRUNCATE | APPEND);
+            let kept = flags & (WRITE_ONLY | READ_AND_WRITE | TRUNCATE | APPEND | FLUSHED);
             Some(open_files::open(open_files::path_of(number)?.as_c(), own_flags(kept)).ok_or(ENOENT))
         }
         _ => None,
@@ -212,8 +213,14 @@ fn open_again(a: &Arguments, name: &[u8], flags: u64) -> Option<Result<c_int, Er
 
 fn own_flags(flags: u64) -> c_int {
     use abi::{O_APPEND, O_CREAT, O_TRUNC, O_WRONLY};
-    let pairs = [(WRITE_ONLY | READ_AND_WRITE, O_WRONLY), (CREATE, O_CREAT), (TRUNCATE, O_TRUNC), (APPEND, O_APPEND)];
-    let own = pairs.iter().filter(|(linux, _)| flags & linux != 0).fold(0, |all, (_, own)| all | *own as c_int);
+    let pairs = [
+        (WRITE_ONLY | READ_AND_WRITE, O_WRONLY as c_int),
+        (CREATE, O_CREAT as c_int),
+        (TRUNCATE, O_TRUNC as c_int),
+        (APPEND, O_APPEND as c_int),
+        (FLUSHED, open_files::FLUSHED),
+    ];
+    let own = pairs.iter().filter(|(linux, _)| flags & linux != 0).fold(0, |all, (_, own)| all | own);
     if flags & (WRITE_ONLY | READ_AND_WRITE) == WRITE_ONLY { own | open_files::NOT_TO_READ } else { own }
 }
 

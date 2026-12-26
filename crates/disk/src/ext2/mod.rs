@@ -161,7 +161,7 @@ impl<D: Disk> Volume<D> {
         if !self.features.can_change {
             return Err(Error::Unsupported);
         }
-        self.disk.write(first, data).ok_or(Error::DiskFailed)
+        self.disk.write_later(first, data).ok_or(Error::DiskFailed)
     }
 
     fn read_sector(&self, at: u64) -> Result<Sector> {

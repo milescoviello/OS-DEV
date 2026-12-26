@@ -191,8 +191,8 @@ pub fn read(drive: Drive, first: u64, out: &mut [u8]) -> Option<()> {
     }
     let first = first + known as u64;
     let result = read_from_drive(drive, first, rest);
-    if result.is_some() && rest.len() <= cache::MOST_AT_ONCE * SECTOR {
-        cache::keep(owner, first, rest);
+    if result.is_some() {
+        cache::keep_read(owner, first, rest);
     }
     STATISTICS.commands.fetch_add(1, Relaxed);
     STATISTICS.sectors.fetch_add((rest.len() / SECTOR) as u64, Relaxed);
@@ -213,6 +213,12 @@ fn write_to_drive(drive: Drive, first: u64, data: &[u8]) -> Option<()> {
         return Some(());
     }
     write_by_port(drive, first, data).ok()
+}
+
+/// `take` chooses what to write once it is this write's turn, so nobody reads those sectors in between.
+pub fn write_taken<'a>(drive: Drive, take: impl FnOnce() -> Option<(u64, &'a [u8])>) -> Option<Option<()>> {
+    let _turn = TURN.lock();
+    take().map(|(first, data)| write_to_drive(drive, first, data))
 }
 
 pub fn write(drive: Drive, first: u64, data: &[u8]) -> Option<()> {

@@ -9,7 +9,7 @@ use crate::lock::Lock;
 use crate::processes::Process;
 use crate::processes::limits::{self, Limit};
 use crate::signals::{self, FILE_TOO_LARGE};
-use crate::{log, memory_files};
+use crate::{log, memory_files, storage};
 
 const LARGEST_REWRITTEN: u64 = 1 << 20;
 
@@ -25,6 +25,7 @@ pub struct Access {
     pub may_read: bool,
     pub may_write: bool,
     pub appends: bool,
+    pub is_flushed: bool,
 }
 
 pub struct RegularFile {
@@ -136,6 +137,7 @@ impl RegularFile {
             Err(Error::Unsupported) => self.rewrite(at, data),
             written => written.ok(),
         }
+        .filter(|_| !self.access.is_flushed || storage::flush_all())
     }
 
     pub fn resize(&self, size: u64) -> Option<()> {

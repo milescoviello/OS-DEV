@@ -84,6 +84,20 @@ impl Disk for Source {
         }
     }
 
+    fn write_later(&self, first: u64, data: &[u8]) -> Option<()> {
+        match self {
+            Self::Device(device) => device.write_later(first, data),
+            Self::Memory(_) => self.write(first, data),
+        }
+    }
+
+    fn flush(&self) -> Option<()> {
+        match self {
+            Self::Device(device) => device.flush(),
+            Self::Memory(_) => Some(()),
+        }
+    }
+
     fn read_again(&self, first: u64, out: &mut [u8]) -> Option<()> {
         match self {
             Self::Device(device) => device.read_again(first, out),
@@ -183,6 +197,7 @@ impl Mount {
 
     pub fn forget_cached(&self) {
         if let Source::Device(device) = self.source {
+            _ = device.flush();
             cache::forget_owner(device.cache_owner());
         }
     }

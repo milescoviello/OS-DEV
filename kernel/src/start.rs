@@ -61,6 +61,7 @@ unsafe extern "C" fn start_kernel(info: u32, magic: u32) -> ! {
     start_devices(&options);
     start_network(&options);
     cache::start();
+    task::new::spawn(storage::flush_regularly, Plan { stack_size: SMALL_STACK, ..Plan::KERNEL });
     block::start();
     virtio_gpu::prepare();
     if options.starts_linux() {
