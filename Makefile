@@ -602,9 +602,6 @@ usb: $(KERNEL) $(DISK) $(LINUX_IMG)
 nextkerneltest: $(KERNEL) $(DISK)
 	@tests/run-next-kernel-tests.sh
 
-nextkerneltest: $(KERNEL) $(DISK)
-	@tests/run-next-kernel-tests.sh
-
 loadeddisktest: $(KERNEL) $(DISK)
 	@tests/run-loaded-disk-tests.sh
 
