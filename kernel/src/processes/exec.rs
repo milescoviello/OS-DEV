@@ -43,6 +43,7 @@ fn replace(process: Process, loaded: Loaded, caller: &mut Registers) -> Option<(
     let loaded = NEXT[process.slot()].lock().take()?;
     *caller = first_registers(&loaded);
     process.0.entry.store(loaded.entry, Relaxed);
+    process.0.first_stack.store(loaded.stack, Relaxed);
     let old_root = loaded.memory.give_to(process);
     process.set_heap_end(0);
     task::change_tables(process.root());

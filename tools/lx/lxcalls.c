@@ -399,7 +399,41 @@ static void passed_files(void)
     close(ends[1]);
 }
 
-int main(void)
+static long read_all(const char *name, char *text, size_t room)
+{
+    int file = open(name, O_RDONLY);
+    long len = file < 0 ? -1 : read(file, text, room - 1);
+    text[len > 0 ? len : 0] = 0;
+    close(file);
+    return len;
+}
+
+static void special_files(char **arguments)
+{
+    char text[8192], number[32];
+    long len = read_all("/proc/self/cmdline", text, sizeof text);
+    check(len > 0 && strcmp(text, arguments[0]) == 0 && text[len - 1] == 0, "cmdline has the arguments and zeros between them");
+    len = read_all("/proc/self/environ", text, sizeof text);
+    check(len > 0 && environ[0] && strcmp(text, environ[0]) == 0, "environ starts with the first variable");
+    DIR *tasks = opendir("/proc/self/task");
+    int is_there = 0;
+    snprintf(number, sizeof number, "%d", (int)syscall(SYS_gettid));
+    for (struct dirent *entry; tasks && (entry = readdir(tasks));)
+        is_there |= strcmp(entry->d_name, number) == 0;
+    check(is_there, "the own thread is in /proc/self/task");
+    len = read_all("/proc/sys/kernel/random/boot_id", text, sizeof text);
+    read_all("/proc/sys/kernel/random/boot_id", text + 100, 100);
+    check(len == 37 && text[14] == '4' && strcmp(text, text + 100) == 0, "boot_id is a UUID that stays the same");
+    check(read_all("/proc/net/tcp", text, sizeof text) > 0 && strstr(text, "local_address"), "/proc/net/tcp has its headline");
+    check(read_all("/proc/net/dev", text, sizeof text) > 0 && strstr(text, "|bytes"), "/proc/net/dev has its headline");
+    int copy = dup(1), other = open("/proc/self/exe", O_RDONLY), same = open("/proc/self/exe", O_RDONLY);
+    check(syscall(SYS_kcmp, getpid(), getpid(), 0, 1, copy) == 0, "kcmp: a copy of a descriptor is the same file");
+    check(syscall(SYS_kcmp, getpid(), getpid(), 0, other, same) > 0, "kcmp: two openings of a file are not");
+    int terminal = open("/dev/tty", O_RDONLY | O_NONBLOCK);
+    check(terminal < 0 || (read(terminal, text, 1) < 0 && errno == EAGAIN), "a terminal without a key does not wait");
+}
+
+int main(int count, char **arguments)
 {
     struct sigaction action = { .sa_handler = handle };
     sigaction(SIGUSR2, &action, NULL);
@@ -418,6 +452,8 @@ int main(void)
     long_paths();
     contested_memory();
     passed_files();
+    if (count > 0)
+        special_files(arguments);
     unlink(FILE_NAME);
     unlink(DIRECTORY "/link");
     rmdir(DIRECTORY);

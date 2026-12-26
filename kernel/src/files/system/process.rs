@@ -1,10 +1,12 @@
 use core::ffi::c_int;
 use core::fmt::{self, Write};
+use core::ops::Range;
 use core::sync::atomic::Ordering::Relaxed;
 
 use super::kernel::{Text, WaitsIn};
 use super::window::Window;
 use crate::cpu::Registers;
+use crate::mappings::STACK;
 use crate::memory::space;
 use crate::memory::space::WorkingSet;
 use crate::processes::{self, activity, limits, memory_use, names, rights, trace as tracing};
@@ -16,13 +18,14 @@ const PAGE: u64 = 4096;
 const STATES: [&str; 5] = ["ready", "running", "blocked", "dead", "stopped"];
 const LETTERS: [u8; 5] = *b"RRSZT";
 
-pub const FILES: [&[u8]; 27] = [
+pub const FILES: [&[u8]; 28] = [
     b"auxv",
     b"cgroup",
     b"cmdline",
     b"comm",
     b"ctl",
     b"cwd",
+    b"environ",
     b"exe",
     b"fd",
     b"io",
@@ -265,6 +268,23 @@ impl Process {
         writeln!(out, "{}{space}{}", Text(&title), Text(&argument))
     }
 
+    /// The variables lie before the arguments, and those reach to the end of the stack.
+    fn texts_at_start(&self, out: &mut Window, choose: impl Fn([u64; 2]) -> Range<u64>) -> fmt::Result {
+        const WORD: u64 = 8;
+        let byte = |address| space::user_byte(self.process.root(), address);
+        let word = |address: u64| {
+            let bytes = [0, 1, 2, 3, 4, 5, 6, 7].map(|at| byte(address + at).unwrap_or(0));
+            u64::from_le_bytes(bytes)
+        };
+        let arguments = self.process.first_stack() + WORD;
+        let variables = arguments + (word(arguments - WORD).min(PAGE) + 1) * WORD;
+        let first = [arguments, variables].map(word);
+        if !first.into_iter().all(|text| STACK.contains(&text)) {
+            return Ok(());
+        }
+        choose(first).map_while(byte).try_for_each(|byte| out.add(&[byte]))
+    }
+
     pub fn print(&self, file: &[u8], out: &mut Window) -> fmt::Result {
         let process = self.process;
         match file {
@@ -292,7 +312,10 @@ impl Process {
             b"smaps" => mappings::print_usage(process, out),
             b"pagemap" => mappings::print_pages(process, out),
             b"fd" => descriptors::print_all(process, out),
+            b"cmdline" if process.is_linux() => self.texts_at_start(out, |[arguments, _]| arguments..STACK.end),
             b"cmdline" => self.command(out),
+            b"environ" if process.is_linux() => self.texts_at_start(out, |[arguments, variables]| variables..arguments),
+            b"environ" => Ok(()),
             _ => {
                 let wanted = file.strip_prefix(b"mem/").unwrap_or_default();
                 memory(out, wanted, |address| space::user_byte(process.root(), address))

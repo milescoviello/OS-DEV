@@ -24,7 +24,8 @@ fn copy(child: Process, parent: Process) -> Option<()> {
     for (number, from) in [(&own.group, &of.group), (&own.session, &of.session), (&own.namespace, &of.namespace)] {
         number.store(from.load(Relaxed), Relaxed);
     }
-    for (number, from) in [(&own.heap_end, &of.heap_end), (&own.entry, &of.entry)] {
+    for (number, from) in [(&own.heap_end, &of.heap_end), (&own.entry, &of.entry), (&own.first_stack, &of.first_stack)]
+    {
         number.store(from.load(Relaxed), Relaxed);
     }
     own.shown_in.store(of.shown_in.load(Relaxed), Relaxed);

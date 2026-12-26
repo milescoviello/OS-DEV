@@ -234,22 +234,18 @@ fn open_path(path: &Path, flags: u64) -> Result<c_int, Errno> {
 
 fn open(a: &Arguments, directory: i32, name_at: usize) -> Result<c_int, Errno> {
     let (name, flags) = (a.text(name_at)?, a.word(name_at + 1));
-    if name == b"/dev/tty" {
-        return open_files::open_console().ok_or(ENODEV);
-    }
-    if let Some(name) = name.strip_prefix(b"/dev/shm/").filter(|name| !name.is_empty()) {
-        return Errno::from_linux(open_files::open_shared(name, flags & CREATE != 0, flags & ONLY_NEW != 0));
-    }
-    let number = match open_again(a, &name, flags) {
-        Some(number) => number?,
-        None => {
-            let number = open_path(&paths::translate_at(a.process()?, directory, &name)?, flags)?;
-            if flags & DO_NOT_WAIT != 0 {
-                set_waits(number, false);
-            }
-            number
-        }
+    let number = if name == b"/dev/tty" {
+        open_files::open_console().ok_or(ENODEV)?
+    } else if let Some(name) = name.strip_prefix(b"/dev/shm/").filter(|name| !name.is_empty()) {
+        Errno::from_linux(open_files::open_shared(name, flags & CREATE != 0, flags & ONLY_NEW != 0))?
+    } else if let Some(number) = open_again(a, &name, flags) {
+        number?
+    } else {
+        open_path(&paths::translate_at(a.process()?, directory, &name)?, flags)?
     };
+    if flags & DO_NOT_WAIT != 0 {
+        set_waits(number, false);
+    }
     if flags & CLOSE_AT_EXEC != 0 {
         set_ends_at_exec(number, true);
     }

@@ -72,6 +72,10 @@ pub fn open(path: &CStr, flags: c_int) -> Option<c_int> {
     add_own(kind, true, flags & O_CLOEXEC != 0)
 }
 
+pub fn is_same_opening(first: c_int, second: c_int) -> bool {
+    own(first).zip(own(second)).is_some_and(|(first, second)| Arc::ptr_eq(&first, &second))
+}
+
 fn on_file<T>(number: c_int, run: impl FnOnce(&RegularFile) -> T) -> Option<T> {
     match &own(number)?.kind {
         Kind::File(file) => Some(run(file)),
