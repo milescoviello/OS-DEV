@@ -5,6 +5,7 @@ use wifi::channels::{Channel, allowed};
 use wifi::commands::{self, ALL_TRAFFIC, Action, HELPER_QUEUE, HELPER_STATION};
 use wifi::firmware::{Firmware, Image};
 use wifi::frames::Announcement;
+use wifi::modes::Mode;
 use wifi::networks::Networks;
 use wifi::received::{FRAME, HEARD, Heard, Received};
 
@@ -19,6 +20,7 @@ const HELPER_CHANNEL: u8 = 5;
 pub struct Storage {
     pub address: Address,
     pub channels: Vec<Channel>,
+    pub streams: u8,
 }
 
 struct RadioData {
@@ -32,7 +34,7 @@ fn read_section(card: &mut Card, section: u16) -> Result<Vec<u8>> {
     commands::read_answer(&answer).map(<[u8]>::to_vec).ok_or(Failure::Refused(commands::STORAGE))
 }
 
-fn read_storage(card: &mut Card) -> Result<Storage> {
+fn read_storage(card: &mut Card, firmware: &Firmware) -> Result<Storage> {
     const HARDWARE: u16 = 0;
     const SOFTWARE: u16 = 1;
     const ADDRESS: usize = 0x15 * 2;
@@ -40,7 +42,8 @@ fn read_storage(card: &mut Card) -> Result<Storage> {
     let &[b, a, d, c, f, e] = hardware.get(ADDRESS..ADDRESS + 6).ok_or(Failure::Stuck("have an address"))? else {
         return Err(Failure::Stuck("have an address"));
     };
-    Ok(Storage { address: [a, b, c, d, e, f], channels: allowed(&read_section(card, SOFTWARE)?) })
+    let streams = firmware.senders().count_ones().min(firmware.receivers().count_ones()).min(2) as u8;
+    Ok(Storage { address: [a, b, c, d, e, f], channels: allowed(&read_section(card, SOFTWARE)?), streams })
 }
 
 fn keep(all: &mut Vec<RadioData>, message: &[u8]) -> Option<()> {
@@ -100,7 +103,10 @@ fn configure(card: &mut Card, firmware: &Firmware, radio: &[RadioData], first: C
     let answer = card.command(commands::STATION, &[&commands::helper_station()])?;
     commands::station_was_added(&answer).then_some(()).ok_or(Failure::Refused(commands::STATION))?;
     for index in 0..CONTEXTS {
-        card.command(commands::RADIO_CONTEXT, &[&commands::radio_context(firmware, index, first, Action::Add)])?;
+        card.command(
+            commands::RADIO_CONTEXT,
+            &[&commands::radio_context(firmware, index, first, &Mode::default(), Action::Add)],
+        )?;
     }
     card.command(commands::HEAT, &[&[0; 4]])?;
     card.command(commands::POWER, &[&[0; 4]])?;
@@ -112,7 +118,7 @@ pub fn start(card: &mut Card, device: Device, firmware: &Firmware) -> Result<Sto
     boot::power_up(card, device)?;
     device.let_it_use_memory();
     boot::start(card, device, firmware, Image::First)?;
-    let storage = read_storage(card)?;
+    let storage = read_storage(card, firmware)?;
     let first = *storage.channels.first().ok_or(Failure::Stuck("allow any channel"))?;
     let radio = measure(card, firmware)?;
     boot::power_down(card);

@@ -65,10 +65,16 @@ impl Networks {
         &self.0
     }
 
-    /// One name can stand for several senders with different kinds of security.
+    /// One name can stand for several senders with different kinds of security. Above channel 14 there is more room, so
+    /// a sender there is faster unless it is far away.
     pub fn best_named(&self, name: &[u8]) -> Option<&Network> {
+        const LAST_OF_2_GHZ: u8 = 14;
+        const FAR: i8 = -70;
         let named = self.0.iter().filter(|network| network.name == name);
-        named.max_by_key(|network| (network.security != Security::Other, network.signal))
+        named.max_by_key(|network| {
+            let is_fast = network.channel > LAST_OF_2_GHZ && network.signal > FAR;
+            (network.security != Security::Other, is_fast, network.signal)
+        })
     }
 }
 

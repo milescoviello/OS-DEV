@@ -5,6 +5,8 @@ use crate::bytes::Bytes;
 use crate::channels::Channel;
 use crate::firmware::{Firmware, Image};
 use crate::handshake::{GroupKey, Key};
+use crate::modes::Mode;
+use crate::pace::{FIRST_SENDER, slowest};
 
 pub const RADIO_CONTEXT: u16 = 0x08;
 pub const KEY: u16 = 0x17;
@@ -106,10 +108,11 @@ pub fn station_was_added(answer: &[u8]) -> bool {
     answer.first() == Some(&IS_DONE)
 }
 
-pub fn radio_context(firmware: &Firmware, index: u32, channel: Channel, action: Action) -> Vec<u8> {
-    let receivers = firmware.receivers() << 1 | 1 << 10 | 1 << 12;
+pub fn radio_context(firmware: &Firmware, index: u32, channel: Channel, mode: &Mode, action: Action) -> Vec<u8> {
+    let count = u32::from(mode.streams.max(1));
+    let receivers = firmware.receivers() << 1 | count << 10 | count << 12;
     let start = Bytes::default().u32(index).u32(action as u32).u32(0).u32(0);
-    let start = start.u8(channel.is_2_ghz().into()).u8(channel.number).u8(0).u8(0);
+    let start = start.u8(channel.is_2_ghz().into()).u8(channel.number).u8(mode.width as u8).u8(mode.place_of_first);
     start.u32(firmware.senders()).u32(receivers).zeros(8).0
 }
 
@@ -137,6 +140,7 @@ pub struct Beat {
 pub struct Joined {
     pub number: u16,
     pub beat: Beat,
+    pub mode: Mode,
 }
 
 pub fn network(action: Action, own: Address, other: Address, joined: Option<Joined>) -> Vec<u8> {
@@ -148,15 +152,21 @@ pub fn network(action: Action, own: Address, other: Address, joined: Option<Join
     const BEACONS: u32 = 1 << 6;
     const LONGEST: usize = 48;
     const US_PER_UNIT: u32 = 1024;
+    const PROTECTS: u32 = 1 << 23 | 1 << 24;
+    const HAS_PRIORITIES: u32 = 1 << 0;
+    const IS_HIGH: u32 = 1 << 1;
+    let mode = joined.map(|joined| joined.mode).unwrap_or_default();
+    let protection = if mode.needs_protection { PROTECTS } else { 0 };
+    let kind = if mode.has_priorities() { HAS_PRIORITIES | IS_HIGH } else { 0 };
     let filter = TO_GROUPS | if joined.is_some() { 0 } else { BEACONS };
     let start = Bytes::default().u32(0).u32(action as u32).u32(MACHINE).u32(0).all(&own).u16(0).all(&other).u16(0);
-    let start = start.u32(SLOW_RATES).u32(FAST_RATES).u32(0).u32(0).u32(SHORT_SLOTS).u32(filter).u32(0);
+    let start = start.u32(SLOW_RATES).u32(FAST_RATES).u32(protection).u32(0).u32(SHORT_SLOTS).u32(filter).u32(kind);
     let queues = [(15, 1023, 7, 0), (15, 1023, 3, 0), (7, 15, 2, 3008), (3, 7, 2, 1504)];
     let start = queues.into_iter().enumerate().fold(start, |bytes, (index, (least, most, gap, time_us))| {
         bytes.u16(least).u16(most).u8(gap).u8(1 << index).u16(time_us)
     });
     let start = start.zeros(8);
-    let Some(Joined { number, beat }) = joined else { return start.zeros(LONGEST).0 };
+    let Some(Joined { number, beat, .. }) = joined else { return start.zeros(LONGEST).0 };
     let part_of_one = |value: u32| u32::MAX.checked_div(value).unwrap_or(0);
     let until_delivery_us = beat.until_delivery * beat.interval * US_PER_UNIT;
     let per_delivery = beat.interval * beat.beacons_per_delivery;
@@ -166,13 +176,36 @@ pub fn network(action: Action, own: Address, other: Address, joined: Option<Join
     start.u32(part_of_one(per_delivery)).u32(10).u32(number.into()).u32(beat.arrived_us).zeros(4).0
 }
 
-pub fn station(other: Address, is_new: bool) -> Vec<u8> {
+pub fn station(other: Address, is_new: bool, mode: &Mode) -> Vec<u8> {
     const WIDTH_AND_STREAMS: u32 = 3 << 26 | 3 << 28;
+    const GROUPS: u32 = 7 << 19 | 7 << 23;
+    const TWO_STREAMS: u32 = 1 << 28;
+    const LONGEST_GROUP: u8 = 3;
     const CHANGES_QUEUES: u8 = 1 << 7 | 1 << 1;
+    let streams = if mode.streams > 1 { TWO_STREAMS } else { 0 };
+    let groups = u32::from(mode.longest_group.min(LONGEST_GROUP)) << 19 | u32::from(mode.between_frames) << 23;
+    let state = streams | (mode.width as u32) << 26 | groups;
+    let known = WIDTH_AND_STREAMS | if mode.has_priorities() { GROUPS } else { 0 };
     let start = Bytes::default().u8((!is_new).into()).u8(0).u16(u16::MAX).u32(0);
     let start = if is_new { start.all(&other) } else { start.zeros(6) };
-    let start = start.u16(0).u8(0).u8(if is_new { 0 } else { CHANGES_QUEUES }).u16(0).u32(0).u32(WIDTH_AND_STREAMS);
+    let start = start.u16(0).u8(0).u8(if is_new { 0 } else { CHANGES_QUEUES }).u16(0).u32(state).u32(known);
     start.zeros(12).u32(1 << DATA_QUEUE).0
+}
+
+fn change_groups(what: u8, starts: u8, ends: u8, first: u16) -> Vec<u8> {
+    const CHANGES: u8 = 1;
+    let start = Bytes::default().u8(CHANGES).zeros(3).u32(0).zeros(8).u8(0).u8(what).zeros(2 + 8);
+    start.u8(starts).u8(ends).u16(first).zeros(8 + 4).0
+}
+
+pub fn take_groups(traffic: u8, first: u16) -> Vec<u8> {
+    const ADDS: u8 = 1 << 3;
+    change_groups(ADDS, traffic, 0, first)
+}
+
+pub fn end_groups(traffic: u8) -> Vec<u8> {
+    const REMOVES: u8 = 1 << 4;
+    change_groups(REMOVES, 0, traffic, 0)
 }
 
 /// Without this the card may be on another channel when the answer comes.
@@ -208,26 +241,6 @@ pub fn group_key(group: &GroupKey) -> Vec<u8> {
     key(group.index, TO_GROUPS | u16::from(group.index) << 8, &group.key)
 }
 
-const FIRST_SENDER: u32 = 1 << 14;
-const IS_SLOW: u32 = 1 << 9;
-
-fn slowest(channel: Channel) -> u32 {
-    const ONE_MBIT: u32 = 10 | IS_SLOW;
-    const SIX_MBIT: u32 = 13;
-    FIRST_SENDER | if channel.is_2_ghz() { ONE_MBIT } else { SIX_MBIT }
-}
-
-pub fn rates(channel: Channel) -> Vec<u8> {
-    const MBIT_54_TO_6: [u32; 8] = [3, 1, 11, 9, 7, 5, 15, 13];
-    const TRIES: usize = 16;
-    const LONGEST_US: u16 = 4000;
-    let start =
-        Bytes::default().u8(0).zeros(3).u8(0).u8(0).u8(1).u8(3).zeros(4).u16(LONGEST_US).u8(3).u8(0x3F).zeros(4);
-    let faster = MBIT_54_TO_6.into_iter().flat_map(|rate| [rate | FIRST_SENDER; 2]);
-    let all = faster.chain(core::iter::repeat(slowest(channel))).take(TRIES);
-    all.fold(start, Bytes::u32).zeros(4).0
-}
-
 pub struct Sending<'a> {
     pub index: u8,
     pub address: u64,
@@ -247,19 +260,24 @@ pub fn send(sending: &Sending) -> Vec<u8> {
     const FOREVER: u32 = u32::MAX;
     const TRIES_ASKING: u8 = 60;
     const IS_DATA: u8 = 0x08;
+    const HAS_PRIORITY: u8 = 0x80;
+    const HAS_FILLED_HEAD: u32 = 1 << 20;
+    const FILLS_HEAD: u16 = 1 << 13;
     const TO_ALL: u8 = 1 << 0;
     let &Sending { index, address, head, body_len, key, channel } = sending;
-    let is_data = head[0] == IS_DATA;
+    let (is_data, has_priority) = (head[0] & 0xF == IS_DATA, head[0] & HAS_PRIORITY != 0);
     let is_to_all = head[4] & TO_ALL != 0;
-    let flags = WITHOUT_BLUETOOTH | NUMBERS_FRAMES;
+    let flags = WITHOUT_BLUETOOTH | if is_data && has_priority { 0 } else { NUMBERS_FRAMES };
+    let filled = head.len().next_multiple_of(4) - head.len();
+    let (flags, fills) = if filled > 0 { (flags | HAS_FILLED_HEAD, FILLS_HEAD) } else { (flags, 0) };
     let flags = flags | if is_to_all { 0 } else { WANTS_ANSWER } | if is_data { USES_RATES } else { 0 };
     let (tries, traffic, stays_awake) = if is_data { (15, DATA_TRAFFIC, 0) } else { (3, ALL_TRAFFIC, 3) };
     let notes = address + NOTES;
     let start = Bytes::default().u8(SEND).u8(0).u8(index).u8(DATA_QUEUE);
-    let start = start.u16((head.len() + body_len) as u16).u16(0).u32(flags).u32(0).u32(slowest(channel)).u8(0);
+    let start = start.u16((head.len() + body_len) as u16).u16(fills).u32(flags).u32(0).u32(slowest(channel)).u8(0);
     let start = start.u8(if key.is_some() { AES } else { 0 }).u16(0).all(key.unwrap_or(&[0; 16])).u32(0);
     let start = start.u32(FOREVER).u32(notes as u32).u8((notes >> 32) as u8).u8(TRIES_ASKING).u8(tries).u8(traffic);
-    start.u16(stays_awake).u16(0).all(head).0
+    start.u16(stays_awake).u16(0).all(head).zeros(filled).0
 }
 
 /// Only listens, for a little longer than the usual time between two beacons.
@@ -301,6 +319,7 @@ pub fn scan(firmware: &Firmware, channels: &[Channel]) -> Vec<u8> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::modes::Width;
 
     #[test]
     fn commands_have_the_sizes_that_the_firmware_expects() {
@@ -310,18 +329,17 @@ mod tests {
         assert_eq!(queue(1, 1, ALL_TRAFFIC, 5), [0, 1, 8, 1, 1, 0, 5, 64, 0, 0, 0, 0]);
         let station = helper_station();
         assert_eq!((station.len(), station[4], station[16], station[40]), (44, 4, 1, 2));
-        let joined = Some(Joined { number: 5, beat: Beat { interval: 100, ..Beat::default() } });
+        let mode = Mode::default();
+        let joined = Some(Joined { number: 5, beat: Beat { interval: 100, ..Beat::default() }, mode });
         assert_eq!([None, joined].map(|joined| network(Action::Add, [1; 6], [2; 6], joined).len()), [148, 148]);
-        assert_eq!((super::station([2; 6], true).len(), super::station([2; 6], false).len()), (44, 44));
+        assert_eq!((super::station([2; 6], true, &mode).len(), take_groups(0, 5).len()), (44, 44));
         assert_eq!((binding(Action::Add).len(), time_shares().len(), stay_on_channel(500).len()), (24, 48, 36));
         assert_eq!((network_power().len(), all_groups([2; 6]).len(), pair_key(&[1; 16]).len()), (40, 12, 64));
-        let channel = Channel { number: 36, is_quiet: false };
-        assert_eq!(rates(channel).len(), 88);
     }
 
     #[test]
     fn a_frame_gets_a_command_in_front() {
-        let channel = Channel { number: 1, is_quiet: false };
+        let channel = Channel { number: 1, is_quiet: false, widest: Width::Mhz20 };
         let head = [&[8, 0x41, 0, 0][..], &[2; 20]].concat();
         let key = [7; 16];
         let sending =
@@ -331,6 +349,10 @@ mod tests {
         assert_eq!((&command[4..6], command[21], &command[24..40]), (&[124, 0][..], 2, &key[..]));
         assert_eq!((&command[48..52], command[52]), (&[0x0C, 0x10, 0, 0][..], 3), "where the card notes its tries");
         assert_eq!(&command[60..], head);
+        let with_priority = [&[0x88][..], &[0; 25]].concat();
+        let command = send(&Sending { head: &with_priority, ..sending });
+        assert_eq!((command.len(), command[60 + 26..].iter().sum::<u8>()), (4 + 56 + 28, 0));
+        assert_eq!((&command[4..8], command[10] >> 4 & 1), (&[126, 0, 0, 0x20][..], 1), "the head is filled up");
     }
 
     #[test]

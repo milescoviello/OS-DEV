@@ -119,19 +119,18 @@ impl Driver<'_> {
         let Some(wanted) = &self.wanted else { return Ok(None) };
         let network = STATE.lock().networks.best_named(&wanted.name).cloned().ok_or(Failure::NotHeard)?;
         say("connects");
-        Link::join(&mut self.card, &self.firmware, self.storage.address, &network, wanted.key).map(Some)
+        Link::join(&mut self.card, &self.firmware, &self.storage, &network, wanted.key).map(Some)
     }
 
     /// A request ends the connection, because the card has to start over for another one.
     fn stay(&mut self, link: &mut Link) -> Result<()> {
         const SIGNAL_EVERY_MS: u64 = 1000;
+        const GAP_EVERY_MS: u64 = 20;
         let mut next_look = 0;
         while !requests::is_waiting() {
             self.card.look()?;
             while let Some(event) = self.card.next_event() {
-                if let Some(packet) = link.handle(&mut self.card, &event)? {
-                    traffic::hand_over(packet);
-                }
+                link.handle(&mut self.card, &event, &mut traffic::hand_over)?;
             }
             while self.card.frames.has_room()
                 && let Some(packet) = traffic::next_to_send()
@@ -144,7 +143,8 @@ impl Driver<'_> {
                     *signal = link.signal();
                 }
             }
-            self.card.sleep_until_news(SIGNAL_EVERY_MS);
+            let has_gaps = link.look_at_gaps(&mut self.card, &mut traffic::hand_over)?;
+            self.card.sleep_until_news(if has_gaps { GAP_EVERY_MS } else { SIGNAL_EVERY_MS });
         }
         link.leave(&mut self.card);
         Ok(())
@@ -162,7 +162,8 @@ impl Driver<'_> {
                 continue;
             };
             let name = self.wanted.as_ref().map_or(Vec::new(), |wanted| wanted.name.clone());
-            log!("[wifi] connected to '{}'", name.escape_ascii());
+            let (mode, width) = link.mode();
+            log!("[wifi] connected to '{}' with {mode} at {width} MHz", name.escape_ascii());
             STATE.lock().joined = Some((name, link.signal()));
             say("is connected");
             IS_JOINED.store(true, Relaxed);

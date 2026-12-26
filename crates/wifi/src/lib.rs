@@ -11,11 +11,15 @@ pub mod commands;
 pub mod data;
 pub mod firmware;
 pub mod frames;
+pub mod groups;
 pub mod handshake;
 pub mod joining;
 pub mod messages;
+pub mod modes;
 pub mod networks;
+pub mod pace;
 pub mod received;
+pub mod reordering;
 
 pub type Address = [u8; 6];
 

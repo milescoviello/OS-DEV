@@ -3,6 +3,7 @@ use alloc::vec::Vec;
 use crate::bytes::Bytes;
 use crate::channels::Channel;
 use crate::frames::{Elements, HEAD};
+use crate::modes::{Mode, own_elements};
 use crate::{Address, half};
 
 const ANSWER_TO_JOINING: u8 = 0x10;
@@ -14,7 +15,7 @@ const IS_THROWN_OUT: u8 = 0xC0;
 pub const OWN_SECURITY: [u8; 22] =
     [48, 20, 1, 0, 0x00, 0x0F, 0xAC, 4, 1, 0, 0x00, 0x0F, 0xAC, 4, 1, 0, 0x00, 0x0F, 0xAC, 2, 0, 0];
 
-fn head(kind: u8, own: Address, other: Address) -> Bytes {
+pub(crate) fn head(kind: u8, own: Address, other: Address) -> Bytes {
     Bytes::default().u8(kind).zeros(3).all(&other).all(&own).all(&other).zeros(2)
 }
 
@@ -25,7 +26,15 @@ pub fn prove(own: Address, other: Address) -> Vec<u8> {
     head(PROVES_ITSELF, own, other).u16(OPEN).u16(FIRST).u16(0).0
 }
 
-pub fn join(own: Address, other: Address, name: &[u8], channel: Channel, is_open: bool) -> Vec<u8> {
+pub struct Wish<'a> {
+    pub name: &'a [u8],
+    pub channel: Channel,
+    pub is_open: bool,
+    pub mode: Mode,
+    pub own_streams: u8,
+}
+
+pub fn join(own: Address, other: Address, wish: &Wish) -> Vec<u8> {
     const IS_NETWORK: u16 = 1 << 0;
     const HAS_KEY: u16 = 1 << 4;
     const SHORT_SLOTS: u16 = 1 << 10;
@@ -36,6 +45,7 @@ pub fn join(own: Address, other: Address, name: &[u8], channel: Channel, is_open
     const AT_2_GHZ: [u8; 8] = [0x82, 0x84, 0x8B, 0x96, 0x0C, 0x12, 0x18, 0x24];
     const MORE_AT_2_GHZ: [u8; 4] = [0x30, 0x48, 0x60, 0x6C];
     const AT_5_GHZ: [u8; 8] = [0x8C, 0x12, 0x98, 0x24, 0xB0, 0x48, 0x60, 0x6C];
+    let &Wish { name, channel, is_open, ref mode, own_streams } = wish;
     let capabilities = IS_NETWORK | SHORT_SLOTS | if is_open { 0 } else { HAS_KEY };
     let start = head(0, own, other).u16(capabilities).u16(LISTENS_EVERY).u8(NAME).u8(name.len() as u8).all(name);
     let with_rates = if channel.is_2_ghz() {
@@ -43,7 +53,8 @@ pub fn join(own: Address, other: Address, name: &[u8], channel: Channel, is_open
     } else {
         start.u8(RATES).u8(8).all(&AT_5_GHZ)
     };
-    if is_open { with_rates.0 } else { with_rates.all(&OWN_SECURITY).0 }
+    let with_security = if is_open { with_rates } else { with_rates.all(&OWN_SECURITY) };
+    with_security.all(&own_elements(mode, own_streams)).0
 }
 
 pub fn leave(own: Address, other: Address) -> Vec<u8> {
@@ -87,6 +98,7 @@ pub fn beacons_per_delivery(elements: &[u8]) -> u8 {
 mod tests {
     use super::*;
     use crate::frames::{Announcement, Security, tests::beacon};
+    use crate::modes::Width;
 
     const OWN: Address = [2, 0, 0, 0, 0, 1];
     const OTHER: Address = [2, 0, 0, 0, 0, 2];
@@ -96,11 +108,12 @@ mod tests {
         let first = prove(OWN, OTHER);
         assert_eq!((first.len(), first[0]), (30, 0xB0));
         assert_eq!((&first[4..10], &first[10..16], &first[16..22]), (&OTHER[..], &OWN[..], &OTHER[..]));
-        let channel = Channel { number: 36, is_quiet: false };
-        let second = join(OWN, OTHER, b"home", channel, false);
+        let channel = Channel { number: 36, is_quiet: false, widest: Width::Mhz80 };
+        let wish = Wish { name: b"home", channel, is_open: false, mode: Mode::default(), own_streams: 2 };
+        let second = join(OWN, OTHER, &wish);
         assert_eq!(second[24..34], [0x11, 4, 10, 0, 0, 4, b'h', b'o', b'm', b'e']);
         assert!(second.ends_with(&OWN_SECURITY));
-        assert!(!join(OWN, OTHER, b"home", channel, true).ends_with(&OWN_SECURITY));
+        assert!(!join(OWN, OTHER, &Wish { is_open: true, ..wish }).ends_with(&OWN_SECURITY));
         let frame = beacon(OTHER, b"home", 0x11, &OWN_SECURITY);
         assert_eq!(Announcement::read(&frame).unwrap().security, Security::Wpa2);
     }
