@@ -33,7 +33,7 @@ if [ ! -f "$OUT/b/build.ninja" ]; then
         -Dgles1=disabled \
         -Dgles2=enabled \
         -Dopengl=true \
-        -Dglvnd=disabled \
+        -Dglvnd=enabled \
         -Dlegacy-wayland=bind-wayland-display \
         -Dlmsensors=disabled \
         -Dgallium-va=disabled \
@@ -62,11 +62,9 @@ echo "==> staging into $LXROOT"
 mkdir -p "$LXROOT"
 rm -rf "$OUT/stage/usr/include" "$OUT/stage/usr/lib64/pkgconfig"
 ( cd "$OUT/stage" && tar cf - . ) | ( cd "$LXROOT" && tar xf - )
-# The host's libGL only passes calls on to drivers that register with it. Firefox prefers it and then finds none.
-rm -f "$LXROOT"/usr/lib64/libGL.so* "$LXROOT"/usr/lib64/libGLX.so* "$LXROOT"/usr/lib64/libGLdispatch.so* \
-    "$LXROOT"/usr/lib64/libOpenGL.so*
 
-for dep in libSPIRV-Tools.so libwayland-server.so.0; do
+for dep in libEGL.so.1 libGLESv2.so.2 libGL.so.1 libOpenGL.so.0 libGLX.so.0 libGLdispatch.so.0 \
+        libSPIRV-Tools.so libwayland-server.so.0; do
     if [ ! -e "$LXROOT/usr/lib64/$dep" ]; then
         src=$(ls /usr/lib64/$dep 2>/dev/null | head -1)
         [ -n "$src" ] || { echo "build-mesa-virgl: $dep not found on this host" >&2; exit 1; }
@@ -77,8 +75,8 @@ done
 
 echo "==> checking the closure resolves inside the guest root:"
 miss=0
-for lib in "$LXROOT"/usr/lib64/libEGL.so.1.0.0 "$LXROOT"/usr/lib64/libgallium-*.so \
-           "$LXROOT"/usr/lib64/libGLESv2.so.2.0.0 "$LXROOT"/usr/lib64/libgbm.so.1.0.0; do
+for lib in "$LXROOT"/usr/lib64/libEGL_mesa.so.0.0.0 "$LXROOT"/usr/lib64/libgallium-*.so \
+           "$LXROOT"/usr/lib64/libEGL.so.1 "$LXROOT"/usr/lib64/libgbm.so.1.0.0; do
     [ -e "$lib" ] || continue
     for n in $(objdump -p "$lib" 2>/dev/null | awk '/NEEDED/{print $2}'); do
         case "$n" in ld-linux*|linux-vdso*) continue ;; esac
@@ -90,16 +88,8 @@ for lib in "$LXROOT"/usr/lib64/libEGL.so.1.0.0 "$LXROOT"/usr/lib64/libgallium-*.
 done
 [ "$miss" = 0 ] && echo "    all DT_NEEDED entries present" || \
     { echo "build-mesa-virgl: $miss unresolved dependency(ies)" >&2; exit 1; }
-for f in libEGL.so.1.0.0 libGLESv2.so.2.0.0; do
-    want=$(stat -Lc %s "$OUT/stage/usr/lib64/$f" 2>/dev/null || echo 0)
-    got=$(stat -Lc %s "$LXROOT/usr/lib64/$f" 2>/dev/null || echo 0)
-    if [ "$want" = 0 ] || [ "$want" != "$got" ]; then
-        echo "build-mesa-virgl: $f in the guest root is $got bytes, ours is $want --" >&2
-        echo "                  something overwrote it (the host's glvnd stub, most likely)." >&2
-        exit 1
-    fi
-done
-echo "==> verified: the guest's libEGL/libGLESv2 are the ones just built"
+[ -e "$LXROOT/usr/share/glvnd/egl_vendor.d/50_mesa.json" ] || \
+    { echo "build-mesa-virgl: nothing tells libEGL of Mesa" >&2; exit 1; }
 
 echo "==> staged. DRI modules now in the guest:"
 ls -la "$LXROOT/usr/lib64/" 2>/dev/null | head -20
