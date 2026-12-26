@@ -84,7 +84,8 @@ impl Registers {
 impl Adapter {
     fn find() -> Option<Self> {
         let device = pci::find(VENDOR, DEVICE)?;
-        device.enable_ports_and_memory();
+        device.enable_ports_and_registers();
+        device.let_it_use_memory();
         let ports = device.ports(0);
         if ports == 0 {
             return None;

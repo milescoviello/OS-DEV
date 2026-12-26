@@ -48,13 +48,18 @@ impl BusMaster {
     pub fn find() -> Option<Self> {
         let device = pci::find(INTEL, PIIX3_IDE)?;
         let ports = Some(device.ports(PORTS_BAR)).filter(|&ports| ports != 0)?;
-        device.enable_memory();
+        device.enable_registers();
         let bus_master = Self { ports, table: Buffer::new(PAGE as usize)?, data: Buffer::new(MOST_AT_ONCE * SECTOR)? };
         // The table and its entries hold 32-bit addresses.
         if !bus_master.table.is_below_4_gib() || !bus_master.data.is_below_4_gib() {
             log!("[ata] DMA disabled: no memory below 4 GiB for its buffers");
             return None;
         }
+        [0, PORTS_PER_CHANNEL].into_iter().for_each(|channel| {
+            // SAFETY: as in `port`.
+            unsafe { Port::<u8>::new(ports + channel + COMMAND) }.write(0);
+        });
+        device.let_it_use_memory();
         Some(bus_master)
     }
 

@@ -127,7 +127,7 @@ impl Queue {
 impl Nvme {
     fn find() -> Option<Self> {
         let device = pci::find_class(NVME).or_else(|| pci::find(QEMU.0, QEMU.1))?;
-        device.enable_memory();
+        device.enable_registers();
         let start = device.memory_64(0)?;
         // SAFETY: the device says its registers are here, and it only gets the addresses of its own buffers.
         let registers = unsafe { Shared::registers(start..start + REGISTERS) };
@@ -152,7 +152,9 @@ impl Nvme {
             sectors: 0,
             sector_size: 0,
         };
-        controller.restart()?;
+        controller.stop()?;
+        device.let_it_use_memory();
+        controller.start()?;
         controller.identify()?;
         controller.create_transfer_queue()?;
         Some(controller)
@@ -166,9 +168,12 @@ impl Nvme {
         (!is_ready || status & HAS_FAILED == 0).then_some(())
     }
 
-    fn restart(&self) -> Option<()> {
+    fn stop(&self) -> Option<()> {
         self.registers.write(CONFIGURATION, self.registers.read::<u32>(CONFIGURATION) & !ENABLED);
-        self.wait_until_ready(false)?;
+        self.wait_until_ready(false)
+    }
+
+    fn start(&self) -> Option<()> {
         let last = u32::from(ENTRIES) - 1;
         self.registers.write(ADMIN_SIZES, last << 16 | last);
         self.registers.write(ADMIN_SUBMISSIONS, self.admin.memory.address());

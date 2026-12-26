@@ -79,6 +79,13 @@ struct Ahci {
 
 static AHCI_DISKS: Once<Option<Ahci>> = Once::new();
 
+fn stop_port(registers: &Shared, start: usize) {
+    let command = start + Register::Command as usize;
+    registers.write(command, registers.read::<u32>(command) & !(STARTED | RECEIVES));
+    let runs = || registers.read::<u32>(command) & (LIST_RUNS | RECEIVER_RUNS) != 0;
+    poll(MOST_MS_TO_SWITCH, || (!runs()).then_some(()));
+}
+
 impl Port {
     fn read(&self, register: Register) -> u32 {
         self.registers.read(self.start + register as usize)
@@ -94,8 +101,7 @@ impl Port {
     }
 
     fn stop(&self) {
-        self.write(Register::Command, self.read(Register::Command) & !(STARTED | RECEIVES));
-        poll(MOST_MS_TO_SWITCH, || (self.read(Register::Command) & (LIST_RUNS | RECEIVER_RUNS) == 0).then_some(()));
+        stop_port(self.registers, self.start);
     }
 
     fn start(&self) {
@@ -183,19 +189,19 @@ impl Ahci {
     fn find() -> Option<Self> {
         static REGISTERS_OF_FIRST: Once<Shared> = Once::new();
         let device = pci::find_class(AHCI)?;
-        device.enable_memory();
+        device.enable_registers();
         let start = device.memory(REGISTERS_BAR)?;
         // SAFETY: the device says its registers are here, and it only gets the addresses of its own buffers.
         let registers = REGISTERS_OF_FIRST.get(|| unsafe { Shared::registers(start..start + REGISTERS) });
         registers.write(CONTROL, registers.read::<u32>(CONTROL) | USES_AHCI);
         let implemented: u32 = registers.read(IMPLEMENTED);
-        let mut ports = (0..PORTS)
-            .filter(|index| implemented >> index & 1 != 0)
-            .filter_map(|index| Port::open(registers, index))
-            .map(|port| {
-                let sectors = port.sectors().unwrap_or(0);
-                (TaskLock::new(port), sectors)
-            });
+        let present = || (0..PORTS).filter(|index| implemented >> index & 1 != 0);
+        present().for_each(|index| stop_port(registers, FIRST_PORT + index * PORT_SIZE));
+        device.let_it_use_memory();
+        let mut ports = present().filter_map(|index| Port::open(registers, index)).map(|port| {
+            let sectors = port.sectors().unwrap_or(0);
+            (TaskLock::new(port), sectors)
+        });
         Some(Self { disks: core::array::from_fn(|_| ports.next()) })
     }
 }

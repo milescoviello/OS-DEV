@@ -198,7 +198,7 @@ impl Uhci {
 
     fn find() -> Option<Self> {
         let device = pci::find(INTEL, PIIX3_USB)?;
-        device.enable_ports_and_memory();
+        device.enable_ports_and_registers();
         device.write_u16(LEGACY_SUPPORT, NO_KEYBOARD_EMULATION);
         let ports = device.ports(PORTS_BAR);
         let command = Self::port::<u16>(ports, COMMAND);
@@ -207,6 +207,7 @@ impl Uhci {
         command.write(0);
         command.write(RESETS_HOST);
         poll(100, || (command.read() & RESETS_HOST == 0).then_some(()))?;
+        device.let_it_use_memory();
         Self::port::<u16>(ports, INTERRUPTS).write(0);
 
         let frames = Buffer::new(PAGE as usize)?;

@@ -8,12 +8,14 @@ use crate::net;
 use crate::once::Once;
 use crate::pci;
 use crate::shared::{Buffer, Shared};
+use crate::task::sleep_ms;
 use crate::timer::poll;
 
 const INTEL: u16 = 0x8086;
 /// The first is QEMU's, the second its PCI Express one, and the rest are in desktops and laptops from 2013 to 2018.
 const CARDS: [u16; 11] = [0x100E, 0x10D3, 0x153A, 0x153B, 0x1559, 0x155A, 0x15B7, 0x15B8, 0x15D7, 0x15D8, 0x15E3];
 const REGISTERS: u64 = 0x20000;
+const FRAME_ENDS_MS: u64 = 10;
 
 const CONTROL: usize = 0x0000;
 const LINK_UP: u32 = 1 << 6;
@@ -198,11 +200,13 @@ fn turn_on_interrupts(card: &Shared, line: u8) {
 
 pub fn start() -> Option<Card> {
     let device = CARDS.into_iter().find_map(|id| pci::find(INTEL, id))?;
-    device.enable_memory();
+    device.enable_registers();
     let start = device.memory(0)?;
     // SAFETY: the device says its registers are here, and it only gets the addresses of its own buffers.
     let card = CARD.get(|| unsafe { Shared::registers(start..start + REGISTERS) });
     card.write(INTERRUPTS_OFF, u32::MAX);
+    [RECEIVE_CONTROL, SEND_CONTROL].into_iter().for_each(|control| card.write(control, 0u32));
+    sleep_ms(FRAME_ENDS_MS);
     card.write(CONTROL, card.read::<u32>(CONTROL) | LINK_UP);
     let address = own_address(card);
     let [a, b, c, d, e, f] = address;
@@ -211,6 +215,7 @@ pub fn start() -> Option<Card> {
     (0..MULTICAST_WORDS).for_each(|word| card.write(MULTICAST + word * 4, 0u32));
 
     let receiving = [TO_RECEIVE, TO_RECEIVE / 4].into_iter().find_map(|count| Ring::new(card, RECEIVE_RING, count))?;
+    device.let_it_use_memory();
     receiving.set_tail(receiving.count - 1);
     card.write(RECEIVE_CONTROL, RECEIVES | TAKES_BROADCASTS | REMOVES_CHECKSUM);
     let sending = Ring::new(card, SEND_RING, TO_SEND)?;

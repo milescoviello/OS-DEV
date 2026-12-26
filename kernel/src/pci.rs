@@ -38,7 +38,8 @@ const CAPABILITIES: u8 = 0x34;
 const INTERRUPT_LINE: u8 = 0x3C;
 
 const PORTS: u32 = 1 << 0;
-const MEMORY_AND_BUS_MASTER: u32 = 1 << 1 | 1 << 2;
+const MEMORY: u32 = 1 << 1;
+const BUS_MASTER: u32 = 1 << 2;
 const HAS_CAPABILITIES: u16 = 1 << 4;
 const MANY_FUNCTIONS: u32 = 1 << 23;
 const MAX_CAPABILITIES: usize = 48;
@@ -150,21 +151,26 @@ impl Device {
         self.bar(bar) as u16
     }
 
+    /// The device can still have addresses from the firmware or from the kernel before this one, and would write there.
+    /// The driver stops it first and then calls `let_it_use_memory`.
     fn enable(self, features: u32) {
-        self.write(COMMAND, self.read(COMMAND) | features);
+        self.write(COMMAND, self.read(COMMAND) & !BUS_MASTER | features);
     }
 
-    pub fn stop_bus_master(self) {
-        const BUS_MASTER: u32 = 1 << 2;
-        self.write(COMMAND, self.read(COMMAND) & !BUS_MASTER);
+    pub fn keep_from_memory(self) {
+        self.enable(0);
     }
 
-    pub fn enable_memory(self) {
-        self.enable(MEMORY_AND_BUS_MASTER);
+    pub fn let_it_use_memory(self) {
+        self.write(COMMAND, self.read(COMMAND) | BUS_MASTER);
     }
 
-    pub fn enable_ports_and_memory(self) {
-        self.enable(PORTS | MEMORY_AND_BUS_MASTER);
+    pub fn enable_registers(self) {
+        self.enable(MEMORY);
+    }
+
+    pub fn enable_ports_and_registers(self) {
+        self.enable(PORTS | MEMORY);
     }
 
     pub fn capability(self, wanted: u8) -> Option<u8> {

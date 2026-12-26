@@ -115,7 +115,7 @@ impl Ehci {
 
     fn find() -> Option<Self> {
         let device = pci::find_class(CLASS)?;
-        device.enable_memory();
+        device.enable_registers();
         let start = device.memory_64(0)?;
         // SAFETY: the device says its registers are here, and it only gets the addresses of its own buffers.
         let registers = unsafe { Shared::registers(start..start + REGISTERS) };
@@ -128,7 +128,7 @@ impl Ehci {
         let (schedule, data) = (Buffer::new(PAGE as usize)?, Buffer::new(DATA + MOST_DATA)?);
         let ports = (parameters & 0x0F).max(1) as usize;
         let host = Self { registers, operations, schedule, data, version, ports };
-        host.start()?;
+        host.start(device)?;
         if parameters & CAN_SWITCH_POWER != 0 {
             (0..ports).for_each(|index| host.change_port(index, 0, HAS_POWER));
         }
@@ -141,7 +141,7 @@ impl Ehci {
         self.write(port, self.read(port) & !(CLEARED_BY_WRITING_1 | clear) | set);
     }
 
-    fn start(&self) -> Option<()> {
+    fn start(&self, device: pci::Device) -> Option<()> {
         if !self.schedule.is_below_4_gib() || !self.data.is_below_4_gib() {
             return None;
         }
@@ -149,6 +149,7 @@ impl Ehci {
         self.wait_for(STATUS, IS_HALTED, true, 200)?;
         self.write(COMMAND, self.read(COMMAND) | RESETS);
         self.wait_for(COMMAND, RESETS, false, 500)?;
+        device.let_it_use_memory();
         self.write(INTERRUPTS, 0);
         self.write(HIGH_ADDRESS, 0);
         for (queue, next, endpoint) in [(HEAD, QUEUE, IS_HEAD), (QUEUE, HEAD, 0)] {
