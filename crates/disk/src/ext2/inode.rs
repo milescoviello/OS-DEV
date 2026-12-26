@@ -14,6 +14,7 @@ const HAS_INDEX: u32 = 0x1000;
 pub(super) const DIRECTORY: u16 = 0x4000;
 pub(super) const FILE: u16 = 0x8000;
 pub(super) const SYMLINK: u16 = 0xA000;
+pub(super) const SOCKET: u16 = 0xC000;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct InodeNumber(pub(super) NonZero<u32>);
@@ -71,6 +72,10 @@ impl Inode {
 
     pub fn is_symlink(&self) -> bool {
         self.mode() & KIND == SYMLINK
+    }
+
+    pub fn is_socket(&self) -> bool {
+        self.mode() & KIND == SOCKET
     }
 
     pub fn set_user(&mut self, user: u16) {

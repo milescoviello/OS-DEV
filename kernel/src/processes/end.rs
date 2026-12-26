@@ -9,6 +9,7 @@ use crate::{descriptors, futex, mappings, task, window};
 
 fn end(process: Process, code: c_int, signal: c_int) -> ! {
     futex::forget(task::current());
+    process.keep_stack_of_parent();
     if process.advance(Stage::Alive, Stage::Ended) {
         process.0.exit_code.store(code, Relaxed);
         process.0.end_signal.store(signal, Relaxed);

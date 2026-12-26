@@ -1,0 +1,295 @@
+use std::ffi::{c_int, c_void};
+use std::fs::File;
+use std::io::{Read, Write};
+use std::net::{SocketAddr, UdpSocket};
+use std::os::fd::{AsFd, AsRawFd, BorrowedFd, FromRawFd, OwnedFd, RawFd};
+use std::os::unix::net::{UnixListener, UnixStream};
+use std::ptr::null_mut;
+
+use crate::linux::Ending::Exit;
+use crate::linux::*;
+use crate::memory::PAGE;
+use crate::report::Report;
+use crate::signals::{IGNORE, PIPE, set_action};
+use crate::waits::*;
+
+pub const EINPROGRESS: i32 = 115;
+pub const EISCONN: i32 = 106;
+pub const ECONNREFUSED: i32 = 111;
+const EMSGSIZE: i32 = 90;
+const ENOTSOCK: i32 = 88;
+const ENOPROTOOPT: i32 = 92;
+
+const INTERNET: c_int = 2;
+const UNIX: c_int = 1;
+const STREAM: c_int = 1;
+const DATAGRAM: c_int = 2;
+
+#[repr(C)]
+struct Address {
+    family: u16,
+    port: [u8; 2],
+    number: [u8; 4],
+    rest: [u8; 8],
+}
+
+impl From<SocketAddr> for Address {
+    fn from(address: SocketAddr) -> Self {
+        let SocketAddr::V4(address) = address else { panic!("{address} is not of the old kind") };
+        Self {
+            family: INTERNET as u16,
+            port: address.port().to_be_bytes(),
+            number: address.ip().octets(),
+            rest: [0; 8],
+        }
+    }
+}
+
+#[repr(C)]
+struct Message {
+    name: *mut c_void,
+    name_len: u32,
+    parts: *mut Part,
+    count: usize,
+    control: *mut c_void,
+    control_len: usize,
+    flags: c_int,
+}
+
+const MOST_FILES: usize = 16;
+
+#[repr(C)]
+struct Files {
+    len: usize,
+    level: c_int,
+    kind: c_int,
+    numbers: [RawFd; MOST_FILES],
+}
+
+const HEADER: usize = 16;
+
+unsafe extern "C" {
+    fn socket(family: c_int, kind: c_int, protocol: c_int) -> c_int;
+    #[link_name = "connect"]
+    fn ask_connect(socket: c_int, address: *const Address, len: u32) -> c_int;
+    fn getsockopt(socket: c_int, level: c_int, option: c_int, value: *mut c_void, len: *mut u32) -> c_int;
+    fn setsockopt(socket: c_int, level: c_int, option: c_int, value: *const c_void, len: u32) -> c_int;
+    fn sendmsg(socket: c_int, message: *const Message, flags: c_int) -> isize;
+    fn recvmsg(socket: c_int, message: *mut Message, flags: c_int) -> isize;
+}
+
+pub fn tcp_without_waiting() -> OwnedFd {
+    // SAFETY: nobody else owns the new descriptor.
+    unsafe { OwnedFd::from_raw_fd(result(socket(INTERNET, STREAM | O_NONBLOCK, 0)).expect("socket")) }
+}
+
+pub fn connect(socket: &OwnedFd, to: SocketAddr) -> Result<i32, i32> {
+    // SAFETY: the kernel only reads the address.
+    result(unsafe { ask_connect(socket.as_raw_fd(), &to.into(), size_of::<Address>() as u32) })
+}
+
+const GENERAL: c_int = 1;
+const ERROR: c_int = 4;
+
+fn option(socket: &impl AsRawFd, level: c_int, option: c_int) -> Result<i32, i32> {
+    let (mut value, mut len) = (-12345, 4);
+    // SAFETY: the kernel writes at most four bytes.
+    let answer = result(unsafe { getsockopt(socket.as_raw_fd(), level, option, (&raw mut value).cast(), &mut len) });
+    assert!(answer.is_ok() || value == -12345, "a refused option leaves the value alone");
+    answer.map(|_| value)
+}
+
+fn set_option(socket: &impl AsRawFd, level: c_int, option: c_int, value: i32) -> Result<i32, i32> {
+    // SAFETY: the kernel reads four bytes.
+    result(unsafe { setsockopt(socket.as_raw_fd(), level, option, (&raw const value).cast(), 4) })
+}
+
+pub fn error_of(socket: &OwnedFd) -> i32 {
+    option(socket, GENERAL, ERROR).expect("SO_ERROR")
+}
+
+pub fn lxsockopt(_: &[String]) -> i32 {
+    let [reuse, kind, send_room, receive_room, peer, listens, family]: [c_int; 7] = [2, 3, 7, 8, 17, 30, 39];
+    const TCP: c_int = 6;
+    const NO_DELAY: c_int = 1;
+    const PATH: &str = "/tmp/lxsockopt.sock";
+    let mut report = Report::new("LXSOCKOPT");
+    let (mut one, mut other) = UnixStream::pair().expect("a pair of sockets");
+    let get = |number| option(&one, GENERAL, number);
+    let room = get(send_room).expect("SO_SNDBUF");
+    report.check(room >= 4096 && get(receive_room).is_ok_and(|room| room > 0), "there is room to send and to receive");
+    let found = [get(kind), get(family), get(ERROR), get(listens)];
+    report.check_eq(found, [Ok(STREAM), Ok(UNIX), Ok(0), Ok(0)], "kind, family, error and whether it listens");
+    let changed = [1, 0].map(|value| {
+        set_option(&one, GENERAL, reuse, value).expect("SO_REUSEADDR");
+        get(reuse).map(|value| value != 0)
+    });
+    report.check_eq(changed, [Ok(true), Ok(false)], "SO_REUSEADDR is set and cleared");
+    set_option(&one, GENERAL, send_room, 2048).expect("SO_SNDBUF");
+    report.check(get(send_room).is_ok_and(|room| room >= 2048), "SO_SNDBUF gives back at least what was asked for");
+    let (mut owner, mut len) = ([0_i32; 3], 12);
+    // SAFETY: the kernel writes at most twelve bytes.
+    unsafe { getsockopt(one.as_raw_fd(), GENERAL, peer, owner.as_mut_ptr().cast(), &mut len) };
+    report.check_eq((len, owner[0]), (12, std::process::id() as i32), "SO_PEERCRED names this process");
+    report.check_eq(get(9999), Err(ENOPROTOOPT), "an unknown option is refused");
+    let (reader, _writer) = std::io::pipe().expect("a pipe");
+    report.check_eq(option(&reader, GENERAL, kind), Err(ENOTSOCK), "a pipe is no socket");
+    other.set_nonblocking(true).expect("F_SETFL");
+    let bytes = vec![0x5A; room as usize / 4];
+    let written = other.write(&bytes).ok();
+    let is_same = one.read_exact(&mut vec![0; bytes.len()]).is_ok();
+    report.check_eq((written, is_same), (Some(bytes.len()), true), "a quarter of the room is taken in one go");
+    let datagrams = UdpSocket::bind("127.0.0.1:0").expect("a socket");
+    let found = [kind, family].map(|number| option(&datagrams, GENERAL, number));
+    report.check_eq(found, [Ok(DATAGRAM), Ok(INTERNET)], "kind and family of a UDP socket");
+    _ = std::fs::remove_file(PATH);
+    let server = UnixListener::bind(PATH).expect(PATH);
+    report.check_eq(option(&server, GENERAL, listens), Ok(1), "a listening socket says so");
+    std::fs::remove_file(PATH).expect(PATH);
+    let stream = tcp_without_waiting();
+    set_option(&stream, TCP, NO_DELAY, 1).expect("TCP_NODELAY");
+    report.check(option(&stream, TCP, NO_DELAY).is_ok_and(|value| value != 0), "TCP_NODELAY reads back");
+    report.finish()
+}
+
+fn message(parts: &mut [Part], files: Option<&mut Files>) -> Message {
+    let (control, control_len) = files.map_or((null_mut(), 0), |files| ((&raw mut *files).cast(), files.len));
+    Message {
+        name: null_mut(),
+        name_len: 0,
+        parts: parts.as_mut_ptr(),
+        count: parts.len(),
+        control,
+        control_len,
+        flags: 0,
+    }
+}
+
+fn send_parts(socket: RawFd, parts: &mut [Part], files: Option<&mut Files>) -> Result<usize, i32> {
+    // SAFETY: the kernel only reads, and refuses parts that are not there.
+    let len = unsafe { sendmsg(socket, &message(parts, files), 0) };
+    usize::try_from(len).map_err(|_| last_error())
+}
+
+pub fn send(socket: &UnixStream, bytes: &[u8], file: Option<BorrowedFd>) -> Result<usize, i32> {
+    const RIGHTS: c_int = 1;
+    let mut files = Files { len: HEADER + 4, level: GENERAL, kind: RIGHTS, numbers: [0; MOST_FILES] };
+    let files = file.map(|file| {
+        files.numbers[0] = file.as_raw_fd();
+        &mut files
+    });
+    send_parts(socket.as_raw_fd(), &mut [Part { start: bytes.as_ptr().cast_mut().cast(), len: bytes.len() }], files)
+}
+
+pub fn receive(socket: &UnixStream, room: &mut [u8], flags: c_int) -> Result<(usize, Vec<OwnedFd>), i32> {
+    let mut files = Files { len: size_of::<Files>(), level: 0, kind: 0, numbers: [0; MOST_FILES] };
+    let mut parts = [Part { start: room.as_mut_ptr().cast(), len: room.len() }];
+    let mut message = message(&mut parts, Some(&mut files));
+    // SAFETY: the kernel writes at most as much as fits.
+    let len = usize::try_from(unsafe { recvmsg(socket.as_raw_fd(), &mut message, flags) }).map_err(|_| last_error())?;
+    let count = if message.control_len > 0 { (files.len - HEADER) / 4 } else { 0 };
+    // SAFETY: nobody else owns the new descriptors.
+    Ok((len, files.numbers[..count].iter().map(|&number| unsafe { OwnedFd::from_raw_fd(number) }).collect()))
+}
+
+pub fn lxmsg(_: &[String]) -> i32 {
+    const CLOSE_NEW_ON_EXEC: c_int = 0x4000_0000;
+    let mut report = Report::new("LXMSG");
+    let (one, other) = UnixStream::pair().expect("a pair of sockets");
+    let mut texts = [b"AAA".to_vec(), b"BBBB".to_vec(), b"CC".to_vec()];
+    let mut parts = texts.each_mut().map(|text| Part { start: text.as_mut_ptr().cast(), len: text.len() });
+    let sent = send_parts(one.as_raw_fd(), &mut parts, None);
+    let mut room = [0; 16];
+    let taken = receive(&other, &mut room, 0).map(|(len, files)| (len, files.len()));
+    report.check(
+        sent == Ok(9) && taken == Ok((9, 0)) && room.starts_with(b"AAABBBBCC"),
+        "three parts arrive as one text",
+    );
+    let nowhere = || Part { start: 0x10 as *mut c_void, len: 8 };
+    report.check_eq(
+        send_parts(one.as_raw_fd(), &mut [nowhere()], None),
+        Err(EFAULT),
+        "a part outside the memory is EFAULT",
+    );
+    let bad = Message { parts: 0x10 as *mut Part, count: 2, ..message(&mut [], None) };
+    // SAFETY: the kernel refuses the list.
+    let answer = result(unsafe { sendmsg(one.as_raw_fd(), &bad, 0) } as i32);
+    report.check_eq(answer, Err(EFAULT), "...and so is a list of parts outside of it");
+    one.set_nonblocking(true).expect("F_SETFL");
+    let refused = std::iter::repeat_with(|| send(&one, &[0; 4096], None)).take(4096).find_map(Result::err);
+    report.check_eq(refused, Some(EAGAIN), "a full socket refuses more");
+    let (alone, gone) = UnixStream::pair().expect("a pair of sockets");
+    drop(gone);
+    set_action(PIPE, IGNORE, 0, 0).expect("sigaction");
+    report.check_eq(send(&alone, b"z", None), Err(EPIPE), "sending to a closed end is EPIPE");
+    let (one, other) = UnixStream::pair().expect("a pair of sockets");
+    let payload = memory_file("lxmsg-pass", 0).expect("memfd_create");
+    send(&one, b"f", Some(payload.as_fd())).expect("sendmsg");
+    let (_, files) = receive(&other, &mut room, CLOSE_NEW_ON_EXEC).expect("recvmsg");
+    let flags: Vec<_> = files.iter().map(|file| control(file.as_raw_fd(), F_GETFD, 0)).collect();
+    report.check_eq(flags, [Ok(1)], "a descriptor arrives, and MSG_CMSG_CLOEXEC sets FD_CLOEXEC");
+    let datagrams = UdpSocket::bind("127.0.0.1:0").expect("a socket");
+    let error = datagrams.send_to(&vec![0; 1 << 20], "127.0.0.1:9").map_err(|error| error.raw_os_error());
+    report.check_eq(error, Err(Some(EMSGSIZE)), "a datagram that is too long is refused");
+    report.finish()
+}
+
+pub fn lxscm(_: &[String]) -> i32 {
+    const LEN: usize = 64 << 10;
+    let mut report = Report::new("LXSCM");
+    let (here, mut there) = UnixStream::pair().expect("a pair of sockets");
+    let file = File::from(memory_file("lxscm", 0).expect("memfd_create"));
+    file.set_len(LEN as u64).expect("ftruncate");
+    let mine = Map::shared(file.as_fd(), LEN).expect("a shared mapping");
+    mine.fill(0xA7);
+    let (mut kept, passed) = UnixStream::pair().expect("a pair of sockets");
+    let child = in_child(|| {
+        let mut byte = [0];
+        let Ok((1, files)) = receive(&there, &mut byte, 0) else { return 1 };
+        let Ok(map) = Map::shared(files[0].as_fd(), LEN) else { return 2 };
+        if !map.holds(0xA7) {
+            return 3;
+        }
+        [0, 2 * PAGE, LEN - 1].into_iter().for_each(|at| map.set(at, 0x11_u8));
+        let Ok((1, files)) = receive(&there, &mut byte, 0) else { return 4 };
+        let mut socket = UnixStream::from(files.into_iter().next().expect("one descriptor"));
+        let mut reply = [0; 5];
+        let is_heard = socket.write_all(b"from the child").and_then(|()| socket.read_exact(&mut reply));
+        i32::from(is_heard.is_err() || &reply != b"REPLY" || there.write_all(b"d").is_err()) * 5
+    });
+    send(&here, b"F", Some(file.as_fd())).expect("sendmsg");
+    send(&here, b"S", Some(passed.as_fd())).expect("sendmsg");
+    let mut text = [0; 14];
+    let is_heard = kept.read_exact(&mut text).and_then(|()| kept.write_all(b"REPLY")).is_ok();
+    report.check(is_heard && &text == b"from the child", "a child writes through a socket passed to it");
+    report.check_eq(child.wait(), Exit(0), "...reads the answer, and sees the memory of a passed memfd");
+    let changed = [0, 2 * PAGE, LEN - 1].map(|at| mine.get::<u8>(at));
+    report.check_eq((changed, mine.get::<u8>(1)), ([0x11; 3], 0xA7), "its writes to that memory arrive here");
+    report.finish()
+}
+
+pub fn lxepoll(_: &[String]) -> i32 {
+    let mut report = Report::new("LXEPOLL");
+    let watch = Watch::new().expect("epoll_create1");
+    let mut event = File::from(event_file(0).expect("eventfd"));
+    let (mut reader, mut writer) = std::io::pipe().expect("a pipe");
+    watch.add(event.as_raw_fd(), POLL_IN | EDGE, 7).expect("epoll_ctl");
+    let one = 1_u64.to_ne_bytes();
+    event.write_all(&one).expect("one more");
+    report.check_eq(watch.wait(Some(2000)), [(POLL_IN, 7)], "the first event is reported");
+    event.read_exact(&mut [0; 8]).and_then(|()| event.write_all(&one)).expect("a new event");
+    report.check_eq(watch.wait(Some(2000)).len(), 1, "one after a read that nobody saw is reported, too");
+    report.check_eq(watch.wait(Some(60)).len(), 0, "a descriptor that stays ready is not reported again");
+    let cycles = (0..100).filter(|_| {
+        event.read_exact(&mut [0; 8]).and_then(|()| event.write_all(&one)).is_ok() && watch.wait(Some(2000)).len() == 1
+    });
+    report.check_eq(cycles.count(), 100, "a hundred events one after another are all reported");
+    watch.remove(event.as_raw_fd()).expect("epoll_ctl");
+    watch.add(reader.as_raw_fd(), POLL_IN | EDGE, 8).expect("epoll_ctl");
+    for what in ["the first byte in a pipe is reported", "...and one after a read that nobody saw"] {
+        writer.write_all(b"x").expect("a byte");
+        report.check_eq(watch.wait(Some(2000)), [(POLL_IN, 8)], what);
+        reader.read_exact(&mut [0]).expect("a byte");
+    }
+    report.finish()
+}

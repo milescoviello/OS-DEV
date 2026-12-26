@@ -19,7 +19,7 @@ trap cleanup EXIT
 
 echo "booting headless and rendering a real page with Gecko (this is slow: it is a browser)..."
 timeout -s KILL 1800 "$QEMU" -accel kvm -accel tcg -cpu max -snapshot -no-reboot -no-shutdown -m 3G -smp 4 \
-    -kernel "$KERNEL" -append "ffshot lxout noprobes nonetdemo" \
+    -kernel "$KERNEL" -append "ffshot lxout nonetdemo" \
     -drive file="$DISK",format=raw,if=ide \
     -drive file="$EXT2",format=raw,if=ide \
     -display none -serial file:"$SLOG" >/dev/null 2>&1 &

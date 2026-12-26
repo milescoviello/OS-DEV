@@ -2,7 +2,7 @@ use alloc::vec::Vec;
 use core::sync::atomic::Ordering::Relaxed;
 
 use super::options::Options;
-use super::steps::run;
+use super::steps::{probe, run};
 use crate::cpu::fault;
 use crate::linux_calls::record::{self, Of};
 use crate::processes::{Process, report, start};
@@ -21,7 +21,7 @@ fn start_client(options: &Options) {
     const FIRST_STEPS: usize = 60;
     if options.wlraw {
         log!("[wl] raw handshake client...");
-        run("/disk2/lxwlraw", &[], 60);
+        probe("lxwlraw", &[]);
     }
     log!("[wl] spawning a real libwayland client...");
     start::linux(b"/disk2/lxwl", &[]);
@@ -71,12 +71,11 @@ fn start_browser(options: &Options) -> Option<Process> {
 
 fn show_browser(options: &Options) {
     const STACK_SIZE: u64 = 64 * 1024;
-    let code = run("/disk2/lxmapcmp", &["--small", "65536"], 60);
-    log!("[ff] static-input check -> {code} (0 = ffpage.html and the prefs are byte-identical to the host's copies)");
+    probe("lxmapcmp", &["--small", "65536"]);
     let id = start_browser(options).map_or(-1, Process::id);
     log!("[ff] firefox pid {id}");
     if options.lxdns {
-        let id = start::linux(b"/disk2/lxdns", &[b"6", b"400", b"60"]).map_or(-1, Process::id);
+        let id = start::linux(b"/disk2/lxprobes", &[b"lxdns", b"6", b"400", b"60"]).map_or(-1, Process::id);
         log!("[lxabi] lxdns spawned ALONGSIDE the browser (6 threads x 400 lookups): pid {id}");
     }
     log!(

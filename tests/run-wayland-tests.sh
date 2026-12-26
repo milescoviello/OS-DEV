@@ -44,12 +44,10 @@ f=0
 if grep -aq "KERNEL PANIC" "$SLOG"; then
     echo "  FAIL: KERNEL PANIC:"; grep -a -A2 "KERNEL PANIC" "$SLOG" | head -3; f=1
 fi
-rawn=$(grep -ao "LXWLRAW: [0-9]* complete message(s) in [0-9]* bytes" "$SLOG" | head -1)
-rawg=$(grep -ac "LXWLRAW-MSG: obj=2 op=0" "$SLOG")
-if [ -n "$rawn" ] && [ "$rawg" -ge 7 ]; then
-    echo "  ok: the handshake is well-formed on the wire ($rawn, $rawg globals, parsed by hand)"
+if grep -aq "^LXWLRAW: ALL PASSED" "$SLOG"; then
+    echo "  ok: the first messages are well-formed on the wire ($(grep -ao 'offers [0-9]* globals' "$SLOG" | head -1))"
 else
-    echo "  FAIL: the raw handshake was malformed (globals seen: $rawg):"; grep -a "LXWLRAW" "$SLOG" | head -3; f=1
+    echo "  FAIL: the first messages:"; grep -a "LXWLRAW" "$SLOG" | head -5; f=1
 fi
 for g in wl_compositor wl_shm wl_seat xdg_wm_base wl_output wl_data_device_manager wl_subcompositor; do
     if grep -aq "LXWL-GLOBAL: $g " "$SLOG"; then

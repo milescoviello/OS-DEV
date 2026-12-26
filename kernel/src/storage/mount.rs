@@ -255,6 +255,10 @@ impl FileSystem for Mount {
         self.ext2()?.make_link(path, target)
     }
 
+    fn make_socket(&self, path: &Path) -> Result<()> {
+        self.ext2()?.make_socket(path)
+    }
+
     fn read_link(&self, path: &Path, out: &mut [u8]) -> Result<usize> {
         self.ext2()?.read_link(path, out)
     }

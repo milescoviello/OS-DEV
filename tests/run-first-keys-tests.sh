@@ -18,7 +18,7 @@ trap cleanup EXIT
 
 echo "booting under KVM and typing a command as soon as the shell is there..."
 timeout -s KILL 300 "$QEMU" -accel kvm -cpu host -snapshot -no-reboot -no-shutdown -m 1G -smp 2 -kernel "$KERNEL" \
-    -append "noprobes nonetdemo" -drive file="$DISK",format=raw,if=ide \
+    -append "nonetdemo" -drive file="$DISK",format=raw,if=ide \
     -display none -serial file:"$LOG" -monitor unix:"$SOCK",server,nowait >/dev/null 2>&1 &
 QPID=$!
 

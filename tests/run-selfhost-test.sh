@@ -31,7 +31,7 @@ boot() {
 
 echo "the guest compiles its own kernel..."
 boot $DIR/build.log 1800 'lxbuild\] the build -> ' -m 8G -kernel build/kernel32.elf \
-    -append "lxbuildtest noprobes nonetdemo lxout" \
+    -append "lxbuildtest nonetdemo lxout" \
     -drive file=build/fat.img,format=raw,if=ide,snapshot=on \
     -drive file=$DIR/disk.img,format=raw,if=ide,cache=unsafe
 grep -a "SELFBUILT" $DIR/build.log || { echo "FAIL: the build ended without a kernel"; grep -a "error" $DIR/build.log | head; exit 1; }

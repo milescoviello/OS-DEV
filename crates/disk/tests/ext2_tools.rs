@@ -416,6 +416,21 @@ fn an_indexed_directory_can_change() {
 }
 
 #[test]
+#[ignore = "needs mke2fs, e2fsck and debugfs"]
+fn a_socket_has_a_name() {
+    let folder = Folder::new("socket");
+    let image = folder.file("image");
+    let memory = format(&image, VOLUMES[2], &[]);
+    let volume = Volume::open(&memory, 0).unwrap();
+    volume.make_socket(b"server", NOW).unwrap();
+    assert_eq!(volume.make_socket(b"server", NOW), Err(Error::Exists));
+    volume.link(b"server", b"other", NOW).unwrap();
+    volume.remove(b"server", NOW).unwrap();
+    check(&image, &memory, "a socket");
+    assert!(String::from_utf8_lossy(&debugfs(&image, "stat /other")).contains("Type: socket"));
+}
+
+#[test]
 #[ignore = "needs mke2fs"]
 fn a_volume_with_checksums_can_only_be_read() {
     let folder = Folder::new("checksums");

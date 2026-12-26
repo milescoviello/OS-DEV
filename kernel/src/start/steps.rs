@@ -2,7 +2,7 @@ use alloc::vec::Vec;
 use core::ffi::c_int;
 
 use crate::log;
-use crate::processes::{run::run_linux, start};
+use crate::processes::run::run_linux;
 
 pub struct Step {
     does: &'static str,
@@ -12,12 +12,9 @@ pub struct Step {
     result: &'static str,
 }
 
-fn bytes(arguments: &[&'static str]) -> Vec<&'static [u8]> {
-    arguments.iter().map(|argument| argument.as_bytes()).collect()
-}
-
 pub fn run(path: &str, arguments: &[&'static str], most_s: u64) -> c_int {
-    run_linux(path.as_bytes(), &bytes(arguments), most_s * 1000)
+    let arguments: Vec<&[u8]> = arguments.iter().map(|argument| argument.as_bytes()).collect();
+    run_linux(path.as_bytes(), &arguments, most_s * 1000)
 }
 
 impl Step {
@@ -45,33 +42,11 @@ pub fn run_all(tag: &str, steps: &[Step]) {
     }
 }
 
-pub struct Probe {
-    does: &'static str,
-    path: &'static str,
-    most_s: Option<u64>,
-}
-
-impl Probe {
-    pub const fn new(does: &'static str, path: &'static str, most_s: u64) -> Self {
-        Self { does, path, most_s: Some(most_s) }
-    }
-
-    pub const fn beside_the_others(does: &'static str, path: &'static str) -> Self {
-        Self { does, path, most_s: None }
-    }
-
-    pub fn run_with(&self, arguments: &[&'static str]) {
-        log!("[lxabi] launching {}...", self.does);
-        let Some(most_s) = self.most_s else {
-            start::linux(self.path.as_bytes(), &bytes(arguments));
-            return;
-        };
-        let code = run(self.path, arguments, most_s);
-        let name = self.path.rsplit('/').next().unwrap_or_default();
-        log!("[lxabi] {} exit -> {code}", name.to_ascii_uppercase());
-    }
-
-    pub fn run(&self) {
-        self.run_with(&[]);
-    }
+/// One program holds all probes and gets the name of the one to run.
+pub fn probe(name: &'static str, arguments: &[&'static str]) -> c_int {
+    const LONGEST_S: u64 = 900;
+    let arguments: Vec<&str> = [name].into_iter().chain(arguments.iter().copied()).collect();
+    let code = run("/disk2/lxprobes", &arguments, LONGEST_S);
+    log!("[lxabi] {name} exit -> {code}");
+    code
 }

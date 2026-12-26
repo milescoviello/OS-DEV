@@ -102,11 +102,13 @@ def sizes(directory):
 
 
 def with_benchmark(image, scratch):
-    """The option `lxport` starts /lxport in every version, so the benchmark takes that place."""
-    program, copy = f'{scratch}/lxbench', f'{scratch}/linux.img'
-    subprocess.run(['gcc', '-march=x86-64', '-static', '-O2', '-o', program, 'tools/lx/lxbench.c'], check=True)
+    """The option `lxport` starts /lxport, and `/lxprobes lxport` in newer versions, so the benchmark takes both places."""
+    program, copy = 'target/x86_64-unknown-linux-gnu/release/lxbench', f'{scratch}/linux.img'
+    build = ['cargo', 'build', '-q', '-p', 'lxprobes', '--bin', 'lxbench', '--release', '--target', 'x86_64-unknown-linux-gnu']
+    subprocess.run(build, env=os.environ | {'RUSTFLAGS': '-Ctarget-feature=+crt-static'}, check=True)
     subprocess.run(['cp', '--sparse=always', '--reflink=auto', image, copy], check=True)
-    commands = f'rm /lxport\nwrite {program} /lxport\nset_inode_field /lxport mode 0100755\n'
+    places = ['/lxport', '/lxprobes']
+    commands = ''.join(f'rm {to}\nwrite {program} {to}\nset_inode_field {to} mode 0100755\n' for to in places)
     subprocess.run(['debugfs', '-w', '-f', '/dev/stdin', copy], input=commands, text=True, check=True, capture_output=True)
     return copy
 

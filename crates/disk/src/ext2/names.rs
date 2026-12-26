@@ -1,16 +1,18 @@
-use super::directory::{DIRECTORY_ENTRY, FILE_ENTRY, Name, SYMLINK_ENTRY};
-use super::inode::{DIRECTORY, MAP_LEN, SYMLINK};
+use super::directory::{DIRECTORY_ENTRY, FILE_ENTRY, Name, SOCKET_ENTRY, SYMLINK_ENTRY};
+use super::inode::{DIRECTORY, MAP_LEN, SOCKET, SYMLINK};
 use super::walk::Place;
 use super::{Error, Inode, InodeNumber, LARGEST_BLOCK, Node, Result, Volume};
 use crate::Disk;
 
 const NEW_DIRECTORY: u16 = DIRECTORY | 0o755;
 const NEW_SYMLINK: u16 = SYMLINK | 0o777;
+const NEW_SOCKET: u16 = SOCKET | 0o755;
 
 fn kind_of(node: &Node) -> u8 {
     match &node.inode {
         inode if inode.is_directory() => DIRECTORY_ENTRY,
         inode if inode.is_symlink() => SYMLINK_ENTRY,
+        inode if inode.is_socket() => SOCKET_ENTRY,
         _ => FILE_ENTRY,
     }
 }
@@ -73,6 +75,11 @@ impl<D: Disk> Volume<D> {
             self.write_block(block, &content)
         };
         self.create(&place, inode, SYMLINK_ENTRY, now, fill).map(|_| ())
+    }
+
+    pub fn make_socket(&self, path: &[u8], now: u32) -> Result<()> {
+        let place = self.place(path)?.require_free()?;
+        self.create(&place, Inode::new(NEW_SOCKET, now), SOCKET_ENTRY, now, |_, _| Ok(())).map(|_| ())
     }
 
     pub fn link(&self, path: &[u8], new_path: &[u8], now: u32) -> Result<()> {

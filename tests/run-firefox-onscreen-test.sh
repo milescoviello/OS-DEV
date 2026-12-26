@@ -12,7 +12,7 @@ ssh -o BatchMode=yes -o ConnectTimeout=5 "root@$NODE" true 2>/dev/null \
   || { echo "SKIP: firefox on-screen test (ffpage.html not staged)"; exit 0; }
 
 echo "booting OS-DEV on $NODE and letting Firefox reach its page (slow: it is a browser)..."
-NOBUILD=${NOBUILD:-1} APPEND="ffwl lxout noprobes nonetdemo" CORES=1 CAP="$CAP" \
+NOBUILD=${NOBUILD:-1} APPEND="ffwl lxout nonetdemo" CORES=1 CAP="$CAP" \
   tools/pve-run.sh >/dev/null 2>&1 || true
 
 LOG=$(ssh -o BatchMode=yes "root@$NODE" "tr -d '\r' < /root/osdev/boot.log" 2>/dev/null || true)
