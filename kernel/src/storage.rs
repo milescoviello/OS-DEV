@@ -18,7 +18,7 @@ use core::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering::*};
 
 use disk::{Disk, SECTOR, Sector};
 
-use crate::lock::TaskLock;
+use crate::lock::{TaskLock, with_interrupts};
 use crate::log;
 use crate::once::Once;
 use crate::task;
@@ -158,7 +158,7 @@ impl Device {
     }
 
     fn read_directly(&self, first: u64, out: &mut [u8]) -> Option<()> {
-        self.flush()?;
+        self.write_waiting();
         let count = (out.len() / SECTOR) as u64;
         cache::forget(self.cache_owner(), first, count as u32);
         self.has(first, count).then_some(())?;
@@ -240,8 +240,9 @@ impl Device {
     }
 }
 
+/// The caller holds no `Lock`.
 pub fn flush_all() -> bool {
-    devices().filter(|device| device.flush().is_none()).count() == 0
+    with_interrupts(|| devices().filter(|device| device.flush().is_none()).count() == 0)
 }
 
 pub fn flush_regularly() {

@@ -197,7 +197,7 @@ impl Mount {
 
     pub fn forget_cached(&self) {
         if let Source::Device(device) = self.source {
-            _ = device.flush();
+            device.write_waiting();
             cache::forget_owner(device.cache_owner());
         }
     }
