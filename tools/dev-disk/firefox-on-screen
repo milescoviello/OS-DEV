@@ -1,0 +1,6 @@
+#!/bin/sh
+# Opens Firefox on the screen of the machine, also from a login over the network.
+while IFS= read -r line; do export "$line"; done <<LINES
+$(tr '\0' '\n' < "/proc/$(cat /run/dropbear.pid)/environ")
+LINES
+setsid /usr/lib64/firefox/firefox --no-remote --new-instance "${@:-about:home}" > /var/log/firefox.log 2>&1 < /dev/null &

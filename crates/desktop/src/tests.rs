@@ -1,3 +1,4 @@
+mod drawing;
 mod machine;
 
 use std::format;
@@ -8,6 +9,7 @@ use testkit::{Fold, Recording, Rng};
 use crate::Area;
 use crate::Desktop;
 use crate::keys::linux_code;
+use crate::system::Change;
 use crate::wallpaper;
 use crate::windows::Content;
 use crate::windows::TITLE_HEIGHT;
@@ -180,6 +182,7 @@ fn change_programs(machine: &mut Machine) {
         4 => {
             program.size[0] = if program.size[0] > 0 { 0 } else { 60 + machine.rng.below(300) as i32 };
             program.size[1] = 50;
+            program.has_changed = true;
         }
         _ => machine.page = Some(format!("http://192.0.2.{}/", machine.now % 256)),
     }
@@ -190,7 +193,7 @@ fn change_clients(machine: &mut Machine) {
     let rng = &mut machine.rng;
     let client = &mut machine.clients[index];
     match rng.below(8) {
-        0..5 => machine.has_client_drawn = true,
+        0..5 => machine.client_changes.push((index, Change::Window)),
         5 => client.is_ready = !client.is_ready,
         6 => client.is_used = !client.is_used,
         _ => {
@@ -198,6 +201,7 @@ fn change_clients(machine: &mut Machine) {
             client.process = 98 + rng.below(12) as i32;
             client.second = [rng.below(100) as i32 - 30, rng.below(100) as i32 - 30];
             client.has_alpha = rng.below(2) == 0;
+            machine.client_changes.push((index, Change::Window));
         }
     }
 }

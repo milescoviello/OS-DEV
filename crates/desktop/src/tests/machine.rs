@@ -6,7 +6,7 @@ use std::vec::Vec;
 use draw::{Layer, Rect, Surface};
 use testkit::{Fold, Rng};
 
-use crate::system::{self, Client, Clients, Date, Disk, Entry, Files, Key, Pointer, Programs, System};
+use crate::system::{self, Change, Client, Clients, Date, Disk, Entry, Files, Key, Pointer, Programs, System, Wish};
 use crate::text::{Line, Path};
 use crate::wallpaper;
 
@@ -83,7 +83,10 @@ pub struct Machine {
     pub clicks_left: u32,
     pub keys: Vec<u8>,
     pub key_events: Vec<u16>,
-    pub has_client_drawn: bool,
+    pub client_changes: Vec<(usize, Change)>,
+    pub client_wish: Option<Wish>,
+    pub asked_sizes: Vec<([i32; 2], bool)>,
+    pub shown_parts: Vec<Rect>,
     pub files_changed: u32,
     pub page: Option<String>,
     started: Vec<usize>,
@@ -110,7 +113,10 @@ impl Machine {
             clicks_left: 0,
             keys: Vec::new(),
             key_events: Vec::new(),
-            has_client_drawn: false,
+            client_changes: Vec::new(),
+            client_wish: None,
+            asked_sizes: Vec::new(),
+            shown_parts: Vec::new(),
             files_changed: 0,
             page: None,
             started: Vec::new(),
@@ -353,8 +359,18 @@ impl Clients for Machine {
         is_used
     }
 
-    fn take_client_change(&mut self) -> bool {
-        core::mem::take(&mut self.has_client_drawn)
+    fn take_client_change(&mut self, index: usize) -> Option<Change> {
+        let place = self.client_changes.iter().position(|(client, _)| *client == index)?;
+        Some(self.client_changes.swap_remove(place).1)
+    }
+
+    fn take_client_wish(&mut self, _: usize) -> Option<Wish> {
+        self.client_wish.take()
+    }
+
+    fn resize_client(&mut self, index: usize, size: [i32; 2], is_filled: bool) {
+        self.note_for("resize", index, size);
+        self.asked_sizes.push((size, is_filled));
     }
 
     fn focus_client(&mut self, index: usize) {
@@ -518,6 +534,7 @@ impl System for Machine {
         for pixels in [&mut self.display, &mut self.shown] {
             Surface::new(pixels, [WIDTH, HEIGHT], WIDTH).unwrap().copy_part(picture, part);
         }
+        self.shown_parts.push(part);
     }
 
     fn save_screen(&mut self, name: &[u8]) -> bool {
@@ -529,8 +546,8 @@ impl System for Machine {
         surface.fill(Rect::new(x, y, 9, 13), 0xABCDEF);
     }
 
-    fn copy_wallpaper(&self, scene: &mut [u32]) {
-        scene.copy_from_slice(&self.wallpaper);
+    fn copy_wallpaper(&self, scene: &mut Surface, part: Rect) {
+        scene.copy_part(&self.wallpaper, part);
     }
 
     fn set_wallpaper(&mut self, path: &[u8]) -> bool {

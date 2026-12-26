@@ -5,11 +5,13 @@ extern crate alloc;
 #[cfg(test)]
 extern crate std;
 
+mod changes;
 mod client;
 mod host;
 mod input;
 mod objects;
 mod page;
+mod popup;
 mod protocol;
 mod statistics;
 #[cfg(test)]
@@ -20,11 +22,13 @@ mod wire;
 use alloc::boxed::Box;
 use alloc::vec::Vec;
 
+pub use changes::Change;
+pub use client::Wish;
 use client::{Client, Commit, MOST_INCOMING, Tokens};
 pub use host::{End, Host, Memory, Received};
 use input::Modifiers;
+pub use objects::{Area, Format, Layout};
 use objects::{Content, Kind, Role};
-pub use objects::{Format, Layout};
 use protocol::Interface;
 use statistics::{FrameRate, Latency};
 use wire::HEADER;
@@ -50,7 +54,6 @@ pub struct Server<H: Host> {
     host: H,
     clients: [Option<Box<Client<H::Memory>>>; MOST_CLIENTS],
     counts: Counts,
-    commits_seen: u32,
     focused: Option<usize>,
     under_pointer: Option<usize>,
     modifiers: Modifiers,
@@ -66,7 +69,6 @@ impl<H: Host> Server<H> {
             host,
             clients: [const { None }; MOST_CLIENTS],
             counts: Counts { clients: 0, messages: 0, commits: 0 },
-            commits_seen: 0,
             focused: None,
             under_pointer: None,
             modifiers: Modifiers::NONE,
@@ -85,8 +87,18 @@ impl<H: Host> Server<H> {
         self.counts
     }
 
-    pub fn take_change(&mut self) -> bool {
-        core::mem::replace(&mut self.commits_seen, self.counts.commits) != self.counts.commits
+    pub fn take_change(&mut self, index: usize) -> Option<Change> {
+        self.clients.get_mut(index)?.as_mut()?.changes.take()
+    }
+
+    pub fn take_wish(&mut self, index: usize) -> Option<Wish> {
+        self.clients.get_mut(index)?.as_mut()?.wish.take()
+    }
+
+    pub fn set_size(&mut self, index: usize, size: [u32; 2], is_maximized: bool) {
+        if let Some(client) = self.clients.get_mut(index).and_then(Option::as_mut) {
+            client.set_size(&mut self.host, size, is_maximized);
+        }
     }
 
     pub fn poll(&mut self) {
@@ -216,12 +228,16 @@ impl<H: Host> Server<H> {
     }
 
     pub fn size(&self, index: usize) -> [i32; 2] {
-        let mut size = [0, 0];
-        self.visit_layers(index, |layer| {
-            let [width, height] = [layer.layout.width, layer.layout.height].map(|size| size as i32);
-            size = [size[0].max(layer.x.wrapping_add(width)), size[1].max(layer.y.wrapping_add(height))];
+        let mut whole = [0, 0];
+        let Some(client) = self.client(index) else { return whole };
+        let Some(window) = client.objects.window() else { return whole };
+        client.objects.visit_without_popups(window, [0, 0], |_, surface, [x, y]| {
+            if let Some([width, height]) = surface.size() {
+                whole = [whole[0].max(x.wrapping_add(width as i32)), whole[1].max(y.wrapping_add(height as i32))];
+            }
+            true
         });
-        size
+        whole
     }
 
     pub fn largest(&self) -> Option<usize> {

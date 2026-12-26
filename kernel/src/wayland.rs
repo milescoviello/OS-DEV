@@ -14,7 +14,7 @@ use crate::memory_files::{self, Shared};
 use crate::render_node::Buffer;
 use crate::task::new::{Plan, create};
 use crate::wait::Wait;
-use crate::{cpu, display, log, task, timer};
+use crate::{cpu, desktop, display, log, task, timer};
 
 const SOCKET: &[u8] = b"/disk2/run/wayland-0";
 const STACK_BYTES: u64 = 64 << 10;
@@ -39,6 +39,10 @@ impl Memory for Pixels {
         if buffer.fetch_into(self.file.file(), [layout.width, layout.height], layout.row_bytes).is_none() {
             log!("[wl] the graphics card did not hand over a picture");
         }
+    }
+
+    fn is_a_copy(&self) -> bool {
+        self.drawn_by_card.is_some()
     }
 
     fn bytes(&self) -> usize {
@@ -158,14 +162,20 @@ unsafe extern "C" fn serve(_: *mut c_void) {
     const POLL_MS: u64 = 5;
     const POLLS_PER_FRAME: u32 = 3;
     let mut polls = 0;
+    let mut commits = 0;
     loop {
         polls = (polls + 1) % POLLS_PER_FRAME;
-        with_server(|server| {
+        let commits_now = with_server(|server| {
             server.poll();
             if polls == 0 {
                 server.tick();
             }
+            server.counts().commits
         });
+        if commits_now != commits {
+            commits = commits_now;
+            desktop::wake();
+        }
         task::sleep_ms(POLL_MS);
     }
 }

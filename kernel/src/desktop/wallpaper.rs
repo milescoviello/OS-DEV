@@ -2,6 +2,7 @@ use alloc::vec::Vec;
 use core::sync::atomic::{AtomicBool, Ordering::Relaxed};
 
 use desktop::wallpaper::{draw, fit, stretched};
+use draw::{Rect, Surface};
 use image::Image;
 
 use crate::display;
@@ -39,10 +40,11 @@ pub fn take_change() -> bool {
     HAS_CHANGED.swap(false, Relaxed)
 }
 
-pub fn copy_to(scene: &mut [u32]) {
+pub fn copy_to(scene: &mut Surface, part: Rect) {
     let wallpaper = WALLPAPER.lock();
-    if wallpaper.len() == scene.len() {
-        scene.copy_from_slice(&wallpaper);
+    let [width, height] = display::size();
+    if wallpaper.len() == width * height {
+        scene.copy_part(&wallpaper, part);
     }
 }
 

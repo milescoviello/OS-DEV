@@ -232,7 +232,10 @@ impl<H: Host> Server<H> {
                 self.modifiers.change(key, false);
                 self.send_key(key, false);
             }
-            self.on_client(self.known(self.focused), |client, host| client.leave_keyboard(host));
+            self.on_client(self.known(self.focused), |client, host| {
+                client.close_popups(host);
+                client.leave_keyboard(host);
+            });
             self.focused = client;
         }
         self.on_client(self.known(client), |client, host| client.enter_keyboard(host));

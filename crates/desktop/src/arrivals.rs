@@ -1,8 +1,8 @@
 use crate::Desktop;
-use crate::layout::TASKBAR;
+use crate::layout::{Half, TASKBAR};
 use crate::paint::{Area, LETTER, LINE};
 use crate::picture_scale;
-use crate::system::System;
+use crate::system::{Change, System, Wish};
 use crate::windows::{Content, TITLE_HEIGHT, Window};
 
 const USUAL_TEXT_SIZE: [i32; 2] = [80, 25];
@@ -46,19 +46,68 @@ impl<S: System> Desktop<S> {
         self.windows.open(Window { is_hidden, ..Window::new(area, Content::Program(program)) });
     }
 
-    pub fn meet_clients(&mut self) -> bool {
+    pub fn meet_clients(&mut self) {
         for index in 0..S::MOST_CLIENTS {
             self.fit_client(index);
             if self.windows.has_room() {
                 self.open_client(index);
             }
-        }
-        let has_drawn = self.system.take_client_change();
-        self.needs_drawing |= has_drawn && self.windows.len() == 0;
-        for index in 0..S::MOST_CLIENTS {
+            self.answer_wish(index);
+            self.ask_for_size(index);
+            self.note_client_changes(index);
             self.hide_terminal_of(index);
         }
-        has_drawn
+    }
+
+    /// A client whose window nobody sees gets no answer to its pictures, so it stops drawing them.
+    fn note_client_changes(&mut self, client: usize) {
+        let place = self.windows.list().iter().position(|window| window.client() == Some(client));
+        let Some(index) = place.filter(|&index| !self.windows.list()[index].is_hidden) else {
+            if !self.windows.everywhere().any(|window| window.client() == Some(client)) {
+                while self.system.take_client_change(client).is_some() {}
+            }
+            return;
+        };
+        while let Some(change) = self.system.take_client_change(client) {
+            let canvas = self.windows.list()[index].canvas();
+            match change {
+                Change::Window => self.note_window(index),
+                Change::Part { place: [x, y], size: [width, height] } => {
+                    self.note_change(Area::new(canvas.x + x, canvas.y + y, width, height).and(canvas));
+                }
+            }
+        }
+    }
+
+    fn answer_wish(&mut self, client: usize) {
+        let Some(wish) = self.system.take_client_wish(client) else { return };
+        let whole = self.layout.half(Half::Both);
+        let Some(window) = self.windows.list_mut().iter_mut().find(|window| window.client() == Some(client)) else {
+            return;
+        };
+        match (wish, window.restores_to) {
+            (Wish::Fill, None) => window.put(whole),
+            (Wish::Restore, Some(before)) => (window.area, window.restores_to) = (before, None),
+            _ => return,
+        }
+        self.needs_drawing = true;
+    }
+
+    fn ask_for_size(&mut self, client: usize) {
+        if self.mouse.resizes_window() {
+            return;
+        }
+        let Some(actual) = self.client_size(client) else { return };
+        let Some(window) = self.windows.list_mut().iter_mut().find(|window| window.client() == Some(client)) else {
+            return;
+        };
+        let canvas = window.canvas();
+        let size = [canvas.width, canvas.height];
+        if size != actual && size != window.asked_client_size {
+            window.asked_client_size = size;
+            let is_filled = window.restores_to.is_some();
+            self.system.resize_client(client, size, is_filled);
+        }
     }
 
     fn client_size(&self, index: usize) -> Option<[i32; 2]> {
@@ -75,16 +124,16 @@ impl<S: System> Desktop<S> {
     /// The first picture of a program that draws with the graphics card is a single dot.
     fn fit_client(&mut self, index: usize) {
         let Some(size) = self.client_size(index) else { return };
-        let is_old = |window: &&mut Window<S::Program>| {
-            window.client() == Some(index) && window.restores_to.is_none() && window.fits_client_size != size
-        };
-        let Some(place) = self.windows.list_mut().iter_mut().find(is_old).map(|window| [window.area.x, window.area.y])
-        else {
-            return;
-        };
-        let area = self.client_area(size, place);
-        for window in self.windows.list_mut().iter_mut().filter(|window| window.client() == Some(index)) {
-            (window.area, window.fits_client_size) = (area, size);
+        let is_old =
+            |window: &&mut Window<S::Program>| window.client() == Some(index) && window.fits_client_size != size;
+        let Some(window) = self.windows.list_mut().iter_mut().find(is_old) else { return };
+        window.fits_client_size = size;
+        if window.restores_to.is_none() {
+            let place = [window.area.x, window.area.y];
+            let area = self.client_area(size, place);
+            self.windows.list_mut().iter_mut().filter(|window| window.client() == Some(index)).for_each(|window| {
+                window.area = area;
+            });
         }
         self.needs_drawing = true;
     }
@@ -97,7 +146,10 @@ impl<S: System> Desktop<S> {
         self.opened += 1;
         let step = self.opened % 6 * 26;
         let ([width, height], area) = (size, self.client_area(size, [150 + step, 60 + step]));
-        let window = Window { fits_client_size: size, ..Window::new(area, Content::Client(index)) };
+        let mut window = Window { fits_client_size: size, ..Window::new(area, Content::Client(index)) };
+        if [window.canvas().width, window.canvas().height] != size {
+            window.put(self.layout.half(Half::Both));
+        }
         let canvas = window.canvas();
         let title = self.system.client_title(index);
         self.system.log(format_args!(
@@ -144,9 +196,12 @@ impl<S: System> Desktop<S> {
 
     pub fn fit_pictures(&mut self) {
         let end = [self.layout.width, self.layout.taskbar_top()];
-        for window in self.windows.list_mut() {
-            let Some(program) = window.program() else { continue };
-            self.needs_drawing |= self.system.take_change(program);
+        for index in 0..self.windows.len() {
+            let Some(program) = self.windows.list()[index].program() else { continue };
+            if self.system.take_change(program) {
+                self.note_window(index);
+            }
+            let window = &mut self.windows.list_mut()[index];
             let Some(size) = self.system.picture_size(program) else { continue };
             if self.system.follows_window(program) {
                 continue;

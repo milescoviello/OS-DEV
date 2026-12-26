@@ -62,7 +62,7 @@ try:
     read_answer()
     for cmd in [b"echo NETCON_LINK_OK\n", b"mem\n", b"cpu\n", b"uptime\n",
                 b"ip\n", b"ps\n", b"dmesg\n", b"pci\n", b"ls /\n",
-                b"cat README.TXT\n", b"help\n", b"quit\n"]:
+                b"cat README.TXT\n", b"cat /proc/sched\n", b"help\n", b"quit\n"]:
         s.sendall(cmd)
         read_answer()
 except OSError as error:
@@ -70,6 +70,18 @@ except OSError as error:
 s.close()
 sys.stdout.buffer.write(out)
 PY
+}
+
+# The desktop has the highest priority, so it would keep a CPU from every program if it waited without sleeping.
+check_desktop_sleeps() {
+    printf '%s' "$1" | tr -d '\r' | awk '
+        /^ *PID +STATE/ { is_task = 1; next }
+        is_task && $7 == -20 { found = 1; share = $4 + 0 }
+        END {
+            if (!found) { print "FAIL: the desktop is not in /proc/sched"; exit 1 }
+            if (share > 30) { print "FAIL: the idle desktop holds a CPU for " share "% of the time"; exit 1 }
+            print "  ok: the idle desktop leaves the CPU to others (" share "% used)"
+        }'
 }
 
 vm_dead() { ! kill -0 "$QPID" 2>/dev/null; }
@@ -99,6 +111,66 @@ for outer in 1 2 3 4; do
     echo "  (outer retry $outer: console didn't return all expected responses yet)"
     sleep 2
 done
+
+[ "$ok" -ne 1 ] || check_desktop_sleeps "$out" || exit 1
+
+cat > "$TMP/screen.py" <<'PY'
+import os, socket, sys, time
+
+port, monitor, ppm = int(sys.argv[1]), sys.argv[2], sys.argv[3]
+
+
+def read_screen():
+    console = socket.create_connection(("127.0.0.1", port), timeout=60)
+    data = b""
+    while b"netcon> " not in data:
+        data += console.recv(8192)
+    console.sendall(b"cat /proc/screen\n")
+    data = b""
+    while not data.endswith(b"netcon> "):
+        chunk = console.recv(1 << 16)
+        if not chunk:
+            break
+        data += chunk
+    console.close()
+    picture = data[data.index(b"BM"):]
+    number = lambda at: int.from_bytes(picture[at : at + 4], "little", signed=True)
+    width, height = number(18), -number(22)
+    pixels = picture[54 : 54 + width * height * 4]
+    return width, height, b"".join(pixels[2 - color :: 4] for color in range(3))
+
+
+def read_display():
+    qemu = socket.socket(socket.AF_UNIX)
+    qemu.connect(monitor)
+    qemu.sendall(f"screendump {ppm}\n".encode())
+    time.sleep(1)
+    qemu.close()
+    magic, size, _, pixels = open(ppm, "rb").read().split(b"\n", 3)
+    width, height = map(int, size.split())
+    return width, height, b"".join(pixels[color::3] for color in range(3))
+
+
+for _ in range(5):
+    screen, display = read_screen(), read_display()
+    if screen[:2] == display[:2]:
+        rows = screen[1] - 40
+        color_bytes = screen[0] * screen[1]
+        different = sum(
+            screen[2][color * color_bytes + y * screen[0] :][: screen[0]]
+            != display[2][color * color_bytes + y * screen[0] :][: screen[0]]
+            for color in range(3)
+            for y in range(rows)
+        )
+        if different == 0:
+            print(f"  ok: /proc/screen is the {screen[0]}x{screen[1]} picture on the display")
+            sys.exit(0)
+        print(f"  {different} rows differ")
+    else:
+        print(f"  {screen[:2]} is not {display[:2]}")
+sys.exit("FAIL: /proc/screen is not what the display shows")
+PY
+[ "$ok" -ne 1 ] || python3 "$TMP/screen.py" "$HPORT" "$SOCK" "$TMP/screen.ppm" || exit 1
 
 MOST_USED=122
 used=$(printf '%s' "$out" | sed -n 's/.* \([0-9]*\) MiB used.*/\1/p' | head -1)

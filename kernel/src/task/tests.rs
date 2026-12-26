@@ -105,7 +105,8 @@ fn tasks_run_in_the_recorded_order() {
                 fold.number((*task).wake_pending);
             }
         }
-        fold.number(account::runnable() as i64);
+        let own_tasks_of_cpus = i64::from(TEST_CPUS);
+        fold.number(account::runnable() as i64 + own_tasks_of_cpus);
         recording.check_fold(&format!("round {round}"), &mut fold);
     }
     recording.finish();

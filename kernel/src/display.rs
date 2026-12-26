@@ -12,7 +12,7 @@ use draw::{Rect, Surface};
 
 use crate::lock::Lock;
 use crate::memory::map_memory;
-pub use pictures::{save_picture, save_screen};
+pub use pictures::{print_screen, save_picture, save_screen};
 
 const PIXEL: usize = size_of::<u32>();
 

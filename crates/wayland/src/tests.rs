@@ -1,11 +1,12 @@
 mod machine;
+mod pictures;
 mod rules;
 
 use std::vec::Vec;
 
 use testkit::{Recording, Rng};
 
-use crate::{Format, MOST_CLIENTS, Server};
+use crate::{Area, Change, Format, MOST_CLIENTS, Server};
 use machine::{FILE_BYTES, FILES, Machine};
 
 const SESSIONS: u64 = 60;
@@ -16,7 +17,7 @@ const PLENTY: usize = 1 << 15;
 const DISPLAY: u32 = 1;
 const REGISTRY: u32 = 2;
 
-const REQUESTS: [&str; 101] = [
+const REQUESTS: [&str; 108] = [
     "C0ns",
     "C0ns",
     "C1nr",
@@ -48,6 +49,8 @@ const REQUESTS: [&str; 101] = [
     "s6",
     "s7i_",
     "s8i_",
+    "s9i_i_i_i_",
+    "s9i_i_i_i_",
     "s9i_i_i_i_",
     "sai_i_",
     "r0!",
@@ -90,6 +93,9 @@ const REQUESTS: [&str; 101] = [
     "q1i_i_",
     "q2i_i_i_i_",
     "q3i_",
+    "q4i_",
+    "q5i_",
+    "q6i_i_",
     "x0!",
     "x1nt",
     "x1nt",
@@ -105,9 +111,11 @@ const REQUESTS: [&str; 101] = [
     "t9",
     "ta",
     "tbz_",
+    "tc",
     "td",
     "u0!",
     "u1oSi_",
+    "u2oqi_",
     "A0",
     "A1nT",
     "A2t_os",
@@ -405,8 +413,18 @@ impl Session<'_> {
             host.note(&title, [width, height, layers.len() as i64 / 2]);
             layers.into_iter().for_each(|(what, numbers)| host.note(what.as_bytes(), numbers));
         }
-        let (has_changed, counts) = (self.server.take_change(), self.server.counts());
-        self.host().note(b"counts", [has_changed.into(), counts.clients.into(), counts.messages.into()]);
+        for index in 0..MOST_CLIENTS {
+            while let Some(change) = self.server.take_change(index) {
+                let Area { x, y, width, height } = match change {
+                    Change::Window => Area::EMPTY,
+                    Change::Part(area) => area,
+                };
+                self.host().note(b"change", [index as i64, x.into(), y.into()]);
+                self.host().note(b"to", [width.into(), height.into(), 0]);
+            }
+        }
+        let counts = self.server.counts();
+        self.host().note(b"counts", [counts.commits.into(), counts.clients.into(), counts.messages.into()]);
     }
 }
 

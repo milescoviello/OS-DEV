@@ -2,6 +2,7 @@
 # Logins are by key only, because root has no password.
 . /etc/profile.d/osdev.sh
 mkdir -p /run /tmp /var/log
-/usr/sbin/dropbear -E -s -r /etc/dropbear/host_key -P /run/dropbear.pid 2>/var/log/dropbear.log
-osboot --watch &
+# A program that has the console gets a window, and each login would open one.
+/usr/sbin/dropbear -E -s -r /etc/dropbear/host_key -P /run/dropbear.pid < /dev/null > /var/log/dropbear.log 2>&1
+osboot --watch < /dev/null > /var/log/osboot.log 2>&1 &
 [ -z "$1" ] || exec "$@"

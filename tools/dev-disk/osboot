@@ -6,7 +6,8 @@ osboot KERNEL [OPTION...]   OPTION replaces the one with the same name, and -NAM
 osboot --keep               in the new kernel. Then the boot loader starts its own kernel again.
 osboot --install KERNEL     A stick with the root on it starts this kernel from now on.
 osboot --watch              Restarts the machine when a login has not been possible for ten minutes. On a start from the
-                            stick, the first time that it is possible keeps the kernel.
+                            stick, the first time that it is possible keeps the kernel. The kernel's log of each start
+                            goes to /var/log/starts.
 reboot, poweroff            Restart the machine with its firmware, or turn it off.
 """
 import ctypes, os, shutil, socket, sys, time
@@ -18,6 +19,7 @@ NAMES = {'reboot': 0x01234567, 'poweroff': 0x4321FEDC}
 MAGIC = 0xFEE1DEAD, 0x28121969
 CAN_REPEAT = 'run', 'env'
 LIMIT, STEP = 600, 120
+STARTS, MOST_STARTS = '/var/log/starts', 8
 KERNEL, TRIES = '/boot/kernel32.elf', '/boot/grubenv'
 
 
@@ -65,9 +67,23 @@ def is_reachable():
         return False
 
 
+def save_log(path):
+    with open('/proc/kmsg', 'rb') as log:
+        replace(path, log.read())
+
+
 def watch():
+    os.makedirs(STARTS, exist_ok=True)
+    for old in sorted(os.listdir(STARTS))[:1 - MOST_STARTS]:
+        os.remove(os.path.join(STARTS, old))
+    log = os.path.join(STARTS, time.strftime('%Y%m%d-%H%M%S'))
+    waited = 0
     while not is_reachable():
+        if waited % 20 == 10:
+            save_log(log)
         time.sleep(2)
+        waited += 2
+    save_log(log)
     with open('/proc/cmdline') as line:
         if 'unattended' in line.read().split():
             keep()

@@ -59,6 +59,18 @@ pub struct Client {
     pub size: [i32; 2],
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Change {
+    Window,
+    Part { place: [i32; 2], size: [i32; 2] },
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Wish {
+    Fill,
+    Restore,
+}
+
 pub trait Programs {
     type Program: Copy + PartialEq;
     const MOST_PROGRAMS: usize;
@@ -106,7 +118,9 @@ pub trait Clients {
     fn client(&self, index: usize) -> Option<Client>;
     fn client_title(&self, index: usize) -> Line;
     fn draw_client(&self, index: usize, surface: &mut Surface, x: i32, y: i32) -> bool;
-    fn take_client_change(&mut self) -> bool;
+    fn take_client_change(&mut self, index: usize) -> Option<Change>;
+    fn take_client_wish(&mut self, index: usize) -> Option<Wish>;
+    fn resize_client(&mut self, index: usize, size: [i32; 2], is_filled: bool);
     fn focus_client(&mut self, index: usize);
     fn set_client_under_pointer(&mut self, index: Option<usize>);
     fn pointer_left_client(&mut self);
@@ -149,7 +163,7 @@ pub trait System: Programs + Clients + Files {
     fn show_part(&mut self, picture: &[u32], part: Rect);
     fn save_screen(&mut self, name: &[u8]) -> bool;
     fn draw_cursor(&self, surface: &mut Surface, x: i32, y: i32);
-    fn copy_wallpaper(&self, scene: &mut [u32]);
+    fn copy_wallpaper(&self, scene: &mut Surface, part: Rect);
     fn set_wallpaper(&mut self, path: &[u8]) -> bool;
     fn take_wallpaper_change(&mut self) -> bool;
 }

@@ -18,6 +18,10 @@ pub trait Memory: Clone {
 
     /// A picture that a graphics card drew is only in the card's memory until somebody fetches it.
     fn fetch(&self, _: &Layout) {}
+
+    fn is_a_copy(&self) -> bool {
+        false
+    }
 }
 
 pub trait Host {

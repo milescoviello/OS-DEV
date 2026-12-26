@@ -21,6 +21,10 @@ impl Window {
         len
     }
 
+    pub fn is_at_start(&self) -> bool {
+        self.skip == 0 && self.kept.is_empty()
+    }
+
     pub fn add(&mut self, bytes: &[u8]) -> fmt::Result {
         let skipped = self.skip.min(bytes.len() as u64) as usize;
         self.skip -= skipped as u64;

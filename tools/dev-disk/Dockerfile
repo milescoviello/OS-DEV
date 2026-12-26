@@ -25,6 +25,8 @@ COPY osboot /usr/local/sbin/osboot
 COPY boot.cfg options.cfg /boot/
 COPY xkb /usr/share/X11/xkb
 COPY firefox-prefs.js /usr/lib64/firefox/browser/defaults/preferences/osdev-prefs.js
+COPY firefox-policies.json /usr/lib64/firefox/distribution/policies.json
+COPY firefox-on-screen /usr/local/bin/firefox-on-screen
 COPY profile.sh /etc/profile.d/osdev.sh
 RUN ln -s osboot /usr/local/sbin/reboot && ln -s osboot /usr/local/sbin/poweroff \
     && mkdir -p /root/.ssh /etc/dropbear /run /src /etc/openal && chmod 700 /root/.ssh \

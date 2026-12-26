@@ -53,7 +53,7 @@ impl Statistics {
     pub fn add_part(&mut self, cycles: [u64; 2], system: &impl System) {
         let Some((ms, Frames { drawing, showing, .. })) = self.part.add(cycles, system.ms()) else { return };
         system.log(format_args!(
-            "[frame] PARTIAL (client content only): {FRAMES} in {ms} ms = {} fps, draw {} Mcyc, present {} Mcyc",
+            "[frame] PARTIAL: {FRAMES} in {ms} ms = {} fps, draw {} Mcyc, present {} Mcyc",
             per_second(ms),
             drawing / MILLION,
             showing / MILLION

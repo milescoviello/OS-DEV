@@ -28,7 +28,8 @@ use crate::task::{account, new};
 use crate::text::Hex;
 use crate::timer::{self, clock_chip};
 use crate::{
-    acpi, blobs, bpf, cards, console, log, measure, module, net, parallel, profile, random, storage, symbols, trace,
+    acpi, blobs, bpf, cards, console, display, log, measure, module, net, parallel, profile, random, storage, symbols,
+    trace,
 };
 
 const LINKS: [(&[u8], &[u8]); 4] = [
@@ -42,7 +43,7 @@ const VERSION: &str = "OS-DEV version 1.0 (x86_64) - a from-scratch kernel\n";
 
 type Print = fn(&mut Window) -> fmt::Result;
 
-const FILES: [(&[u8], Print); 43] = [
+const FILES: [(&[u8], Print); 44] = [
     (b"cmdline", |out| writeln!(out, "{}", next::command_line(b"").escape_ascii())),
     (b"trial", |out| writeln!(out, "{}", trial::seconds_left().unwrap_or(0))),
     (b"meminfo", |out| kernel::memory(out, frames::bytes_of_ram(), frames::bytes_free())),
@@ -74,6 +75,7 @@ const FILES: [(&[u8], Print); 43] = [
     (b"sys/kernel/random/boot_id", print_boot_id),
     (b"fsevents", |out| trace::print_changes(out)),
     (b"profile", |out| profile::print(out)),
+    (b"screen", |out| display::print_screen(out)),
     (b"ipc", |out| board::print_mailboxes(out)),
     (b"binds", |out| binds::print(out)),
     (b"bcache", |out| storage::cache::print(out)),

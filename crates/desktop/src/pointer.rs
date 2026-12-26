@@ -69,6 +69,10 @@ impl Mouse {
         matches!(self.held, Held::Title { .. } | Held::Corner(_))
     }
 
+    pub fn resizes_window(&self) -> bool {
+        matches!(self.held, Held::Corner(_))
+    }
+
     pub fn has_changed(&self) -> bool {
         self.now != self.before
     }
@@ -182,7 +186,7 @@ impl<S: System> Desktop<S> {
         if self.mouse.before.is_none_or(|before| [before.x, before.y] != [pointer.x, pointer.y]) {
             self.system.pointer_moved_in_client(x, y);
         }
-        for button in [LEFT, RIGHT] {
+        for button in [LEFT, RIGHT, MIDDLE] {
             let is_pressed = pointer.buttons & button != 0;
             if is_pressed != self.mouse.was_down(button) {
                 self.system.press_button_in_client(x, y, button, is_pressed);

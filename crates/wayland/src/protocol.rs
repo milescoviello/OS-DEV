@@ -82,11 +82,13 @@ requests! { 'a
     }
     Surface {
         destroy 0;
-        ignore 2 4 7 8 9 10;
+        ignore 4 7 8 10;
         1 Attach(Id);
+        2 Damage(i32, i32, i32, i32);
         3 Frame(Id);
         5 SetInputRegion(Option<Id>);
         6 Commit;
+        9 DamageBuffer(i32, i32, i32, i32);
     }
     Region {
         destroy 0;
@@ -126,23 +128,34 @@ requests! { 'a
     }
     Positioner {
         destroy 0;
-        ignore 2 3 4 5 6 7 8 9;
-        1 SetSize(u32, u32);
+        ignore 7 8 9;
+        1 SetSize(i32, i32);
+        2 SetAnchorArea(i32, i32, i32, i32);
+        3 SetAnchor(u32);
+        4 SetGravity(u32);
+        5 SetAdjustment(u32);
+        6 SetOffset(i32, i32);
     }
     XdgSurface {
         destroy 0;
-        ignore 3 4;
+        ignore 4;
         1 GetToplevel(Id);
-        2 GetPopup(Id, (), Id);
+        2 GetPopup(Id, Id, Id);
+        3 SetWindowArea(i32, i32, (), ());
     }
     Toplevel {
         destroy 0;
+        ignore 1 3 4 5 6 7 8 13;
         2 SetTitle(&'a [u8]);
         9 SetMaximized;
         10 UnsetMaximized;
+        11 SetFullscreen(());
+        12 UnsetFullscreen;
     }
     Popup {
         destroy 0;
+        ignore 1;
+        2 Reposition(Id, u32);
     }
     Activation {
         1 GetToken(Id);
@@ -243,7 +256,9 @@ events! {
         0 configure(width: u32, height: u32, states: &[u32]);
     }
     popup {
-        0 configure(x: i32, y: i32, width: u32, height: u32);
+        0 configure(place: [i32; 2], size: [i32; 2]);
+        1 popup_done();
+        2 repositioned(token: u32);
     }
     activation_token {
         0 done(token: Token);

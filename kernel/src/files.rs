@@ -8,7 +8,7 @@ mod path;
 pub mod records;
 mod services;
 mod snapshots;
-mod system;
+pub mod system;
 
 use core::ffi::{c_int, c_long};
 
