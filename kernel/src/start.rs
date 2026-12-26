@@ -87,7 +87,8 @@ unsafe extern "C" fn start_kernel(info: u32, magic: u32) -> ! {
     }
     log!("[main] launching the desktop environment...");
     speaker::chime();
-    desktop::run()
+    desktop::start();
+    other_cpus::work()
 }
 
 fn set_switches(options: &Options) {

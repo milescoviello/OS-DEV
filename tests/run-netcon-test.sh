@@ -62,7 +62,7 @@ try:
     read_answer()
     for cmd in [b"echo NETCON_LINK_OK\n", b"mem\n", b"cpu\n", b"uptime\n",
                 b"ip\n", b"ps\n", b"dmesg\n", b"pci\n", b"ls /\n",
-                b"cat README.TXT\n", b"help\n", b"quit\n"]:
+                b"cat README.TXT\n", b"cat /proc/sched\n", b"help\n", b"quit\n"]:
         s.sendall(cmd)
         read_answer()
 except OSError as error:
@@ -70,6 +70,18 @@ except OSError as error:
 s.close()
 sys.stdout.buffer.write(out)
 PY
+}
+
+# The desktop has the highest priority, so it would keep a CPU from every program if it waited without sleeping.
+check_desktop_sleeps() {
+    printf '%s' "$1" | tr -d '\r' | awk '
+        /^ *PID +STATE/ { is_task = 1; next }
+        is_task && $7 == -20 { found = 1; share = $4 + 0 }
+        END {
+            if (!found) { print "FAIL: the desktop is not in /proc/sched"; exit 1 }
+            if (share > 30) { print "FAIL: the idle desktop holds a CPU for " share "% of the time"; exit 1 }
+            print "  ok: the idle desktop leaves the CPU to others (" share "% used)"
+        }'
 }
 
 vm_dead() { ! kill -0 "$QPID" 2>/dev/null; }
@@ -99,6 +111,8 @@ for outer in 1 2 3 4; do
     echo "  (outer retry $outer: console didn't return all expected responses yet)"
     sleep 2
 done
+
+[ "$ok" -ne 1 ] || check_desktop_sleeps "$out" || exit 1
 
 cat > "$TMP/screen.py" <<'PY'
 import os, socket, sys, time

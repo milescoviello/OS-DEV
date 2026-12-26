@@ -1,9 +1,7 @@
 use core::arch::global_asm;
 use core::sync::atomic::{AtomicU64, Ordering::*};
 
-use super::{
-    COUNT, MOST_CPUS, count, enable_interrupts, fpu, local_apic, segments, time_stamp, vectors, wait_for_interrupt,
-};
+use super::{COUNT, MOST_CPUS, count, enable_interrupts, fpu, local_apic, segments, time_stamp, vectors};
 use crate::linux_calls;
 use crate::memory::{flush, stacks, tables, window};
 use crate::{acpi, log, parallel, serial, task, timer};
@@ -113,7 +111,7 @@ unsafe extern "C" {
 
 pub fn sleep_until_interrupt() {
     let start = time_stamp();
-    wait_for_interrupt();
+    task::account::sleep_until_interrupt();
     IDLE_CYCLES.fetch_add(time_stamp() - start, Relaxed);
 }
 
@@ -139,6 +137,10 @@ unsafe extern "C" fn run() -> ! {
     COUNT.fetch_add(1, SeqCst);
     task::adopt_this_cpu(tables::root());
     enable_interrupts();
+    work()
+}
+
+pub fn work() -> ! {
     loop {
         parallel::help();
         if task::give_way_to_all() {
@@ -149,7 +151,10 @@ unsafe extern "C" fn run() -> ! {
         if parallel::has_work() {
             enable_interrupts();
         } else {
+            local_apic::set_idle(true);
             sleep_until_interrupt();
+            local_apic::set_idle(false);
+            local_apic::is_awake();
         }
     }
 }

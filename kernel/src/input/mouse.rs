@@ -79,16 +79,18 @@ impl Mouse {
         self.y = y.max(0).min(height - 1);
     }
 
-    fn receive(&mut self, byte: u8, screen: (i32, i32)) {
+    fn receive(&mut self, byte: u8, screen: (i32, i32)) -> bool {
         if self.received == 0 && byte & IS_FIRST == 0 {
-            return;
+            return false;
         }
         self.packet[self.received] = byte;
         self.received += 1;
-        if self.received == if self.has_wheel { 4 } else { 3 } {
+        let is_whole = self.received == if self.has_wheel { 4 } else { 3 };
+        if is_whole {
             self.received = 0;
             self.use_packet(screen);
         }
+        is_whole
     }
 
     fn use_packet(&mut self, screen: (i32, i32)) {
@@ -164,8 +166,8 @@ pub fn start() {
 
 unsafe extern "C" fn receive(_: *mut Registers) {
     let byte = CONTROLLER.lock().byte_from(Source::Mouse);
-    if let Some(byte) = byte {
-        MOUSE.lock().receive(byte, screen());
+    if byte.is_some_and(|byte| MOUSE.lock().receive(byte, screen())) {
+        crate::desktop::wake();
     }
 }
 
@@ -218,7 +220,7 @@ mod tests {
                         let (right, up) = take(&mut mouse.moved);
                         [right, up, take(&mut mouse.turned)].into_iter().for_each(|number| fold.number(number));
                     }
-                    _ => mouse.receive(rng.byte(), SCREEN),
+                    _ => _ = mouse.receive(rng.byte(), SCREEN),
                 }
                 [mouse.x, mouse.y, mouse.buttons].into_iter().for_each(|number| fold.number(number));
             }

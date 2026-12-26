@@ -1,6 +1,5 @@
 use alloc::vec::Vec;
 use core::ffi::{c_int, c_void};
-use core::sync::atomic::AtomicBool;
 
 use super::queue::{QUEUE, ring};
 use super::*;
@@ -29,9 +28,6 @@ const NAME: usize = 24;
 
 static LOAD: [AtomicU64; 3] = [const { AtomicU64::new(0) }; 3];
 static NEXT_LOAD_SAMPLE: AtomicU64 = AtomicU64::new(0);
-
-static IS_HALTED: AtomicBool = AtomicBool::new(false);
-static HALTED_MS: AtomicU64 = AtomicU64::new(0);
 
 pub static STACK_SAMPLES: AtomicU64 = AtomicU64::new(0);
 pub static SAMPLES_ELSEWHERE: AtomicU64 = AtomicU64::new(0);
@@ -79,7 +75,8 @@ fn count(is_counted: impl Fn(&Task) -> bool) -> usize {
 }
 
 pub fn runnable() -> usize {
-    count(|task| task.is_floor == 0 && (task.state == RUNNING || task.state == READY))
+    let belongs_to_a_cpu = |task: &Task| task.is_floor != 0 || task.pin_core >= 0;
+    count(|task| !belongs_to_a_cpu(task) && matches!(task.state, RUNNING | READY))
 }
 
 pub fn sample_load() {
@@ -97,12 +94,8 @@ pub fn sample_load() {
 
 pub fn count_tick(ms: u64, is_program: bool) {
     let here = this_cpu();
-    if cpu::this() == 0 && IS_HALTED.load(Relaxed) {
-        HALTED_MS.fetch_add(ms, Relaxed);
-        return;
-    }
     with_current((), |task| {
-        if core::ptr::eq(task, here.idle.load(Relaxed)) {
+        if core::ptr::eq(task, here.halted.load(Relaxed)) {
             here.idle_ms.fetch_add(ms, Relaxed);
             return;
         }
@@ -113,17 +106,13 @@ pub fn count_tick(ms: u64, is_program: bool) {
     });
 }
 
-fn idle_ms(cpu: &Cpu) -> u64 {
-    // SAFETY: a CPU's idle task is never freed.
-    let Some(idle) = (unsafe { cpu.idle.load(Relaxed).as_ref() }) else { return 0 };
-    let since = if idle.state == RUNNING { timer::ms().saturating_sub(idle.last_in) } else { 0 };
-    idle.run_ms + since
-}
-
-pub fn halt_until_interrupt() {
-    IS_HALTED.store(true, Relaxed);
+/// Only for a task that stays on its CPU. Another one can run there while this one is halted, so the CPU remembers whose
+/// halt it was.
+pub fn sleep_until_interrupt() {
+    let here = this_cpu();
+    here.halted.store(current(), Relaxed);
     cpu::wait_for_interrupt();
-    IS_HALTED.store(false, Relaxed);
+    here.halted.store(null_mut(), Relaxed);
 }
 
 pub fn describe(task: &Task, now: u64) -> Info {
@@ -178,13 +167,12 @@ pub fn loads() -> [u64; 3] {
 }
 
 pub fn times_of(cpu: usize) -> (u64, u64, u64) {
-    let halted = if cpu == 0 { HALTED_MS.load(Relaxed) } else { 0 };
     let cpu = &CPUS[cpu];
-    (cpu.user_ms.load(Relaxed), cpu.system_ms.load(Relaxed), cpu.idle_ms.load(Relaxed) + halted)
+    (cpu.user_ms.load(Relaxed), cpu.system_ms.load(Relaxed), cpu.idle_ms.load(Relaxed))
 }
 
 pub fn all_idle_ms() -> u64 {
-    CPUS.iter().map(idle_ms).sum::<u64>() + HALTED_MS.load(Relaxed)
+    CPUS.iter().map(|cpu| cpu.idle_ms.load(Relaxed)).sum()
 }
 
 fn with_all<T>(look: impl FnOnce(&mut dyn Iterator<Item = Info>) -> T) -> Option<T> {

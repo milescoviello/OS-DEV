@@ -4,6 +4,8 @@ mod programs;
 pub mod wallpaper;
 
 use core::fmt;
+use core::ptr::null_mut;
+use core::sync::atomic::{AtomicPtr, Ordering::*};
 
 use desktop::Desktop;
 use desktop::system::{Date, Disk, Key, Machine, Pointer, System};
@@ -13,6 +15,8 @@ use crate::input::{self, mouse};
 use crate::memory::frames;
 use crate::processes::report;
 use crate::storage::boot_volume;
+use crate::task::Task;
+use crate::task::new::Plan;
 use crate::timer::clock_chip;
 use crate::{acpi, console, cpu, display, log, net, speaker, task, timer, usb};
 
@@ -118,7 +122,26 @@ impl System for Kernel {
     }
 }
 
-pub fn run() -> ! {
+static TASK: AtomicPtr<Task> = AtomicPtr::new(null_mut());
+
+pub fn start() {
+    const STACK_SIZE: u64 = 512 << 10;
+    if !task::new::spawn(run, Plan { stack_size: STACK_SIZE, ..Plan::KERNEL }) {
+        log!("[desktop] no memory for its task, so there is no desktop");
+    }
+}
+
+pub fn wake() {
+    let task = TASK.load(Acquire);
+    if !task.is_null() {
+        // SAFETY: the desktop's task never ends.
+        unsafe { task::wake(task) };
+    }
+}
+
+fn run() {
+    const LONGEST_SLEEP_MS: u64 = 5;
+    TASK.store(task::current(), Release);
     task::set_nice(NICEST);
     console::leave_screen();
     if wallpaper::start().is_none() {
@@ -135,6 +158,6 @@ pub fn run() -> ! {
         if let Some(desktop) = &mut desktop {
             desktop.step();
         }
-        task::account::halt_until_interrupt();
+        task::sleep_until_woken(LONGEST_SLEEP_MS);
     }
 }

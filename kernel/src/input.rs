@@ -56,6 +56,7 @@ pub fn push_from_keyboard(character: u8) {
 fn put(key: Key) {
     static DROPPED: AtomicU64 = AtomicU64::new(0);
     let has_room = CHARACTERS.lock().put(key);
+    crate::desktop::wake();
     if !has_room && DROPPED.fetch_add(1, Relaxed) < MOST_REPORTS {
         log!("[kbd] nobody reads the keyboard: a character was dropped");
     }
@@ -63,6 +64,7 @@ fn put(key: Key) {
 
 pub fn push_event(event: u16) {
     EVENTS.lock().put(event);
+    crate::desktop::wake();
 }
 
 pub fn next_character() -> Option<Key> {
