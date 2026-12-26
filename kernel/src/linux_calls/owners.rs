@@ -24,7 +24,8 @@ fn set_groups(a: &Arguments) -> Result<(), Errno> {
 
 fn change_owner(path: &Path, user: u64, group: u64) -> Result<(), Errno> {
     files::status(path.bytes(), true).map_err(|_| ENOENT)?;
-    if is_root(user as u32) && is_root(group as u32) { Ok(()) } else { Err(EPERM) }
+    let id = |id: u64| i64::from(id as i32);
+    files::set_owner(path.bytes(), id(user), id(group)).map_err(|_| EPERM)
 }
 
 fn open_or_named(a: &Arguments, flags_at: usize) -> Result<Path, Errno> {
@@ -45,7 +46,21 @@ pub fn permit_new(process: Process, path: &Path, wanted: u64, usual: u64) {
     }
 }
 
+/// The disks have no room for them, and programs that copy files ask.
+fn no_attributes() -> Result<(), Errno> {
+    Err(EOPNOTSUPP)
+}
+
 calls! {
+    setxattr 188 |_a| => no_attributes()?;
+    lsetxattr 189 |_a| => no_attributes()?;
+    fsetxattr 190 |_a| => no_attributes()?;
+    getxattr 191 |_a| => no_attributes()?;
+    lgetxattr 192 |_a| => no_attributes()?;
+    fgetxattr 193 |_a| => no_attributes()?;
+    listxattr 194 |_a| => no_attributes()?;
+    llistxattr 195 |_a| => no_attributes()?;
+    flistxattr 196 |_a| => no_attributes()?;
     chmod 90 |a| => change_permissions(&a.path(0)?, a.word(1))?;
     fchmod 91 |a| => change_permissions(&path_of(a.int(0)).ok_or(EBADF)?, a.word(1))?;
     chown 92 |a| => change_owner(&a.path(0)?, a.word(1), a.word(2))?;

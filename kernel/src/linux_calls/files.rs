@@ -19,6 +19,7 @@ pub const WRITE_ONLY: u64 = 0o1;
 pub const READ_AND_WRITE: u64 = 0o2;
 const CREATE: u64 = 0o100;
 const ONLY_NEW: u64 = 0o200;
+const NOT_AS_OWN: u64 = 0o400;
 const TRUNCATE: u64 = 0o1000;
 pub const APPEND: u64 = 0o2000;
 pub const FLUSHED: u64 = 0o10000;
@@ -191,7 +192,7 @@ fn target_in_proc(a: &Arguments, name: &[u8]) -> Result<Path, Errno> {
         b"root" => path(b"/"),
         _ => {
             let number = paths::own_descriptor(process.id(), name).filter(|(_, rest)| rest.is_empty());
-            number.and_then(|(number, _)| open_files::path_of(number)).ok_or(ENOENT)
+            number.and_then(|(number, _)| open_files::target_of(number)).ok_or(ENOENT)
         }
     }
 }
@@ -277,7 +278,7 @@ fn open(a: &Arguments, directory: i32, name_at: usize) -> Result<c_int, Errno> {
 
 fn open_as(a: &Arguments, directory: i32, name: &[u8], flags: u64, permissions: u64) -> Result<c_int, Errno> {
     let number = if name == b"/dev/tty" {
-        open_files::open_console().ok_or(ENODEV)?
+        open_files::open_own_terminal().ok_or(ENODEV)?
     } else if let Some(name) = name.strip_prefix(b"/dev/shm/").filter(|name| !name.is_empty()) {
         Errno::from_linux(open_files::open_shared(name, flags & CREATE != 0, flags & ONLY_NEW != 0))?
     } else if let Some(number) = open_again(a, name, flags) {
@@ -287,6 +288,9 @@ fn open_as(a: &Arguments, directory: i32, name: &[u8], flags: u64, permissions: 
         let path = paths::translate_at(a.process()?, directory, name)?;
         let is_new = flags & CREATE != 0 && status(&path, true).is_err();
         let number = open_path(&path, flags)?;
+        if let Some(terminal) = open_files::terminal_in_path(path.bytes()).filter(|_| flags & NOT_AS_OWN == 0) {
+            a.process()?.adopt_terminal(terminal);
+        }
         if is_new {
             permit_new(a.process()?, &path, permissions, USUAL);
         }

@@ -34,8 +34,12 @@ pub use sockets::{is_listened_on, note_local_ready};
 pub use transfer::wait_until_done;
 
 pub const MOST: usize = 1024;
-/// The first three are the console, unless a program puts something else there.
-const FIRST_NEW: usize = 3;
+/// For programs of this system the first three are the console, unless something else is there. Linux programs have
+/// them open like any other, and count on getting the lowest number that is free.
+fn first_new(process: Process) -> usize {
+    if process.is_linux() { 0 } else { CONSOLES }
+}
+const CONSOLES: usize = 3;
 
 /// What `dup`, `fork` and passing a descriptor to another process share.
 pub struct Open {
@@ -113,7 +117,7 @@ impl Table {
     }
 
     fn has_room_for(&self, count: usize, process: Process) -> bool {
-        (self.used_from(FIRST_NEW).count() + count) as u64 <= limits::get(process, Limit::Files)
+        (self.used_from(first_new(process)).count() + count) as u64 <= limits::get(process, Limit::Files)
     }
 
     fn add(&mut self, process: Process, start: usize, descriptor: Descriptor) -> Result<c_int, Descriptor> {
@@ -154,7 +158,7 @@ fn add_from(process: Process, start: usize, open: Arc<Open>, ends_at_exec: bool)
 }
 
 fn add(process: Process, open: Arc<Open>, ends_at_exec: bool) -> Option<c_int> {
-    add_from(process, FIRST_NEW, open, ends_at_exec)
+    add_from(process, first_new(process), open, ends_at_exec)
 }
 
 fn add_pair(process: Process, kinds: [Kind; 2], waits: bool, ends_at_exec: bool) -> Option<[c_int; 2]> {

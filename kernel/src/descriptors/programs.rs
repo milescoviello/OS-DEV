@@ -61,6 +61,23 @@ fn open_file(path: &[u8], flags: c_int) -> Option<RegularFile> {
     Some(RegularFile::new(Path::new(&[path]).ok()?, if appends { size } else { 0 }, access))
 }
 
+pub fn terminal_in_path(path: &[u8]) -> Option<c_int> {
+    let terminal = number_in_path(path).filter(|&terminal| terminal::exists(terminal))?;
+    c_int::try_from(terminal).ok()
+}
+
+fn open_terminal(terminal: usize) -> Option<Kind> {
+    Some(Kind::Terminal(Terminal::open_program_side(terminal)?))
+}
+
+/// What `/dev/tty` means: the terminal of the session, or the window in which the program was started.
+pub fn open_own_terminal() -> Option<c_int> {
+    match Process::current()?.terminal() {
+        Some(terminal) => add_own(open_terminal(terminal)?, true, false),
+        None => open_console(),
+    }
+}
+
 pub fn open(path: &CStr, flags: c_int) -> Option<c_int> {
     let path = path.to_bytes();
     let kind = if path == render_node::PATH {
@@ -70,7 +87,7 @@ pub fn open(path: &CStr, flags: c_int) -> Option<c_int> {
     } else if path == b"/dev/ptmx" {
         Kind::Terminal(Terminal::open()?)
     } else if path.starts_with(b"/dev/pts/") {
-        Kind::Terminal(Terminal::open_program_side(number_in_path(path)?)?)
+        open_terminal(number_in_path(path)?)?
     } else {
         Kind::File(open_file(path, flags)?)
     };
@@ -158,7 +175,7 @@ pub fn dup2(from: c_int, to: c_int) -> Option<c_int> {
 pub fn control(number: c_int, command: c_int, argument: c_long) -> Option<c_int> {
     let process = Process::current()?;
     let open = get(process, number).or_else(|| {
-        let is_console = (0..FIRST_NEW as c_int).contains(&number);
+        let is_console = !process.is_linux() && (0..CONSOLES as c_int).contains(&number);
         is_console.then(|| Open::new(Kind::Console(Console), true))
     })?;
     match command {
@@ -172,7 +189,7 @@ pub fn control(number: c_int, command: c_int, argument: c_long) -> Option<c_int>
             Some(0)
         }
         F_DUPFD | F_DUPFD_CLOEXEC => {
-            let start = usize::try_from(argument).unwrap_or(0).max(FIRST_NEW);
+            let start = usize::try_from(argument).unwrap_or(0).max(first_new(process));
             add_from(process, start, open, command == F_DUPFD_CLOEXEC)
         }
         _ => None,
@@ -255,6 +272,12 @@ pub fn write_memory_at(number: c_int, data: &[u8], offset: u64) -> Option<()> {
     on_memory(number, |file| file.file().write(offset, data)).flatten()
 }
 
+pub fn number_on_program_side(number: c_int) -> Option<c_int> {
+    inner_number(number)
+        .filter(|inner| matches!(sort(number), Some(Sort::Terminal)) && inner % 2 == 1)
+        .map(|inner| inner / 2)
+}
+
 pub fn terminal_number(number: c_int) -> Option<c_int> {
     inner_number(number)
         .filter(|inner| matches!(sort(number), Some(Sort::Terminal)) && inner % 2 == 0)
@@ -298,6 +321,25 @@ pub fn leads_elsewhere(process: Process, number: c_int) -> bool {
 pub fn ready(process: Process, number: c_int, wanted: u32) -> u32 {
     const NOT_OPEN: u32 = 0x20;
     get(process, number).map_or(NOT_OPEN, |open| open.ready(process, wanted))
+}
+
+pub fn target_of(number: c_int) -> Option<Path> {
+    let open = own(number)?;
+    let kind = match &open.kind {
+        Kind::File(_) => return path_of(number),
+        Kind::Terminal(_) => {
+            let digits = number_on_program_side(number).map(|terminal| alloc::format!("{terminal}"));
+            return match digits {
+                Some(digits) => Path::new(&[b"/dev/pts/", digits.as_bytes()]).ok(),
+                None => Path::new(&[b"/dev/ptmx"]).ok(),
+            };
+        }
+        Kind::Console(_) => return Path::new(&[b"/dev/console"]).ok(),
+        Kind::Socket(_) => "socket",
+        Kind::Pipe(_) => "pipe",
+        _ => "anon_inode",
+    };
+    Path::new(&[alloc::format!("{kind}:[{}]", open.id).as_bytes()]).ok()
 }
 
 pub fn path_of(number: c_int) -> Option<Path> {
@@ -354,7 +396,7 @@ pub fn process_of(number: c_int) -> Option<c_int> {
 
 pub fn start(process: Process, is_linux: bool) {
     end(process);
-    for number in 0..if is_linux { FIRST_NEW } else { 0 } {
+    for number in 0..if is_linux { CONSOLES } else { 0 } {
         add_from(process, number, Open::new(Kind::Console(Console), true), false);
     }
 }

@@ -21,7 +21,12 @@ fn copy(child: Process, parent: Process) -> Option<()> {
     let (own, of) = (child.0, parent.0);
     own.is_linux.store(of.is_linux.load(Relaxed), Relaxed);
     own.runs_program_of_parent.store(true, Relaxed);
-    for (number, from) in [(&own.group, &of.group), (&own.session, &of.session), (&own.namespace, &of.namespace)] {
+    for (number, from) in [
+        (&own.group, &of.group),
+        (&own.session, &of.session),
+        (&own.terminal, &of.terminal),
+        (&own.namespace, &of.namespace),
+    ] {
         number.store(from.load(Relaxed), Relaxed);
     }
     own.umask.store(of.umask.load(Relaxed), Relaxed);

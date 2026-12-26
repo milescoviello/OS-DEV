@@ -1,17 +1,21 @@
 #!/bin/sh
-# Makes a disk image to develop this system on itself: build.sh IMAGE PUBLIC_KEY [SIZE]
-# Needs Docker. Whoever has the private half of the key can log in as root, and nobody else.
+# Makes a disk image to develop this system on itself. Whoever has the private half of the key can log in as root.
 set -e
-[ $# -ge 2 ] || { sed -n '2,3s/^# //p' "$0"; exit 2; }
-here=$(cd "$(dirname "$0")" && pwd)
+[ $# -ge 2 ] || { echo "usage: $0 IMAGE PUBLIC_KEY [SIZE], with Docker" >&2; exit 2; }
+tools=$(cd "$(dirname "$0")/.." && pwd)
 image=$(realpath "$1") key=$(cat "$2") size=${3:-8G}
-rust=$(sed -n 's/^channel = "\(.*\)"/\1/p' "$here/../../rust-toolchain.toml")
-docker build -q --build-arg RUST="$rust" -t osdev-dev "$here" >/dev/null
+rust=$(sed -n 's/^channel = "\(.*\)"/\1/p' "$tools/../rust-toolchain.toml")
+
+context=$(mktemp -d)
+container=""
+trap 'rm -rf "$context"; [ -z "$container" ] || docker rm "$container" >/dev/null' EXIT
+cp -r "$tools/dev-disk/." "$tools/xkb" "$context"
+cp "$tools/lx/osdev-firefox-prefs.js" "$context/firefox-prefs.js"
+docker build -q --build-arg RUST="$rust" -t osdev-dev "$context" >/dev/null
 container=$(docker create osdev-dev)
-trap 'docker rm "$container" >/dev/null' EXIT
 : > "$image"
 docker export "$container" | docker run --rm -i -e KEY="$key" -e SIZE="$size" -v "$image:/disk.img" osdev-dev sh -ec '
-    mkdir /root-of-disk && cd /root-of-disk && tar -xf - --exclude=.dockerenv --exclude="dev/*" --exclude="proc/*" --exclude="sys/*"
+    mkdir /disk && cd /disk && tar -xf - --exclude=.dockerenv --exclude="dev/*" --exclude="proc/*" --exclude="sys/*"
     echo osdev > etc/hostname
     printf "127.0.0.1\tlocalhost osdev\n" > etc/hosts
     printf "%s\n" "$KEY" > root/.ssh/authorized_keys && chmod 600 root/.ssh/authorized_keys
