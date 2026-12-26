@@ -7,6 +7,7 @@ pub mod check;
 mod driver;
 pub mod floppy;
 pub mod list;
+pub mod memory;
 pub mod mount;
 pub mod nvme;
 pub mod paths;
@@ -282,7 +283,7 @@ pub fn uses() -> impl Iterator<Item = (&'static str, [u64; 4])> {
     })
 }
 
-/// The disk that the system boots from is always on the ATA driver, so tests that write leave those alone.
+/// The disk that the system boots from is on the ATA driver or in memory, so tests that write leave those alone.
 fn scratch_devices() -> impl Iterator<Item = &'static Device> {
     devices().filter(|device| device.driver.can_write() && !matches!(device.driver, Driver::Ata(_)))
 }

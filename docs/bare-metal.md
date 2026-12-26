@@ -9,17 +9,25 @@ other machine.
 |---|---|
 | `make efi` | `build/BOOTX64.EFI` for UEFI |
 | `make iso` | `build/os.iso` for BIOS; needs `xorriso` |
-| `make efi-bringup`, `make iso-bringup` | The same, with the network console on and disks left alone |
+| `make usb` | `build/usb`, a whole USB stick for UEFI: the system, its disk image, the network console on, and the machine's own disks left alone |
+| `make iso-bringup` | An ISO for BIOS with the network console, without a disk image |
 
-**UEFI:** copy the file to `/EFI/BOOT/BOOTX64.EFI` on a FAT-formatted USB stick.
+**UEFI:** copy what is in `build/usb` to a FAT-formatted USB stick, or `BOOTX64.EFI` to `/EFI/BOOT/`.
 **BIOS:** write the ISO to a stick with `dd`. That erases the stick, so check the device name first.
 
-**Start with a bring-up image.** An ordinary boot runs disk self-tests that write to the disks it finds. The bring-up
-images pass `nodisk`, which skips those tests and mounts nothing.
+**Start with `make usb`.** An ordinary boot runs disk self-tests that write to the disks it finds. The stick passes
+`nodisk`, which skips those tests and mounts nothing of the machine.
+
+GRUB reads the disk image from the stick and leaves it in memory, so the system needs no driver for the stick, which can
+be pulled out once the desktop is there. Changes to the image are lost with the power.
+
+`make usb LINUX_IMG=FILE` adds an ext2 image with Linux programs as `/disk2`. It has to be smaller than about 2 GiB, and
+its programs have to run on the machine's processor: those that `make` copies are built for the one it runs on.
+`USB_OPTIONS` replaces the words on the kernel's command line.
 
 ## Network console
 
-A bring-up image takes an address by DHCP and listens on TCP port 2323, so a machine with a dark screen can still be
+The stick takes an address by DHCP and listens on TCP port 2323, so a machine with a dark screen can still be
 inspected:
 
 ```sh

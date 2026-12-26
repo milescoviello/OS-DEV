@@ -110,7 +110,9 @@ fn start_machine(report: &Report) {
     timer::calibrate();
     serial::receive_by_interrupt();
     // SAFETY: only the kernel's image and what the boot loader left are in the memory, and the report was copied.
-    unsafe { frames::start(report.usable_memory()) };
+    unsafe { frames::start(report.usable_memory(), report.disk_images()) };
+    // SAFETY: the frames of these images are kept above.
+    unsafe { storage::memory::keep_loaded(report.disk_images()) };
     space::start();
     heap::start();
     acpi::start();
@@ -206,7 +208,7 @@ fn start_devices(options: &Options) {
 
 fn start_network(options: &Options) {
     let has_card = cards::is_there();
-    if !options.netcon {
+    if !options.netcon || options.starts_linux() {
         let is_leased = has_card && net::lease::get().is_some();
         let source = if is_leased { "DHCP" } else { "no lease -- SLIRP default, only valid under QEMU user-mode" };
         let name = if has_card { cards::name() } else { "no NIC" };
@@ -226,10 +228,10 @@ fn start_network(options: &Options) {
 
 fn show_boot_volume(options: &Options) {
     const MOST_FILES: usize = 32;
-    if options.nodisk || boot_volume::mount().is_none() {
+    let Some(source) = boot_volume::mount(!options.nodisk) else {
         return log!("[warn] no FAT32 disk found (run with a disk image).\n");
-    }
-    log!("[ ok ] mounted FAT32 volume (ATA primary master).\n");
+    };
+    log!("[ ok ] mounted FAT32 volume ({source}).\n");
     if options.fatjournaltest {
         boot_volume::test_file_journal();
     }
