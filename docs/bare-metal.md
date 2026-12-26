@@ -19,7 +19,8 @@ other machine.
 `nodisk`, which skips those tests and mounts nothing of the machine.
 
 GRUB reads the disk image from the stick and leaves it in memory, so the system needs no driver for the stick, which can
-be pulled out once the desktop is there. Changes to the image are lost with the power.
+be pulled out once the desktop is there. Changes to the image are lost with the power, unless the root is on the stick
+itself, as below.
 
 `make usb LINUX_IMG=FILE` adds an ext2 image with Linux programs as `/disk2`. What is in it has to be smaller than about
 2 GiB. The image itself can be larger: its empty pages are left out, and get memory when something is written to them.
@@ -47,12 +48,34 @@ memory, and the command line stays the same except for what is added. With `tria
 restarts after 120 seconds unless someone sends `keep`, and then the boot loader starts its own kernel again. `watchdog`
 restarts it after a panic. A kernel that hangs before its timer runs is not caught.
 
+## Development on the machine itself
+
+`tools/dev-disk/build.sh IMAGE PUBLIC_KEY` makes an ext2 image with a login by key, compilers, git and the source. Who
+has the private half of the key can log in as root. `osboot` on it starts another kernel, on trial if asked to.
+
+The image also works as the second partition of the stick, and then work on it survives a restart:
+
+1. Two partitions: FAT with what is in `build/usb`, made with `LINUX_IMG=IMAGE`, and one with the image. `resize2fs`
+   makes the image as large as the partition.
+2. Put a kernel in `/boot/kernel32.elf` of the image, and the options in `/boot/options.cfg`.
+3. Start the entry with the root on the stick once, and run `osboot --keep`.
+
+From then on the menu starts the root on the stick. The first volume with the name `osdev-root` is the root
+(`root=NAME` on the command line). A start counts as good when a login over the network is possible. After two that were
+not, or with a damaged kernel, the menu starts the copy in memory, which has the same login. A system that ran and then
+stops answering restarts after ten minutes: `osboot --watch` moves the end of a limit in `/proc/trial` while a login is
+possible.
+
+`osboot --install KERNEL` replaces the kernel on the stick. `nousb` leaves the USB controllers as the firmware left them,
+which is what the copy in memory should have: it has to work when the USB driver does not.
+
 ## Hardware
 
 - **Network:** Intel 82540EM, I217 and I218, Realtek RTL8139, virtio. Other cards are not recognised.
 - **Input:** PS/2, and USB behind a UHCI controller. Keyboards behind xHCI, as in most recent laptops, do not work.
 - **Screen:** the framebuffer that UEFI provides.
-- **Disk:** IDE, AHCI, NVMe and USB storage.
+- **Disk:** IDE, AHCI, NVMe and USB storage behind UHCI, EHCI and xHCI, one disk for each kind of controller. It has to
+  be in a socket of the machine, not in a hub.
 
 `make efitest` checks the GRUB path in QEMU with OVMF firmware. There the screen stays on the firmware's own buffer,
 so the test uses the network console.

@@ -21,6 +21,11 @@ echo "[mark] $count numbers, $wrong wrong"
 echo started >> /marks
 echo "[mark] done"
 SH
+cat > "$FILES/root/limit.sh" <<'SH'
+read -r line < /proc/cmdline; echo "[limit] line $line"
+echo nonsense > /proc/trial 2>/dev/null || echo "[limit] a word is refused"
+for turn in 1 2 3 4; do echo 3 > /proc/trial; end=$((SECONDS + 2)); while [ $SECONDS -lt $end ]; do :; done; echo "[limit] turn $turn"; done
+SH
 mke2fs -F -q -b 4096 -O ^resize_inode,^dir_index,^ext_attr,^has_journal,^extent -d "$FILES/root" "$FILES/linux.img" 2G
 tools/pack-image.py "$FILES/linux.img" "$FILES/linux.packed"
 
@@ -71,4 +76,12 @@ ask "boot /disk2/next.elf trial=6" >/dev/null || true
 left=150
 while readlink "/proc/$guest/exe" >/dev/null && [ $left -gt 0 ]; do left=$((left - 1)); sleep 0.2; done
 [ $left -gt 0 ] && echo "  ok: without that, the machine restarts" || { echo "  FAIL: it did not restart"; failed=1; }
+
+boot "nodisk nonetdemo lxdesktop lxout run=/usr/bin/bash,/limit.sh" 60 "\[limit\] turn 4" -cpu max -m 5G \
+    -action shutdown=poweroff -initrd "$DISK,$FILES/linux.packed"
+expect "\[limit\] line .*nodisk nonetdemo lxdesktop lxout run=" "with much memory, the command line is not written over"
+expect "\[limit\] a word is refused" "a program can set a limit, but only in seconds"
+left=50
+while readlink "/proc/$guest/exe" >/dev/null && [ $left -gt 0 ]; do left=$((left - 1)); sleep 0.2; done
+[ $left -gt 0 ] && echo "  ok: the machine restarts once nobody moves the limit" || { echo "  FAIL: the limit"; failed=1; }
 finish "another kernel without the firmware"

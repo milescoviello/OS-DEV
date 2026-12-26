@@ -1,8 +1,6 @@
 use crate::Data;
 
 pub const SECTOR: usize = 512;
-/// One page: every controller can move that much without crossing a boundary of its own.
-pub const MOST_DATA: usize = 4096;
 
 const COMMAND_SIGNATURE: [u8; 4] = *b"USBC";
 const STATUS_SIGNATURE: [u8; 4] = *b"USBS";
@@ -19,6 +17,8 @@ const READ: u8 = 0x28;
 const WRITE: u8 = 0x2A;
 
 pub trait Pipe {
+    const MOST_DATA: usize;
+
     fn send(&mut self, data: &[u8]) -> Option<usize>;
     fn receive(&mut self, out: &mut [u8]) -> Option<usize>;
     fn recover(&mut self);
@@ -73,7 +73,7 @@ impl<P: Pipe> Storage<P> {
     }
 
     fn run(&mut self, command: &[u8], mut data: Data) -> Option<usize> {
-        assert!(command.len() <= 16 && data.len() <= MOST_DATA);
+        assert!(command.len() <= 16 && data.len() <= P::MOST_DATA);
         for attempt in 0..TRIES {
             if attempt != 0 {
                 self.pipe.recover();
@@ -112,7 +112,7 @@ impl<P: Pipe> Storage<P> {
         if !self.can_move(first, out.len()) {
             return None;
         }
-        for (part, first) in out.chunks_mut(MOST_DATA).zip((first..).step_by(MOST_DATA / SECTOR)) {
+        for (part, first) in out.chunks_mut(P::MOST_DATA).zip((first..).step_by(P::MOST_DATA / SECTOR)) {
             let len = part.len();
             self.run(&Self::sectors(READ, first, len), Data::FromDevice(part)).filter(|&moved| moved == len)?;
         }
@@ -123,7 +123,7 @@ impl<P: Pipe> Storage<P> {
         if !self.can_move(first, data.len()) {
             return None;
         }
-        for (part, first) in data.chunks(MOST_DATA).zip((first..).step_by(MOST_DATA / SECTOR)) {
+        for (part, first) in data.chunks(P::MOST_DATA).zip((first..).step_by(P::MOST_DATA / SECTOR)) {
             let len = part.len();
             self.run(&Self::sectors(WRITE, first, len), Data::ToDevice(part)).filter(|&moved| moved == len)?;
         }
@@ -223,6 +223,8 @@ mod tests {
     }
 
     impl Pipe for Device {
+        const MOST_DATA: usize = 8 * SECTOR;
+
         fn send(&mut self, data: &[u8]) -> Option<usize> {
             if self.fails() {
                 return None;
@@ -281,7 +283,7 @@ mod tests {
     }
 
     #[test]
-    fn sectors_move_in_commands_of_one_page() {
+    fn sectors_move_in_commands_that_the_pipe_can_carry() {
         let mut storage = open(Fault::None).unwrap();
         assert_eq!((storage.blocks, storage.block_size), (BLOCKS as u64, SECTOR as u32));
         assert_eq!(&storage.vendor_and_product().unwrap(), b"MAKER   TEST DISK       ");

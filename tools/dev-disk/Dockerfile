@@ -22,8 +22,11 @@ RUN curl -fsSL https://sh.rustup.rs | sh -s -- -y -q --profile minimal --default
 
 COPY start.sh /etc/osdev/start.sh
 COPY osboot /usr/local/sbin/osboot
+COPY boot.cfg options.cfg /boot/
 COPY xkb /usr/share/X11/xkb
 COPY firefox-prefs.js /usr/lib64/firefox/browser/defaults/preferences/osdev-prefs.js
 COPY profile.sh /etc/profile.d/osdev.sh
-RUN mkdir -p /root/.ssh /etc/dropbear /run /src /etc/openal && chmod 700 /root/.ssh \
+RUN ln -s osboot /usr/local/sbin/reboot && ln -s osboot /usr/local/sbin/poweroff \
+    && mkdir -p /root/.ssh /etc/dropbear /run /src /etc/openal && chmod 700 /root/.ssh \
+    && python3 -c "open('/boot/grubenv', 'wb').write(b'# GRUB Environment Block\\ntries=0\\n'.ljust(1024, b'#'))" \
     && printf '[general]\ndrivers = oss\n' > /etc/openal/alsoft.conf

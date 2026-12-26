@@ -25,6 +25,8 @@ const SUPERBLOCK: u64 = 2;
 const MAGIC: u16 = 0xEF53;
 const LARGEST_BLOCK: usize = 4096;
 const MOST_BLOCKS_AT_ONCE: usize = 32;
+const LONGEST_NAME: usize = 16;
+const NAME_AT: usize = 120;
 const FIRST_INODE_BEFORE_REVISION_1: u32 = 11;
 
 type Block = [u8; LARGEST_BLOCK];
@@ -99,6 +101,7 @@ pub struct Volume<D> {
     descriptor_size: usize,
     features: Features,
     names_version: AtomicU32,
+    name: [u8; LONGEST_NAME],
 }
 
 impl<D: Disk> Volume<D> {
@@ -122,6 +125,7 @@ impl<D: Disk> Volume<D> {
             descriptor_size: features.descriptor_size(&superblock),
             features,
             names_version: AtomicU32::new(0),
+            name: core::array::from_fn(|index| superblock[NAME_AT + index]),
         };
         let bits_per_block = 1..=block_size as u32 * 8;
         let is_sane = block_size <= LARGEST_BLOCK
@@ -132,6 +136,10 @@ impl<D: Disk> Volume<D> {
             && bits_per_block.contains(&volume.inodes_per_group)
             && start.checked_add(u64::from(volume.blocks) * volume.sectors_per_block()).is_some();
         if is_sane { Ok(volume) } else { Err(Error::Damaged) }
+    }
+
+    pub fn name(&self) -> &[u8] {
+        self.name.split(|&byte| byte == 0).next().unwrap_or_default()
     }
 
     /// What a path led to stays true while this number stays the same.

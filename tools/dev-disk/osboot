@@ -1,14 +1,24 @@
 #!/usr/bin/env python3
 """Starts another kernel instead of the running one, without the firmware.
 
-osboot KERNEL [OPTION...]   With trial=120 among the options the machine restarts after 120 s, unless someone runs
+osboot KERNEL [OPTION...]   OPTION replaces the one with the same name, and -NAME takes one away. With trial=120 the
+                            machine restarts after 120 s, unless someone runs
 osboot --keep               in the new kernel. Then the boot loader starts its own kernel again.
+osboot --install KERNEL     A stick with the root on it starts this kernel from now on.
+osboot --watch              Restarts the machine when a login has not been possible for ten minutes. On a start from the
+                            stick, the first time that it is possible keeps the kernel.
+reboot, poweroff            Restart the machine with its firmware, or turn it off.
 """
-import ctypes, os, sys
+import ctypes, os, shutil, socket, sys, time
 
 FILE_LOAD, REBOOT = 320, 169
-WITHOUT_FILES, START_NEXT = 4, 0x45584543
+WITHOUT_FILES = 4
+START_NEXT = 0x45584543
+NAMES = {'reboot': 0x01234567, 'poweroff': 0x4321FEDC}
 MAGIC = 0xFEE1DEAD, 0x28121969
+CAN_REPEAT = 'run', 'env'
+LIMIT, STEP = 600, 120
+KERNEL, TRIES = '/boot/kernel32.elf', '/boot/grubenv'
 
 
 def call(number, *arguments):
@@ -17,27 +27,104 @@ def call(number, *arguments):
         sys.exit(f'osboot: {os.strerror(error)}')
 
 
-def main():
-    if len(sys.argv) < 2 or sys.argv[1] in ('-h', '--help'):
-        sys.exit(__doc__)
-    if sys.argv[1] == '--keep':
-        with open('/proc/trial', 'w') as trial:
-            trial.write('keep')
-        return
-    kernel, *options = sys.argv[1:]
+def replace(path, content):
+    with open(path + '.new', 'wb') as file:
+        file.write(content)
+        os.fsync(file.fileno())
+    os.rename(path + '.new', path)
+    os.sync()
+
+
+def allow_starts(tries):
+    """The boot loader takes one away each time, and starts the copy in memory when none is left."""
+    if os.path.exists(TRIES):
+        replace(TRIES, f'# GRUB Environment Block\ntries={tries}\n'.encode().ljust(1024, b'#'))
+
+
+def keep():
+    with open('/proc/trial', 'w') as trial:
+        trial.write('keep')
     with open('/proc/cmdline') as line:
-        kept = [word for word in line.read().split() if not word.startswith('trial=')]
-    line = ' '.join(kept + options).encode()
+        if any(word.startswith('root=') for word in line.read().split()):
+            allow_starts(2)
+
+
+def install(kernel):
     with open(kernel, 'rb') as file:
-        call(FILE_LOAD, file.fileno(), -1, ctypes.c_ulong(len(line) + 1), line, ctypes.c_ulong(WITHOUT_FILES))
-    print('starting', kernel, flush=True)
+        replace(KERNEL, file.read())
+    allow_starts(2)
+
+
+def is_reachable():
+    with open('/proc/net/route') as routes:
+        has_gateway = any(line.split()[1:2] == ['00000000'] for line in routes)
+    try:
+        with socket.create_connection(('127.0.0.1', 22), 5) as login:
+            return has_gateway and login.recv(4) == b'SSH-'
+    except OSError:
+        return False
+
+
+def watch():
+    while not is_reachable():
+        time.sleep(2)
+    with open('/proc/cmdline') as line:
+        if 'unattended' in line.read().split():
+            keep()
+    is_watched = False
+    while True:
+        with open('/proc/trial') as trial:
+            is_watched = is_watched or int(trial.read()) == 0
+        if is_watched and is_reachable():
+            with open('/proc/trial', 'w') as trial:
+                trial.write(str(LIMIT))
+        time.sleep(STEP if is_watched else 2)
+
+
+def command_line(changes):
+    with open('/proc/cmdline') as line:
+        words = [word for word in line.read().split() if not word.startswith('trial=') and word != 'unattended']
+    for change in changes:
+        name = change.lstrip('-').split('=')[0]
+        if name not in CAN_REPEAT:
+            words = [word for word in words if word.split('=')[0] != name]
+        if not change.startswith('-'):
+            words.append(change)
+    return ' '.join(words).encode()
+
+
+def leave(how):
     os.sync()
     if os.fork() == 0:
         # The login that this came from ends first, so that it does not hang.
         os.setsid()
-        import time
         time.sleep(1)
-        call(REBOOT, *map(ctypes.c_ulong, MAGIC), START_NEXT, None)
+        call(REBOOT, *map(ctypes.c_ulong, MAGIC), ctypes.c_ulong(how), None)
+
+
+def start(kernel, changes):
+    line = command_line(changes)
+    with open(kernel, 'rb') as file:
+        call(FILE_LOAD, file.fileno(), -1, ctypes.c_ulong(len(line) + 1), line, ctypes.c_ulong(WITHOUT_FILES))
+    print('starting', kernel, flush=True)
+    leave(START_NEXT)
+
+
+def main():
+    name = os.path.basename(sys.argv[0])
+    if name in NAMES:
+        return leave(NAMES[name])
+    match sys.argv[1:]:
+        case ['--keep']:
+            keep()
+        case ['--watch']:
+            watch()
+        case ['--install', kernel]:
+            install(kernel)
+        case [kernel, *changes] if not kernel.startswith('-'):
+            start(kernel, changes)
+        case _:
+            sys.exit(__doc__)
 
 
 main()

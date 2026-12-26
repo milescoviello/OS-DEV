@@ -1,6 +1,7 @@
 use core::ffi::c_int;
 use core::sync::atomic::Ordering::*;
 
+use super::usage::Used;
 use super::{MOST, Process, Stage, end, threads};
 use crate::descriptors;
 use crate::lock::{Lock, with_interrupts};
@@ -23,6 +24,7 @@ pub struct Outcome {
     pub id: c_int,
     pub code: c_int,
     pub signal: c_int,
+    pub used: Used,
 }
 
 pub struct NoChild;
@@ -105,8 +107,10 @@ fn look(process: Process, wanted: &Wanted) -> Found {
     for child in process.children().filter(|child| wanted.id.is_none_or(|id| child.id() == id)) {
         if child.is_zombie() {
             let (code, signal) = (child.0.exit_code.load(Relaxed), child.end_signal());
-            let result = Outcome { id: child.id(), code, signal };
+            let used = child.used().plus(child.used_by_children());
+            let result = Outcome { id: child.id(), code, signal, used };
             if !wanted.stays {
+                process.0.used_by_children.add(used);
                 child.set_stage(Stage::Free);
             }
             return Found::Outcome(result);
@@ -162,7 +166,7 @@ pub fn details(result: Option<&Outcome>) -> siginfo {
     const ENDED: c_int = 1;
     const KILLED: c_int = 2;
     let none = siginfo { si_signo: CHILD.number(), si_errno: 0, si_code: 0, si_pid: 0, si_uid: 0, si_status: 0 };
-    let Some(&Outcome { id, code, signal }) = result else { return none };
+    let Some(&Outcome { id, code, signal, .. }) = result else { return none };
     let (si_code, si_status) = if signal != 0 { (KILLED, signal) } else { (ENDED, code) };
     siginfo { si_code, si_pid: id, si_status, ..none }
 }

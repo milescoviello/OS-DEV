@@ -6,6 +6,7 @@ use elf::kernel::Kernel;
 
 use super::loader::{self, Framebuffer, MULTIBOOT_2, Report, USABLE};
 use crate::cpu::{self, interrupt, io_apic, local_apic};
+use crate::lock::Lock;
 use crate::memory::{PAGE, frames, window};
 use crate::once::Once;
 use crate::storage::boot_volume;
@@ -40,6 +41,27 @@ struct Kept {
 }
 
 static KEPT: Once<Kept> = Once::new();
+static ROOM: Lock<Room> = Lock::new(Room(0..0));
+
+/// The next kernel reads only below 4 GiB at first, and programs use that memory up on a machine that runs for long.
+struct Room(Range<u64>);
+
+impl Room {
+    const SIZE: u64 = 64 << 20;
+
+    fn take(&mut self, size: u64) -> Option<Range<u64>> {
+        let end = self.0.start.checked_add(size).filter(|&end| end <= self.0.end)?;
+        Some(core::mem::replace(&mut self.0.start, end)..end)
+    }
+
+    fn give_back(&mut self, run: &Range<u64>) -> bool {
+        let is_next = run.end == self.0.start;
+        if is_next {
+            self.0.start = run.start;
+        }
+        is_next
+    }
+}
 
 pub fn keep(report: &Report) {
     KEPT.get(|| Kept {
@@ -50,6 +72,17 @@ pub fn keep(report: &Report) {
         firmware_tables: report.firmware_tables.map(<[u8]>::to_vec),
         firmware_memory: report.firmware_memory.clone(),
     });
+    if frames::bytes_spanned() > FOUR_GIB
+        && let Some(start) = frames::aligned_run(Room::SIZE / PAGE)
+    {
+        *ROOM.lock() = Room(start..start + Room::SIZE);
+    }
+}
+
+fn release(run: &Range<u64>) {
+    if !ROOM.lock().give_back(run) {
+        frames::release_run(run.start, (run.end - run.start) / PAGE);
+    }
 }
 
 fn numbers(numbers: &[u32]) -> impl Iterator<Item = u8> {
@@ -193,7 +226,7 @@ struct HandOver {
 
 impl Drop for Prepared {
     fn drop(&mut self) {
-        frames::release_run(self.pages.start, (self.pages.end - self.pages.start) / PAGE);
+        release(&self.pages);
     }
 }
 
@@ -201,13 +234,18 @@ struct Runs(Vec<Range<u64>>);
 
 impl Drop for Runs {
     fn drop(&mut self) {
-        self.0.iter().for_each(|run| frames::release_run(run.start, (run.end - run.start) / PAGE));
+        self.0.iter().rev().for_each(release);
     }
 }
 
 fn run_away_from(memory: &Range<u64>, size: u64, end: u64) -> Option<Range<u64>> {
     const TRIES: usize = 8;
     let pages = size.div_ceil(PAGE);
+    if let Some(run) = ROOM.lock().take(pages * PAGE) {
+        // SAFETY: the run belongs to the caller from here on.
+        unsafe { window::<u8>(run.start).write_bytes(0, (pages * PAGE) as usize) };
+        return Some(run);
+    }
     let mut unusable = Runs(Vec::new());
     unusable.0.try_reserve_exact(TRIES).ok()?;
     for _ in 0..TRIES {
@@ -371,6 +409,20 @@ pub fn start(prepared: &Prepared) -> Refused {
 mod tests {
     use super::super::loader::Report;
     use super::*;
+
+    #[test]
+    fn the_room_is_there_again_after_a_kernel_that_did_not_start() {
+        let mut room = Room(0x400_0000..0x800_0000);
+        for _ in 0..3 {
+            let kernel = room.take(0x300_0000).unwrap();
+            let table = room.take(0x80_0000).unwrap();
+            assert_eq!((kernel.start, table.start), (0x400_0000, 0x700_0000));
+            assert_eq!(room.take(0x100_0000), None);
+            assert!(room.give_back(&table) && room.give_back(&kernel));
+        }
+        assert!(!room.give_back(&(0x1000..0x2000)));
+        assert_eq!(Room(0..0).take(0x1000), None);
+    }
 
     #[test]
     fn the_next_kernel_reads_the_same_report() {

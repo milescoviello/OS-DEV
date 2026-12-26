@@ -89,7 +89,7 @@ impl Device {
         CONFIG.lock().read(self, register)
     }
 
-    fn write(self, register: u8, value: u32) {
+    pub fn write(self, register: u8, value: u32) {
         CONFIG.lock().write(self, register, value);
     }
 

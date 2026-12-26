@@ -66,13 +66,16 @@ unsafe extern "C" fn start_kernel(info: u32, magic: u32) -> ! {
     task::new::spawn(storage::flush_regularly, Plan { stack_size: SMALL_STACK, ..Plan::KERNEL });
     block::start();
     virtio_gpu::prepare();
+    start_usb(&options);
+    if let Some(name) = options.root() {
+        storage::mount::use_as_root(name);
+    }
     if options.starts_linux() {
         linux::run_programs(&options);
     }
     show_boot_volume(&options);
     start_disks(&options);
     start_graphics(&options);
-    start_usb();
     test_disks(&options);
     test_kernel(&options);
     budget::report("the desktop is taking over");
@@ -111,8 +114,8 @@ fn start_machine(report: &Report) {
     cpu::enable_interrupts();
     timer::calibrate();
     serial::receive_by_interrupt();
-    // SAFETY: only the kernel's image and what the boot loader left are in the memory, and the report was copied.
-    unsafe { frames::start(report.usable_memory(), report.disk_images(), &report.firmware_memory) };
+    // SAFETY: only the kernel's image and what the boot loader left are in the memory.
+    unsafe { frames::start(report.usable_memory(), report.kept_memory(), &report.firmware_memory) };
     space::start();
     heap::start();
     // SAFETY: the frames of these images are kept above.
@@ -212,6 +215,15 @@ fn start_devices(options: &Options) {
     bpf::test();
 }
 
+fn keep_address() {
+    net::lease::keep(|| {
+        net::clock::set();
+        if files::status(b"/disk2/etc", true).is_ok() {
+            linux::name_the_servers();
+        }
+    });
+}
+
 fn start_network(options: &Options) {
     let has_card = cards::is_there();
     if !options.netcon || options.starts_linux() {
@@ -221,6 +233,9 @@ fn start_network(options: &Options) {
         log!("[net] {name} up, IP = {} ({source})", net::own_address());
     }
     task::new::spawn(net::serve, Plan { stack_size: SMALL_STACK, ..Plan::KERNEL });
+    if has_card {
+        task::new::spawn(keep_address, Plan { stack_size: SMALL_STACK, ..Plan::KERNEL });
+    }
     if has_card && !options.nonetdemo {
         net::clock::set();
     }
@@ -304,7 +319,11 @@ fn start_graphics(options: &Options) {
     vmware::test();
 }
 
-fn start_usb() {
+fn start_usb(options: &Options) {
+    if options.nousb {
+        mouse::start();
+        return log!("[usb] nousb: the controllers stay as the firmware left them");
+    }
     if tablet::start().is_some() {
         log!("[ ok ] USB tablet active (absolute pointer).");
     } else {
@@ -312,13 +331,13 @@ fn start_usb() {
         log!("[ ok ] PS/2 mouse on IRQ12 (relative fallback).");
     }
     uhci::start();
-    uhci::test_disk();
+    uhci::test_disk(!options.nodisk);
     usb_keyboard::start();
     usb_keyboard::self_test();
     ehci::start();
-    ehci::self_test();
+    ehci::self_test(!options.nodisk);
     xhci::start();
-    xhci::self_test();
+    xhci::self_test(!options.nodisk);
 }
 
 fn test_disks(options: &Options) {

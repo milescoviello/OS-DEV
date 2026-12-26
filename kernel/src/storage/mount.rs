@@ -43,6 +43,7 @@ pub struct Mount {
 static MOUNTS: [Once<Mount>; MOST_MOUNTS] = [const { Once::new() }; MOST_MOUNTS];
 static COUNT: AtomicUsize = AtomicUsize::new(0);
 static ADDING: TaskLock<()> = TaskLock::new(());
+static ROOT_NAME: Once<Vec<u8>> = Once::new();
 
 impl Disk for Source {
     fn read(&self, first: u64, out: &mut [u8]) -> Option<()> {
@@ -114,8 +115,13 @@ impl Format {
     }
 }
 
-fn mount_loaded() {
-    for image in loaded() {
+/// Linux programs have the second volume as their root, so it is found by its name before the others get a number.
+pub fn use_as_root(name: &[u8]) {
+    ROOT_NAME.get(|| name.to_vec());
+}
+
+fn mount_loaded(images: impl Iterator<Item = Memory>) {
+    for image in images {
         match add(Source::Memory(image), 0) {
             Some(mount) => {
                 log!("[mount] disk{} = an image from the boot loader, fstype {}", mount.index + 1, mount.format.name())
@@ -125,11 +131,33 @@ fn mount_loaded() {
     }
 }
 
+fn is_named(device: &'static Device, start: u64, name: &[u8]) -> bool {
+    Volume::open(Source::Device(device), start).is_ok_and(|volume| volume.name() == name)
+}
+
+fn mount_root() {
+    let Some(name) = ROOT_NAME.done() else { return };
+    let mut all = devices().flat_map(|device| volume_starts(device).map(move |start| (device, start)));
+    let found = all.find(|&(device, start)| is_named(device, start, name));
+    match found.and_then(|(device, start)| add(Source::Device(device), start)) {
+        Some(mount) => log!("[mount] disk{} = the volume {}", mount.index + 1, name.escape_ascii()),
+        None => log!("[mount] no volume has the name {}", name.escape_ascii()),
+    }
+}
+
+impl Mount {
+    fn is_at(&self, device: &Device, start: u64) -> bool {
+        self.start == start && matches!(self.source, Source::Device(own) if own.index == device.index)
+    }
+}
+
 fn mount_devices() {
-    find_all_once();
     for device in devices() {
         let is_first_missing = volume_starts(device).all(|start| start != 0);
         for start in volume_starts(device).chain(is_first_missing.then_some(0)) {
+            if known().any(|mount| mount.is_at(device, start)) {
+                continue;
+            }
             let (index, name) = (device.index, device.name());
             let Some(mount) = add(Source::Device(device), start) else {
                 log!("[mount] blockdev {index} ({name}) has no volume at LBA {start}");
@@ -141,13 +169,20 @@ fn mount_devices() {
     }
 }
 
+fn known() -> impl Iterator<Item = &'static Mount> {
+    MOUNTS.iter().take(COUNT.load(Acquire)).filter_map(Once::done)
+}
+
 fn mounts() -> impl Iterator<Item = &'static Mount> {
     static IS_SCANNED: Once<()> = Once::new();
     IS_SCANNED.get(|| {
-        mount_loaded();
+        find_all_once();
+        mount_loaded(loaded().take(1));
+        mount_root();
+        mount_loaded(loaded().skip(1));
         mount_devices();
     });
-    MOUNTS.iter().take(COUNT.load(Acquire)).filter_map(Once::done)
+    known()
 }
 
 pub fn nth(index: usize) -> Option<&'static Mount> {

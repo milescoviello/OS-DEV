@@ -38,7 +38,7 @@ macro_rules! options {
 }
 
 options! {
-    fatjournaltest faultvaddr featuretest gdbstub journalguest kstackover netcon nodisk nodma nonetdemo
+    fatjournaltest faultvaddr featuretest gdbstub journalguest kstackover netcon nodisk nodma nonetdemo nousb
     nvexec polltrace probes readers selftest smeptest smpschedtest smpthreadtest unixverbose ustackover
     watchdog wxtest lxabitest lxask lxbash lxbuildtest lxclaudetest lxdesktop lxdns lxdrm lxedit
     lxgcctest lxgl lxgtk3 lxhist lxinettest lxjava lxmapcmp lxnettrace lxnodetest lxnvdrm lxout lxport
@@ -72,6 +72,10 @@ impl Options {
 
     pub fn programs(&self) -> impl Iterator<Item = &[u8]> {
         self.values(b"run=")
+    }
+
+    pub fn root(&self) -> Option<&[u8]> {
+        self.values(b"root=").last().filter(|name| !name.is_empty())
     }
 
     pub fn console_key(&self) -> Option<&[u8]> {
@@ -135,6 +139,12 @@ mod tests {
     fn a_program_on_the_line_starts_linux() {
         let options = Options::parse(b"nonetdemo run=/bin/sh,/start.sh");
         assert!(options.starts_linux() && options.programs().eq([&b"/bin/sh,/start.sh"[..]]));
+    }
+
+    #[test]
+    fn a_root_has_a_name() {
+        assert_eq!(Options::parse(b"nodisk root=work").root(), Some(&b"work"[..]));
+        assert_eq!(Options::parse(b"nodisk root= notroot=x").root(), None);
     }
 
     #[test]

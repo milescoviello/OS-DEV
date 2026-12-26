@@ -1,6 +1,5 @@
 use usb::Data;
 use usb::descriptor::Endpoint;
-use usb::mass_storage::MOST_DATA;
 use usb::request::Setup;
 
 use super::{Found, Host, Target, UHCI};
@@ -48,6 +47,7 @@ const PACKET: usize = 0x20;
 const SETUP: usize = 0x900;
 const MOST_PACKETS: usize = (SETUP - PACKETS) / PACKET;
 const DATA: usize = PAGE as usize;
+const MOST_DATA: usize = PAGE as usize;
 
 const IS_ACTIVE: u32 = 1 << 23;
 const HAS_FAILED: u32 = 0x76 << 16;
@@ -251,6 +251,8 @@ fn parts(len: usize, most: u16) -> impl Iterator<Item = (usize, usize)> {
 }
 
 impl Host for Uhci {
+    const MOST_DATA: usize = MOST_DATA;
+
     fn control(&mut self, target: Target, setup: &Setup, data: Data) -> Option<()> {
         let queue = &self.transfers;
         let kind = if data.is_from_device() { FROM_DEVICE } else { TO_DEVICE };
@@ -334,8 +336,8 @@ pub fn start() {
     first_device(|found| UHCI.open_disk(found));
 }
 
-pub fn test_disk() {
-    if UHCI.check_disk().is_none() {
+pub fn test_disk(can_write: bool) {
+    if UHCI.check_disk(can_write).is_none() {
         log!("[usb-storage] no USB mass-storage device found (none attached; USB tablet + legacy ATA boot intact).\n");
     }
 }

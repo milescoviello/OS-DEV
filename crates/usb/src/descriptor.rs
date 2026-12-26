@@ -1,6 +1,7 @@
 const HEADER: usize = 9;
 const INTERFACE: u8 = 4;
 const ENDPOINT: u8 = 5;
+const ENDPOINT_COMPANION: u8 = 0x30;
 const FROM_DEVICE: u8 = 0x80;
 
 pub const POINTER_OR_KEYBOARD: u8 = 0x03;
@@ -18,6 +19,8 @@ pub struct Endpoint {
     pub number: u8,
     pub is_from_device: bool,
     pub max_packet: u16,
+    /// Only devices with USB 3 have one, and send so many packets after the first without waiting for an answer.
+    pub burst: u8,
     /// Each packet carries the opposite of the one before, so that both sides notice a repeated one.
     pub toggle: bool,
 }
@@ -76,13 +79,14 @@ impl<'a> Configuration<'a> {
 
 impl Interface<'_> {
     pub fn endpoint(&self, transfer: Transfer, is_from_device: bool) -> Option<Endpoint> {
-        let own = descriptors(self.rest).map(|(descriptor, _)| descriptor).take_while(|own| own[1] != INTERFACE);
-        own.filter_map(|descriptor| match descriptor {
+        let own = descriptors(self.rest).take_while(|(own, _)| own[1] != INTERFACE);
+        own.filter_map(|(descriptor, next)| match descriptor {
             &[_, ENDPOINT, address, attributes, low, high, ..] => {
                 let endpoint = Endpoint {
                     number: address & 0x0F,
                     is_from_device: address & FROM_DEVICE != 0,
                     max_packet: u16::from_le_bytes([low, high]) & 0x07FF,
+                    burst: if let &[_, ENDPOINT_COMPANION, burst, ..] = next { burst } else { 0 },
                     toggle: false,
                 };
                 (attributes & 3 == transfer as u8).then_some(endpoint)
@@ -108,14 +112,27 @@ mod tests {
         assert_eq!(configuration.value(), 7);
         let [keyboard, disk]: [Interface; 2] =
             [BOOT_KEYBOARD, DISK].map(|class| configuration.interfaces().find(|own| own.class == class).unwrap());
-        let endpoint =
-            |number, is_from_device, max_packet| Some(Endpoint { number, is_from_device, max_packet, toggle: false });
+        let endpoint = |number, is_from_device, max_packet| {
+            Some(Endpoint { number, is_from_device, max_packet, burst: 0, toggle: false })
+        };
         assert_eq!((keyboard.number, disk.number), (0, 3));
         assert_eq!(keyboard.endpoint(Transfer::Interrupt, true), endpoint(1, true, 8));
         assert_eq!(keyboard.endpoint(Transfer::Bulk, true), None);
         assert_eq!(disk.endpoint(Transfer::Bulk, true), endpoint(2, true, 512));
         assert_eq!(disk.endpoint(Transfer::Bulk, false), endpoint(4, false, 64));
         assert_eq!(disk.endpoint(Transfer::Bulk, false).unwrap().address(), 0x04);
+    }
+
+    #[test]
+    fn a_disk_with_usb_3_says_how_much_it_sends_at_once() {
+        let bytes = [
+            9, 2, 44, 0, 1, 1, 0, 0x80, 0, 9, 4, 0, 0, 2, 8, 6, 0x50, 0, 7, 5, 0x81, 2, 0, 4, 0, 6, 0x30, 15, 0, 0, 0,
+            7, 5, 0x02, 2, 0, 4, 0, 6, 0x30, 3, 0, 0, 0,
+        ];
+        let disk = Configuration::new(&bytes).unwrap().interfaces().next().unwrap();
+        let burst =
+            |is_from_device| disk.endpoint(Transfer::Bulk, is_from_device).map(|own| (own.max_packet, own.burst));
+        assert_eq!([true, false].map(burst), [Some((1024, 15)), Some((1024, 3))]);
     }
 
     #[test]

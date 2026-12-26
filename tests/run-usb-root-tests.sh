@@ -1,0 +1,56 @@
+#!/bin/sh
+set -e
+. "$(dirname "$0")/guest.sh"
+command -v mke2fs >/dev/null 2>&1 && command -v e2fsck >/dev/null 2>&1 || skip "mke2fs or e2fsck not found"
+"$QEMU" -cpu help | grep -q "^  max" || skip "this QEMU has no -cpu max"
+
+FILES=$(mktemp -d /tmp/osdev_root.XXXXXX)
+trap 'code=$?; stop; rm -f "$LOG"; rm -rf "$FILES"; exit $code' EXIT
+mkdir "$FILES/root"
+tools/stage-linux-tool.sh "$FILES/root" bash >/dev/null
+cat > "$FILES/root/mark.sh" <<'SH'
+marks=0 wrong=0 count=0
+while read -r mark; do marks=$((marks + 1)); done < /marks
+while read -r number; do [ "$number" = $count ] || wrong=$((wrong + 1)); count=$((count + 1)); done < /numbers
+echo "[mark] start $marks, $count numbers, $wrong wrong"
+[ $count -gt 0 ] || while [ $count -lt 60000 ]; do echo $count; count=$((count + 1)); done > /numbers
+echo started >> /marks
+SH
+touch "$FILES/root/marks" "$FILES/root/numbers"
+FEATURES=^resize_inode,^dir_index,^ext_attr,^has_journal,^extent
+mke2fs -F -q -b 4096 -O $FEATURES -L work -d "$FILES/root" "$FILES/volume.img" 256M
+mke2fs -F -q -b 4096 -O $FEATURES -L other "$FILES/other.img" 16M
+truncate -s 280M "$FILES/stick.img"
+printf 'label: dos\nstart=2048, size=32768, type=83\nstart=34816, type=83\n' | sfdisk -q "$FILES/stick.img"
+dd if="$FILES/other.img" of="$FILES/stick.img" bs=1M seek=1 conv=notrunc status=none
+dd if="$FILES/volume.img" of="$FILES/stick.img" bs=1M seek=17 conv=notrunc status=none
+
+for bus in qemu-xhci usb-ehci qemu-xhci; do
+    boot "nodisk nonetdemo lxdesktop lxout root=work run=/usr/bin/bash,/mark.sh" 60 "launching the desktop" \
+        -cpu max -m 1G -initrd "$DISK" -device $bus,id=usb \
+        -drive id=stick,file="$FILES/stick.img",format=raw,if=none,snapshot=off -device usb-storage,bus=usb.0,drive=stick
+    expect "\[mount\] disk2 = the volume work" "$bus: the root is the volume with that name"
+    expect "\[mount\] disk4 = blockdev . \(usb-.hci\) at LBA 2048" "$bus: the volume before it gets a later number"
+    left=100
+    until grep -aq "guest exited" "$LOG" || [ $left -eq 0 ]; do left=$((left - 1)); sleep 0.2; done
+    # What programs write goes to the disk within two seconds.
+    sleep 3
+    grep -a "^\[mark\]" "$LOG" | tr -d '\r' >> "$FILES/seen"
+done
+stop
+if printf '[mark] start %s\n' "0, 0 numbers, 0 wrong" "1, 60000 numbers, 0 wrong" "2, 60000 numbers, 0 wrong" |
+    cmp -s - "$FILES/seen"; then
+    echo "  ok: files are there after a restart"
+else
+    echo "  FAIL: the files after a restart"; cat "$FILES/seen"; failed=1
+fi
+dd if="$FILES/stick.img" of="$FILES/volume.img" bs=1M skip=17 status=none
+if e2fsck -fn "$FILES/volume.img" > "$FILES/check" 2>&1; then
+    echo "  ok: the volume has no damage"
+else
+    echo "  FAIL: the volume is damaged"; cat "$FILES/check"; failed=1
+fi
+
+boot "nodisk nonetdemo root=nowhere" 60 "launching the desktop" -m 1G -initrd "$DISK"
+expect "\[mount\] no volume has the name nowhere" "a name that is not there is said"
+finish "a root on a USB disk"

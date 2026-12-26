@@ -11,6 +11,7 @@ const MASK: u8 = 1;
 const ROUTER: u8 = 3;
 const NAME_SERVER: u8 = 6;
 const WANTED_ADDRESS: u8 = 50;
+const SECONDS: u8 = 51;
 const KIND: u8 = 53;
 const SERVER: u8 = 54;
 const WANTED_OPTIONS: u8 = 55;
@@ -34,6 +35,7 @@ pub struct Lease {
     pub mask: Option<Address>,
     pub router: Option<Address>,
     pub name_server: Option<Address>,
+    pub seconds: Option<u32>,
 }
 
 pub fn write_message(out: &mut [u8; LARGEST_MESSAGE], mac: Mac, transaction: u32, offer: Option<&Lease>) -> usize {
@@ -98,5 +100,6 @@ pub fn read_message(message: &[u8], transaction: u32) -> Option<Lease> {
         mask: address(MASK),
         router: address(ROUTER).filter(|&router| router != Address::NONE),
         name_server: address(NAME_SERVER).filter(|&server| server != Address::NONE),
+        seconds: last(SECONDS, |len| len == 4).map(|value| u32_at(value, 0)),
     })
 }

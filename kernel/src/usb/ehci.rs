@@ -2,10 +2,9 @@ use core::sync::atomic::{Ordering::*, fence};
 
 use usb::Data;
 use usb::descriptor::Endpoint;
-use usb::mass_storage::MOST_DATA;
 use usb::request::Setup;
 
-use super::{EHCI, Found, Host, Target};
+use super::{EHCI, Found, Host, Target, firmware, wait, wait_for_devices};
 use crate::lock::TaskLock;
 use crate::log;
 use crate::memory::PAGE;
@@ -14,11 +13,13 @@ use crate::shared::{Buffer, Shared};
 use crate::task::sleep_ms;
 use crate::timer::poll;
 
-const CLASS: [u8; 3] = [0x0C, 0x03, 0x20];
+pub(super) const CLASS: [u8; 3] = [0x0C, 0x03, 0x20];
 const REGISTERS: u64 = 0x2000;
 
 const VERSION: usize = 0x02;
 const PARAMETERS: usize = 0x04;
+const CAN_SWITCH_POWER: u32 = 1 << 4;
+const FEATURES: usize = 0x08;
 
 const COMMAND: usize = 0x00;
 const STATUS: usize = 0x04;
@@ -39,6 +40,7 @@ const IS_CONNECTED: u32 = 1 << 0;
 const IS_ENABLED: u32 = 1 << 2;
 const CLEARED_BY_WRITING_1: u32 = 1 << 1 | 1 << 3 | 1 << 5;
 const RESETS_PORT: u32 = 1 << 8;
+const HAS_POWER: u32 = 1 << 12;
 const LINE_STATE: u32 = 3 << 10;
 const IS_LOW_SPEED: u32 = 1 << 10;
 const BELONGS_TO_COMPANION: u32 = 1 << 13;
@@ -74,6 +76,8 @@ const LENGTH: u32 = 0x7FFF;
 
 const SETUP: usize = 0;
 const DATA: usize = PAGE as usize;
+const PAGES_EACH: u32 = 4;
+const MOST_DATA: usize = PAGES_EACH as usize * PAGE as usize;
 const MOST_MS: u64 = 5000;
 
 struct Part {
@@ -120,11 +124,21 @@ impl Ehci {
         if operations < 8 {
             return None;
         }
+        firmware::take_ehci(device, registers.read::<u32>(FEATURES).to_le_bytes()[1]);
         let (schedule, data) = (Buffer::new(PAGE as usize)?, Buffer::new(DATA + MOST_DATA)?);
         let ports = (parameters & 0x0F).max(1) as usize;
         let host = Self { registers, operations, schedule, data, version, ports };
         host.start()?;
+        if parameters & CAN_SWITCH_POWER != 0 {
+            (0..ports).for_each(|index| host.change_port(index, 0, HAS_POWER));
+        }
+        wait_for_devices(ports, |index| host.read(FIRST_PORT + index * 4) & IS_CONNECTED != 0);
         Some(host)
+    }
+
+    fn change_port(&self, index: usize, clear: u32, set: u32) {
+        let port = FIRST_PORT + index * 4;
+        self.write(port, self.read(port) & !(CLEARED_BY_WRITING_1 | clear) | set);
     }
 
     fn start(&self) -> Option<()> {
@@ -155,7 +169,7 @@ impl Ehci {
 
     fn reset_port(&self, index: usize) -> bool {
         let port = FIRST_PORT + index * 4;
-        let change = |clear: u32, set: u32| self.write(port, self.read(port) & !(CLEARED_BY_WRITING_1 | clear) | set);
+        let change = |clear: u32, set: u32| self.change_port(index, clear, set);
         let state = self.read(port);
         if state & IS_CONNECTED == 0 {
             return false;
@@ -195,9 +209,9 @@ impl Ehci {
             let at = TRANSFERS + index * TRANSFER;
             let next = if index + 1 < parts.len() { self.address(at + TRANSFER) } else { ENDS };
             let token = IS_ACTIVE | THREE_TRIES | part.kind | (part.len as u32) << 16 | u32::from(part.toggle) << 31;
-            for (word, value) in
-                [next, ENDS, token, self.data.address() as u32 + part.at as u32].into_iter().enumerate()
-            {
+            let data = self.data.address() as u32 + part.at as u32;
+            let pages = (1..PAGES_EACH).map(|page| (data & !(PAGE as u32 - 1)) + page * PAGE as u32);
+            for (word, value) in [next, ENDS, token, data].into_iter().chain(pages).enumerate() {
                 self.schedule.write(at + word * 4, value);
             }
         }
@@ -212,7 +226,7 @@ impl Ehci {
 
         let token = |index: usize| self.schedule.read::<u32>(TRANSFERS + index * TRANSFER + 8);
         let last = parts.len() - 1;
-        let result = poll(MOST_MS, || {
+        let result = wait(MOST_MS, || {
             let has_failed = (0..=last).any(|index| token(index) & HAS_FAILED != 0);
             if has_failed || self.read(STATUS) & IS_HALTED != 0 {
                 return Some(None);
@@ -228,6 +242,8 @@ impl Ehci {
 }
 
 impl Host for Ehci {
+    const MOST_DATA: usize = MOST_DATA;
+
     fn control(&mut self, target: Target, setup: &Setup, data: Data) -> Option<()> {
         let (len, is_from_device) = (data.len(), data.is_from_device());
         if let Data::ToDevice(data) = data {
@@ -287,7 +303,7 @@ pub fn start() -> Option<()> {
     EHCI.open_disk(place.as_ref()?.found.as_ref()?)
 }
 
-pub fn self_test() {
+pub fn self_test(can_write: bool) {
     let version_and_ports = EHCI.host.lock().as_ref().map(|host| (host.version, host.ports));
     let Some((version, ports)) = version_and_ports else {
         return log!("[ehci] no EHCI (USB 2.0) controller found (none attached; UHCI + its devices intact).\n");
@@ -303,7 +319,7 @@ pub fn self_test() {
         return log!("[ehci] device present on port {port} but enumeration did not complete.\n");
     };
     log!("[ ok ] EHCI enumerated device over control transfers: {found}");
-    if EHCI.check_disk().is_none() {
+    if EHCI.check_disk(can_write).is_none() {
         log!("[ehci] the device is no disk, or its READ CAPACITY failed\n");
     }
 }

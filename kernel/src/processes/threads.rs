@@ -3,6 +3,7 @@ use core::ffi::{c_int, c_long, c_void};
 use core::ptr::null_mut;
 use core::sync::atomic::Ordering::*;
 
+use super::usage::Used;
 use super::{Process, TASKS_STAY};
 use crate::cpu::Registers;
 use crate::lock::{TaskLock, with_interrupts};
@@ -52,7 +53,7 @@ fn take_away(process: Process, thread: *mut Task) {
         set_place(process, place, null_mut());
         // SAFETY: it has ended, and nobody can find it any more.
         unsafe {
-            process.0.cycles_of_ended_threads.fetch_add((*thread).cycles_used(), Relaxed);
+            process.0.used_by_ended_threads.add(Used::by(&*thread));
             free(thread);
         }
     }
@@ -150,7 +151,10 @@ pub fn free_others(process: Process) {
         };
         if !taken.is_null() {
             // SAFETY: it does not run any more, and nobody can find it.
-            unsafe { task::free_gone(taken) };
+            unsafe {
+                process.0.used_by_ended_threads.add(Used::by(&*taken));
+                task::free_gone(taken);
+            }
         }
     }
 }

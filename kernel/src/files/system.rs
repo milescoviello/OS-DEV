@@ -29,13 +29,12 @@ use crate::{
     acpi, blobs, bpf, cards, console, log, measure, module, net, parallel, profile, random, storage, symbols, trace,
 };
 
-const MOST_FROM_A_DEVICE: usize = 4096;
 const DEVICES: [&[u8]; 8] = [b"null", b"zero", b"random", b"urandom", b"full", b"clipboard", b"kmsg", b"tty"];
 const VERSION: &str = "OS-DEV version 1.0 (x86_64) - a from-scratch kernel\n";
 
 type Print = fn(&mut Window) -> fmt::Result;
 
-const FILES: [(&[u8], Print); 42] = [
+const FILES: [(&[u8], Print); 43] = [
     (b"cmdline", |out| writeln!(out, "{}", next::command_line(b"").escape_ascii())),
     (b"trial", |out| writeln!(out, "{}", trial::seconds_left().unwrap_or(0))),
     (b"meminfo", |out| kernel::memory(out, frames::bytes_of_ram(), frames::bytes_free())),
@@ -63,6 +62,7 @@ const FILES: [(&[u8], Print); 42] = [
     (b"net", |out| net::print(out)),
     (b"net/dev", |out| cards::print_traffic(out)),
     (b"net/tcp", |out| net::print_connections(out)),
+    (b"net/route", |out| net::print_routes(out)),
     (b"sys/kernel/random/boot_id", print_boot_id),
     (b"fsevents", |out| trace::print_changes(out)),
     (b"profile", |out| profile::print(out)),
@@ -250,16 +250,15 @@ fn read_newest_log(out: &mut [u8]) -> usize {
 }
 
 fn read_device(name: &[u8], offset: u64, out: &mut [u8]) -> Option<usize> {
-    let most = out.len().min(MOST_FROM_A_DEVICE);
     match name {
         b"null" => Some(0),
         b"zero" | b"full" => {
-            out[..most].fill(0);
-            Some(most)
+            out.fill(0);
+            Some(out.len())
         }
         b"random" | b"urandom" => {
-            random::fill(&mut out[..most]);
-            Some(most)
+            random::fill(out);
+            Some(out.len())
         }
         b"clipboard" => Some(Window::fill(offset, out, print_clipboard)),
         b"kmsg" => Some(read_newest_log(out)),
@@ -294,7 +293,10 @@ fn write_kernel(name: &[u8], data: &[u8]) -> Option<()> {
         }
         b"sysrq-trigger" => answer_key(data.first()),
         b"trial" if data.is_empty() => {}
-        b"trial" => _ = trial::keep(),
+        b"trial" => match first_word(data) {
+            b"keep" => _ = trial::keep(),
+            seconds => trial::restart_in(str::from_utf8(seconds).ok()?.parse().ok()?),
+        },
         _ => {
             let (id, file) = process::split(name)?;
             let process = Process::find(id)?;
@@ -402,6 +404,10 @@ impl FileSystem for System {
             None => path.strip_prefix(b"/proc/").and_then(|name| write_kernel(name, data)),
         };
         done.map(|()| data.len()).ok_or(Error::Failed)
+    }
+
+    fn write_at(&self, path: &Path, _: u64, data: &[u8]) -> Result<usize> {
+        self.write(path, data)
     }
 
     fn is_ready(&self, path: &Path) -> bool {

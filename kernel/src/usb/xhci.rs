@@ -1,11 +1,10 @@
 use core::sync::atomic::{Ordering::*, fence};
 
 use usb::Data;
-use usb::descriptor::Endpoint;
-use usb::mass_storage::MOST_DATA;
+use usb::descriptor::{DISK, Endpoint};
 use usb::request::Setup;
 
-use super::{Found, Host, Target, XHCI};
+use super::{Found, Host, MOST_PORTS, Target, XHCI, firmware, wait, wait_for_devices};
 use crate::lock::TaskLock;
 use crate::log;
 use crate::memory::PAGE;
@@ -19,8 +18,10 @@ const REGISTERS: u64 = 0x10000;
 
 const VERSION: usize = 0x02;
 const LIMITS: usize = 0x04;
+const SCRATCH: usize = 0x08;
 const FEATURES: usize = 0x10;
 const HAS_LARGE_CONTEXTS: u32 = 1 << 2;
+const CAN_SWITCH_POWER: u32 = 1 << 3;
 const DOORBELLS: usize = 0x14;
 const RUNTIME: usize = 0x18;
 
@@ -42,6 +43,7 @@ const IS_NOT_READY: u32 = 1 << 11;
 const IS_CONNECTED: u32 = 1 << 0;
 const IS_ENABLED: u32 = 1 << 1;
 const RESETS_PORT: u32 = 1 << 4;
+const HAS_POWER: u32 = 1 << 9;
 const HAS_RESET: u32 = 1 << 21;
 const CHANGES: u32 = 0x7F << 17;
 
@@ -67,6 +69,7 @@ enum Kind {
     ControlEnd = 4,
     Link = 6,
     EnableSlot = 9,
+    DisableSlot = 10,
     SetAddress = 11,
     ConfigureEndpoints = 12,
     ResetEndpoint = 14,
@@ -82,7 +85,7 @@ const CAME_SHORT: u32 = 13;
 
 const CONTROL: usize = 1;
 const SETUP_LEN: u32 = 8;
-const DATA: usize = 0;
+const MOST_DATA: usize = 0x1_0000;
 const MOST_MS: u64 = 5000;
 const MOST_CONTEXTS: usize = 33;
 
@@ -123,6 +126,7 @@ pub struct Xhci {
     input: Buffer,
     device: Buffer,
     data: Buffer,
+    data_at: usize,
     port: usize,
     speed: u32,
     rings: [Option<Ring>; MOST_CONTEXTS],
@@ -131,6 +135,11 @@ pub struct Xhci {
 impl Ring {
     fn new() -> Option<Self> {
         Some(Self { entries: Buffer::new(PAGE as usize)?, next: 0, cycle: true })
+    }
+
+    fn empty(self) -> Self {
+        self.entries.copy_from(0, &[0; PAGE as usize]);
+        Self { next: 0, cycle: true, ..self }
     }
 
     fn address(&self) -> u64 {
@@ -214,10 +223,15 @@ impl Xhci {
         let registers = unsafe { Shared::registers(start..start + REGISTERS) };
         let read = |at: usize| registers.read::<u32>(at);
         let [slots, _, _, ports] = read(LIMITS).to_le_bytes();
-        let context = if read(FEATURES) & HAS_LARGE_CONTEXTS != 0 { 64 } else { 32 };
+        let features = read(FEATURES);
+        firmware::take_xhci(&registers, features);
+        firmware::give_sockets_to_xhci(device);
+        let context = if features & HAS_LARGE_CONTEXTS != 0 { 64 } else { 32 };
         let (doorbells, runtime) = ((read(DOORBELLS) & !3) as usize, (read(RUNTIME) & !31) as usize);
         let event_list = Buffer::new(PAGE as usize)?;
         let page = || Buffer::new(PAGE as usize);
+        // One entry of a ring cannot cross 64 KiB.
+        let data = Buffer::new(2 * MOST_DATA)?;
         let mut host = Self {
             operations: registers.read::<u8>(0).into(),
             version: registers.read(VERSION),
@@ -225,13 +239,14 @@ impl Xhci {
             runtime,
             context,
             slots: slots.clamp(1, MOST_SLOTS),
-            ports: ports.into(),
+            ports: usize::from(ports).min(MOST_PORTS),
             devices: page()?,
             commands: Ring::new()?,
             events: Ring::new()?,
             input: page()?,
             device: page()?,
-            data: Buffer::new(MOST_DATA)?,
+            data_at: data.address().next_multiple_of(MOST_DATA as u64) as usize - data.address() as usize,
+            data,
             port: 0,
             speed: 0,
             rings: [const { None }; MOST_CONTEXTS],
@@ -239,7 +254,35 @@ impl Xhci {
             registers,
         };
         host.start()?;
+        if features & CAN_SWITCH_POWER != 0 {
+            (0..host.ports).for_each(|index| host.change_port(index, HAS_POWER));
+        }
+        wait_for_devices(host.ports, |index| host.port(index) & IS_CONNECTED != 0);
         Some(host)
+    }
+
+    /// Some controllers keep their own state in memory that they are given, and write to address 0 without it.
+    fn give_scratch_memory(&self) -> Option<()> {
+        let limits: u32 = self.registers.read(SCRATCH);
+        let pages = ((limits >> 21 & 0x1F) << 5 | limits >> 27) as usize;
+        if pages == 0 {
+            return Some(());
+        }
+        let list = Buffer::new(pages * 8)?;
+        for index in 0..pages {
+            list.write(index * 8, Buffer::new(PAGE as usize)?.address());
+        }
+        self.devices.write(0, list.address());
+        log!("[xhci] uses {pages} pages of memory for itself");
+        Some(())
+    }
+
+    fn port(&self, index: usize) -> u32 {
+        self.read(FIRST_PORT + index * PORT)
+    }
+
+    fn change_port(&self, index: usize, set: u32) {
+        self.write(FIRST_PORT + index * PORT, self.port(index) & !(CHANGES | IS_ENABLED) | set);
     }
 
     fn start(&mut self) -> Option<()> {
@@ -247,10 +290,13 @@ impl Xhci {
         self.write(COMMAND, self.read(COMMAND) & !RUNS);
         self.wait_for(STATUS, IS_HALTED, true)?;
         self.write(COMMAND, self.read(COMMAND) | RESETS);
+        // Intel's controllers hang the machine when a register is read right after this.
+        sleep_ms(2);
         self.wait_for(COMMAND, RESETS, false)?;
         self.wait_for(STATUS, IS_NOT_READY, false)?;
 
         self.write(SLOTS, self.read(SLOTS) & !0xFF | u32::from(self.slots));
+        self.give_scratch_memory()?;
         self.write_address(self.operations + DEVICE_LIST, self.devices.address());
         self.write_address(self.operations + COMMAND_RING, self.commands.start());
         self.event_list.write(0, self.events.entries.address());
@@ -264,14 +310,17 @@ impl Xhci {
         Some(())
     }
 
+    fn data_address(&self) -> u64 {
+        self.data.address() + self.data_at as u64
+    }
+
     fn ring_doorbell(&self, slot: u8, context: usize) {
         fence(Release);
         self.registers.write(self.doorbells + usize::from(slot) * 4, context as u32);
     }
 
-    /// Events of ports and of transfers that were given up are skipped.
     fn wait_for_event(&mut self, is_wanted: impl Fn(&Event) -> bool) -> Option<Event> {
-        poll(MOST_MS, || {
+        wait(MOST_MS, || {
             if self.read(STATUS) & HAS_HOST_ERROR != 0 {
                 return Some(None);
             }
@@ -289,18 +338,26 @@ impl Xhci {
     }
 
     fn reset_port(&mut self, index: usize) -> bool {
-        let port = FIRST_PORT + index * PORT;
-        let change = |set: u32| self.write(port, self.read(port) & !(CHANGES | IS_ENABLED) | set);
-        if self.read(port) & IS_CONNECTED == 0 {
+        if self.port(index) & IS_CONNECTED == 0 {
             return false;
         }
-        change(RESETS_PORT);
-        self.wait_for(port, HAS_RESET, true);
-        change(self.read(port) & CHANGES);
+        self.change_port(index, RESETS_PORT);
+        self.wait_for(FIRST_PORT + index * PORT, HAS_RESET, true);
+        self.change_port(index, self.port(index) & CHANGES);
         sleep_ms(10);
-        let state = self.read(port);
+        let state = self.port(index);
         (self.port, self.speed) = (index, state >> 10 & 0x0F);
         state & (IS_CONNECTED | IS_ENABLED) == IS_CONNECTED | IS_ENABLED
+    }
+
+    fn leave(&mut self, target: Target) {
+        if self.command(Kind::DisableSlot, 0, u32::from(target.address) << 24).is_some() {
+            self.devices.write(usize::from(target.address) * 8, 0u64);
+        }
+    }
+
+    fn empty_ring(&mut self, context: usize) -> Option<Ring> {
+        self.rings[context].take().or_else(Ring::new).map(Ring::empty)
     }
 
     fn write_context(&self, index: usize, words: &[u32]) {
@@ -314,12 +371,18 @@ impl Xhci {
         self.write_context(1, &[self.speed << 20 | (last as u32) << 27, (self.port as u32 + 1) << 16]);
     }
 
-    fn fill_endpoint(&self, context: usize, kind: u32, max_packet: u16, ring: &Ring) {
+    fn fill_endpoint(&self, context: usize, kind: u32, [max_packet, burst]: [u16; 2], ring: &Ring) {
         let start = ring.start();
-        let max_packet = u32::from(max_packet);
+        let [max_packet, burst] = [max_packet, burst].map(u32::from);
         self.write_context(
             context + 1,
-            &[0, kind << 3 | THREE_TRIES | max_packet << 16, start as u32, (start >> 32) as u32, max_packet],
+            &[
+                0,
+                kind << 3 | THREE_TRIES | burst << 8 | max_packet << 16,
+                start as u32,
+                (start >> 32) as u32,
+                max_packet,
+            ],
         );
     }
 
@@ -349,12 +412,14 @@ impl Xhci {
 }
 
 impl Host for Xhci {
+    const MOST_DATA: usize = MOST_DATA;
+
     fn control(&mut self, target: Target, setup: &Setup, data: Data) -> Option<()> {
         if let Data::ToDevice(data) = data {
-            self.data.copy_from(DATA, data);
+            self.data.copy_from(self.data_at, data);
         }
         let (len, is_from_device) = (data.len(), data.is_from_device());
-        let data_address = self.data.address();
+        let data_address = self.data_address();
         let ring = self.rings[CONTROL].as_mut()?;
         let kind_of_data = match (len, is_from_device) {
             (0, _) => 0,
@@ -369,7 +434,7 @@ impl Host for Xhci {
         let last = ring.put(Kind::ControlEnd, 0, 0, direction | REPORTS_END);
         self.finish(target.address, CONTROL, last)?;
         if let Data::FromDevice(out) = data {
-            self.data.copy_to(DATA, out);
+            self.data.copy_to(self.data_at, out);
         }
         Some(())
     }
@@ -380,15 +445,15 @@ impl Host for Xhci {
             return None;
         }
         if let Data::ToDevice(data) = data {
-            self.data.copy_from(DATA, data);
+            self.data.copy_from(self.data_at, data);
         }
-        let (address, context) = (self.data.address(), context_of(endpoint));
+        let (address, context) = (self.data_address(), context_of(endpoint));
         let ring = self.rings[context].as_mut()?;
         let last = ring.put(Kind::Data, address, len as u32, REPORTS_SHORT | REPORTS_END);
         let missing = self.finish(target.address, context, last)?;
         let moved = len.saturating_sub(missing as usize);
         if let Data::FromDevice(out) = data {
-            self.data.copy_to(DATA, &mut out[..moved]);
+            self.data.copy_to(self.data_at, &mut out[..moved]);
         }
         Some(moved)
     }
@@ -402,14 +467,15 @@ impl Host for Xhci {
             return None;
         }
         let max_packet = match self.speed {
-            SUPER_SPEED => 512,
+            SUPER_SPEED.. => 512,
             LOW_SPEED => 8,
             _ => 64,
         };
-        let ring = Ring::new()?;
+        let ring = self.empty_ring(CONTROL)?;
+        self.device.copy_from(0, &[0; PAGE as usize]);
         self.devices.write(usize::from(slot) * 8, self.device.address());
         self.fill_input(CONTROL, 1 << CONTROL);
-        self.fill_endpoint(CONTROL, CONTROL_ENDPOINT, max_packet, &ring);
+        self.fill_endpoint(CONTROL, CONTROL_ENDPOINT, [max_packet, 0], &ring);
         self.rings[CONTROL] = Some(ring);
         self.command(Kind::SetAddress, self.input.address(), u32::from(slot) << 24)?;
         Some(Target { address: slot, max_packet })
@@ -420,9 +486,10 @@ impl Host for Xhci {
         let used = endpoints.iter().fold(0, |used, endpoint| used | 1 << context_of(endpoint));
         self.fill_input(last, used);
         for endpoint in endpoints {
-            let (ring, context) = (Ring::new()?, context_of(endpoint));
+            let context = context_of(endpoint);
+            let ring = self.empty_ring(context)?;
             let kind = if endpoint.is_from_device { BULK_IN } else { BULK_OUT };
-            self.fill_endpoint(context, kind, endpoint.max_packet, &ring);
+            self.fill_endpoint(context, kind, [endpoint.max_packet, endpoint.burst.into()], &ring);
             self.rings[context] = Some(ring);
         }
         self.command(Kind::ConfigureEndpoints, self.input.address(), u32::from(target.address) << 24)?;
@@ -438,20 +505,41 @@ struct Device {
 
 static DEVICE: TaskLock<Option<Device>> = TaskLock::new(None);
 
+/// A laptop has a camera and more on the same controller, so the first device need not be the disk.
+fn find_disk(host: &mut Xhci) -> Option<Device> {
+    let mut last = None;
+    for port in 0..host.ports {
+        if !host.reset_port(port) {
+            continue;
+        }
+        let found = Found::read(host, 0);
+        let is_disk = found.as_ref().is_some_and(|found| found.interface(|class| class == DISK).is_some());
+        let device = Device { port, speed: host.speed, found };
+        if is_disk {
+            return Some(device);
+        }
+        match &device.found {
+            Some(found) => {
+                log!("[xhci] port {}: {found} is no disk", port + 1);
+                host.leave(found.target);
+            }
+            None => log!("[xhci] port {}: a device does not answer", port + 1),
+        }
+        last = Some(device);
+    }
+    last
+}
+
 pub fn start() -> Option<()> {
     let mut host = Xhci::find()?;
-    let device = (0..host.ports).find(|&port| host.reset_port(port)).map(|port| Device {
-        port,
-        speed: host.speed,
-        found: Found::read(&mut host, 0),
-    });
+    let device = find_disk(&mut host);
     *XHCI.host.lock() = Some(host);
     let mut place = DEVICE.lock();
     *place = device;
     XHCI.open_disk(place.as_ref()?.found.as_ref()?)
 }
 
-pub fn self_test() {
+pub fn self_test(can_write: bool) {
     let limits = XHCI.host.lock().as_ref().map(|host| (host.version, host.slots, host.ports));
     let Some((version, slots, ports)) = limits else {
         return log!(
@@ -470,7 +558,7 @@ pub fn self_test() {
     };
     log!("[ ok ] xHCI command/event rings working: ENABLE SLOT got slot id {}.", found.target.address);
     log!("[ ok ] xHCI enumerated device over control transfers: {found}");
-    if XHCI.check_disk().is_none() {
+    if XHCI.check_disk(can_write).is_none() {
         log!("[xhci] the device is no disk, or its READ CAPACITY failed\n");
     }
 }
