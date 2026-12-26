@@ -178,7 +178,7 @@ impl Socket {
     }
 
     pub fn listen_local(&self) -> Option<()> {
-        let path = *self.local_path.lock();
+        let path = self.local_path.lock().clone();
         if !self.is_unconnected_local() || path.bytes().is_empty() {
             return None;
         }

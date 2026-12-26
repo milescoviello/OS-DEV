@@ -5,7 +5,7 @@ const REMOVED: &[u8] = b".wh.";
 
 pub struct Overlay;
 
-#[derive(Clone, Copy)]
+#[derive(Clone)]
 struct Layers {
     lower: Path,
     upper: Path,
@@ -16,7 +16,7 @@ static LAYERS: Lock<Option<Layers>> = Lock::new(None);
 
 impl Layers {
     fn current() -> Result<Self> {
-        LAYERS.lock().ok_or(Error::Failed)
+        LAYERS.lock().clone().ok_or(Error::Failed)
     }
 
     fn in_upper(&self, name: &Path) -> Result<Path> {

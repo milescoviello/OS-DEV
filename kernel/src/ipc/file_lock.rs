@@ -4,7 +4,7 @@ use core::sync::atomic::{AtomicBool, Ordering::Relaxed};
 
 use alloc::vec::Vec;
 
-use super::Name;
+use crate::files::Path;
 use crate::lock::Lock;
 use crate::log;
 use crate::task::Task;
@@ -20,8 +20,6 @@ const UNLOCK: c_int = 8;
 
 const WRITE_RANGE: c_int = 1;
 const UNLOCK_RANGE: c_int = 2;
-
-type Path = Name<255>;
 
 struct FileLock {
     path: Path,
@@ -103,8 +101,12 @@ pub fn forget(task: *mut Task) {
     ALL.lock().waiting.forget(task);
 }
 
+fn whole(path: &[u8]) -> Option<Path> {
+    Path::new(&[path]).ok().filter(|path| !path.is_empty())
+}
+
 pub fn lock_file(path: &[u8], owner: c_int, operation: c_int) -> bool {
-    let (Some(path), kind) = (Path::cut(path), operation & !DO_NOT_WAIT) else { return false };
+    let (Some(path), kind) = (whole(path), operation & !DO_NOT_WAIT) else { return false };
     if kind == UNLOCK {
         let mut all = ALL.lock();
         all.files.remove(|lock| lock.owner == owner && lock.path == path);
@@ -125,7 +127,7 @@ pub fn lock_file(path: &[u8], owner: c_int, operation: c_int) -> bool {
                         own.kind = kind;
                         true
                     }
-                    None => all.files.put(FILES, FileLock { path, owner, kind }),
+                    None => all.files.put(FILES, FileLock { path: path.clone(), owner, kind }),
                 },
             );
         }
@@ -139,7 +141,7 @@ pub fn lock_file(path: &[u8], owner: c_int, operation: c_int) -> bool {
 
 pub fn lock_range(path: &[u8], owner: c_int, kind: c_int, range: Range, waits: bool) -> bool {
     static IS_REPORTED: AtomicBool = AtomicBool::new(false);
-    let Some(path) = Path::cut(path) else { return false };
+    let Some(path) = whole(path) else { return false };
     let mut is_full = false;
     let is_locked = wait(&ALL, |all| {
         all.waiting.leave();
@@ -155,7 +157,7 @@ pub fn lock_range(path: &[u8], owner: c_int, kind: c_int, range: Range, waits: b
             all.waiting.wake();
             return Some(true);
         }
-        is_full = !all.ranges.put(RANGES, RangeLock { path, owner, kind, range });
+        is_full = !all.ranges.put(RANGES, RangeLock { path: path.clone(), owner, kind, range });
         Some(!is_full)
     });
     if is_full && !IS_REPORTED.swap(true, Relaxed) {
@@ -181,7 +183,7 @@ pub fn print(out: &mut impl Write) -> fmt::Result {
 }
 
 pub fn find_conflict(path: &[u8], owner: c_int, kind: c_int, range: Range) -> Option<(c_int, c_int, Range)> {
-    let path = Path::cut(path)?;
+    let path = whole(path)?;
     let all = ALL.lock();
     all.conflict(&path, owner, kind, range).map(|lock| (lock.owner, lock.kind, lock.range))
 }

@@ -1,7 +1,7 @@
 use super::directory::{DIRECTORY_ENTRY, FILE_ENTRY, Name, SYMLINK_ENTRY};
 use super::inode::{DIRECTORY, MAP_LEN, SYMLINK};
 use super::walk::Place;
-use super::{Error, Inode, InodeNumber, Node, Result, Volume};
+use super::{Error, Inode, InodeNumber, LARGEST_BLOCK, Node, Result, Volume};
 use crate::Disk;
 
 const NEW_DIRECTORY: u16 = DIRECTORY | 0o755;
@@ -55,14 +55,24 @@ impl<D: Disk> Volume<D> {
     }
 
     pub fn make_symlink(&self, path: &[u8], target: &[u8], now: u32) -> Result<()> {
-        if !(1..=MAP_LEN).contains(&target.len()) {
+        if !(1..self.block_size).contains(&target.len()) {
             return Err(Error::Unsupported);
         }
         let place = self.place(path)?.require_free()?;
         let mut inode = Inode::new(NEW_SYMLINK, now);
         inode.set_size(target.len() as u32);
-        inode.map_mut()[..target.len()].copy_from_slice(target);
-        self.create(&place, inode, SYMLINK_ENTRY, now, |_, _| Ok(())).map(|_| ())
+        let fill = |inode: &mut Inode, _| {
+            // One byte stays free, as in Linux, or `e2fsck` calls the link damaged.
+            if target.len() < MAP_LEN {
+                inode.map_mut()[..target.len()].copy_from_slice(target);
+                return Ok(());
+            }
+            let mut content = [0; LARGEST_BLOCK];
+            content[..target.len()].copy_from_slice(target);
+            let block = self.block_for(inode, 0)?.block;
+            self.write_block(block, &content)
+        };
+        self.create(&place, inode, SYMLINK_ENTRY, now, fill).map(|_| ())
     }
 
     pub fn link(&self, path: &[u8], new_path: &[u8], now: u32) -> Result<()> {

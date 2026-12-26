@@ -17,7 +17,7 @@ enum Root {
     Mount(usize),
 }
 
-#[derive(Clone, Copy)]
+#[derive(Clone)]
 struct Directory {
     root: Root,
     below: Path,
@@ -36,11 +36,16 @@ impl Directory {
     const START: Self = Self { root: Root::Boot, below: Path::EMPTY, boot_cluster: 0 };
 
     fn current() -> Self {
-        *directory_of(Process::current()).lock()
+        directory_of(Process::current()).lock().clone()
     }
 
-    fn save_as_current(&self) {
-        *directory_of(Process::current()).lock() = *self;
+    fn save_for(self, process: Option<Process>) {
+        let before = core::mem::replace(&mut *directory_of(process).lock(), self);
+        drop(before);
+    }
+
+    fn save_as_current(self) {
+        self.save_for(Process::current());
     }
 
     fn find(&self, name: &[u8]) -> Result<(&'static dyn FileSystem, Path)> {
@@ -96,7 +101,7 @@ pub fn boot_cluster() -> u32 {
     Directory::current().boot_cluster
 }
 
-fn enter_mount(index: usize, start: Path, rest: &[u8]) -> Result<()> {
+fn enter_mount(index: usize, start: &Path, rest: &[u8]) -> Result<()> {
     let below = start.normalized(rest)?;
     let is_directory =
         below.bytes().is_empty() || mount::nth(index).ok_or(Error::Failed)?.status(&below, true)?.is_directory();
@@ -110,7 +115,7 @@ fn enter_mount(index: usize, start: Path, rest: &[u8]) -> Result<()> {
 pub fn change(name: &Path) -> Result<()> {
     let current = Directory::current();
     let go = |root| {
-        Directory { root, below: Path::EMPTY, ..current }.save_as_current();
+        Directory { root, below: Path::EMPTY, boot_cluster: current.boot_cluster }.save_as_current();
         Ok(())
     };
     match (name.bytes(), current.root) {
@@ -120,11 +125,11 @@ pub fn change(name: &Path) -> Result<()> {
         (b"/over", _) if overlay::is_mounted() => return go(Root::Overlay),
         ([b'/', absolute @ ..], _) => {
             if let Some((mount, rest)) = mount::by_name(absolute) {
-                return enter_mount(mount.index, Path::EMPTY, rest);
+                return enter_mount(mount.index, &Path::EMPTY, rest);
             }
         }
         (b"..", Root::Mount(_)) if current.below.bytes().is_empty() => {}
-        (relative, Root::Mount(index)) => return enter_mount(index, current.below, relative),
+        (relative, Root::Mount(index)) => return enter_mount(index, &current.below, relative),
         _ => {}
     }
     let boot_cluster = BOOT.directory(name).ok_or(Error::Failed)?;
@@ -133,18 +138,17 @@ pub fn change(name: &Path) -> Result<()> {
 }
 
 pub fn start(process: Process) {
-    *directory_of(Some(process)).lock() = Directory::START;
+    Directory::START.save_for(Some(process));
 }
 
 /// Only volumes that are mounted can be where a program starts.
 pub fn set_for(process: Process, path: &[u8]) -> Result<()> {
     let (mount, rest) = path.strip_prefix(b"/").and_then(mount::by_name).ok_or(Error::Failed)?;
     let below = Path::EMPTY.normalized(rest)?;
-    *directory_of(Some(process)).lock() = Directory { root: Root::Mount(mount.index), below, boot_cluster: 0 };
+    Directory { root: Root::Mount(mount.index), below, boot_cluster: 0 }.save_for(Some(process));
     Ok(())
 }
 
 pub fn inherit(child: Process) {
-    let current = Directory::current();
-    *directory_of(Some(child)).lock() = current;
+    Directory::current().save_for(Some(child));
 }

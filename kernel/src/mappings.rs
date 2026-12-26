@@ -27,7 +27,7 @@ pub use ranges::{EXECUTE, READ, WRITE};
 
 pub use fault::{handle as handle_fault, read_other, write_other};
 pub use listing::{STACK, print_maps, print_pages, print_usage};
-pub use map::map_named;
+pub use map::{map_named, map_zeros};
 pub use report::{describe, place_of};
 pub use supply::{forget, supply};
 

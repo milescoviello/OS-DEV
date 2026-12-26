@@ -1,4 +1,5 @@
 #define _GNU_SOURCE
+#include <dirent.h>
 #include <errno.h>
 #include <fcntl.h>
 #include <poll.h>
@@ -202,6 +203,78 @@ static void alarm_clocks(void)
     check(now.it_value.tv_sec == 0 && now.it_value.tv_usec == 0, "it stops");
 }
 
+static void fixed_places(void)
+{
+    enum { PAGE = 4096 };
+    int file = syscall(SYS_memfd_create, "fixed", 0);
+    ftruncate(file, 2 * PAGE);
+    pwrite(file, "second", 7, PAGE);
+    char *area = mmap(NULL, 4 * PAGE, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
+    strcpy(area, "before");
+    strcpy(area + 3 * PAGE, "after");
+    char *wanted = area + PAGE;
+    check(mmap(wanted, PAGE, PROT_READ | PROT_WRITE, MAP_SHARED | MAP_FIXED, file, PAGE) == wanted
+              && !strcmp(wanted, "second"), "a memory file goes to a fixed address");
+    strcpy(wanted, "changed");
+    char room[8] = { 0 };
+    check(pread(file, room, 8, PAGE) == 8 && !strcmp(room, "changed"), "and shares its memory there");
+    check(!strcmp(area, "before") && !strcmp(area + 3 * PAGE, "after"), "the pages around it stay");
+    check(mmap(wanted, PAGE, PROT_READ, MAP_SHARED | MAP_FIXED_NOREPLACE, file, 0) == MAP_FAILED && errno == EEXIST
+              && !strcmp(wanted, "changed"), "MAP_FIXED_NOREPLACE keeps what is there");
+    munmap(wanted, PAGE);
+    check(mmap(wanted, PAGE, PROT_READ, MAP_SHARED | MAP_FIXED_NOREPLACE, file, 0) == wanted,
+          "and takes the place when it is free");
+    munmap(area, 4 * PAGE);
+    close(file);
+}
+
+static void long_paths(void)
+{
+    enum { DEPTH = 14, NAME = 210 };
+    static char path[4096], other[4096], room[4096], place[4200];
+    struct stat status;
+    size_t len = sprintf(path, DIRECTORY "/deep");
+    int made = mkdir(path, 0700) == 0;
+    for (int level = 0; level < DEPTH; level++) {
+        path[len++] = '/';
+        memset(path + len, 'a' + level, NAME);
+        path[len += NAME] = 0;
+        made &= mkdir(path, 0700) == 0;
+    }
+    check(made && len > 2900, "directories go down to a path of 3,000 bytes");
+    sprintf(other, "%s/new", path);
+    strcat(path, "/old");
+    int file = open(path, O_RDWR | O_CREAT, 0600);
+    check(write(file, "deep", 4) == 4 && stat(path, &status) == 0 && status.st_size == 4, "a file is made and found");
+    check(rename(path, other) == 0 && access(path, F_OK) == -1 && access(other, F_OK) == 0, "it is renamed");
+    path[len] = 0;
+    DIR *directory = opendir(path);
+    int count = 0, is_there = 0;
+    for (struct dirent *entry; directory && (entry = readdir(directory));) {
+        count += entry->d_name[0] != '.';
+        is_there |= !strcmp(entry->d_name, "new");
+    }
+    if (directory)
+        closedir(directory);
+    check(is_there && count == 1, "it is listed");
+    check(chdir(path) == 0 && getcwd(place, sizeof place) && !strcmp(place, path), "the directory can be entered");
+    check(open("new", O_RDONLY) >= 0, "and files are found from there");
+    check(symlink(other, "link") == 0 && readlink("link", room, sizeof room) == (ssize_t)strlen(other), "a link leads there");
+    chdir("/");
+    memset(room, 'x', sizeof room - 1);
+    room[0] = '/';
+    check(open(room, O_RDONLY) == -1 && errno == ENAMETOOLONG, "a name that is too long is refused");
+    unlink(other);
+    strcpy(other, path);
+    strcat(other, "/link");
+    unlink(other);
+    int gone = 1;
+    for (; len > sizeof DIRECTORY + 4; path[len = strrchr(path, '/') - path] = 0)
+        gone &= rmdir(path) == 0;
+    check(gone && rmdir(path) == 0, "all of it can be removed");
+    close(file);
+}
+
 int main(void)
 {
     struct sigaction action = { .sa_handler = handle };
@@ -217,6 +290,8 @@ int main(void)
     waits();
     protected_pages();
     alarm_clocks();
+    fixed_places();
+    long_paths();
     unlink(FILE_NAME);
     unlink(DIRECTORY "/link");
     rmdir(DIRECTORY);

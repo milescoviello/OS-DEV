@@ -95,7 +95,7 @@ fn set_up(process: Process, loaded: Loaded, plan: &Plan) -> Option<()> {
     }
     if let Some(path) = plan.linux_directory {
         _ = directory::set_for(process, path);
-        names(process).directory.set(path);
+        names(process).directory.set(Path::new(&[path]).ok()?);
     }
     let start = first_registers(&loaded);
     loaded.memory.give_to(process);

@@ -1,6 +1,6 @@
 use core::sync::atomic::{AtomicU32, Ordering::Relaxed};
 
-use super::errors::{ENOENT, Errno};
+use super::errors::{ENAMETOOLONG, Errno};
 use crate::descriptors::programs::path_of;
 use crate::files::Path;
 use crate::log;
@@ -11,13 +11,15 @@ pub const FROM_CURRENT_DIRECTORY: i32 = -100;
 
 fn join(parts: &[&[u8]]) -> Result<Path, Errno> {
     const REPORTS: u32 = 8;
+    const SHOWN: usize = 80;
     static TOO_LONG: AtomicU32 = AtomicU32::new(0);
     Path::new(parts).map_err(|_| {
         if TOO_LONG.fetch_add(1, Relaxed) < REPORTS {
             let name = parts.last().copied().unwrap_or_default();
-            log!("[linux] a path is too long: \"{}\"", name.escape_ascii());
+            let start = &name[..name.len().min(SHOWN)];
+            log!("[linux] a path is too long: \"{}...\", {} bytes", start.escape_ascii(), name.len());
         }
-        ENOENT
+        ENAMETOOLONG
     })
 }
 
@@ -103,7 +105,7 @@ mod tests {
     #[test]
     fn names_lead_to_the_second_disk() {
         let process = start(71);
-        names(process).directory.set(b"/disk2/home");
+        names(process).directory.set(Path::new(&[b"/disk2/home"]).unwrap());
         for (name, path) in [
             ("/", "/disk2"),
             ("/usr/lib/", "/disk2/usr/lib"),
@@ -116,7 +118,10 @@ mod tests {
             assert_eq!(translate(process, name.as_bytes()).unwrap().bytes(), path.as_bytes(), "{name}");
             assert_eq!(translate_at(process, -100, name.as_bytes()).unwrap().bytes(), path.as_bytes(), "{name}");
         }
-        assert_eq!(translate(process, &[b'a'; 300]).err(), Some(ENOENT));
+        let deep = b"deep/".repeat(Path::MOST / 5);
+        assert_eq!(translate(process, &deep[..4074]).unwrap().len(), 4074 + "/disk2/home/".len());
+        assert_eq!(translate(process, &deep).err(), Some(ENAMETOOLONG));
+        assert_eq!(translate(process, &[b'a'; 256]).err(), Some(ENAMETOOLONG));
         end(process);
     }
 

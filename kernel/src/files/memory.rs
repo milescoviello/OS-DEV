@@ -55,7 +55,8 @@ fn put(name: &Path, content: &[u8], is_link: bool) -> Result<()> {
     if name.bytes().is_empty() {
         return Err(Error::Failed);
     }
-    let file = File { name: *name, content: copy([content], content.len())?, is_link, modified: clock_chip::seconds() };
+    let file =
+        File { name: name.clone(), content: copy([content], content.len())?, is_link, modified: clock_chip::seconds() };
     let before = FILES.lock().put(file);
     before.map(drop)
 }

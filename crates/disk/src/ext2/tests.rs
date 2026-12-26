@@ -292,7 +292,7 @@ fn look(rng: &mut Rng, fold: &mut Fold, volume: &Volume<impl Disk>, kind: usize,
             let target = link.as_ref().map_err(|&error| error).and_then(|link| volume.target(&link.inode));
             show(fold, target, |fold, target| {
                 fold.number(target.len() as i64);
-                fold.bytes(target);
+                fold.bytes(&target);
             });
         }
         3 => _ = show_list(fold, volume, DIRECTORIES[rng.below(6)]),
@@ -394,7 +394,7 @@ fn use_the_end(recording: &mut Recording, content: &[u8]) {
 }
 
 #[test]
-fn changes_leave_the_same_disk_as_the_c() {
+fn changes_leave_the_recorded_disk() {
     let mut recording = Recording::open("ext2_changes");
     let (content, mut rng) = (content(), Rng::new(43));
     (0..12).for_each(|round| change_much(&mut recording, &mut rng, &content, round));

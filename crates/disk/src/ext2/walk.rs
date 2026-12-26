@@ -45,7 +45,7 @@ impl<D: Disk> Volume<D> {
                 if links == MOST_LINKS {
                     return Err(Error::TooManyLinks);
                 }
-                self.find_from(node.number, self.target(&child.inode)?, links + 1)?
+                self.find_from(node.number, &self.target(&child.inode)?, links + 1)?
             } else {
                 child
             };
@@ -76,7 +76,7 @@ impl<D: Disk> Volume<D> {
                     Ok(place)
                 };
             };
-            place = self.place_from(place.directory, self.target(&link.inode)?)?;
+            place = self.place_from(place.directory, &self.target(&link.inode)?)?;
         }
         Err(Error::TooManyLinks)
     }

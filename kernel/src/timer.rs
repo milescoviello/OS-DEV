@@ -99,13 +99,23 @@ pub fn ns() -> u64 {
     now.max(LATEST.fetch_max(now, SeqCst))
 }
 
+/// A virtual machine that stood still gets every tick it missed at once, which would end a wait that has just begun. The
+/// CPU's counter does not jump that way.
+fn time_limit(most_ms: u64, cycles_per_ms: u64) -> impl Fn() -> bool {
+    let (clock, end): (fn() -> u64, u64) = match cycles_per_ms {
+        0 => (ns, ns() + most_ms * NS_PER_MS),
+        cycles => (time_stamp, time_stamp() + most_ms * cycles),
+    };
+    move || clock() >= end
+}
+
 /// It looks once more when the time is up, because this CPU may not have run for a while. The limit on the number of
 /// looks ends the wait on a machine whose clock stands still.
 pub fn poll<T>(most_ms: u64, mut look: impl FnMut() -> Option<T>) -> Option<T> {
     const MOST_LOOKS: u32 = 100_000_000;
-    let end = ns() + most_ms * NS_PER_MS;
+    let is_over = time_limit(most_ms, cycles_per_ms());
     for _ in 0..MOST_LOOKS {
-        let is_late = ns() >= end;
+        let is_late = is_over();
         let found = look();
         if found.is_some() || is_late {
             return found;
@@ -158,5 +168,13 @@ mod tests {
         assert_eq!(ns_since_tick(0, cycles_per_tick), 0);
         assert_eq!(ns_since_tick(12_500_000, cycles_per_tick), 4_999_923);
         assert!(ns_since_tick(u64::MAX, cycles_per_tick) < TICK_NS);
+    }
+
+    #[test]
+    fn ticks_that_arrive_all_at_once_do_not_end_a_wait() {
+        let _turn = crate::cpu::TEST_TURN.lock();
+        let is_over = time_limit(5_000, 1_000_000);
+        pass(100 * HZ);
+        assert!(!is_over());
     }
 }
