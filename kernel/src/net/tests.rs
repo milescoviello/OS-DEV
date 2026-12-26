@@ -57,7 +57,7 @@ fn assert_nothing_was_held_while_waiting() {
 #[test]
 fn a_task_that_waits_for_a_socket_holds_no_memory() {
     let _alone = crate::cpu::TEST_TURN.lock();
-    let mut data = vec![1; 1 << 20];
+    let mut data = vec![1; 4 << 20];
     let (client, server) = both_ends(7);
     assert_eq!(client.read(&mut data, 50), Read::Nothing);
     assert_nothing_was_held_while_waiting();

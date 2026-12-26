@@ -22,7 +22,7 @@ use alloc::collections::VecDeque;
 use alloc::vec::Vec;
 use core::fmt::{self, Write};
 
-use net::tcp::{Connection, Flags, Segment, Sequence};
+use net::tcp::{Connection, Flags, Options, Segment, Sequence};
 use net::wire::{Arp, Content, Frame, Packet, Received, Route, parse};
 use net::{Address, Mac, dhcp};
 
@@ -39,7 +39,7 @@ use tests::sleep_until_woken;
 
 const LARGEST_RECEIVED: usize = 1600;
 const FRAMES_AT_ONCE: usize = 64;
-const MOST_LOOPING: usize = 256;
+const MOST_LOOPING: usize = 1024;
 const MOST_ECHOES: usize = 16;
 const MOST_REQUESTS: usize = 64;
 const MOST_CONNECTIONS: usize = 256;
@@ -85,6 +85,7 @@ struct Request {
     port: u16,
     sequence: Sequence,
     window: u16,
+    options: Options,
     at: u64,
 }
 
@@ -251,8 +252,8 @@ impl Network {
             }
             let is_known = |request: &Request| (request.route.to, request.port, request.own_port) == ends;
             requests.retain(|request| !is_known(request) && now - request.at < REQUEST_MS);
-            let (own_port, port, sequence) = (segment.to_port, segment.from_port, segment.sequence);
-            let request = Request { route, own_port, port, sequence, window: segment.window, at: now };
+            let Segment { to_port: own_port, from_port: port, sequence, window, options, .. } = *segment;
+            let request = Request { route, own_port, port, sequence, window, options, at: now };
             push_newest(requests, MOST_REQUESTS, request);
         }
     }
@@ -285,11 +286,15 @@ impl Network {
     fn deliver_inside(&mut self, now: u64) -> bool {
         const MOST_FRAMES: usize = 1024;
         let mut count = 0;
-        while count < MOST_FRAMES
-            && let Some(frame) = self.wire.looping.pop_front()
-        {
-            self.receive(&frame, now);
-            count += 1;
+        while !self.wire.looping.is_empty() && count < MOST_FRAMES {
+            while let Some(frame) = self.wire.looping.pop_front() {
+                self.receive(&frame, now);
+                count += 1;
+            }
+            let Self { wire, connections, .. } = self;
+            for Entry { route, connection, .. } in connections {
+                connection.answer_if_owed(&mut |segment| wire.send_segment(route, segment));
+            }
         }
         count > 0
     }
@@ -349,12 +354,12 @@ impl Network {
 
     fn answer_request(&mut self, own_port: u16, now: u64) -> Option<u32> {
         let place = self.requests.iter().position(|request| request.is_for(own_port, now))?;
-        let Request { route, port, sequence, window, .. } = self.requests.remove(place)?;
-        let (acknowledged, flags) = (Sequence(0), Flags(Flags::SYN));
-        let asked = Segment { from_port: port, to_port: own_port, sequence, acknowledged, flags, window, data: &[] };
+        let Request { route, port: from_port, sequence, window, options, .. } = self.requests.remove(place)?;
+        let (to_port, acknowledged, flags) = (own_port, Sequence(0), Flags(Flags::SYN));
+        let asked = Segment { from_port, to_port, sequence, acknowledged, flags, window, options, data: &[] };
         let first = Sequence(random_number());
         let answer = |mut send: &mut dyn FnMut(&Segment)| Connection::answer(&asked, first, now, &mut send);
-        self.add_connection(route, own_port, port, None, answer).map(|entry| entry.id)
+        self.add_connection(route, own_port, from_port, None, answer).map(|entry| entry.id)
     }
 }
 

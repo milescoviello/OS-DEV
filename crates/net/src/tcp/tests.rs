@@ -85,7 +85,8 @@ fn exchange_and_close(seed: u64, loss_percent: usize, lens: [usize; 2], read_at_
         let is_done = |side: &Side| side.connection.as_ref().is_some_and(|connection| connection.end().is_some());
         if sides.iter().all(is_done) && sides.iter().all(|side| side.connection.as_ref().unwrap().unread() == 0) {
             assert!(sides[0].received == sides[1].to_send && sides[1].received == sides[0].to_send);
-            assert!(sides.iter().all(|side| side.connection.as_ref().unwrap().end() == Some(End::Finished)));
+            let ends = sides.each_ref().map(|side| side.connection.as_ref().unwrap().end().unwrap());
+            assert_eq!(ends, [End::Finished; 2], "seed {seed}");
             return now;
         }
     }
@@ -95,7 +96,7 @@ fn exchange_and_close(seed: u64, loss_percent: usize, lens: [usize; 2], read_at_
 #[test]
 fn every_byte_arrives_once_and_in_order() {
     assert!(exchange_and_close(1, 0, [300_000, 10], 9000) < 5000);
-    for seed in 2..42 {
+    for seed in 2..400 {
         exchange_and_close(seed, seed as usize % 4 * 8, [60_000 + seed as usize * 700, seed as usize * 900], 5000);
     }
 }
@@ -114,8 +115,9 @@ fn open() -> (Connection, Vec<(Sequence, Flags, usize)>) {
 }
 
 fn answer(acknowledged: u32, flags: Flags, window: u16) -> Segment<'static> {
+    let (acknowledged, options) = (Sequence(acknowledged), Options::default());
     let sequence = Sequence(if flags.has(Flags::SYN) { 499 } else { 500 });
-    Segment { from_port: 2, to_port: 1, sequence, acknowledged: Sequence(acknowledged), flags, window, data: &[] }
+    Segment { from_port: 2, to_port: 1, sequence, acknowledged, flags, window, options, data: &[] }
 }
 
 #[test]
@@ -140,6 +142,96 @@ fn three_equal_answers_bring_the_lost_part_at_once() {
 }
 
 #[test]
+fn much_can_be_on_the_way_to_a_far_peer() {
+    let ms = exchange_and_close(60, 0, [3_000_000, 0], 1_000_000);
+    assert!(ms < 400, "{ms} ms for 3 MB with 12 ms for each round");
+}
+
+fn open_with_ranges() -> Connection {
+    let mut connection = Connection::ask(1, 2, Sequence(99), 0, &mut |_| {});
+    let options = Options { window_shift: Some(7), takes_ranges: true, ..Options::default() };
+    let accepted = Segment { options, ..answer(100, Flags(Flags::SYN | Flags::ACK), 60_000) };
+    connection.receive(&accepted, 0, &mut |_| {});
+    connection
+}
+
+#[test]
+fn only_what_was_lost_is_sent_again() {
+    let (mut connection, mut sent) = (open_with_ranges(), Vec::new());
+    let part = |index: usize| Sequence(100).plus(index * LARGEST_PART);
+    assert_eq!(connection.write(&[1; 9 * LARGEST_PART], 0, &mut |_| {}), 9 * LARGEST_PART);
+    let mut send = |segment: &Segment| sent.push((segment.sequence, segment.data.len()));
+    let mut hear = |acknowledged: usize, ranges: Ranges, now| {
+        let options = Options { ranges, ..Options::default() };
+        let heard = Segment { options, ..answer(part(acknowledged).0, Flags(Flags::ACK), 500) };
+        connection.receive(&heard, now, &mut send);
+    };
+    let range = |start, end| Some((part(start), part(end)));
+    hear(1, [None; 3], 1);
+    hear(1, [range(2, 3), None, None], 2);
+    hear(1, [range(2, 4), None, None], 3);
+    hear(1, [range(6, 7), range(2, 4), None], 4);
+    hear(1, [range(6, 8), range(2, 4), None], 5);
+    hear(4, [range(6, 8), None, None], 6);
+    let again: Vec<_> = [1, 4, 5].map(|index| (part(index), LARGEST_PART)).into();
+    assert_eq!(sent, again);
+}
+
+#[test]
+fn a_loss_is_noticed_after_gigabytes_without_one() {
+    let mut connection = open_with_ranges();
+    let mut acknowledged = Sequence(100);
+    let round = [1; 10 * LARGEST_PART];
+    for _ in 0..(3_u64 << 30) / round.len() as u64 {
+        let written = connection.write(&round, 0, &mut |_| {});
+        acknowledged = acknowledged.plus(written);
+        connection.receive(&answer(acknowledged.0, Flags(Flags::ACK), 5000), 0, &mut |_| {});
+    }
+    let mut sent = Vec::new();
+    connection.write(&round, 0, &mut |_| {});
+    for _ in 0..3 {
+        let heard = answer(acknowledged.0, Flags(Flags::ACK), 5000);
+        connection.receive(&heard, 0, &mut |segment| sent.push((segment.sequence, segment.data.len())));
+    }
+    assert_eq!(sent.last(), Some(&(acknowledged, LARGEST_PART)));
+}
+
+#[test]
+fn a_peer_hears_what_arrived_behind_a_gap_and_the_newest_first() {
+    let (mut connection, mut sent) = (open_with_ranges(), Vec::new());
+    let mut arrive = |start: u32, len: usize| {
+        let data = &[5; 100][..len];
+        let segment = Segment { sequence: Sequence(500 + start), data, ..answer(100, Flags(Flags::ACK), 500) };
+        connection
+            .receive(&segment, 1, &mut |segment| sent.push((segment.acknowledged.0 - 500, segment.options.ranges)));
+    };
+    [100, 200, 400, 600, 800, 0].into_iter().for_each(|start| arrive(start, 100));
+    let range = |start: u32, end: u32| Some((Sequence(500 + start), Sequence(500 + end)));
+    let answers = [
+        (0, [range(100, 200), None, None]),
+        (0, [range(100, 300), None, None]),
+        (0, [range(400, 500), range(100, 300), None]),
+        (0, [range(600, 700), range(100, 300), range(400, 500)]),
+        (0, [range(800, 900), range(100, 300), range(400, 500)]),
+        (300, [range(800, 900), range(400, 500), range(600, 700)]),
+    ];
+    assert_eq!(sent, answers);
+}
+
+#[test]
+fn a_few_segments_that_arrive_together_get_one_answer() {
+    let (mut connection, mut sent) = (open_with_ranges(), Vec::new());
+    for start in 0..6 {
+        let segment = answer(100, Flags(Flags::ACK), 500);
+        let segment = Segment { sequence: segment.sequence.plus(start * 100), data: &[5; 100], ..segment };
+        connection.receive(&segment, 1, &mut |segment| sent.push(segment.acknowledged));
+    }
+    connection.tick(1, &mut |segment| sent.push(segment.acknowledged));
+    connection.tick(2, &mut |segment| sent.push(segment.acknowledged));
+    assert_eq!(sent, [Sequence(900), Sequence(1100)]);
+}
+
+#[test]
 fn a_closed_window_is_asked_with_one_byte() {
     let ((mut connection, _), mut sent) = (open(), Vec::new());
     let ack = |acknowledged, window| answer(acknowledged, Flags(Flags::ACK), window);
@@ -157,7 +249,7 @@ fn a_closed_window_is_asked_with_one_byte() {
 fn a_peer_with_a_whole_frame_hears_of_new_room() {
     const LEFT: usize = 1407;
     let ((mut connection, _), mut sent) = (open(), Vec::new());
-    let filled = usize::from(connection.receiver.window()) - LEFT;
+    let filled = connection.receiver.window() - LEFT;
     let data = std::vec![7; filled];
     let mut start = 0;
     for part in data.chunks(1440) {
@@ -165,10 +257,10 @@ fn a_peer_with_a_whole_frame_hears_of_new_room() {
         connection.receive(&Segment { sequence: segment.sequence.plus(start), ..segment }, 0, &mut |_| {});
         start += part.len();
     }
-    assert_eq!(usize::from(connection.receiver.window()), LEFT);
+    assert_eq!(connection.receiver.window(), LEFT);
     let mut room = std::vec![0; filled];
     assert_eq!(connection.read(&mut room, &mut |segment| sent.push(segment.window)), Read::Data(filled));
-    assert_eq!(sent, [connection.receiver.window()]);
+    assert_eq!(sent, [connection.receiver.window() as u16]);
 }
 
 #[test]

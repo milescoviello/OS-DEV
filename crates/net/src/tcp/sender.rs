@@ -1,13 +1,13 @@
 use alloc::collections::VecDeque;
 
-use super::{Flags, LARGEST_PART, Segment, Sequence};
+use super::{Flags, LARGEST_PART, Ranges, Segment, Sequence, copy_out};
 
-const ROOM: usize = 64 * 1024;
+const ROOM: usize = 256 * 1024;
 const FIRST_WINDOW: usize = 10 * LARGEST_PART;
 const FIRST_TIMEOUT_MS: u64 = 1000;
-const TIMEOUTS_MS: core::ops::RangeInclusive<u64> = 300..=5000;
+const TIMEOUTS_MS: core::ops::RangeInclusive<u64> = 200..=5000;
 const MOST_REPEATS: u32 = 8;
-const REPEATS_THAT_MEAN_LOSS: u32 = 3;
+const REPEATS_THAT_MEAN_LOSS: usize = 3;
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Finish {
@@ -23,19 +23,22 @@ pub enum Acknowledged {
     NothingThatWasSent,
 }
 
-type Send<'a> = &'a mut dyn FnMut(Sequence, u8, &[u8]);
+pub type Send<'a> = &'a mut dyn FnMut(Sequence, u8, &[u8]);
 
 pub struct Sender {
     first: Sequence,
     next: Sequence,
+    sent_end: Sequence,
     from_first_on: VecDeque<u8>,
     finish: Finish,
     window: usize,
     congestion: usize,
     threshold: usize,
-    same_answers: u32,
+    same_answers: usize,
     is_recovering: bool,
-    has_to_repeat: bool,
+    lost_before: Sequence,
+    repeated_end: Sequence,
+    sent_before_repeat: Sequence,
     late_at: Option<u64>,
     repeats: u32,
     timeout_ms: u64,
@@ -48,6 +51,7 @@ impl Sender {
         Self {
             first,
             next: first,
+            sent_end: first,
             from_first_on: VecDeque::new(),
             finish: Finish::No,
             window,
@@ -55,7 +59,9 @@ impl Sender {
             threshold: ROOM,
             same_answers: 0,
             is_recovering: false,
-            has_to_repeat: false,
+            lost_before: first,
+            repeated_end: first,
+            sent_before_repeat: first,
             late_at: None,
             repeats: 0,
             timeout_ms: FIRST_TIMEOUT_MS,
@@ -103,34 +109,54 @@ impl Sender {
         self.next.since(self.first).max(0) as usize
     }
 
-    /// What does not fit is lost at the peer, and only a timeout would bring it again.
-    fn may_be_on_the_way(&self) -> usize {
-        self.congestion.min(self.window)
-    }
-
     fn waits_for_a_window(&self) -> bool {
         self.window == 0 && self.on_the_way() == 0 && !self.from_first_on.is_empty()
     }
 
     fn part(&self, at: usize, most: usize) -> ([u8; LARGEST_PART], usize) {
         let mut part = [0; LARGEST_PART];
-        let len = (self.from_first_on.len() - at).min(most).min(LARGEST_PART);
-        part.iter_mut().zip(self.from_first_on.range(at..at + len)).for_each(|(to, byte)| *to = *byte);
+        let len = copy_out(&self.from_first_on, at, &mut part[..most.min(LARGEST_PART)]);
         (part, len)
     }
 
+    fn note_sent(&mut self, count: usize, now: u64) {
+        let is_new = self.next == self.sent_end;
+        self.next = self.next.plus(count);
+        if is_new {
+            self.measures.get_or_insert((self.next, now));
+        }
+        self.sent_end = self.sent_end.later(self.next);
+        self.late_at.get_or_insert(now + self.timeout_ms);
+    }
+
+    /// The end of the usual window rarely falls between two parts. Waiting there until a whole one fits saves many
+    /// small ones.
+    fn next_len(&self, at: usize) -> usize {
+        let left = self.from_first_on.len() - at;
+        let arrived = if self.is_recovering { 0 } else { self.same_answers * LARGEST_PART };
+        let (usual, room) = ((self.congestion + arrived).saturating_sub(at), self.window.saturating_sub(at));
+        let len = left.min(room).min(LARGEST_PART);
+        if usual >= len {
+            len
+        } else if at == 0 {
+            usual
+        } else {
+            0
+        }
+    }
+
     pub fn push(&mut self, now: u64, send: Send) {
-        let most = self.may_be_on_the_way();
         if self.on_the_way() == 0 {
             self.late_at = None;
         }
-        while self.on_the_way() < self.from_first_on.len().min(most) {
+        while self.on_the_way() < self.from_first_on.len() {
             let at = self.on_the_way();
-            let (part, len) = self.part(at, most - at);
+            let (part, len) = self.part(at, self.next_len(at));
+            if len == 0 {
+                break;
+            }
             send(self.next, Flags::PSH | Flags::ACK, &part[..len]);
-            self.next = self.next.plus(len);
-            self.measures.get_or_insert((self.next, now));
-            self.late_at.get_or_insert(now + self.timeout_ms);
+            self.note_sent(len, now);
         }
         if self.waits_for_a_window() {
             self.late_at = Some(now + self.timeout_ms);
@@ -138,36 +164,59 @@ impl Sender {
         if self.finish == Finish::Wanted && self.on_the_way() == self.from_first_on.len() {
             self.finish = Finish::Sent;
             send(self.next, Flags::FIN | Flags::ACK, &[]);
-            self.next = self.next.plus(1);
-            self.late_at.get_or_insert(now + self.timeout_ms);
+            self.note_sent(1, now);
         }
     }
 
-    /// To a window that is closed goes a single byte. Its answer says whether the window has opened, in case that the peer's
-    /// word of it was lost.
-    pub fn repeat(&mut self, now: u64, send: Send) {
+    /// To a window that is closed goes a single byte. Its answer says whether the window has opened, in case that the
+    /// peer's word of it was lost.
+    pub fn start_again(&mut self, now: u64, send: Send) {
+        self.next = self.first;
+        self.measures = None;
+        if self.finish == Finish::Sent {
+            self.finish = Finish::Wanted;
+        }
         if self.waits_for_a_window() {
             let (part, _) = self.part(0, 1);
             send(self.next, Flags::PSH | Flags::ACK, &part[..1]);
             self.next = self.next.plus(1);
+            self.sent_end = self.sent_end.later(self.next);
             self.late_at = Some(now + self.timeout_ms);
-            return;
+        } else {
+            self.push(now, send);
         }
-        let end = self.on_the_way().min(self.from_first_on.len());
-        for at in (0..end).step_by(LARGEST_PART) {
-            let (part, len) = self.part(at, end - at);
-            send(self.first.plus(at), Flags::PSH | Flags::ACK, &part[..len]);
-        }
-        if self.finish == Finish::Sent {
-            send(self.first.plus(self.from_first_on.len()), Flags::FIN | Flags::ACK, &[]);
-        }
-        self.has_to_repeat = false;
-        self.measures = None;
-        self.late_at = Some(now + self.timeout_ms);
     }
 
-    pub fn has_to_repeat(&self) -> bool {
-        self.has_to_repeat
+    pub fn is_recovering(&self) -> bool {
+        self.is_recovering
+    }
+
+    /// A peer that says nothing about what arrived behind the gap has only lost the first part for sure. When something
+    /// arrived that left after the last repeat, that repeat was lost as well.
+    pub fn repeat_lost(&mut self, arrived: &Ranges, now: u64, send: Send) {
+        let distance = |sequence: Sequence| usize::try_from(sequence.since(self.first)).unwrap_or(0);
+        let ranges = arrived.map(|range| range.map(|(start, end)| (distance(start), distance(end))));
+        let ranges = || ranges.iter().flatten().copied();
+        if ranges().any(|(_, end)| end > distance(self.sent_before_repeat)) {
+            self.repeated_end = self.first;
+        }
+        let most = self.on_the_way().min(self.from_first_on.len());
+        let end = ranges().map(|(start, _)| start).max().unwrap_or(LARGEST_PART).min(most);
+        let mut at = distance(self.repeated_end);
+        while at < end {
+            if let Some((_, behind)) = ranges().find(|&(start, end)| (start..end).contains(&at)) {
+                at = behind;
+                continue;
+            }
+            let gap_end = ranges().map(|(start, _)| start).filter(|&start| start > at).min().unwrap_or(end).min(end);
+            let (part, len) = self.part(at, gap_end - at);
+            send(self.first.plus(at), Flags::PSH | Flags::ACK, &part[..len]);
+            at += len;
+            self.repeated_end = self.first.plus(at);
+            self.sent_before_repeat = self.sent_end;
+            self.measures = None;
+            self.late_at = Some(now + self.timeout_ms);
+        }
     }
 
     pub fn gives_up(&self) -> bool {
@@ -180,6 +229,7 @@ impl Sender {
             self.threshold = (self.on_the_way() / 2).max(2 * LARGEST_PART);
             self.congestion = LARGEST_PART;
             self.is_recovering = false;
+            self.lost_before = self.sent_end;
             self.timeout_ms = (self.timeout_ms * 2).min(*TIMEOUTS_MS.end());
             self.repeats += 1;
         }
@@ -192,22 +242,25 @@ impl Sender {
             Some((usual, spread)) => ((7 * usual + ms) / 8, (3 * spread + usual.abs_diff(ms)) / 4),
         };
         self.usual_ms = Some((usual, spread));
-        self.timeout_ms = (usual + 4 * spread).clamp(*TIMEOUTS_MS.start(), *TIMEOUTS_MS.end());
     }
 
-    pub fn acknowledge(&mut self, segment: &Segment, now: u64) -> Acknowledged {
-        let (on_the_way, window) = (self.on_the_way(), usize::from(segment.window));
+    fn usual_timeout_ms(&self) -> u64 {
+        let ms = self.usual_ms.map_or(FIRST_TIMEOUT_MS, |(usual, spread)| usual + 4 * spread);
+        ms.clamp(*TIMEOUTS_MS.start(), *TIMEOUTS_MS.end())
+    }
+
+    pub fn acknowledge(&mut self, segment: &Segment, window: usize, now: u64) -> Acknowledged {
         let new = segment.acknowledged.since(self.first);
-        if new < 0 || new as usize > on_the_way {
+        if new < 0 || segment.acknowledged.is_after(self.sent_end) {
             return Acknowledged::NothingThatWasSent;
         }
         self.repeats = 0;
-        let is_same = window == self.window;
+        let says_the_same = window == self.window || segment.options.ranges[0].is_some();
         self.window = window;
         if new > 0 {
             self.move_on(segment.acknowledged, new as usize, now);
-        } else if on_the_way > 0 && is_same && segment.data.is_empty() && !segment.flags.has(Flags::FIN) {
-            self.count_same_answer(on_the_way);
+        } else if self.on_the_way() > 0 && says_the_same && segment.data.is_empty() && !segment.flags.has(Flags::FIN) {
+            self.count_same_answer();
         }
         Acknowledged::Something
     }
@@ -218,27 +271,41 @@ impl Sender {
         }
         self.from_first_on.drain(..count.min(self.from_first_on.len()));
         self.first = first;
+        self.next = self.next.later(first);
+        for past in [&mut self.lost_before, &mut self.repeated_end, &mut self.sent_before_repeat] {
+            *past = past.later(first);
+        }
         self.same_answers = 0;
         self.congestion = match () {
+            () if self.is_recovering && self.lost_before.is_after(first) => {
+                (self.congestion.saturating_sub(count) + LARGEST_PART).max(LARGEST_PART)
+            }
             () if core::mem::take(&mut self.is_recovering) => self.threshold,
-            () if self.congestion < self.threshold => self.congestion + count.min(LARGEST_PART),
+            () if self.congestion < self.threshold => self.congestion + count,
             () => self.congestion + (LARGEST_PART * LARGEST_PART / self.congestion).max(1),
         }
         .min(ROOM);
         if let Some((_, start)) = self.measures.take_if(|(measured, _)| !measured.is_after(first)) {
             self.measure(now.saturating_sub(start));
         }
+        self.timeout_ms = self.usual_timeout_ms();
         self.late_at = (self.on_the_way() > 0).then_some(now + self.timeout_ms);
     }
 
-    fn count_same_answer(&mut self, on_the_way: usize) {
+    /// Parts that were sent again after a timeout bring equal answers too, and those say nothing about a new loss.
+    fn count_same_answer(&mut self) {
         self.same_answers += 1;
-        if self.same_answers == REPEATS_THAT_MEAN_LOSS {
-            self.threshold = (on_the_way / 2).max(2 * LARGEST_PART);
-            self.congestion = self.threshold + 3 * LARGEST_PART;
-            (self.is_recovering, self.has_to_repeat) = (true, true);
-        } else if self.is_recovering {
+        if self.is_recovering {
             self.congestion = (self.congestion + LARGEST_PART).min(ROOM);
+            return;
+        }
+        let others = self.on_the_way().div_ceil(LARGEST_PART) - 1;
+        let is_enough = others > 0 && self.same_answers >= REPEATS_THAT_MEAN_LOSS.min(others);
+        if is_enough && !self.lost_before.is_after(self.first) {
+            self.threshold = (self.on_the_way() / 2).max(2 * LARGEST_PART);
+            self.congestion = self.threshold + 3 * LARGEST_PART;
+            self.is_recovering = true;
+            self.lost_before = self.sent_end;
         }
     }
 }
