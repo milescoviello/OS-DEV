@@ -132,7 +132,7 @@ impl Driver<'_> {
             while let Some(event) = self.card.next_event() {
                 link.handle(&mut self.card, &event, &mut traffic::hand_over)?;
             }
-            while self.card.frames.has_room()
+            while link.may_send(&mut self.card)?
                 && let Some(packet) = traffic::next_to_send()
             {
                 link.send(&mut self.card, &packet)?;

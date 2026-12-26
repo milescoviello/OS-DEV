@@ -3,7 +3,7 @@ use alloc::vec::Vec;
 
 use wifi::Address;
 use wifi::channels::Channel;
-use wifi::commands::{self, Action, Beat, DATA_QUEUE, DATA_TRAFFIC, Joined, Sending};
+use wifi::commands::{self, Action, Beat, DATA_QUEUE, DATA_TRAFFIC, GROUP_QUEUE, Joined, Sending};
 use wifi::data::{self, Data, KEY_MESSAGE, Numbers};
 use wifi::firmware::Firmware;
 use wifi::frames::{Announcement, Elements, HEAD, Security};
@@ -12,7 +12,7 @@ use wifi::handshake::{Answer, GroupKey, Handshake, Key, Refusal};
 use wifi::joining::{self, Step, Wish};
 use wifi::modes::{Mode, Width};
 use wifi::networks::Network;
-use wifi::pace::{Pace, rates, sent};
+use wifi::pace::{Pace, confirmed, rates, sent};
 use wifi::received::{FRAME, HEARD, Heard, Received};
 use wifi::reordering::Reordering;
 
@@ -26,6 +26,16 @@ const FIRST_PIECE: usize = 16;
 const KINDS_OF_TRAFFIC: usize = 16;
 const WITHOUT_PRIORITY: usize = KINDS_OF_TRAFFIC;
 const WITH_GROUPS: usize = 8;
+const DATA_CHANNEL: u8 = 1;
+const TOKEN: u8 = 1;
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum OwnGroups {
+    NotAsked,
+    Asked { until: u64 },
+    On,
+    Off,
+}
 
 struct Arrived {
     data: Data,
@@ -45,6 +55,7 @@ pub struct Link {
     last_counters: [u64; PAIR + KINDS_OF_TRAFFIC + 1],
     last_numbers: [Option<u16>; KINDS_OF_TRAFFIC + 1],
     groups: [Option<Box<Reordering<Arrived>>>; WITH_GROUPS],
+    own_groups: OwnGroups,
     next_number: u16,
     heard: Heard,
 }
@@ -84,35 +95,48 @@ impl Link {
             last_counters: [0; PAIR + KINDS_OF_TRAFFIC + 1],
             last_numbers: [None; KINDS_OF_TRAFFIC + 1],
             groups: [const { None }; WITH_GROUPS],
+            own_groups: OwnGroups::NotAsked,
             next_number: 0,
             heard: Heard::default(),
         })
     }
 
-    fn send_frame(&self, card: &mut Card, head: &[u8], body: &[u8], key: Option<&Key>) -> Result<()> {
+    fn send_frame(&self, card: &mut Card, head: &[u8], body: &[u8]) -> Result<()> {
+        self.send_with(card, head, body, None, false)
+    }
+
+    fn send_with(&self, card: &mut Card, head: &[u8], body: &[u8], key: Option<&Key>, with_groups: bool) -> Result<()> {
         const STATION: u8 = 0;
+        let queue = if with_groups { GROUP_QUEUE } else { DATA_QUEUE };
+        let ring = if with_groups { &mut card.groups } else { &mut card.frames };
         let command = commands::send(&Sending {
-            index: card.frames.next(),
-            address: card.frames.address_of_next(),
+            queue,
+            index: ring.next(),
+            address: ring.address_of_next(),
             head,
             body_len: body.len(),
             key,
             channel: self.channel,
         });
-        card.frames.put(&[&command, body], FIRST_PIECE).ok_or(Failure::NoMemory)?;
+        ring.put(&[&command, body], FIRST_PIECE).ok_or(Failure::NoMemory)?;
         let len = head.len() + body.len() + if key.is_some() { CODE_BYTES } else { 0 };
-        card.lengths.set(&card.frames, STATION, len);
-        card.frames.send(card.registers);
+        card.lengths.set(ring, STATION, len);
+        ring.send(card.registers);
         Ok(())
     }
 
     pub fn send(&mut self, card: &mut Card, ethernet: &[u8]) -> Result<()> {
-        self.sent += 1;
-        self.next_number = (self.next_number + 1) & 0xFFF;
         let with_priority = self.mode.has_priorities().then_some(self.next_number);
+        self.next_number = (self.next_number + 1) & 0xFFF;
+        self.send_packet(card, ethernet, with_priority)
+    }
+
+    fn send_packet(&mut self, card: &mut Card, ethernet: &[u8], with_priority: Option<u16>) -> Result<()> {
+        self.sent += 1;
         let numbers = Numbers { counter: self.pair.map(|_| self.sent), with_priority };
         let [head, body] = data::from_ethernet(ethernet, self.own, self.other, numbers).ok_or(Failure::NoMemory)?;
-        self.send_frame(card, &head, &body, self.pair.as_ref())
+        let with_groups = with_priority.is_some() && self.own_groups == OwnGroups::On;
+        self.send_with(card, &head, &body, self.pair.as_ref(), with_groups)
     }
 
     fn next_frame(&mut self, card: &mut Card, end: u64) -> Result<Event> {
@@ -156,7 +180,7 @@ impl Link {
         const TRIES: usize = 3;
         const ANSWER_MS: u64 = 300;
         for _ in 0..TRIES {
-            self.send_frame(card, &frame[..HEAD], &frame[HEAD..], None)?;
+            self.send_frame(card, &frame[..HEAD], &frame[HEAD..])?;
             let end = timer::ms() + ANSWER_MS;
             loop {
                 let event = match self.next_frame(card, end) {
@@ -177,7 +201,6 @@ impl Link {
     }
 
     fn prepare(&self, card: &mut Card, firmware: &Firmware) -> Result<()> {
-        const DATA_CHANNEL: u8 = 1;
         const JOINING_UNITS: u32 = 900;
         let context = commands::radio_context(firmware, 0, self.channel, &Mode::default(), Action::Change);
         card.command(commands::RADIO_CONTEXT, &[&context])?;
@@ -228,7 +251,7 @@ impl Link {
         Ok(())
     }
 
-    /// The answer still leaves with the keys from before.
+    /// The answer still leaves with the keys from before. It never goes into a group, so that it can be waited for.
     fn answer_key_message(&mut self, card: &mut Card, packet: &[u8]) -> Result<()> {
         const LONGEST_MS: u64 = 500;
         let Some(handshake) = &mut self.handshake else { return Ok(()) };
@@ -239,11 +262,11 @@ impl Link {
         };
         let ethernet = [&self.other[..], &self.own, &KEY_MESSAGE.to_be_bytes(), &message].concat();
         let index = card.frames.next();
-        self.send(card, &ethernet)?;
+        self.send_packet(card, &ethernet, None)?;
         if pair.is_some() || group.is_some() {
-            let is_it = |event: &Event| event.code == commands::SEND && event.index == index;
+            let is_it = |event: &Event| (event.code, event.queue, event.index) == (commands::SEND, DATA_QUEUE, index);
             card.wait_for(LONGEST_MS, is_it)?.ok_or(Failure::NotAnswered)?;
-            card.frames.note_done(index);
+            card.frames.note_done_before(u16::from(index) + 1);
             self.set_keys(card, pair, group)?;
         }
         Ok(())
@@ -324,6 +347,59 @@ impl Link {
         ready.into_iter().try_for_each(|arrived| self.accept(card, arrived, out))
     }
 
+    fn ask_for_groups(&mut self, card: &mut Card) -> Result<()> {
+        const LONGEST_MS: u64 = 300;
+        self.next_number = groups::possible_first(self.next_number);
+        let question = groups::ask(self.own, self.other, TOKEN, DATA_TRAFFIC, self.next_number);
+        self.send_frame(card, &question[..HEAD], &question[HEAD..])?;
+        self.own_groups = OwnGroups::Asked { until: timer::ms() + LONGEST_MS };
+        Ok(())
+    }
+
+    fn start_groups(&mut self, card: &mut Card) -> Result<()> {
+        const STATION: u8 = 0;
+        let first = self.next_number;
+        card.groups.start_at(first, card.registers);
+        let queue = commands::queue(GROUP_QUEUE, STATION, DATA_TRAFFIC, DATA_CHANNEL, Some(first));
+        card.command(commands::QUEUE, &[&queue])?;
+        self.change_station(card, &commands::send_groups(DATA_TRAFFIC, true))?;
+        self.own_groups = OwnGroups::On;
+        Ok(())
+    }
+
+    /// The other side counts from the first frame of a group on, so nothing leaves between the question and the answer.
+    pub fn may_send(&mut self, card: &mut Card) -> Result<bool> {
+        match self.own_groups {
+            OwnGroups::NotAsked if !self.mode.has_priorities() => self.own_groups = OwnGroups::Off,
+            OwnGroups::NotAsked if card.frames.is_empty() => self.ask_for_groups(card)?,
+            OwnGroups::Asked { until } if timer::ms() >= until => self.own_groups = OwnGroups::Off,
+            _ => {}
+        }
+        Ok(match self.own_groups {
+            OwnGroups::NotAsked | OwnGroups::Asked { .. } => false,
+            OwnGroups::On => card.groups.has_room(),
+            OwnGroups::Off => card.groups.is_empty() && card.frames.has_room(),
+        })
+    }
+
+    fn note_sent(&mut self, card: &mut Card, event: &Event) -> Result<()> {
+        let is_other_pace = if event.code == commands::GROUP_WAS_CONFIRMED {
+            let Some(confirmed) = confirmed(&event.data) else { return Ok(()) };
+            card.groups.note_done_before(confirmed.next);
+            self.pace.note(confirmed.sent.into(), confirmed.sent.saturating_sub(confirmed.arrived).into())
+        } else {
+            let Some(sent) = sent(&event.data) else { return Ok(()) };
+            let is_alone = sent.count == 1;
+            match event.queue {
+                GROUP_QUEUE if is_alone => card.groups.note_done_before(sent.next),
+                GROUP_QUEUE => {}
+                _ => card.frames.note_done_before(u16::from(event.index) + 1),
+            }
+            is_alone && self.pace.note(1, sent.is_late.into())
+        };
+        if is_other_pace { self.set_rates(card) } else { Ok(()) }
+    }
+
     fn change_groups(&mut self, card: &mut Card, step: groups::Step, out: &mut impl FnMut(Vec<u8>)) -> Result<()> {
         let mut ready = Vec::new();
         let mut release = |arrived| ready.push(arrived);
@@ -335,7 +411,7 @@ impl Link {
                     before.finish(&mut release);
                 }
                 let answer = groups::accept(self.own, self.other, token, traffic);
-                self.send_frame(card, &answer[..HEAD], &answer[HEAD..], None)?;
+                self.send_frame(card, &answer[..HEAD], &answer[HEAD..])?;
             }
             groups::Step::Asked { .. } => {}
             groups::Step::MovedOn { traffic, first } => {
@@ -343,7 +419,17 @@ impl Link {
                     group.move_to(first, timer::ms(), &mut release);
                 }
             }
-            groups::Step::Ended { traffic } => {
+            groups::Step::Accepted { token: TOKEN } if matches!(self.own_groups, OwnGroups::Asked { .. }) => {
+                self.start_groups(card)?;
+            }
+            groups::Step::Accepted { .. } => {}
+            groups::Step::Refused { .. } => self.own_groups = OwnGroups::Off,
+            groups::Step::Ended { traffic: DATA_TRAFFIC, was_ours: true } => {
+                self.change_station(card, &commands::send_groups(DATA_TRAFFIC, false))?;
+                self.own_groups = OwnGroups::Off;
+            }
+            groups::Step::Ended { was_ours: true, .. } => {}
+            groups::Step::Ended { traffic, was_ours: false } => {
                 if let Some(group) = self.groups.get_mut(usize::from(traffic)).and_then(Option::take) {
                     group.finish(&mut release);
                     self.change_station(card, &commands::end_groups(traffic))?;
@@ -380,7 +466,8 @@ impl Link {
             group.give_up_waiting(now, &mut |arrived| ready.push(arrived));
         }
         self.accept_all(card, ready, out)?;
-        Ok(self.groups.iter().flatten().any(|group| group.is_waiting()))
+        let is_asking = matches!(self.own_groups, OwnGroups::Asked { .. });
+        Ok(is_asking || self.groups.iter().flatten().any(|group| group.is_waiting()))
     }
 
     pub fn handle(&mut self, card: &mut Card, event: &Event, out: &mut impl FnMut(Vec<u8>)) -> Result<()> {
@@ -389,12 +476,7 @@ impl Link {
         match event.code {
             HEARD => self.heard = Heard::read(&event.data).unwrap_or_default(),
             FRAME => return self.receive(card, &event.data, out),
-            commands::SEND => {
-                card.frames.note_done(event.index);
-                if sent(&event.data).is_some_and(|sent| self.pace.note(sent)) {
-                    return self.set_rates(card);
-                }
-            }
+            commands::SEND | commands::GROUP_WAS_CONFIRMED => return self.note_sent(card, event),
             MISSED_BEACONS if event.data.get(4).is_some_and(|&missed| missed > MOST_MISSED) => {
                 return Err(Failure::NotHeard);
             }
@@ -418,7 +500,7 @@ impl Link {
 
     pub fn leave(&mut self, card: &mut Card) {
         let frame = joining::leave(self.own, self.other);
-        _ = self.send_frame(card, &frame[..HEAD], &frame[HEAD..], None);
+        _ = self.send_frame(card, &frame[..HEAD], &frame[HEAD..]);
         _ = card.wait_for(100, |event| event.code == commands::SEND);
     }
 }

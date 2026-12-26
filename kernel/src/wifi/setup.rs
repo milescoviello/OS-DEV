@@ -89,7 +89,7 @@ fn give(card: &mut Card, data: &RadioData) -> Result<()> {
 
 pub fn start_queue(card: &mut Card, queue: u8, station: u8, traffic: u8, channel: u8) -> Result<()> {
     card.registers.write(NEXT_TO_SEND, u32::from(queue) << 8);
-    card.command(commands::QUEUE, &[&commands::queue(queue, station, traffic, channel)]).map(|_| ())
+    card.command(commands::QUEUE, &[&commands::queue(queue, station, traffic, channel, None)]).map(|_| ())
 }
 
 fn configure(card: &mut Card, firmware: &Firmware, radio: &[RadioData], first: Channel) -> Result<()> {

@@ -68,6 +68,8 @@ impl ReceiveRing {
 
 pub struct SendRing {
     queue: usize,
+    count: usize,
+    size: usize,
     descriptors: Buffer,
     buffers: Buffer,
     next: usize,
@@ -76,13 +78,10 @@ pub struct SendRing {
 
 impl SendRing {
     const DESCRIPTOR: usize = 128;
-    const BUFFERS: usize = 32;
-    pub const BUFFER: usize = 8192;
 
-    pub fn new(queue: usize) -> Option<Self> {
-        let (descriptors, buffers) =
-            (Buffer::new(ENTRIES * Self::DESCRIPTOR)?, Buffer::new(Self::BUFFERS * Self::BUFFER)?);
-        Some(Self { queue, descriptors, buffers, next: 0, done: 0 })
+    pub fn new(queue: usize, count: usize, size: usize) -> Option<Self> {
+        let (descriptors, buffers) = (Buffer::new(ENTRIES * Self::DESCRIPTOR)?, Buffer::new(count * size)?);
+        Some(Self { queue, count, size, descriptors, buffers, next: 0, done: 0 })
     }
 
     pub fn start(&mut self, registers: &Registers) {
@@ -95,19 +94,36 @@ impl SendRing {
     }
 
     fn place(&self) -> usize {
-        self.next % Self::BUFFERS * Self::BUFFER
+        self.next % self.count * self.size
     }
 
     pub fn address_of_next(&self) -> u64 {
         self.buffers.address() + self.place() as u64
     }
 
-    pub fn has_room(&self) -> bool {
-        (self.next + ENTRIES - self.done) % ENTRIES < Self::BUFFERS - 1
+    fn on_the_way(&self) -> usize {
+        (self.next + ENTRIES - self.done) % ENTRIES
     }
 
-    pub fn note_done(&mut self, index: u8) {
-        self.done = (usize::from(index) + 1) % ENTRIES;
+    pub fn is_empty(&self) -> bool {
+        self.next == self.done
+    }
+
+    pub fn has_room(&self) -> bool {
+        self.on_the_way() < self.count - 1
+    }
+
+    pub fn start_at(&mut self, number: u16, registers: &Registers) {
+        (self.next, self.done) = (usize::from(number) % ENTRIES, usize::from(number) % ENTRIES);
+        registers.write(NEXT_TO_SEND, (self.queue << 8 | self.next) as u32);
+    }
+
+    /// An answer that comes late names a place that the ring has left already.
+    pub fn note_done_before(&mut self, number: u16) {
+        let place = usize::from(number) % ENTRIES;
+        if (place + ENTRIES - self.done) % ENTRIES <= self.on_the_way() {
+            self.done = place;
+        }
     }
 
     /// The length of a piece has only 12 bits.
@@ -116,7 +132,7 @@ impl SendRing {
         const COUNT: usize = 3;
         const MOST: usize = 20;
         let len: usize = parts.iter().map(|part| part.len()).sum();
-        if len <= first || len > Self::BUFFER {
+        if len <= first || len > self.size {
             return None;
         }
         let mut at = self.place();

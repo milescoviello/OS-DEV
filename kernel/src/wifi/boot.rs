@@ -129,6 +129,7 @@ fn configure(card: &mut Card, device: Device, radio: u32) -> Result<()> {
     card.commands.start(registers);
     card.helper.start(registers);
     card.frames.start(registers);
+    card.groups.start(registers);
     registers.set_internal(SCHEDULER_CONTROL, STARTS_BY_ITSELF | HAS_31_QUEUES);
     registers.set(SHADOW, SHADOWS_ALL);
     Ok(())

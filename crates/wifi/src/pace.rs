@@ -2,6 +2,7 @@ use alloc::vec::Vec;
 
 use crate::bytes::Bytes;
 use crate::channels::Channel;
+use crate::half;
 use crate::modes::{Kind, Mode, Width};
 
 pub const FIRST_SENDER: u32 = 1 << 14;
@@ -133,20 +134,19 @@ impl Pace {
         true
     }
 
-    pub fn note(&mut self, sent: Sent) -> bool {
+    pub fn note(&mut self, sent: u32, late: u32) -> bool {
         const ROUND: u32 = 32;
         const TOO_MANY: u32 = ROUND / 3;
-        const FEW: u32 = ROUND / 8;
-        self.sent += 1;
-        self.late += u32::from(sent.more_tries > 0 || !sent.has_arrived);
-        if self.late > TOO_MANY {
+        self.sent += sent;
+        self.late += late;
+        if self.late > TOO_MANY.max(self.sent / 3) {
             (self.sent, self.late) = (0, 0);
             return self.slow_down();
         }
         if self.sent < ROUND {
             return false;
         }
-        let is_good = self.late <= FEW;
+        let is_good = self.late <= self.sent / 8;
         (self.sent, self.late) = (0, 0);
         is_good && self.speed_up()
     }
@@ -154,14 +154,31 @@ impl Pace {
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Sent {
-    pub has_arrived: bool,
-    pub more_tries: u8,
+    pub count: u8,
+    pub is_late: bool,
+    pub next: u16,
 }
 
 pub fn sent(data: &[u8]) -> Option<Sent> {
-    const STATE: usize = 36;
+    const STATES: usize = 36;
     const DONE: [u8; 2] = [1, 2];
-    Some(Sent { has_arrived: DONE.contains(data.get(STATE)?), more_tries: *data.get(3)? })
+    let &[count, _, _, more_tries, ..] = data else { return None };
+    let is_late = more_tries > 0 || !DONE.contains(data.get(STATES)?);
+    let next = half(data.get(STATES + usize::from(count) * 4..)?)? & 0xFFF;
+    Some(Sent { count, is_late, next })
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Confirmed {
+    pub queue: u16,
+    pub next: u16,
+    pub sent: u8,
+    pub arrived: u8,
+}
+
+pub fn confirmed(data: &[u8]) -> Option<Confirmed> {
+    let [queue, next] = [half(data.get(20..)?)?, half(data.get(22..)?)? & 0xFFF];
+    Some(Confirmed { queue, next, sent: *data.get(24)?, arrived: *data.get(25)? })
 }
 
 #[cfg(test)]
@@ -207,7 +224,7 @@ mod tests {
                 let speed = pace.speed();
                 at_limit += u32::from(speed == limit);
                 above += u32::from(speed > limit);
-                pace.note(Sent { has_arrived: true, more_tries: u8::from(speed > limit) });
+                pace.note(1, u32::from(speed > limit));
             }
             assert!(at_limit > 18_500 && above < 1000, "{limit}: {at_limit} at it and {above} above");
         }
@@ -215,8 +232,10 @@ mod tests {
 
     #[test]
     fn the_answer_to_a_frame_says_how_often_it_was_sent() {
-        let answer = [&[1, 0, 0, 2][..], &[0; 32], &[1, 0]].concat();
-        assert_eq!(sent(&answer), Some(Sent { has_arrived: true, more_tries: 2 }));
-        assert_eq!(sent(&[0; 36]), None);
+        let answer = [&[1, 0, 0, 2][..], &[0; 32], &[1, 0, 9, 10, 0x23, 0xF1, 0, 0]].concat();
+        assert_eq!(sent(&answer), Some(Sent { count: 1, is_late: true, next: 0x123 }));
+        assert_eq!(sent(&answer[..41]), None);
+        let answer = [&[0; 20][..], &[10, 0, 0x23, 1, 30, 28, 0, 0]].concat();
+        assert_eq!(confirmed(&answer), Some(Confirmed { queue: 10, next: 0x123, sent: 30, arrived: 28 }));
     }
 }

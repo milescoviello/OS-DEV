@@ -3,7 +3,7 @@ use alloc::vec::Vec;
 use core::fmt;
 use core::sync::atomic::{AtomicBool, Ordering::Relaxed};
 
-use wifi::commands::{DATA_QUEUE, HELPER_QUEUE};
+use wifi::commands::{DATA_QUEUE, GROUP_QUEUE, HELPER_QUEUE};
 
 use super::copying::*;
 use super::registers::*;
@@ -83,6 +83,7 @@ pub struct Card {
     pub commands: SendRing,
     pub helper: SendRing,
     pub frames: SendRing,
+    pub groups: SendRing,
     pub lengths: Lengths,
     pub keep_warm: Buffer,
     pub firmware_piece: Buffer,
@@ -93,14 +94,17 @@ pub struct Card {
 
 impl Card {
     pub fn new(registers: Registers, device: Device) -> Option<Self> {
+        const LONGEST_FRAME: usize = 2048;
+        const LONGEST_COMMAND: usize = 8192;
         let registers = REGISTERS.get(|| registers);
         msi::connect_only(device, Some(has_news));
         Some(Self {
             registers,
             receiving: ReceiveRing::new()?,
-            commands: SendRing::new(COMMAND_QUEUE)?,
-            helper: SendRing::new(HELPER_QUEUE.into())?,
-            frames: SendRing::new(DATA_QUEUE.into())?,
+            commands: SendRing::new(COMMAND_QUEUE, 32, LONGEST_COMMAND)?,
+            helper: SendRing::new(HELPER_QUEUE.into(), 1, LONGEST_FRAME)?,
+            frames: SendRing::new(DATA_QUEUE.into(), 32, LONGEST_FRAME)?,
+            groups: SendRing::new(GROUP_QUEUE.into(), 128, LONGEST_FRAME)?,
             lengths: Lengths::new()?,
             keep_warm: Buffer::new(4096)?,
             firmware_piece: Buffer::new(FIRMWARE_PIECE)?,

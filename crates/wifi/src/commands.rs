@@ -39,6 +39,8 @@ const HELPER_CONTEXT: u32 = 4;
 pub const ALL_TRAFFIC: u8 = 8;
 pub const DATA_TRAFFIC: u8 = 0;
 pub const DATA_QUEUE: u8 = 5;
+pub const GROUP_QUEUE: u8 = 10;
+pub const GROUP_WAS_CONFIRMED: u8 = 0xC5;
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub enum Action {
@@ -91,11 +93,11 @@ pub fn read_answer(answer: &[u8]) -> Option<&[u8]> {
     answer.get(HEAD..HEAD + usize::from(u16::from_le_bytes([len_low, len_high])))
 }
 
-pub fn queue(queue: u8, station: u8, traffic: u8, channel: u8) -> Vec<u8> {
+pub fn queue(queue: u8, station: u8, traffic: u8, channel: u8, first_of_groups: Option<u16>) -> Vec<u8> {
     const WINDOW: u8 = 64;
     const IS_ON: u8 = 1;
     let start = Bytes::default().u8(0).u8(station).u8(traffic).u8(queue).u8(IS_ON);
-    start.u8(0).u8(channel).u8(WINDOW).zeros(4).0
+    start.u8(first_of_groups.is_some().into()).u8(channel).u8(WINDOW).u16(first_of_groups.unwrap_or(0)).zeros(2).0
 }
 
 pub fn helper_station() -> Vec<u8> {
@@ -203,6 +205,14 @@ pub fn take_groups(traffic: u8, first: u16) -> Vec<u8> {
     change_groups(ADDS, traffic, 0, first)
 }
 
+pub fn send_groups(traffic: u8, is_on: bool) -> Vec<u8> {
+    const CHANGES: u8 = 1;
+    const CHANGES_QUEUES: u8 = 1 << 7 | 1 << 1;
+    let without_groups = if is_on { !(1 << traffic) } else { u16::MAX };
+    let start = Bytes::default().u8(CHANGES).u8(0).u16(without_groups).u32(0).zeros(8).u8(0).u8(CHANGES_QUEUES);
+    start.zeros(2 + 8 + 4 + 8).u32(1 << DATA_QUEUE | 1 << GROUP_QUEUE).0
+}
+
 pub fn end_groups(traffic: u8) -> Vec<u8> {
     const REMOVES: u8 = 1 << 4;
     change_groups(REMOVES, 0, traffic, 0)
@@ -242,6 +252,7 @@ pub fn group_key(group: &GroupKey) -> Vec<u8> {
 }
 
 pub struct Sending<'a> {
+    pub queue: u8,
     pub index: u8,
     pub address: u64,
     pub head: &'a [u8],
@@ -264,7 +275,7 @@ pub fn send(sending: &Sending) -> Vec<u8> {
     const HAS_FILLED_HEAD: u32 = 1 << 20;
     const FILLS_HEAD: u16 = 1 << 13;
     const TO_ALL: u8 = 1 << 0;
-    let &Sending { index, address, head, body_len, key, channel } = sending;
+    let &Sending { queue, index, address, head, body_len, key, channel } = sending;
     let (is_data, has_priority) = (head[0] & 0xF == IS_DATA, head[0] & HAS_PRIORITY != 0);
     let is_to_all = head[4] & TO_ALL != 0;
     let flags = WITHOUT_BLUETOOTH | if is_data && has_priority { 0 } else { NUMBERS_FRAMES };
@@ -273,7 +284,7 @@ pub fn send(sending: &Sending) -> Vec<u8> {
     let flags = flags | if is_to_all { 0 } else { WANTS_ANSWER } | if is_data { USES_RATES } else { 0 };
     let (tries, traffic, stays_awake) = if is_data { (15, DATA_TRAFFIC, 0) } else { (3, ALL_TRAFFIC, 3) };
     let notes = address + NOTES;
-    let start = Bytes::default().u8(SEND).u8(0).u8(index).u8(DATA_QUEUE);
+    let start = Bytes::default().u8(SEND).u8(0).u8(index).u8(queue);
     let start = start.u16((head.len() + body_len) as u16).u16(fills).u32(flags).u32(0).u32(slowest(channel)).u8(0);
     let start = start.u8(if key.is_some() { AES } else { 0 }).u16(0).all(key.unwrap_or(&[0; 16])).u32(0);
     let start = start.u32(FOREVER).u32(notes as u32).u8((notes >> 32) as u8).u8(TRIES_ASKING).u8(tries).u8(traffic);
@@ -326,7 +337,8 @@ mod tests {
         assert_eq!(bluetooth().len(), 8);
         assert_eq!((gathering(false).len(), gathering(true).len()), (92, 92));
         assert_eq!(read_storage(1), [0, 0, 1, 0, 0, 0, 0, 8]);
-        assert_eq!(queue(1, 1, ALL_TRAFFIC, 5), [0, 1, 8, 1, 1, 0, 5, 64, 0, 0, 0, 0]);
+        assert_eq!(queue(1, 1, ALL_TRAFFIC, 5, None), [0, 1, 8, 1, 1, 0, 5, 64, 0, 0, 0, 0]);
+        assert_eq!(queue(10, 0, 0, 1, Some(0x123)), [0, 0, 0, 10, 1, 1, 1, 64, 0x23, 1, 0, 0]);
         let station = helper_station();
         assert_eq!((station.len(), station[4], station[16], station[40]), (44, 4, 1, 2));
         let mode = Mode::default();
@@ -342,8 +354,15 @@ mod tests {
         let channel = Channel { number: 1, is_quiet: false, widest: Width::Mhz20 };
         let head = [&[8, 0x41, 0, 0][..], &[2; 20]].concat();
         let key = [7; 16];
-        let sending =
-            Sending { index: 9, address: 0x3_0000_1000, head: &head, body_len: 100, key: Some(&key), channel };
+        let sending = Sending {
+            queue: DATA_QUEUE,
+            index: 9,
+            address: 0x3_0000_1000,
+            head: &head,
+            body_len: 100,
+            key: Some(&key),
+            channel,
+        };
         let command = send(&sending);
         assert_eq!((command.len(), &command[..4]), (4 + 56 + 24, &[SEND, 0, 9, DATA_QUEUE][..]));
         assert_eq!((&command[4..6], command[21], &command[24..40]), (&[124, 0][..], 2, &key[..]));
