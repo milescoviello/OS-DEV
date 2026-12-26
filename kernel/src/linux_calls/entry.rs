@@ -7,7 +7,7 @@ const FEATURES: u32 = 0xC000_0080;
 const SELECTORS: u32 = 0xC000_0081;
 const ENTRY: u32 = 0xC000_0082;
 const CLEARED_FLAGS: u32 = 0xC000_0084;
-const GS_START: u32 = 0xC000_0101;
+const WAITING_GS_START: u32 = 0xC000_0102;
 
 const HAS_SYSTEM_CALLS: u64 = 1;
 const KERNEL_CODE: u64 = 0x08;
@@ -35,14 +35,14 @@ fn own_stacks() -> &'static Stacks {
     &STACKS[cpu::this()]
 }
 
-/// GS always holds the place of this CPU's stacks. Exchanging it at each entry and exit would go wrong when another
-/// task runs in between.
+/// GS belongs to the program. The place of this CPU's stacks waits next to it, and the entry exchanges the two only until
+/// it has changed the stack: another task can run before the system call is over.
 fn point_gs_at(stacks: &'static Stacks) {
     let address = core::ptr::from_ref(stacks).expose_provenance() as u64;
-    // SAFETY: the kernel uses GS for nothing else.
+    // SAFETY: only the entry uses this register.
     unsafe {
-        if read_register(GS_START) != address {
-            write_register(GS_START, address);
+        if read_register(WAITING_GS_START) != address {
+            write_register(WAITING_GS_START, address);
         }
     }
 }
@@ -74,10 +74,12 @@ pub fn set_up_this_cpu() {
 #[unsafe(naked)]
 unsafe extern "C" fn enter() {
     naked_asm!(
+        "swapgs",
         "mov gs:[8], rsp",
         "mov rsp, gs:[0]",
         "push 0x23",
         "push qword ptr gs:[8]",
+        "swapgs",
         "push r11",
         "push 0x1B",
         "push rcx",

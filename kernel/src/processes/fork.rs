@@ -37,7 +37,8 @@ fn add_task(child: Process, start: Registers) -> Option<&'static mut Task> {
     let new = threads::add_task(child, start)?;
     // SAFETY: the running task stays while it runs.
     let own = unsafe { &*task::current() };
-    (new.sig_blocked, new.fs_base, new.robust) = (own.sig_blocked, own.fs_base, own.robust);
+    (new.sig_blocked, new.robust) = (own.sig_blocked, own.robust);
+    (new.fs_base, new.gs_base) = (own.fs_base, own.gs_base);
     (new.sig_alt_base, new.sig_alt_size) = (own.sig_alt_base, own.sig_alt_size);
     task::float_state::copy_own(new);
     Some(new)

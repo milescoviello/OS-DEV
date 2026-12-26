@@ -3,6 +3,7 @@ use alloc::vec::Vec;
 use super::errors::*;
 use super::{Arguments, calls};
 use crate::memory::frames;
+use crate::task::thread_pointer;
 use crate::{cpu, descriptors, mappings, processes, random, task, timer, user};
 
 fn describe_system(a: &Arguments) -> Result<(), Errno> {
@@ -66,6 +67,20 @@ fn choose_cpus(a: &Arguments) -> Result<(), Errno> {
     (task::set_own_affinity(mask) == 0).then_some(()).ok_or(EINVAL)
 }
 
+fn use_thread_register(a: &Arguments) -> Result<(), Errno> {
+    const SET_GS: i32 = 0x1001;
+    const SET_FS: i32 = 0x1002;
+    const GET_FS: i32 = 0x1003;
+    const GET_GS: i32 = 0x1004;
+    match a.int(0) {
+        SET_GS => thread_pointer::change_second(a.word(1)).ok_or(EPERM),
+        SET_FS => thread_pointer::change(a.word(1)).ok_or(EPERM),
+        GET_FS => a.write(1, thread_pointer::saved()),
+        GET_GS => a.write(1, thread_pointer::saved_second()),
+        _ => Err(EINVAL),
+    }
+}
+
 fn change_process(a: &Arguments) {
     const SET_NAME: i32 = 15;
     if let (SET_NAME, Ok(name)) = (a.int(0), a.text(1)) {
@@ -97,7 +112,7 @@ calls! {
     sched_setscheduler 144 |_a| => ();
     sched_getscheduler 145 |_a| => ();
     prctl 157 |a| => change_process(a);
-    arch_prctl 158 |a| => { if a.int(0) != 0x1002 { return Err(EINVAL) }; task::thread_pointer::change(a.word(1)) };
+    arch_prctl 158 |a| => use_thread_register(a)?;
     sched_setaffinity 203 |a| => choose_cpus(a)?;
     sched_getaffinity 204 |a| => cpus(a)?;
     ioprio_set 251 |_a| => ();

@@ -139,7 +139,7 @@ calls! {
     SYS_join THREAD |a| => threads::join_own(a.int(0));
     SYS_thread_exit NOTHING |_a| => threads::thread_exit();
     SYS_set_tid_address NOTHING |a| => threads::set_tid_address(a.word(0));
-    SYS_set_tls NOTHING |a| => thread_pointer::change(a.word(0));
+    SYS_set_tls NOTHING |a| => thread_pointer::change(a.word(0))?;
     SYS_set_robust_list NOTHING |a| => task::set_robust_list(a.word(0));
     SYS_prctl NOTHING |a| => names::prctl(a.int(0), a.word(1));
     SYS_nice STDIO |a| => task::task_set_nice(a.int(0));
