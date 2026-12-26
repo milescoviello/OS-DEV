@@ -345,3 +345,5 @@ pub const SYS_ws_serve: u32 = 345;
 pub const SYS_unix_shutdown: u32 = 346;
 pub const SYS_unix_unlisten: u32 = 347;
 pub const SYS_linux_run: u32 = 348;
+pub const SYS_gfx_room: u32 = 349;
+pub const SYS_wheel: u32 = 350;

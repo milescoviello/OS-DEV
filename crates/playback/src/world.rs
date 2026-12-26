@@ -373,6 +373,8 @@ impl World {
             SYS_setkbmode => 0,
             SYS_mouse => self.mouse(),
             SYS_mouse_rel => self.mouse_moves(),
+            SYS_gfx_room => -1,
+            SYS_wheel => 0,
             SYS_pcm_avail => self.free_sound_frames() as i64,
             SYS_pcm_stream => self.play_frames(a, b),
             SYS_sleep => {

@@ -10,7 +10,7 @@ use crate::value::{contains, is};
 
 const MAX_ZOOM: i32 = 4;
 const MAX_QUERY: usize = 39;
-const LINE: i32 = 40;
+pub const LINE: i32 = 40;
 const END: i32 = 1 << 24;
 const SAVED_PAGE: &[u8] = b"PAGE.TXT";
 
@@ -72,13 +72,17 @@ impl<P: Platform> Browser<P> {
         if matches!(self.mode, Mode::Address { .. }) {
             self.mode = Mode::Browsing;
         }
+        if let Some(link) = self.link_at(x, y) {
+            self.follow(link);
+        }
+    }
+
+    pub(crate) fn link_at(&mut self, x: i32, y: i32) -> Option<usize> {
         let areas = &self.document().positions.areas;
         let is_hit = |area: &&crate::document::LinkArea| {
             (area.x..area.x + area.width).contains(&x) && (area.y..area.y + area.height).contains(&y)
         };
-        if let Some(link) = areas.iter().find(is_hit).map(|area| area.link) {
-            self.follow(link);
-        }
+        areas.iter().find(is_hit).map(|area| area.link)
     }
 
     fn follow(&mut self, link: usize) {

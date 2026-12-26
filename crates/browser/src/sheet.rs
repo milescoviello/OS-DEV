@@ -4,7 +4,7 @@ use web::attributes;
 use web::css::{Selector, class_count, has_classes};
 use web::text::trim;
 
-use crate::style::Style;
+use crate::style::{Align, Style};
 use crate::value::{Viewport, is, starts};
 
 const MAX_RULES: usize = 160;
@@ -88,8 +88,11 @@ pub struct RootStyle {
     pub color: Option<u32>,
     pub background: Option<u32>,
     pub width: i32,
+    pub max_width: i32,
     pub auto_margins: crate::style::Sides,
     pub margin_top: i32,
+    pub padding: crate::style::Padding,
+    pub align: Option<Align>,
 }
 
 fn is_space(byte: u8) -> bool {
@@ -303,8 +306,9 @@ impl Sheet {
     pub fn style(&self, element: Element, ancestors: &[impl Ancestor]) -> Style {
         const PADDING: usize = PROPERTIES.len();
         const AUTO_MARGINS: usize = PADDING + 1;
+        const MAX_WIDTH: usize = AUTO_MARGINS + 1;
         let mut style = Style::default();
-        let mut best = [0; AUTO_MARGINS + 1];
+        let mut best = [0; MAX_WIDTH + 1];
         for rule in self.matching(element, ancestors) {
             let new = &rule.style;
             let mut wins = |is_set: bool, group: Group, slot: usize| {
@@ -337,6 +341,9 @@ impl Sheet {
             take!(Spaces, new.spaces.is_some(), spaces);
             take!(Width, new.width > 0, width);
             take!(Height, new.height > 0, height);
+            if wins(new.max_width > 0, Group::Width, MAX_WIDTH) {
+                style.max_width = new.max_width;
+            }
             if wins(new.auto_margins.any(), Group::Indent, AUTO_MARGINS) {
                 style.auto_margins = new.auto_margins;
             }
@@ -359,6 +366,13 @@ impl Sheet {
             if style.width > 0 {
                 root.width = style.width;
             }
+            if style.max_width > 0 {
+                root.max_width = style.max_width;
+            }
+            if style.padding != crate::style::Padding::default() {
+                root.padding = style.padding;
+            }
+            root.align = style.align.or(root.align);
             if style.auto_margins.any() {
                 root.auto_margins = style.auto_margins;
             }

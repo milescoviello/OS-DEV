@@ -58,6 +58,18 @@ impl Programs for Kernel {
         screen::picture_size(program)
     }
 
+    fn follows_window(&self, program: Process) -> bool {
+        screen::follows_window(program)
+    }
+
+    fn set_room(&mut self, program: Process, size: [i32; 2]) {
+        screen::set_room(program, size);
+    }
+
+    fn turn_wheel(&mut self, program: Process, turns: i32) {
+        screen::turn_wheel(program, turns);
+    }
+
     fn draw_picture(&self, program: Process, surface: &mut Surface, x: i32, y: i32, scale: i32) {
         screen::draw_picture(program, surface, x, y, scale);
     }

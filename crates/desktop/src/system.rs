@@ -70,6 +70,9 @@ pub trait Programs {
 
     fn take_change(&mut self, program: Self::Program) -> bool;
     fn picture_size(&self, program: Self::Program) -> Option<[i32; 2]>;
+    fn follows_window(&self, program: Self::Program) -> bool;
+    fn set_room(&mut self, program: Self::Program, size: [i32; 2]);
+    fn turn_wheel(&mut self, program: Self::Program, turns: i32);
     fn draw_picture(&self, program: Self::Program, surface: &mut Surface, x: i32, y: i32, scale: i32);
     fn text_size(&self, program: Self::Program) -> [i32; 2];
     fn set_text_size(&mut self, program: Self::Program, size: [i32; 2]);

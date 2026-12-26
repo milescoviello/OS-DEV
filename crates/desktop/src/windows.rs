@@ -78,6 +78,10 @@ impl<P: Copy> Window<P> {
         Area::new(x + 6, y + TITLE_HEIGHT + 6, width - 14, height - TITLE_HEIGHT - 14)
     }
 
+    pub fn picture_room(&self) -> [i32; 2] {
+        [self.area.width - 12, self.area.height - TITLE_HEIGHT - 12]
+    }
+
     pub fn put(&mut self, area: Area) {
         self.restores_to = self.restores_to.or(Some(self.area));
         self.area = area;

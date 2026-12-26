@@ -162,3 +162,112 @@ fn a_page_cannot_accept_an_unknown_authority_itself() {
     keys(&mut browser, "\t\n");
     assert!(browser.take_wanted().is_none_or(|wanted| !wanted.accepts_unknown_root));
 }
+
+const LINES: &str = "one two three\nfour five\n";
+
+fn point(browser: &mut Browser<Files>, column: i32, line: i32) -> [i32; 2] {
+    draw(browser);
+    [12 + column * 8, 40 + line * 18]
+}
+
+fn long_page() -> (Browser<Files>, Files) {
+    open("A.TXT", &LINES.repeat(100))
+}
+
+#[test]
+fn a_drag_over_words_copies_them() {
+    let (mut browser, _) = open("A.TXT", LINES);
+    let ([x, y], [to_x, to_y]) = (point(&mut browser, 4, 0), point(&mut browser, 0, 1));
+    let before = draw(&mut browser);
+    assert_eq!(browser.press(x, y), None);
+    browser.drag(to_x, to_y);
+    assert!(draw(&mut browser) != before);
+    assert_eq!(browser.release().unwrap(), b"two three\nfour");
+    assert_eq!((browser.press(to_x, to_y), browser.release()), (None, None));
+}
+
+#[test]
+fn a_second_press_on_a_word_copies_it() {
+    let (mut browser, _) = open("A.TXT", LINES);
+    let [x, y] = point(&mut browser, 9, 0);
+    assert_eq!((browser.press(x, y), browser.release()), (None, None));
+    assert_eq!(browser.press(x, y).unwrap(), b"three");
+}
+
+#[test]
+fn a_link_is_copied_with_its_whole_address() {
+    let mut browser = Browser::new(Files::default(), b"https://site.test/a/b");
+    browser.take_wanted();
+    browser.deliver(page("<a href='next?x=1'>next</a> <a href='mailto:a@site.test'>mail</a> word"));
+    let [x, y] = point(&mut browser, 1, 0);
+    assert_eq!(browser.copy_link(x, y).unwrap(), b"https://site.test/a/next?x=1");
+    assert_eq!(browser.copy_link(x + 40, y).unwrap(), b"mailto:a@site.test");
+    assert_eq!(browser.copy_link(x + 80, y), None);
+}
+
+#[test]
+fn a_turn_of_the_wheel_is_three_lines() {
+    let ((mut wheel, _), (mut lines, _)) = (long_page(), long_page());
+    draw(&mut wheel);
+    draw(&mut lines);
+    wheel.turn_wheel(-2);
+    keys(&mut lines, "jjjjjj");
+    assert!(draw(&mut wheel) == draw(&mut lines));
+    wheel.turn_wheel(5);
+    keys(&mut lines, "g");
+    assert!(draw(&mut wheel) == draw(&mut lines));
+}
+
+#[test]
+fn the_scroll_bar_goes_where_it_is_dragged() {
+    let ((mut dragged, _), (mut end, _)) = (long_page(), long_page());
+    let start = draw(&mut dragged);
+    draw(&mut end);
+    dragged.press(WIDTH as i32 - 4, 40);
+    dragged.drag(WIDTH as i32 - 4, HEIGHT as i32);
+    keys(&mut end, "G");
+    draw(&mut end);
+    assert!(draw(&mut dragged) == draw(&mut end));
+    dragged.drag(WIDTH as i32 - 4, 0);
+    assert_eq!(dragged.release(), None);
+    assert!(draw(&mut dragged) == start);
+}
+
+#[test]
+fn pasted_text_goes_into_the_address_or_the_field() {
+    let mut browser = Browser::new(Files::default(), b"https://site.test/");
+    browser.take_wanted();
+    browser.deliver(page("<input id=a value=xy>"));
+    browser.paste(b"https://other.test/\n");
+    keys(&mut browser, "a\n");
+    assert_eq!(browser.take_wanted(), wanted("https://other.test/a", false));
+    let (mut browser, files) = open("A.HTM", "<input id=a value=xy>");
+    keys(&mut browser, "\t\n\x13");
+    browser.paste(b"12\n3");
+    keys(&mut browser, "\x1b");
+    assert_eq!(text(&mut browser, &files), "[x123y]");
+}
+
+#[test]
+fn a_narrower_window_shows_the_same_words() {
+    let (mut browser, files) = open("A.HTM", "<p>one two three four five six seven eight nine ten</p>");
+    let before = text(&mut browser, &files);
+    let mut pixels = vec![0; 200 * HEIGHT];
+    browser.render(&mut Surface::new(&mut pixels, 200));
+    assert_eq!(text(&mut browser, &files), before);
+}
+
+#[test]
+fn the_page_itself_has_the_box_that_its_stylesheet_asks_for() {
+    let body = "body{max-width:20em;margin:auto;padding:100px 2em 2em;text-align:center}";
+    let (mut browser, _) = open("A.HTM", &format!("<style>{body}</style><body><p>word</p></body>"));
+    let pixels = draw(&mut browser);
+    let is_dark = |at: &usize| pixels[*at] & 0xFF < 0x80;
+    let below_bar = 31 * WIDTH;
+    let dark: Vec<usize> = (below_bar..pixels.len()).filter(is_dark).collect();
+    let (first, last) = (dark[0], dark[dark.len() - 1]);
+    let columns: Vec<usize> = dark.iter().map(|at| at % WIDTH).collect();
+    let middle = (columns.iter().min().unwrap() + columns.iter().max().unwrap()) / 2;
+    assert!((310..=326).contains(&middle), "the word is around column {middle}");
+    assert!(first / WIDTH > 130 && last / WIDTH < 170, "the word is in the rows {} to {}", first / WIDTH, last / WIDTH);
+}

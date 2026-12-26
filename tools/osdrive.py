@@ -42,6 +42,7 @@ f9 Apps menu, f12 screenshot-to-disk.
 import argparse, json, os, socket, subprocess, sys, tempfile, time, shutil
 
 SCREEN_W, SCREEN_H = 1280, 960
+HELD = 0.12  # programs look at the buttons every 25 ms or so
 
 _UNSHIFTED = {" ": "spc", ".": "dot", "/": "slash", "-": "minus", "=": "equal",
               ";": "semicolon", "'": "apostrophe", ",": "comma", "`": "grave_accent",
@@ -89,7 +90,7 @@ class Qmp:
     def click(self, x, y, n=1):
         self._ev(self._abs(x, y)); time.sleep(0.06)
         for _ in range(n):
-            self._ev([{"type": "btn", "data": {"down": True, "button": "left"}}])
+            self._ev([{"type": "btn", "data": {"down": True, "button": "left"}}]); time.sleep(HELD)
             self._ev([{"type": "btn", "data": {"down": False, "button": "left"}}])
             time.sleep(0.05)
     def drag(self, x0, y0, x1, y1):
@@ -108,12 +109,12 @@ class Qmp:
 
     def mclick(self, x, y):
         self._ev(self._abs(x, y)); time.sleep(0.06)
-        self._ev([{"type": "btn", "data": {"down": True, "button": "middle"}}])
+        self._ev([{"type": "btn", "data": {"down": True, "button": "middle"}}]); time.sleep(HELD)
         self._ev([{"type": "btn", "data": {"down": False, "button": "middle"}}])
         time.sleep(0.05)
     def rclick(self, x, y):
         self._ev(self._abs(x, y)); time.sleep(0.06)
-        self._ev([{"type": "btn", "data": {"down": True, "button": "right"}}])
+        self._ev([{"type": "btn", "data": {"down": True, "button": "right"}}]); time.sleep(HELD)
         self._ev([{"type": "btn", "data": {"down": False, "button": "right"}}])
         time.sleep(0.05)
     def wheel(self, x, y, n):
@@ -163,7 +164,8 @@ def main():
     mon_sock, qmp_sock, slog, ppm = (os.path.join(tmp, n) for n in
                                      ("mon.sock", "qmp.sock", "serial.log", "shot.ppm"))
     netdev = "user,id=net0" + (",hostfwd=" + args.hostfwd if args.hostfwd else "")
-    qcmd = [qemu, "-snapshot", "-no-reboot", "-no-shutdown", "-m", "256M", "-smp", "4", "-kernel", args.kernel,
+    qcmd = [qemu, "-accel", "kvm", "-accel", "tcg", "-snapshot", "-no-reboot", "-no-shutdown", "-m", "256M", "-smp", "4", "-kernel", args.kernel,
+        "-append", "fbres=%dx%d" % (SCREEN_W, SCREEN_H),
         ] + (["-cpu", args.cpu] if args.cpu else []) + [
         "-drive", "file=%s,format=raw,if=ide" % args.disk,
         "-netdev", netdev, "-device", "e1000,netdev=net0",

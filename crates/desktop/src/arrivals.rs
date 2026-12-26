@@ -124,6 +124,9 @@ impl<S: System> Desktop<S> {
             let Some(program) = window.program() else { continue };
             self.needs_drawing |= self.system.take_change(program);
             let Some(size) = self.system.picture_size(program) else { continue };
+            if self.system.follows_window(program) {
+                continue;
+            }
             let scale = picture_scale(size);
             let [width, height] = [size[0] * scale + 12, size[1] * scale + TITLE_HEIGHT + 12];
             if [window.area.width, window.area.height] != [width, height] {

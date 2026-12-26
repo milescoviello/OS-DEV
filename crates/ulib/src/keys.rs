@@ -1,5 +1,5 @@
 use crate::calls::ask;
-use abi::{SYS_getkbevent, SYS_mouse, SYS_mouse_rel, SYS_pollkey, SYS_setkbmode};
+use abi::{SYS_getkbevent, SYS_mouse, SYS_mouse_rel, SYS_pollkey, SYS_setkbmode, SYS_wheel};
 
 pub const UP: u8 = 0x11;
 pub const DOWN: u8 = 0x12;
@@ -90,6 +90,7 @@ pub struct Mouse {
     pub y: i32,
     pub is_left_down: bool,
     pub is_right_down: bool,
+    pub is_middle_down: bool,
 }
 
 pub fn mouse() -> Mouse {
@@ -100,6 +101,7 @@ pub fn mouse() -> Mouse {
         y: ((state >> 16) as i16).into(),
         is_left_down: buttons & 1 != 0,
         is_right_down: buttons & 2 != 0,
+        is_middle_down: buttons & 4 != 0,
     }
 }
 
@@ -115,6 +117,10 @@ impl Clicks {
         self.was_down = is_left_down;
         (is_new && x >= 0).then_some([x, y])
     }
+}
+
+pub fn wheel_turns_up() -> i32 {
+    ask(SYS_wheel, []) as i32
 }
 
 pub fn mouse_moves() -> [i32; 2] {

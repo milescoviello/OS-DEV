@@ -11,6 +11,7 @@ use crate::markdown;
 use crate::network::{self, Loaded};
 use crate::paint::Painter;
 use crate::platform::Platform;
+use crate::pointer::{Held, Press, ScrollBar};
 use crate::surface::Surface;
 use crate::value::Viewport;
 
@@ -69,7 +70,10 @@ pub struct Browser<P: Platform> {
     pub(crate) current: Vec<u8>,
     pub(crate) certificate: Option<Certificate>,
     status: Vec<u8>,
-    content_height: i32,
+    pub(crate) content_height: i32,
+    pub(crate) bar: Option<ScrollBar>,
+    pub(crate) held: Held,
+    pub(crate) last_press: Option<Press>,
     back: Vec<Vec<u8>>,
     forward: Vec<Vec<u8>>,
     redirects: usize,
@@ -109,6 +113,9 @@ impl<P: Platform> Browser<P> {
             certificate: None,
             status: Vec::new(),
             content_height: 0,
+            bar: None,
+            held: Held::Nothing,
+            last_press: None,
             back: Vec::new(),
             forward: Vec::new(),
             redirects: 0,
@@ -465,23 +472,29 @@ impl<P: Platform> Browser<P> {
         let root = self.document().page.sheet.root();
         let background = root.background.unwrap_or(WHITE);
         let (width, height) = (surface.width(), surface.height());
+        self.bar = None;
         surface.fill(0, 0, width, height, background);
         self.bar(surface);
         let (mut left, mut right) = (10, width - 14);
         let (mut top, bottom) = (BAR + 6, height - 8);
         self.document().viewport = Viewport { width: right - left, height: bottom - top };
-        if root.width > 0 && root.width < right - left {
-            let slack = right - left - root.width;
+        let limits = [root.width, root.max_width];
+        let sides = root.padding.left + root.padding.right;
+        let width = limits.into_iter().filter(|&width| width > 0).min().map(|width| width + sides);
+        if let Some(width) = width.filter(|&width| width < right - left) {
+            let slack = right - left - width;
             left += match (root.auto_margins.left, root.auto_margins.right) {
                 (true, true) => slack / 2,
                 (true, false) => slack,
                 _ => 0,
             };
-            right = left + root.width;
+            right = left + width;
         }
+        (left, right) = (left + root.padding.left, right - root.padding.right);
         top += root.margin_top;
-        self.view_height = bottom - top;
+        self.view_height = (bottom - top).max(0);
         self.document().positions.areas.clear();
+        self.document().positions.words.clear();
         if self.document().is_loading {
             return surface.text(left, top + 12, b"Loading...", 0x4A_6A9A, None, 2);
         }
@@ -508,6 +521,7 @@ impl<P: Platform> Browser<P> {
             background,
             selected: document.selected,
             found: document.found,
+            marked: document.marked,
             query: &query,
         };
         self.content_height = if document.shows_source {
@@ -518,7 +532,7 @@ impl<P: Platform> Browser<P> {
             painter.frame(&movie.image, movie.frame(), left..left + width, start..start + height);
             height
         } else {
-            let mut flow = Flow::new(page, &document.pictures, zoom, left, right, top - scroll);
+            let mut flow = Flow::new(page, &document.pictures, zoom, left, right, top - scroll + root.padding.top);
             flow.run(&mut painter);
             flow.y + flow.line - (top - scroll)
         };
@@ -529,12 +543,16 @@ impl<P: Platform> Browser<P> {
         }
     }
 
-    fn scrollbar(&self, surface: &mut Surface, top: i32, bottom: i32, most: i32) {
+    pub(crate) fn thumb(&self, track: i32) -> i32 {
+        (i64::from(track) * i64::from(self.view_height) / i64::from(self.content_height)).max(16) as i32
+    }
+
+    fn scrollbar(&mut self, surface: &mut Surface, top: i32, bottom: i32, most: i32) {
         let x = surface.width() - 6;
+        self.bar = Some(ScrollBar { x, top, bottom });
         let track = bottom - top;
         surface.fill(x, top, SCROLLBAR, track, 0xD8_DCE4);
-        let share = |part: i32, whole: i32| (i64::from(track) * i64::from(part) / i64::from(whole)) as i32;
-        let thumb = share(self.view_height, self.content_height).max(16);
+        let thumb = self.thumb(track);
         let y = (i64::from(track - thumb) * i64::from(self.scroll) / i64::from(most)) as i32;
         surface.fill(x, top + y, SCROLLBAR, thumb, 0x88_93A4);
     }

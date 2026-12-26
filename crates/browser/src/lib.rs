@@ -18,6 +18,7 @@ mod paint;
 mod parse;
 mod picture;
 mod platform;
+mod pointer;
 mod script;
 mod sheet;
 mod style;

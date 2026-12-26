@@ -23,11 +23,21 @@ pub struct LinkArea {
     pub link: usize,
 }
 
+#[derive(Clone, Copy)]
+pub struct WordArea {
+    pub x: i32,
+    pub y: i32,
+    pub width: i32,
+    pub height: i32,
+    pub at: usize,
+}
+
 #[derive(Default)]
 pub struct Positions {
     pub tokens: Vec<i32>,
     pub links: Vec<Option<i32>>,
     pub areas: Vec<LinkArea>,
+    pub words: Vec<WordArea>,
 }
 
 pub struct Movie {
@@ -62,6 +72,7 @@ pub struct Document<P> {
     pub written: Vec<u8>,
     pub selected: Option<usize>,
     pub found: Option<usize>,
+    pub marked: Option<[usize; 2]>,
     pub shows_source: bool,
     pub positions: Positions,
 }
@@ -86,6 +97,7 @@ impl<P: Platform> Document<P> {
             written: Vec::new(),
             selected: None,
             found: None,
+            marked: None,
             shows_source: false,
             positions: Positions::default(),
         }
@@ -107,6 +119,7 @@ impl<P: Platform> Document<P> {
         self.movie = None;
         self.selected = None;
         self.found = None;
+        self.marked = None;
         self.shows_source = false;
         self.positions.links.clear();
     }

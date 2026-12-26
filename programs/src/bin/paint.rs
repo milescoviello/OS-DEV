@@ -154,7 +154,7 @@ impl Painter {
         }
     }
 
-    fn follow(&mut self, Mouse { x, y, is_left_down, is_right_down }: Mouse) {
+    fn follow(&mut self, Mouse { x, y, is_left_down, is_right_down, .. }: Mouse) {
         const EXTRA_WIDTH_OF_RUBBER: i32 = 2;
         let is_inside = x >= 0 && y >= 0;
         if is_inside && is_left_down {

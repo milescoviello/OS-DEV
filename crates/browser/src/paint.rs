@@ -3,7 +3,7 @@ use core::ops::Range;
 use image::Image;
 use web::css::Border;
 
-use crate::document::{LinkArea, Positions};
+use crate::document::{LinkArea, Positions, WordArea};
 use crate::layout::GLYPH;
 use crate::style::{Look, Underline};
 use crate::surface::Surface;
@@ -11,6 +11,7 @@ use crate::token::{Page, Word};
 use crate::value::contains;
 
 const MAX_AREAS: usize = 1024;
+const MAX_WORDS: usize = 8192;
 const MOST_WORD: usize = 71;
 const TOP: u8 = 1;
 const RIGHT: u8 = 2;
@@ -22,6 +23,7 @@ const SELECTED: u32 = 0xFF_E9A8;
 const SELECTED_BORDER: u32 = 0xC0_8000;
 const FOUND: u32 = 0x7F_C0FF;
 const MATCHING: u32 = 0xCD_E8FF;
+const CHOSEN: u32 = 0xA8_CCFF;
 
 pub struct ShownWord {
     pub at: usize,
@@ -43,6 +45,7 @@ pub struct Painter<'a, 'b> {
     pub background: u32,
     pub selected: Option<usize>,
     pub found: Option<usize>,
+    pub marked: Option<[usize; 2]>,
     pub query: &'a [u8],
 }
 
@@ -123,7 +126,9 @@ impl Painter<'_, '_> {
             None => plain,
         };
         let is_match = || self.found.is_some() && !self.query.is_empty() && contains(page.word(word), self.query);
+        let is_chosen = self.marked.is_some_and(|[a, b]| (a.min(b)..=a.max(b)).contains(&shown.at));
         let background = match word.link {
+            _ if is_chosen => CHOSEN,
             Some(link) if word.look == Look::Link && self.selected == Some(link) => SELECTED,
             _ if self.found == Some(shown.at) => FOUND,
             _ if is_match() => MATCHING,
@@ -148,6 +153,9 @@ impl Painter<'_, '_> {
         let (color, background) = self.word_colors(page, word, shown);
         let text = &page.word(word)[..shown.len.min(MOST_WORD)];
         let width = shown.len as i32 * GLYPH * scale;
+        if self.positions.words.len() < MAX_WORDS {
+            self.positions.words.push(WordArea { x, y, width, height: line, at: shown.at });
+        }
         let shift = match word.look {
             Look::Below => 5,
             Look::Above => -4,
