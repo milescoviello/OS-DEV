@@ -1,9 +1,30 @@
+use super::loader::LONGEST_LINE;
+
+/// The boot loader's copy is in memory that programs get later.
+#[derive(Clone)]
+struct Line([u8; LONGEST_LINE]);
+
+impl Default for Line {
+    fn default() -> Self {
+        Self([b' '; LONGEST_LINE])
+    }
+}
+
+impl Line {
+    fn copy(line: &[u8]) -> Self {
+        let mut copy = Self::default();
+        copy.0.iter_mut().zip(line).for_each(|(to, from)| *to = *from);
+        copy
+    }
+}
+
 macro_rules! options {
     ($($name:ident)*) => {
         #[derive(Clone, Default)]
         pub struct Options {
             $(pub $name: bool,)*
             pub screen: [u16; 2],
+            line: Line,
         }
 
         impl Options {
@@ -17,11 +38,11 @@ macro_rules! options {
 }
 
 options! {
-    fatjournaltest faultvaddr featuretest gdbstub glverbose journalguest kstackover netcon nodisk nodma nonetdemo
+    fatjournaltest faultvaddr featuretest gdbstub journalguest kstackover netcon nodisk nodma nonetdemo
     nvexec polltrace probes readers selftest smeptest smpschedtest smpthreadtest unixverbose ustackover
     watchdog wxtest lxabitest lxask lxbash lxbuildtest lxclaudetest lxdesktop lxdns lxdrm lxedit
     lxgcctest lxgl lxgtk3 lxhist lxinettest lxjava lxmapcmp lxnettrace lxnodetest lxnvdrm lxout lxport
-    lxstress lxtooltest ffgpu ffshot ffshow fftest ffurl ffwl wlraw wltest
+    lxstress lxtooltest ffshot ffshow fftest ffurl ffwl wlraw wltest
 }
 
 fn size(text: &[u8]) -> Option<[u16; 2]> {
@@ -31,7 +52,7 @@ fn size(text: &[u8]) -> Option<[u16; 2]> {
 
 impl Options {
     pub fn parse(line: &[u8]) -> Self {
-        let mut options = Self::default();
+        let mut options = Self { line: Line::copy(line), ..Self::default() };
         for word in line.split(|&byte| byte == b' ') {
             match word.strip_prefix(b"fbres=") {
                 Some(text) => options.screen = size(text).unwrap_or_default(),
@@ -39,6 +60,10 @@ impl Options {
             }
         }
         options
+    }
+
+    pub fn variables(&self) -> impl Iterator<Item = &[u8]> {
+        self.line.0.split(|&byte| byte == b' ').filter_map(|word| word.strip_prefix(b"env="))
     }
 
     pub fn starts_browser(&self) -> bool {
@@ -82,10 +107,11 @@ mod tests {
 
     #[test]
     fn options_are_whole_words() {
-        let options = Options::parse(b"build/kernel32.elf nodma  nonetdemo lxgtk3 fbres=1280x800");
+        let options = Options::parse(b"build/kernel32.elf nodma  nonetdemo lxgtk3 fbres=1280x800 env=A=B=C env=D=");
         assert!(options.nodma && options.nonetdemo && options.lxgtk3);
         assert!(!options.nodisk && !options.probes && !options.lxgl && !options.starts_linux());
         assert_eq!(options.screen, [1280, 800]);
+        assert!(options.variables().eq([&b"A=B=C"[..], b"D="]));
     }
 
     #[test]

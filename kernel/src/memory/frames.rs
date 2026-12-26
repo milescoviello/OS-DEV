@@ -88,6 +88,11 @@ impl Frame {
         Some(frame)
     }
 
+    pub fn zeroed_run(len: u64) -> Option<impl Iterator<Item = Self>> {
+        let first = zeroed_run(len)?;
+        Some((0..len).map(move |index| Self(first + index * PAGE)))
+    }
+
     /// One more user of a frame that is already in use.
     pub fn shared(address: u64) -> Option<Self> {
         is_counted(address).then(|| {

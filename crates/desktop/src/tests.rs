@@ -5,10 +5,12 @@ use std::vec::Vec;
 
 use testkit::{Fold, Recording, Rng};
 
+use crate::Area;
 use crate::Desktop;
 use crate::keys::linux_code;
 use crate::wallpaper;
 use crate::windows::Content;
+use crate::windows::TITLE_HEIGHT;
 use machine::{CLIENTS, HEIGHT, Machine, PICTURE, PROGRAMS, WIDTH};
 
 const SESSIONS: u64 = 60;
@@ -309,6 +311,27 @@ fn a_client_has_one_window_on_all_workspaces_until_it_ends() {
     desktop.system.clients[0].is_used = false;
     desktop.step();
     assert_eq!(count(&desktop), 0);
+}
+
+#[test]
+fn the_window_of_a_client_follows_its_size_until_it_fills_the_screen() {
+    let mut desktop = new_desktop();
+    let client = |size| machine::FakeClient { is_used: true, is_ready: true, size, process: 9, ..Default::default() };
+    let canvas = |desktop: &Test| {
+        let window = desktop.windows.everywhere().find(|window| window.client() == Some(0)).unwrap();
+        [window.canvas().width, window.canvas().height]
+    };
+    desktop.system.clients[0] = client([1, 1]);
+    desktop.step();
+    assert_eq!(canvas(&desktop), [1, 1]);
+    desktop.system.clients[0] = client([300, 200]);
+    desktop.step();
+    assert_eq!(canvas(&desktop), [300, 200]);
+    let whole = Area::new(0, 0, 640, 400);
+    desktop.windows.list_mut().iter_mut().filter(|window| window.client() == Some(0)).for_each(|it| it.put(whole));
+    desktop.system.clients[0] = client([310, 210]);
+    desktop.step();
+    assert_eq!(canvas(&desktop), [626, 400 - TITLE_HEIGHT - 14]);
 }
 
 #[test]

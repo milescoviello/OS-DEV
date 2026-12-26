@@ -14,7 +14,7 @@ expect_no "TLB shootdown timed out|WOULD NOT START" "nothing timed out, and ever
 "$QEMU" -cpu help | grep -q '^  max' || { echo "SKIP: this QEMU has no -cpu max"; finish "Linux programs"; }
 
 boot probes 900 "TLB shootdowns performed" -cpu max -m 1G $LINUX $NETWORK
-expect_probes $(build/lxroot/lxprobes | sed -n 's/^  *//p' | grep -vxE 'lx(stress|mapcmp|blocked|fault|wlraw|drm|nvdrm|port|inet|gai|dns)' | tr a-z A-Z)
+expect_probes $(build/lxroot/lxprobes | sed -n 's/^  *//p' | grep -vxE 'lx(stress|mapcmp|blocked|fault|wlraw|wlcard|drm|nvdrm|port|inet|gai|dns)' | tr a-z A-Z)
 expect_probes LXSTATIC LXDYN LXNOPIE LXNOPIEDYN
 expect "fpu: XSAVE enabled, XCR0=[0-9a-f]*[67ef]" "XSAVE keeps the AVX registers"
 expect "lxblocked exit -> 0, [0-9]{1,4} KiB lost" "a program that ends while its threads wait gives its memory back"

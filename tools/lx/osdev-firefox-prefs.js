@@ -1,4 +1,3 @@
-pref("gfx.webrender.software",       true);
 pref("gfx.webrender.all",            true);
 pref("gfx.x11-egl.force-disabled",   false);
 pref("webgl.disabled",                                        false);

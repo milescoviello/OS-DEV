@@ -2,7 +2,7 @@ use alloc::boxed::Box;
 use alloc::vec::Vec;
 
 use crate::host::{End, Host, Memory};
-use crate::objects::{Area, Content, Format, Input, Kind, Layout, Objects, Pool, Role, Surface};
+use crate::objects::{Area, Content, Format, Input, Kind, Layout, Objects, Plane, Pool, Role, Surface};
 use crate::protocol::{self as event, Interface, Request};
 use crate::text::Title;
 use crate::wire::{Event, Id, NO_OBJECT, Token};
@@ -13,7 +13,7 @@ pub const MOST_INCOMING: usize = 16 << 10;
 const MOST_INPUT_OBJECTS: usize = 8;
 const KEYMAP: &[u8] = concat!(include_str!("keymap.xkb"), "\0").as_bytes();
 
-const GLOBALS: [(&str, u32, Interface); 9] = [
+const GLOBALS: [(&str, u32, Interface); 10] = [
     ("wl_compositor", 4, Interface::Compositor),
     ("wl_subcompositor", 1, Interface::Subcompositor),
     ("wl_data_device_manager", 3, Interface::DataDeviceManager),
@@ -23,7 +23,10 @@ const GLOBALS: [(&str, u32, Interface); 9] = [
     ("xdg_wm_base", 3, Interface::WmBase),
     ("xdg_activation_v1", 1, Interface::Activation),
     ("wl_drm", 2, Interface::Drm),
+    ("zwp_linux_dmabuf_v1", 3, Interface::GraphicsBuffers),
 ];
+const ARGB8888: u32 = u32::from_le_bytes(*b"AR24");
+const XRGB8888: u32 = u32::from_le_bytes(*b"XR24");
 
 #[derive(Clone, Copy)]
 pub struct InputObject {
@@ -198,6 +201,12 @@ impl<M: Memory> Client<M> {
             Request::CreateBuffer(id, start, width, height, row_bytes, format) => {
                 self.create_buffer(host, object, id, [start, width, height, row_bytes, format]);
             }
+            Request::CreateParameters(id) => drop(self.objects.add(id, Kind::BufferParameters(None))),
+            Request::AddPlane(plane, start, row_bytes, (), ()) => self.add_plane(host, object, plane, start, row_bytes),
+            Request::CreateNow(id, width, height, format, ()) => {
+                self.create_graphics_buffer(host, object, id, [width, height, format]);
+            }
+            Request::CreateLater => self.send(host, event::buffer_parameters::failed(object)),
             Request::Resize(bytes) => self.resize_pool(host, object, bytes as usize),
             Request::Attach(buffer) => self.attach(object, buffer),
             Request::Frame(callback) => self.wait_for_frame(object, callback),
@@ -231,7 +240,8 @@ impl<M: Memory> Client<M> {
     fn list_globals(&mut self, host: &mut impl Host, registry: Id) {
         self.registry = registry;
         for ((interface, version, kind), name) in GLOBALS.into_iter().zip(1..) {
-            if kind != Interface::Drm || host.has_render_node() {
+            let needs_card = matches!(kind, Interface::Drm | Interface::GraphicsBuffers);
+            if !needs_card || host.has_render_node() {
                 self.send(host, event::registry::global(registry, name, interface, version));
             }
         }
@@ -247,6 +257,7 @@ impl<M: Memory> Client<M> {
         self.objects.add(id, kind);
         match interface {
             Interface::Drm => self.describe_render_node(host, id),
+            Interface::GraphicsBuffers => self.list_buffer_formats(host, id),
             Interface::Output => self.describe_output(host, id, version),
             Interface::Seat => {
                 const POINTER_AND_KEYBOARD: u32 = 3;
@@ -264,13 +275,52 @@ impl<M: Memory> Client<M> {
     }
 
     fn describe_render_node(&mut self, host: &mut impl Host, id: Id) {
-        const ARGB8888: u32 = u32::from_le_bytes(*b"AR24");
-        const XRGB8888: u32 = u32::from_le_bytes(*b"XR24");
         const PRIME: u32 = 1;
         self.send(host, event::drm::device(id, "/dev/dri/renderD128"));
         self.send(host, event::drm::format(id, ARGB8888));
         self.send(host, event::drm::format(id, XRGB8888));
         self.send(host, event::drm::capabilities(id, PRIME));
+    }
+
+    fn list_buffer_formats(&mut self, host: &mut impl Host, id: Id) {
+        const ANY_LAYOUT_OF_THE_DRIVER: [u32; 2] = [0x00FF_FFFF, 0xFFFF_FFFF];
+        let [high, low] = ANY_LAYOUT_OF_THE_DRIVER;
+        for format in [ARGB8888, XRGB8888] {
+            self.send(host, event::graphics_buffers::format(id, format));
+            self.send(host, event::graphics_buffers::modifier(id, format, high, low));
+        }
+    }
+
+    fn add_plane<H: Host<Memory = M>>(&mut self, host: &mut H, id: Id, plane: u32, start: u32, row_bytes: u32) {
+        let memory = host.take_graphics_buffer(self.end);
+        if plane != 0 || memory.is_none() {
+            host.log(format_args!("[wl] plane {plane} of {id} is not a buffer of the graphics card"));
+        }
+        if plane == 0
+            && let Some(Kind::BufferParameters(first)) = self.objects.get_mut(id)
+        {
+            *first = memory.map(|memory| Plane { memory, start, row_bytes });
+        }
+    }
+
+    fn create_graphics_buffer(&mut self, host: &mut impl Host, parameters: Id, id: Id, numbers: [u32; 3]) {
+        let [width, height, format] = numbers;
+        let Some(Kind::BufferParameters(plane)) = self.objects.get_mut(parameters) else { return };
+        let content = plane.take().and_then(|Plane { memory, start, row_bytes }| {
+            let format = match format {
+                ARGB8888 => Format::Argb,
+                XRGB8888 => Format::Xrgb,
+                _ => return None,
+            };
+            let layout = Layout::new([start, width, height, row_bytes, format as u32], memory.bytes())?;
+            Some(Content { memory, layout })
+        });
+        if content.is_none() {
+            const NOT_POSSIBLE: u32 = 7;
+            host.log(format_args!("[wl] refusing graphics buffer {id}: {width}x{height}, format {format:#x}"));
+            return self.send(host, event::display::error(DISPLAY, parameters, NOT_POSSIBLE, "no such buffer"));
+        }
+        self.objects.add(id, Kind::Buffer(content));
     }
 
     fn describe_output(&mut self, host: &mut impl Host, id: Id, version: u32) {
@@ -406,6 +456,9 @@ impl<M: Memory> Client<M> {
         match buffer {
             Some(Some(content)) => {
                 commit = Some(Commit { surface: id, size: [content.layout.width, content.layout.height] });
+                if is_new {
+                    content.memory.fetch(&content.layout);
+                }
                 self.log_commit(host, id, &content);
                 self.objects.surface_mut(id)?.content = Some(content);
                 self.send(host, event::buffer::release(attached));

@@ -25,7 +25,7 @@ use crate::usb::{ehci, keyboard as usb_keyboard, tablet, uhci, xhci};
 use crate::virtio::{block, console as virtio_console, entropy};
 use crate::{
     acpi, audio, bpf, cards, console, descriptors, desktop, ipc, linux_calls, log, mappings, measure, memory_files,
-    module, native_calls, net, nvidia, pci, processes, random, serial, speaker, storage, text_screen, wayland, window,
+    module, native_calls, net, nvidia, pci, processes, random, serial, speaker, storage, text_screen, window,
 };
 use loader::{Framebuffer, Report};
 use options::Options;
@@ -87,7 +87,6 @@ fn set_switches(options: &Options) {
         (options.polltrace, &linux_calls::waiting::LOGS_POLLS, true),
         (options.unixverbose, &ipc::socket::LOGS_SOCKETS, true),
         (options.lxhist, &processes::report::LOGS_CALL_COUNTS, true),
-        (options.ffgpu, &wayland::OFFERS_GRAPHICS_CARD, true),
     ];
     for (_, switch, value) in switches.into_iter().filter(|(is_set, ..)| *is_set) {
         switch.store(value, Relaxed);

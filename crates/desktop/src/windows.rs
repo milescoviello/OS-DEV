@@ -27,11 +27,12 @@ pub struct Window<P> {
     pub content: Content<P>,
     pub restores_to: Option<Area>,
     pub is_hidden: bool,
+    pub fits_client_size: [i32; 2],
 }
 
 impl<P: Copy> Window<P> {
     pub fn new(area: Area, content: Content<P>) -> Self {
-        Self { area, content, restores_to: None, is_hidden: false }
+        Self { area, content, restores_to: None, is_hidden: false, fits_client_size: [0, 0] }
     }
 
     pub fn icon(&self) -> Icon {

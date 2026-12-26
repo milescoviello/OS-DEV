@@ -446,13 +446,13 @@ pub fn open_process(id: c_int) -> Option<c_int> {
     add_own(Kind::Program(Program(id)), true, false)
 }
 
-pub fn add_graphics_buffer(resource: u32) -> Option<c_int> {
-    add_own(Kind::Buffer(Buffer(resource)), true, false)
+pub fn add_graphics_buffer(buffer: Arc<render_node::Buffer>) -> Option<c_int> {
+    add_own(Kind::Buffer(Buffer(buffer)), true, false)
 }
 
-pub fn graphics_buffer(number: c_int) -> Option<u32> {
+pub fn graphics_buffer(number: c_int) -> Option<Arc<render_node::Buffer>> {
     match &own(number)?.kind {
-        Kind::Buffer(buffer) => Some(buffer.0),
+        Kind::Buffer(buffer) => Some(buffer.0.clone()),
         _ => None,
     }
 }

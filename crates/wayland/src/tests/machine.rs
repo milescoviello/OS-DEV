@@ -6,7 +6,7 @@ use std::vec::Vec;
 
 use testkit::Fold;
 
-use crate::{End, Host, Memory, Received};
+use crate::{End, Host, Layout, Memory, Received};
 
 pub const FILES: usize = 6;
 pub const FILE_BYTES: usize = 65536;
@@ -15,6 +15,7 @@ const MOST_INCOMING: usize = 1 << 16;
 pub struct File {
     pub room: Cell<usize>,
     pub color: Cell<u32>,
+    pub fetches: Cell<u32>,
     index: usize,
 }
 
@@ -59,6 +60,10 @@ impl Memory for Shared {
     fn word(&self, _: usize) -> u32 {
         self.0.color.get()
     }
+
+    fn fetch(&self, _: &Layout) {
+        self.0.fetches.set(self.0.fetches.get() + 1);
+    }
 }
 
 impl Connection {
@@ -74,7 +79,9 @@ impl Machine {
         Self {
             now: 1000,
             ends: Vec::new(),
-            files: core::array::from_fn(|index| Rc::new(File { room: Cell::new(0), color: Cell::new(0), index })),
+            files: core::array::from_fn(|index| {
+                Rc::new(File { room: Cell::new(0), color: Cell::new(0), fetches: Cell::new(0), index })
+            }),
             has_render_node: false,
             fold: Fold::default(),
             waiting: 0,
@@ -139,6 +146,10 @@ impl Host for Machine {
     fn take_memory(&mut self, end: End) -> Option<Shared> {
         let file = self.ends[end as usize].files.pop_front()?;
         Some(Shared(self.files[file].clone()))
+    }
+
+    fn take_graphics_buffer(&mut self, end: End) -> Option<Shared> {
+        self.take_memory(end)
     }
 
     fn give_memory(&mut self, end: End, name: &str, bytes: &[u8]) -> bool {

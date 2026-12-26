@@ -63,8 +63,8 @@ code and are not counted.
 - It is a learning project. Do not keep data on it that matters.
 - It is developed under QEMU. One laptop has booted it; see [bare metal](docs/bare-metal.md).
 - The TLS client speaks only TLS 1.3 and does not ask whether a certificate was revoked.
-- Firefox draws in software ([#64](https://github.com/milescoviello/OS-DEV/issues/64)). Programs that need OpenGL do not
-  work in a window yet.
+- OpenGL and WebGL need a graphics card with 3D, which QEMU has as `-device virtio-gpu-gl-pci`. Without one, Firefox
+  draws in software.
 
 ## Build and run
 

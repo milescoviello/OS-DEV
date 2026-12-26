@@ -1,17 +1,18 @@
+use alloc::sync::Arc;
 use core::ffi::c_int;
 use core::fmt::{self, Write};
 
 use super::kinds::{Caller, File, NoCount, Step};
 use crate::console;
 use crate::processes::Process;
-use crate::render_node::Node;
+use crate::render_node::{self, Node};
 use crate::window::{console as window, write_to};
 
 pub struct Console;
 
 pub struct Program(pub c_int);
 
-pub struct Buffer(pub u32);
+pub struct Buffer(pub Arc<render_node::Buffer>);
 
 pub fn print(process: Process, data: &[u8]) {
     match process.shown_in() {
@@ -77,6 +78,6 @@ impl File for Buffer {
     }
 
     fn print(&self, out: &mut dyn Write) -> fmt::Result {
-        write!(out, "graphics buffer {}", self.0)
+        write!(out, "graphics buffer {}", self.0.resource())
     }
 }

@@ -1,3 +1,4 @@
+use alloc::sync::Arc;
 use core::ffi::c_int;
 use core::sync::atomic::{AtomicU64, Ordering::Relaxed};
 
@@ -218,7 +219,7 @@ fn create(node: &Node, argument: &Argument) -> Result<(), Errno> {
     }
     virtio_gpu::attach_to_context(context, buffer.resource).ok_or(EINVAL)?;
     wanted.resource = buffer.resource;
-    wanted.handle = objects.add(buffer).ok_or(ENOSPC)?;
+    wanted.handle = objects.add(Arc::new(buffer)).ok_or(ENOSPC)?;
     argument.write(wanted)
 }
 
@@ -249,15 +250,23 @@ fn wait(node: &Node, argument: &Argument) -> Result<(), Errno> {
 
 fn share(node: &Node, argument: &Argument) -> Result<(), Errno> {
     let shared: Shared = argument.read()?;
-    let resource = node.objects.lock().get(shared.handle).ok_or(EINVAL)?.resource;
-    let descriptor = descriptors::programs::add_graphics_buffer(resource).ok_or(EMFILE)?;
+    let buffer = node.objects.lock().get(shared.handle).ok_or(EINVAL)?.clone();
+    let descriptor = descriptors::programs::add_graphics_buffer(buffer).ok_or(EMFILE)?;
     argument.write(Shared { descriptor, ..shared })
 }
 
 fn find_shared(node: &Node, argument: &Argument) -> Result<(), Errno> {
     let shared: Shared = argument.read()?;
-    let resource = descriptors::programs::graphics_buffer(shared.descriptor).ok_or(EINVAL)?;
-    let handle = node.objects.lock().handle_of(resource).ok_or(EINVAL)?;
+    let buffer = descriptors::programs::graphics_buffer(shared.descriptor).ok_or(EINVAL)?;
+    let mut objects = node.objects.lock();
+    let handle = match objects.handle_of(buffer.resource) {
+        Some(handle) => handle,
+        None => {
+            let context = node.context(&mut objects).ok_or(ENODEV)?;
+            virtio_gpu::attach_to_context(context, buffer.resource).ok_or(EINVAL)?;
+            objects.add(buffer).ok_or(ENOSPC)?
+        }
+    };
     argument.write(Shared { handle, ..shared })
 }
 

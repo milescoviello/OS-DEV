@@ -1,15 +1,17 @@
+use alloc::sync::Arc;
 use core::ffi::c_void;
 use core::fmt;
 use core::ptr::null_mut;
-use core::sync::atomic::{AtomicBool, Ordering::Relaxed};
 
-use wayland::{Counts, End, Host, Layer, Memory, Received, Server};
+use wayland::{Counts, End, Host, Layer, Layout, Memory, Received, Server};
 
 use crate::descriptors::Step;
-use crate::descriptors::socket_programs::{receive_shared_memory_file, send_memory_file};
+use crate::descriptors::socket_programs::{receive_graphics_buffer, receive_shared_memory_file, send_memory_file};
+use crate::display::virtio_gpu;
 use crate::ipc::socket;
 use crate::lock::TaskLock;
-use crate::memory_files::Shared;
+use crate::memory_files::{self, Shared};
+use crate::render_node::Buffer;
 use crate::task::new::{Plan, create};
 use crate::wait::Wait;
 use crate::{cpu, display, log, task, timer};
@@ -24,20 +26,32 @@ pub struct Kernel {
 
 static SERVER: TaskLock<Server<Kernel>> = TaskLock::new(Server::new(Kernel { listener: None }));
 
-pub static OFFERS_GRAPHICS_CARD: AtomicBool = AtomicBool::new(false);
+/// The compositor keeps a copy of its own of what the graphics card drew.
+#[derive(Clone)]
+pub struct Pixels {
+    file: Shared,
+    drawn_by_card: Option<Arc<Buffer>>,
+}
 
-impl Memory for Shared {
+impl Memory for Pixels {
+    fn fetch(&self, layout: &Layout) {
+        let Some(buffer) = &self.drawn_by_card else { return };
+        if buffer.fetch_into(self.file.file(), [layout.width, layout.height], layout.row_bytes).is_none() {
+            log!("[wl] the graphics card did not hand over a picture");
+        }
+    }
+
     fn bytes(&self) -> usize {
-        let info = self.file().info();
+        let info = self.file.file().info();
         (if info.size > 0 { info.size } else { info.room }) as usize
     }
 
     fn room(&self) -> usize {
-        self.file().info().room as usize
+        self.file.file().info().room as usize
     }
 
     fn word(&self, start: usize) -> u32 {
-        let info = self.file().info();
+        let info = self.file.file().info();
         if start + PIXEL > info.room as usize {
             return 0;
         }
@@ -48,13 +62,13 @@ impl Memory for Shared {
 
 /// The compositor checked that the layer is inside of the client's file, which never gets smaller. A client that draws
 /// meanwhile shows a picture that is half old and half new.
-pub fn pixels<'a>(layer: &Layer<'a, Shared>) -> Option<(&'a [u32], usize)> {
+pub fn pixels<'a>(layer: &Layer<'a, Pixels>) -> Option<(&'a [u32], usize)> {
     let layout = layer.layout;
     let row = layout.row_bytes as usize;
     if !row.is_multiple_of(PIXEL) || !layout.start.is_multiple_of(PIXEL) {
         return None;
     }
-    let start = layer.memory.file().info().start;
+    let start = layer.memory.file.file().info().start;
     // SAFETY: as above, and both numbers are whole pixels.
     let pixels =
         unsafe { core::slice::from_raw_parts(start.add(layout.start).cast(), row / PIXEL * layout.height as usize) };
@@ -62,7 +76,7 @@ pub fn pixels<'a>(layer: &Layer<'a, Shared>) -> Option<(&'a [u32], usize)> {
 }
 
 impl Host for Kernel {
-    type Memory = Shared;
+    type Memory = Pixels;
 
     fn accept(&mut self) -> Option<End> {
         socket::accept_pending(self.listener?)
@@ -94,14 +108,21 @@ impl Host for Kernel {
         socket::program_of_peer(end).unwrap_or(-1)
     }
 
-    fn take_memory(&mut self, end: End) -> Option<Shared> {
+    fn take_memory(&mut self, end: End) -> Option<Pixels> {
         match receive_shared_memory_file(end) {
-            Ok(file) => Some(Shared::from_owned(file)),
+            Ok(file) => Some(Pixels { file: Shared::from_owned(file), drawn_by_card: None }),
             Err(why) => {
                 log!("[scm] no shared memory for end {end}: {why}");
                 None
             }
         }
+    }
+
+    fn take_graphics_buffer(&mut self, end: End) -> Option<Pixels> {
+        let buffer = receive_graphics_buffer(end)?;
+        let file = Shared::from_owned(memory_files::File::new(b"graphics")?);
+        file.file().resize(buffer.bytes())?;
+        Some(Pixels { file, drawn_by_card: Some(buffer) })
     }
 
     fn give_memory(&mut self, end: End, name: &str, bytes: &[u8]) -> bool {
@@ -121,7 +142,7 @@ impl Host for Kernel {
     }
 
     fn has_render_node(&self) -> bool {
-        OFFERS_GRAPHICS_CARD.load(Relaxed)
+        virtio_gpu::has_3d()
     }
 
     fn log(&self, line: fmt::Arguments) {

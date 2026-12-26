@@ -1,5 +1,7 @@
 use core::fmt;
 
+use crate::objects::Layout;
+
 pub type End = i32;
 
 pub enum Received {
@@ -13,6 +15,9 @@ pub trait Memory: Clone {
     fn bytes(&self) -> usize;
     fn room(&self) -> usize;
     fn word(&self, start: usize) -> u32;
+
+    /// A picture that a graphics card drew is only in the card's memory until somebody fetches it.
+    fn fetch(&self, _: &Layout) {}
 }
 
 pub trait Host {
@@ -24,6 +29,7 @@ pub trait Host {
     fn close(&mut self, end: End);
     fn process(&self, end: End) -> i32;
     fn take_memory(&mut self, end: End) -> Option<Self::Memory>;
+    fn take_graphics_buffer(&mut self, end: End) -> Option<Self::Memory>;
     fn give_memory(&mut self, end: End, name: &str, bytes: &[u8]) -> bool;
 
     fn ms(&self) -> u64;

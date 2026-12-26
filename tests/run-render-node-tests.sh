@@ -20,13 +20,13 @@ trap cleanup EXIT
 
 echo "booting with a virtio GPU that has 3D, and drawing through its render node..."
 timeout -s KILL 300 "$QEMU" -accel kvm -cpu host -snapshot -no-reboot -no-shutdown -m 2G -smp 2 -kernel "$KERNEL" \
-    -append "lxdrm nonetdemo" \
+    -append "wltest lxdrm nonetdemo" \
     -drive file="$DISK",format=raw,if=ide -drive file="$EXT2",format=raw,if=ide \
     -vga std -device virtio-gpu-gl-pci -display egl-headless,rendernode="$NODE" -serial file:"$LOG" >/dev/null 2>"$ERRORS" &
 QPID=$!
 i=0
 while [ $i -lt 480 ]; do
-    grep -aqE "lxdrm exit ->|KERNEL PANIC" "$LOG" 2>/dev/null && break
+    grep -aqE "lxwlcard exit ->|KERNEL PANIC" "$LOG" 2>/dev/null && break
     kill -0 "$QPID" 2>/dev/null || break
     sleep 0.5; i=$((i+1))
 done
@@ -40,9 +40,11 @@ fi
 if ! grep -aq "virtio-gpu 3D IS AVAILABLE" "$LOG"; then
     echo "SKIP: render node test (the host's renderer did not start)"; exit 0
 fi
-grep -a "^LXDRM" "$LOG" | sed 's/^/  /'
-if grep -aq "^LXDRM: ALL PASSED" "$LOG"; then
-    echo "PASS: a Linux program drew into a buffer of the render node and read it back through the host's GPU"
+grep -aE "^LX(DRM|WLCARD)" "$LOG" | sed 's/^/  /'
+FIRST_DOT=0x221b140d
+if grep -aq "^LXDRM: ALL PASSED" "$LOG" && grep -aq "^LXWLCARD: ALL PASSED" "$LOG" \
+    && grep -aq "commit: 64x64 stride 256 Argb -> first $FIRST_DOT" "$LOG"; then
+    echo "PASS: a Linux program drew with the host's GPU, shared the picture, and the compositor showed it"
 else
-    echo "FAIL: render node"; tail -5 "$LOG"; exit 1
+    echo "FAIL: render node"; grep -a "\[wl\] commit\|refus" "$LOG" | tail -5; tail -5 "$LOG"; exit 1
 fi

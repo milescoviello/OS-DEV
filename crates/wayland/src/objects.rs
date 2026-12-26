@@ -69,12 +69,19 @@ pub struct Pool<M> {
     pub bytes: usize,
 }
 
+pub struct Plane<M> {
+    pub memory: M,
+    pub start: u32,
+    pub row_bytes: u32,
+}
+
 pub enum Kind<M> {
     Stateless(Interface),
     Seat { version: u32 },
     Surface(Box<Surface<M>>),
     Pool(Pool<M>),
     Buffer(Option<Content<M>>),
+    BufferParameters(Option<Plane<M>>),
     XdgSurface { surface: Id },
     Toplevel { xdg_surface: Id, title: Title },
     Popup { xdg_surface: Id },
@@ -129,6 +136,7 @@ impl<M> Kind<M> {
             Self::Surface(_) => Interface::Surface,
             Self::Pool(_) => Interface::ShmPool,
             Self::Buffer(_) => Interface::Buffer,
+            Self::BufferParameters(_) => Interface::BufferParameters,
             Self::XdgSurface { .. } => Interface::XdgSurface,
             Self::Toplevel { .. } => Interface::Toplevel,
             Self::Popup { .. } => Interface::Popup,

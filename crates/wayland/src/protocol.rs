@@ -154,6 +154,16 @@ requests! { 'a
         3 CommitToken;
     }
     Drm {}
+    GraphicsBuffers {
+        destroy 0;
+        1 CreateParameters(Id);
+    }
+    BufferParameters {
+        destroy 0;
+        1 AddPlane(u32, u32, u32, (), ());
+        2 CreateLater;
+        3 CreateNow(Id, u32, u32, u32, ());
+    }
 }
 
 events! {
@@ -221,5 +231,12 @@ events! {
         0 device(path: &str);
         1 format(format: u32);
         3 capabilities(capabilities: u32);
+    }
+    graphics_buffers {
+        0 format(format: u32);
+        1 modifier(format: u32, high: u32, low: u32);
+    }
+    buffer_parameters {
+        1 failed();
     }
 }

@@ -10,7 +10,6 @@ use super::{Process, Stage, end, names, rights, threads, waiting_windows};
 use crate::display::virtio_gpu;
 use crate::files::{Path, directory};
 use crate::lock::Lock;
-use crate::wayland::OFFERS_GRAPHICS_CARD;
 use crate::{descriptors, log, measure};
 
 const DISK: &[u8] = b"/disk2";
@@ -23,6 +22,7 @@ const VARIABLES: [&[u8]; 31] = [
     b"XDG_RUNTIME_DIR=/run",
     b"WAYLAND_DISPLAY=wayland-0",
     b"GDK_BACKEND=wayland",
+    b"EGL_PLATFORM=wayland",
     b"MOZ_ENABLE_WAYLAND=1",
     b"MOZ_DISABLE_CONTENT_SANDBOX=1",
     b"MOZ_DISABLE_GMP_SANDBOX=1",
@@ -36,7 +36,6 @@ const VARIABLES: [&[u8]; 31] = [
     b"MOZ_DISABLE_WAYLAND_PROXY=1",
     b"MOZ_X11_EGL=0",
     b"MOZ_DISABLE_GPU_PROCESS=1",
-    b"MOZ_WEBRENDER_SOFTWARE=1",
     b"CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC=1",
     b"NO_AT_BRIDGE=1",
     b"GTK_A11Y=none",
@@ -49,7 +48,7 @@ const VARIABLES: [&[u8]; 31] = [
     b"TMPDIR=/tmp",
 ];
 const WITH_GRAPHICS_CARD: [&[u8]; 2] = [b"LIBGL_ALWAYS_SOFTWARE=0", b"MOZ_ACCELERATED=1"];
-const WITHOUT_GRAPHICS_CARD: [&[u8]; 2] = [b"LIBGL_ALWAYS_SOFTWARE=1", b"MOZ_ACCELERATED=0"];
+const WITHOUT_GRAPHICS_CARD: [&[u8]; 2] = [b"LIBGL_ALWAYS_SOFTWARE=1", b"MOZ_WEBRENDER=0"];
 
 struct Wishes {
     for_all: Vec<Vec<u8>>,
@@ -143,10 +142,6 @@ fn is_on_disk(path: &[u8]) -> bool {
     path.strip_prefix(DISK).is_some_and(|rest| rest.is_empty() || rest.starts_with(b"/"))
 }
 
-fn has_graphics_card() -> bool {
-    virtio_gpu::has_3d() && OFFERS_GRAPHICS_CARD.load(Relaxed)
-}
-
 fn start_linux(path: &[u8], arguments: &[&[u8]], argument: &[u8], caller: Caller) -> Option<Process> {
     let (for_all, for_next, wanted) = {
         let mut wishes = WISHES.lock();
@@ -165,7 +160,7 @@ fn start_linux(path: &[u8], arguments: &[&[u8]], argument: &[u8], caller: Caller
     let only = [argument];
     let rest = if arguments.is_empty() && !argument.is_empty() { &only } else { arguments };
     let arguments: Vec<&[u8]> = [name].into_iter().chain(rest.iter().copied()).collect();
-    let graphics = if has_graphics_card() { WITH_GRAPHICS_CARD } else { WITHOUT_GRAPHICS_CARD };
+    let graphics = if virtio_gpu::has_3d() { WITH_GRAPHICS_CARD } else { WITHOUT_GRAPHICS_CARD };
     let wishes = for_all.iter().chain(&for_next).map(Vec::as_slice);
     let variables: Vec<&[u8]> = VARIABLES.into_iter().chain(graphics).chain(wishes).collect();
 
