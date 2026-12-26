@@ -74,7 +74,7 @@ impl Device {
         const CODECS_NEED_MS: u64 = 10;
         let card =
             pci::find_class(SOUND_CARD).or_else(|| OLDER_CARDS.into_iter().find_map(|id| pci::find(INTEL, id)))?;
-        card.enable_memory();
+        card.enable_registers();
         let Some(start) = card.memory_64(0) else {
             log!("[hda] BAR0 not assigned");
             return None;
@@ -85,6 +85,7 @@ impl Device {
             log!("[hda] controller reset timeout");
             return None;
         }
+        card.let_it_use_memory();
         task::sleep_ms(CODECS_NEED_MS);
         let codecs: u16 = registers.read(CODECS);
         if codecs == 0 {

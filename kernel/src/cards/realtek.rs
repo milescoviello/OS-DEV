@@ -119,13 +119,15 @@ impl super::Receive for Receiver {
 
 pub fn start() -> Option<Card> {
     let device = pci::find(REALTEK, RTL8139)?;
-    device.enable_ports_and_memory();
+    device.enable_ports_and_registers();
     let ports = Ports(device.ports(0));
     ports.at::<u8>(POWER).write(0);
+    ports.at::<u8>(COMMAND).write(0);
     let (ring, frames) = (Buffer::new(RING + ROOM_AFTER_RING)?, Buffer::new((SLOTS * SLOT).max(PAGE as usize))?);
     if !ring.is_below_4_gib() || !frames.is_below_4_gib() {
         return None;
     }
+    device.let_it_use_memory();
     ports.start_receiving(&ring)?;
     let address = core::array::from_fn(|index| ports.at::<u8>(ADDRESS + index as u16).read());
     let sender = super::Sender::Realtek(Sender { ports, frames, next: 0 });

@@ -41,8 +41,10 @@ impl Device {
             log!("[ac97] no device");
             return None;
         };
-        card.enable_ports_and_memory();
+        card.enable_ports_and_registers();
         let (mixer, output) = (Ports(card.ports(0)), Ports(card.ports(1)));
+        output.at::<u8>(CONTROL).write(0);
+        card.let_it_use_memory();
         mixer.at::<u16>(RESET_MIXER).write(1);
         mixer.at::<u16>(MASTER_VOLUME).write(LOUDEST);
         mixer.at::<u16>(SOUND_VOLUME).write(LOUDEST);

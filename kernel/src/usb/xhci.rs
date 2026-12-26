@@ -217,7 +217,7 @@ impl Xhci {
 
     fn find() -> Option<Self> {
         let device = pci::find_class(CLASS)?;
-        device.enable_memory();
+        device.enable_registers();
         let start = device.memory_64(0)?;
         // SAFETY: the device says its registers are here, and it only gets the addresses of its own buffers.
         let registers = unsafe { Shared::registers(start..start + REGISTERS) };
@@ -253,7 +253,7 @@ impl Xhci {
             event_list,
             registers,
         };
-        host.start()?;
+        host.start(device)?;
         if features & CAN_SWITCH_POWER != 0 {
             (0..host.ports).for_each(|index| host.change_port(index, HAS_POWER));
         }
@@ -285,7 +285,7 @@ impl Xhci {
         self.write(FIRST_PORT + index * PORT, self.port(index) & !(CHANGES | IS_ENABLED) | set);
     }
 
-    fn start(&mut self) -> Option<()> {
+    fn start(&mut self, device: pci::Device) -> Option<()> {
         self.wait_for(STATUS, IS_NOT_READY, false)?;
         self.write(COMMAND, self.read(COMMAND) & !RUNS);
         self.wait_for(STATUS, IS_HALTED, true)?;
@@ -294,6 +294,7 @@ impl Xhci {
         sleep_ms(2);
         self.wait_for(COMMAND, RESETS, false)?;
         self.wait_for(STATUS, IS_NOT_READY, false)?;
+        device.let_it_use_memory();
 
         self.write(SLOTS, self.read(SLOTS) & !0xFF | u32::from(self.slots));
         self.give_scratch_memory()?;

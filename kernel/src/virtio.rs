@@ -40,9 +40,10 @@ struct Device {
 impl Device {
     fn find(id: u16) -> Option<Self> {
         let pci = pci::find(VENDOR, id)?;
-        pci.enable_ports_and_memory();
+        pci.enable_ports_and_registers();
         let device = Self { pci, ports: pci.ports(0) };
         device.status().write(0);
+        pci.let_it_use_memory();
         device.add_status(NOTICED);
         device.add_status(HAS_DRIVER);
         Some(device)

@@ -345,7 +345,7 @@ fn quiet_devices() {
     const BRIDGE: u8 = 0x06;
     const DISPLAY: u8 = 0x03;
     let others = pci::found().iter().filter(|found| ![BRIDGE, DISPLAY].contains(&found.class_id));
-    others.for_each(|found| pci::of(found).stop_bus_master());
+    others.for_each(|found| pci::of(found).keep_from_memory());
 }
 
 fn read_file(path: &[u8]) -> Result<Vec<u8>, Refused> {

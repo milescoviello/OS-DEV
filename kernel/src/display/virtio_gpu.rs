@@ -137,9 +137,11 @@ impl Gpu {
     fn find() -> Result<(Self, bool), &'static str> {
         let device = DEVICES.into_iter().find_map(|id| pci::find(VENDOR, id));
         let device = device.ok_or("no 1af4:1050 or 1af4:1010 on the PCI bus -- none attached")?;
-        device.enable_ports_and_memory();
+        device.enable_ports_and_registers();
         let registers = Registers::find(device)
             .ok_or("the device is on the bus but its modern virtio config caps could not be mapped")?;
+        registers.reset();
+        device.let_it_use_memory();
         match Self::start(&registers) {
             Ok((ring, doorbell, has_3d)) => {
                 let buffers = (Buffer::new(REQUEST_ROOM), Buffer::new(ANSWER_ROOM));
@@ -154,7 +156,6 @@ impl Gpu {
     }
 
     fn start(registers: &Registers) -> Result<(Ring, usize, bool), &'static str> {
-        registers.reset();
         if registers.offered(1) & VERSION_1 == 0 {
             return Err("the device does not offer VIRTIO_F_VERSION_1 (legacy transport)");
         }
