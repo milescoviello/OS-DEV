@@ -13,6 +13,7 @@ use window::Window;
 
 use crate::processes::{self, memory_use, names};
 use crate::signals;
+use crate::start::{next, trial};
 
 use super::{Entry, Error, FileSystem, Kind, Path, Result, Status, binds};
 use crate::audio;
@@ -34,7 +35,9 @@ const VERSION: &str = "OS-DEV version 1.0 (x86_64) - a from-scratch kernel\n";
 
 type Print = fn(&mut Window) -> fmt::Result;
 
-const FILES: [(&[u8], Print); 40] = [
+const FILES: [(&[u8], Print); 42] = [
+    (b"cmdline", |out| writeln!(out, "{}", next::command_line(b"").escape_ascii())),
+    (b"trial", |out| writeln!(out, "{}", trial::seconds_left().unwrap_or(0))),
     (b"meminfo", |out| kernel::memory(out, frames::bytes_of_ram(), frames::bytes_free())),
     (b"uptime", |out| kernel::uptime(out, timer::ms())),
     (b"cpuinfo", print_cpus),
@@ -181,7 +184,7 @@ fn is_process(directory: &[u8]) -> bool {
 }
 
 fn list_processes(show: &mut dyn FnMut(&Entry) -> bool) -> bool {
-    let ids = processes::Process::alive().map(|process| process.id());
+    let ids = processes::Process::alive().map(process::shown_id);
     let mut ids = ids.map(|id| show(&Entry { is_directory: true, ..Entry::new(id.to_string().as_bytes(), 0) }));
     ids.all(|goes_on| goes_on) && show(&Entry { is_directory: true, ..Entry::new(b"self", 0) })
 }
@@ -290,6 +293,7 @@ fn write_kernel(name: &[u8], data: &[u8]) -> Option<()> {
             net::filter::control(line);
         }
         b"sysrq-trigger" => answer_key(data.first()),
+        b"trial" => trial::keep().then_some(())?,
         _ => {
             let (id, file) = process::split(name)?;
             let process = Process::find(id)?;

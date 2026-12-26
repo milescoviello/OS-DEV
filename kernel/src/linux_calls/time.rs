@@ -4,9 +4,10 @@ use super::files::{CLOSE_AT_EXEC, DO_NOT_WAIT};
 use super::{Arguments, calls};
 use crate::descriptors::programs as open_files;
 use crate::processes::Process;
-use crate::signals::{self, timers};
+use crate::signals::timers;
 use crate::task::{self, Task};
 use crate::timer::{self, clock_chip};
+use crate::wait::is_interrupted;
 
 const REAL_TIME: i32 = 0;
 pub const MS_PER_SECOND: i64 = 1000;
@@ -80,7 +81,7 @@ fn sleep(a: &Arguments, clock: i32, is_absolute: bool, times_at: usize) -> Resul
         if left == 0 {
             return Ok(());
         }
-        if signals::is_any_deliverable() {
+        if is_interrupted() {
             if !is_absolute {
                 a.write_if_wanted(times_at + 1, time_of(left.cast_signed()))?;
             }

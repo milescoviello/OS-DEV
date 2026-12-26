@@ -1,6 +1,6 @@
 use core::sync::atomic::{AtomicU64, Ordering::*};
 
-use crate::{acpi, log};
+use crate::{acpi, log, timer};
 
 pub const OPTION: &[u8] = b"trial=";
 const NONE: u64 = 0;
@@ -19,6 +19,11 @@ pub fn tick(ms: u64) {
     if end != NONE && ms >= end {
         acpi::restart_now();
     }
+}
+
+pub fn seconds_left() -> Option<u64> {
+    let end = ENDS_AT_MS.load(Relaxed);
+    (end != NONE).then(|| end.saturating_sub(timer::ms()) / 1000)
 }
 
 pub fn keep() -> bool {

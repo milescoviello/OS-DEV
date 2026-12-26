@@ -1,6 +1,6 @@
 use super::errors::*;
 use super::{Arguments, calls};
-use crate::descriptors::programs::path_of;
+use crate::descriptors::programs::{path_of, terminal_in_path};
 use crate::files::{self, Path};
 use crate::processes::Process;
 
@@ -22,7 +22,15 @@ fn set_groups(a: &Arguments) -> Result<(), Errno> {
     groups.as_chunks().0.iter().all(|&group| u32::from_le_bytes(group) == 0).then_some(()).ok_or(EPERM)
 }
 
+/// Every program may use every terminal, whoever it belongs to, and a login gives it to its user.
+fn is_terminal(path: &Path) -> bool {
+    terminal_in_path(path.bytes()).is_some()
+}
+
 fn change_owner(path: &Path, user: u64, group: u64) -> Result<(), Errno> {
+    if is_terminal(path) {
+        return Ok(());
+    }
     files::status(path.bytes(), true).map_err(|_| ENOENT)?;
     let id = |id: u64| i64::from(id as i32);
     files::set_owner(path.bytes(), id(user), id(group)).map_err(|_| EPERM)
@@ -34,6 +42,9 @@ fn open_or_named(a: &Arguments, flags_at: usize) -> Result<Path, Errno> {
 }
 
 pub fn change_permissions(path: &Path, permissions: u64) -> Result<(), Errno> {
+    if is_terminal(path) {
+        return Ok(());
+    }
     files::status(path.bytes(), true).map_err(|_| ENOENT)?;
     files::set_permissions(path.bytes(), (permissions & PERMISSIONS) as u16).map_err(|_| EPERM)
 }

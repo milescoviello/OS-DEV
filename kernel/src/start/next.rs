@@ -171,7 +171,7 @@ unsafe extern "C" {
     static next_end: u8;
 }
 
-struct Prepared {
+pub struct Prepared {
     pages: Range<u64>,
     tables: Runs,
     memory: Range<u64>,
@@ -310,24 +310,27 @@ fn read_file(path: &[u8]) -> Result<Vec<u8>, Refused> {
 }
 
 /// A trial belongs to one kernel, and the other options to the machine.
-fn command_line(more: &[u8]) -> Vec<u8> {
+pub fn command_line(more: &[u8]) -> Vec<u8> {
     let old = KEPT.done().map(|kept| kept.command_line.as_slice()).unwrap_or_default();
     let words = old.split(|&byte| byte == b' ').filter(|word| !word.starts_with(super::trial::OPTION));
     let words: Vec<&[u8]> = words.chain([more]).filter(|word| !word.is_empty()).collect();
     words.join(&b' ')
 }
 
-pub fn start(path: &[u8], more_options: &[u8]) -> Refused {
+pub fn prepare(path: &[u8], command_line: &[u8]) -> Result<Prepared, Refused> {
+    let prepared = Prepared::new(&read_file(path)?, command_line)?;
+    log!("[next] {} is ready to start instead of this kernel", path.escape_ascii());
+    Ok(prepared)
+}
+
+/// Comes back only when this task cannot get to the first CPU.
+pub fn start(prepared: &Prepared) {
     const FIRST_CPU: u32 = 1;
-    let prepared = match read_file(path).and_then(|file| Prepared::new(&file, &command_line(more_options))) {
-        Ok(prepared) => prepared,
-        Err(refused) => return refused,
-    };
     // A start interrupt restarts the first CPU of the machine instead of parking it.
     if task::set_own_affinity(FIRST_CPU) != 0 || cpu::this() != 0 {
-        return Refused::Memory;
+        return log!("[next] this task cannot run on the first CPU");
     }
-    log!("[next] starting {} instead of this kernel", path.escape_ascii());
+    log!("[next] starting the next kernel");
     storage::flush_all();
     // Another CPU that is parked in the middle of a change would leave half of it.
     let _still = (ext2::stop_changes(), boot_volume::stop_changes());

@@ -15,7 +15,7 @@ docker build -q --build-arg RUST="$rust" -t osdev-dev "$context" >/dev/null
 container=$(docker create osdev-dev)
 : > "$image"
 docker export "$container" | docker run --rm -i -e KEY="$key" -e SIZE="$size" -v "$image:/disk.img" osdev-dev sh -ec '
-    mkdir /disk && cd /disk && tar -xf - --exclude=.dockerenv --exclude="dev/*" --exclude="proc/*" --exclude="sys/*"
+    mkdir /disk && cd /disk && tar -xf - --anchored --exclude=.dockerenv --exclude="dev/*" --exclude="proc/*" --exclude="sys/*"
     echo osdev > etc/hostname
     printf "127.0.0.1\tlocalhost osdev\n" > etc/hosts
     printf "%s\n" "$KEY" > root/.ssh/authorized_keys && chmod 600 root/.ssh/authorized_keys

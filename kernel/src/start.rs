@@ -221,6 +221,9 @@ fn start_network(options: &Options) {
         log!("[net] {name} up, IP = {} ({source})", net::own_address());
     }
     task::new::spawn(net::serve, Plan { stack_size: SMALL_STACK, ..Plan::KERNEL });
+    if has_card && !options.nonetdemo {
+        net::clock::set();
+    }
     if options.netcon {
         task::new::spawn(net::console::serve_console, Plan { stack_size: SMALL_STACK, ..Plan::KERNEL });
     }

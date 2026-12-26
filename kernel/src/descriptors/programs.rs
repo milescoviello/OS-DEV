@@ -401,6 +401,10 @@ pub fn start(process: Process, is_linux: bool) {
     }
 }
 
+pub fn has_console(process: Process) -> bool {
+    table(process).lock().used_from(0).any(|(_, descriptor)| matches!(descriptor.open.kind, Kind::Console(_)))
+}
+
 pub fn fork(child: Process, parent: Process) -> Option<()> {
     copy_all(child, parent)
 }

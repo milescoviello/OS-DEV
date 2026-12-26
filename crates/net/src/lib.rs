@@ -3,6 +3,7 @@
 
 extern crate alloc;
 
+pub mod clock;
 pub mod dhcp;
 pub mod dns;
 pub mod filter;
@@ -21,7 +22,12 @@ pub struct Address(pub [u8; 4]);
 
 impl Address {
     pub const NONE: Self = Self([0; 4]);
+    pub const THIS_COMPUTER: Self = Self([127, 0, 0, 1]);
     pub const EVERYONE: Self = Self([255; 4]);
+
+    pub fn is_inside(self) -> bool {
+        self.0[0] == Self::THIS_COMPUTER.0[0]
+    }
 
     pub fn parse(text: &[u8]) -> Option<Self> {
         let mut address = [0; 4];

@@ -13,6 +13,7 @@ mod owners;
 mod paths;
 pub mod processes;
 pub mod record;
+mod restart;
 mod select;
 mod signals;
 mod sockets;
@@ -76,6 +77,7 @@ static TABLE: [Option<Call>; MOST] = {
         messages::CALLS,
         owners::CALLS,
         processes::CALLS,
+        restart::CALLS,
         select::CALLS,
         signals::CALLS,
         sockets::CALLS,

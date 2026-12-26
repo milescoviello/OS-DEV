@@ -69,22 +69,36 @@ fn number(digits: &[u8]) -> Option<c_int> {
     core::str::from_utf8(digits).ok().filter(|_| is_number)?.parse().ok()
 }
 
+/// Linux programs know a process by its own number. For the programs of this system it is the number of its first task,
+/// which is what `/proc/processes` lists.
+pub fn shown_id(process: processes::Process) -> c_int {
+    if is_asked_by_linux() { process.id() } else { first_task(process) }
+}
+
+fn is_asked_by_linux() -> bool {
+    processes::Process::current().is_some_and(processes::Process::is_linux)
+}
+
+fn first_task(process: processes::Process) -> c_int {
+    process.with_tasks(|mut tasks| Iterator::next(&mut tasks).map_or(0, |task| task.id))
+}
+
 pub fn of_directory(below_proc: &[u8]) -> Option<c_int> {
-    if below_proc == b"self" { Some(task::id()) } else { number(below_proc) }
+    if below_proc != b"self" {
+        return number(below_proc);
+    }
+    Some(processes::Process::current().map_or_else(task::id, shown_id))
 }
 
 /// `self/task/7/stat` is the same as `self/stat`: the threads of a program share these files.
 pub fn split(below_proc: &[u8]) -> Option<(c_int, &[u8])> {
     let slash = below_proc.iter().position(|&byte| byte == b'/')?;
     let (process, file) = (&below_proc[..slash], &below_proc[slash + 1..]);
-    if process != b"self" {
-        return number(process).zip(Some(file).filter(|file| !file.is_empty()));
-    }
     let of_thread = file.strip_prefix(b"task/").and_then(|rest| {
         let slash = rest.iter().position(|&byte| byte == b'/')?;
         rest.get(slash + 1..).filter(|file| !file.is_empty())
     });
-    Some((task::id(), of_thread.unwrap_or(file))).filter(|(_, file)| !file.is_empty())
+    of_directory(process).zip(Some(of_thread.unwrap_or(file))).filter(|(_, file)| !file.is_empty())
 }
 
 pub struct Process {
@@ -198,7 +212,8 @@ pub fn memory(out: &mut impl Write, wanted: &[u8], byte_at: impl Fn(u64) -> Opti
 
 impl Process {
     pub fn find(id: c_int) -> Option<Self> {
-        let found = account::of_program(id)?;
+        let of_process = processes::Process::find(id).filter(|_| is_asked_by_linux()).map(first_task);
+        let found = account::of_program(of_process.unwrap_or(id))?;
         let state = usize::try_from(found.state).ok().filter(|&state| state < STATES.len()).unwrap_or(0);
         Some(Self { id, state, waits_in: found.wchan, process: processes::Process::of(found.proc_.cast())? })
     }

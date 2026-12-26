@@ -1,7 +1,7 @@
 FROM debian:12-slim
 ENV DEBIAN_FRONTEND=noninteractive
 RUN apt-get update -qq && apt-get install -y -qq --no-install-recommends \
-        ca-certificates curl xz-utils dropbear-bin openssh-sftp-server openssh-client git rsync python3-minimal \
+        ca-certificates curl xz-utils dropbear-bin openssh-sftp-server openssh-client git rsync python3 \
         gcc libc6-dev binutils make nasm nano less procps strace file e2fsprogs dosfstools mtools netcat-openbsd \
         libgtk-3-0 libdbus-1-3 libasound2 libx11-xcb1 libxt6 libxtst6 libpci3 fontconfig fonts-dejavu-core \
         fonts-liberation adwaita-icon-theme \
@@ -21,6 +21,7 @@ RUN curl -fsSL https://sh.rustup.rs | sh -s -- -y -q --profile minimal --default
     && ln -s /opt/cargo/bin/* /usr/local/bin/
 
 COPY start.sh /etc/osdev/start.sh
+COPY osboot /usr/local/sbin/osboot
 COPY xkb /usr/share/X11/xkb
 COPY firefox-prefs.js /usr/lib64/firefox/browser/defaults/preferences/osdev-prefs.js
 COPY profile.sh /etc/profile.d/osdev.sh

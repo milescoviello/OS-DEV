@@ -57,7 +57,7 @@ for start in 2 3; do
     until_lines "\[netcon\] debug console" $start
     until_lines "\[mark\] done" $start
 done
-expect "\[next\] starting /disk2/next.elf" "the console starts another kernel"
+expect "\[next\] /disk2/next.elf is ready" "the console starts another kernel"
 [ "$(grep -acE '6 of 6 CPUs online' "$LOG")" -eq 3 ] && echo "  ok: every CPU starts again, each time" || { echo "  FAIL: the CPUs"; failed=1; }
 [ "$(grep -acF '[mark] 60000 numbers, 0 wrong' "$LOG")" -eq 2 ] && echo "  ok: what was written to the disk in memory is there" \
     || { echo "  FAIL: the disk in memory"; grep -aF '[mark]' "$LOG"; failed=1; }

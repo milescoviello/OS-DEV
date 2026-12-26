@@ -8,7 +8,7 @@ use std::sync::atomic::{AtomicU32, Ordering::SeqCst};
 use std::thread::{scope, sleep, spawn};
 use std::time::{Duration, Instant};
 
-use crate::linux::Ending::Exit;
+use crate::linux::Ending::{Exit, Signal};
 use crate::linux::*;
 use crate::memory::PAGE;
 use crate::report::Report;
@@ -49,6 +49,25 @@ pub fn lxwait(_: &[String]) -> i32 {
         ending.get().is_some()
     });
     report.check_eq(ending.get(), Some(Exit(11)), "...and finds the child when it has ended");
+    const INTERRUPT: i32 = 2;
+    let waits: [(&str, fn()); 2] =
+        [("sleeps", || sleep(Duration::from_secs(20))), ("polls", || _ = poll(&mut [], None))];
+    for (name, wait) in waits {
+        let child = in_child(|| {
+            wait();
+            1
+        });
+        sleep(Duration::from_millis(100));
+        let start = Instant::now();
+        child.signal(INTERRUPT).expect("kill");
+        let ending = child.wait();
+        let is_soon = start.elapsed() < Duration::from_secs(2);
+        report.check_eq(
+            (ending, is_soon),
+            (Signal(INTERRUPT), true),
+            format_args!("a signal ends a child that {name}"),
+        );
+    }
     report.check_eq(wait_for_any(), Err(ECHILD), "without children there is ECHILD");
     report.finish()
 }
