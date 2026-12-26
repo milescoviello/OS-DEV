@@ -2,11 +2,11 @@ use core::sync::atomic::{AtomicU64, Ordering::*, fence};
 
 use super::{Address, Card};
 use crate::cpu;
-use crate::cpu::Registers;
+use crate::cpu::{Registers, msi};
 use crate::log;
 use crate::net;
 use crate::once::Once;
-use crate::pci;
+use crate::pci::{self, Device};
 use crate::shared::{Buffer, Shared};
 use crate::task::sleep_ms;
 use crate::timer::poll;
@@ -67,7 +67,7 @@ const WHOLE_FRAME_WITH_CHECKSUM_AND_REPORT: u8 = 1 << 0 | 1 << 1 | 1 << 3;
 
 const FRAME: usize = 2048;
 const TO_RECEIVE: usize = 512;
-const TO_SEND: usize = 8;
+const TO_SEND: usize = 16;
 const MOST_MS: u64 = 1000;
 
 static CARD: Once<Shared> = Once::new();
@@ -124,6 +124,7 @@ impl super::Send for Sender {
         if frame.is_empty() || frame.len() > FRAME {
             return None;
         }
+        poll(MOST_MS, || ring.is_done(ring.next).then_some(()))?;
         let index = ring.advance();
         let at = index * DESCRIPTOR;
         ring.frames.copy_from(index * FRAME, frame);
@@ -131,7 +132,7 @@ impl super::Send for Sender {
         ring.descriptors.write(at + SEND_COMMAND, WHOLE_FRAME_WITH_CHECKSUM_AND_REPORT);
         ring.descriptors.write(at + STATUS, 0u8);
         ring.set_tail(ring.next);
-        poll(MOST_MS, || ring.is_done(index).then_some(()))
+        Some(())
     }
 }
 
@@ -159,7 +160,7 @@ fn count_dropped(card: &Shared) {
 }
 
 pub fn has_interrupts() -> bool {
-    CARD.done().is_some()
+    INTERRUPTS.load(Relaxed) != 0
 }
 
 pub fn counts() -> Option<(u64, u64, u64)> {
@@ -191,16 +192,27 @@ fn own_address(card: &Shared) -> Address {
     [a, b, c, d, e, f]
 }
 
-fn turn_on_interrupts(card: &Shared, line: u8) {
+fn connect_line(line: u8) -> Option<&'static str> {
     if line >= 16 {
-        return;
+        return None;
     }
-    card.read::<u32>(INTERRUPT_CAUSE);
     cpu::install_line(line, Some(has_received));
     cpu::move_pci_line_to_io_apic(line);
+    Some(if cpu::is_line_on_io_apic(line) { "I/O APIC, level/active-low" } else { "8259 PIC" })
+}
+
+/// The line that the firmware names never fires on a Latitude 3340.
+fn turn_on_interrupts(card: &Shared, device: Device) {
+    card.read::<u32>(INTERRUPT_CAUSE);
+    let line = device.interrupt_line();
+    match msi::connect_only(device, Some(has_received)) {
+        Some(vector) => log!("[ ok ] e1000: interrupt-driven RX enabled (message to vector {vector})"),
+        None => match connect_line(line) {
+            Some(controller) => log!("[ ok ] e1000: interrupt-driven RX enabled (IRQ {line}, {controller})"),
+            None => return log!("[e1000] no interrupt, so it is asked for frames"),
+        },
+    }
     card.write(INTERRUPTS_ON, HAS_RECEIVED | FEW_LEFT);
-    let controller = if cpu::is_line_on_io_apic(line) { "I/O APIC, level/active-low" } else { "8259 PIC" };
-    log!("[ ok ] e1000: interrupt-driven RX enabled (IRQ {line}, {controller})");
 }
 
 /// A card that a kernel used before this one still has some of its descriptors, and its rings can only be set after a
@@ -235,10 +247,11 @@ pub fn start() -> Option<Card> {
     receiving.set_tail(receiving.count - 1);
     card.write(RECEIVE_CONTROL, RECEIVES | TAKES_BROADCASTS | REMOVES_CHECKSUM);
     let sending = Ring::new(card, SEND_RING, TO_SEND)?;
+    (0..TO_SEND).for_each(|index| sending.descriptors.write(index * DESCRIPTOR + STATUS, IS_DONE));
     sending.set_tail(0);
     card.write(SEND_GAP, USUAL_GAP);
     card.write(SEND_CONTROL, SENDS | PADS_SHORT | USUAL_COLLISIONS);
-    turn_on_interrupts(card, device.interrupt_line());
+    turn_on_interrupts(card, device);
     let (sender, receiver) = (super::Sender::Intel(Sender(sending)), super::Receiver::Intel(Receiver(receiving)));
     Some(Card { name: c"e1000", address, sender, receiver })
 }
