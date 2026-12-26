@@ -215,6 +215,13 @@ pub fn lxmsg(_: &[String]) -> i32 {
         sent == Ok(9) && taken == Ok((9, 0)) && room.starts_with(b"AAABBBBCC"),
         "three parts arrive as one text",
     );
+    let mut letters: Vec<u8> = (0..1000).map(|at| b'a' + (at % 26) as u8).collect();
+    let mut parts: Vec<Part> =
+        letters.iter_mut().map(|letter| Part { start: (&raw mut *letter).cast(), len: 1 }).collect();
+    let sent = send_parts(one.as_raw_fd(), &mut parts, None, 0);
+    let mut whole = [0; 1000];
+    let taken = receive(&other, &mut whole, 0).map(|(len, _)| len);
+    report.check(sent == Ok(1000) && taken == Ok(1000) && whole == letters[..], "so do a thousand");
     let nowhere = || Part { start: 0x10 as *mut c_void, len: 8 };
     report.check_eq(
         send_parts(one.as_raw_fd(), &mut [nowhere()], None, 0),

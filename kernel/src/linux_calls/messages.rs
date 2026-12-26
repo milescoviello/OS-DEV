@@ -12,7 +12,7 @@ use crate::user;
 const HEADER: u64 = 56;
 const HEADER_AND_LENGTH: u64 = 64;
 const LARGEST: usize = 8192;
-const MOST_PARTS: u64 = 64;
+const MOST_PARTS: u64 = 1024;
 const MOST_FILES: usize = 64;
 const ADDRESS_LEAST: u32 = 8;
 const CONTROL_HEADER: u64 = 16;

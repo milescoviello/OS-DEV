@@ -26,7 +26,7 @@ use driver::Driver;
 
 const MOST_DEVICES: usize = 8;
 /// As much as one DMA buffer of a driver holds.
-pub const MOST_AT_ONCE: usize = 128;
+pub const MOST_AT_ONCE: usize = 256;
 const FIRST_OWN_CACHE_OWNER: u32 = 16;
 const SMALLEST_UNSIZED: u64 = 2048;
 

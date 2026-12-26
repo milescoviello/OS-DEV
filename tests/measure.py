@@ -19,7 +19,7 @@ class Guest:
         self.scratch = tempfile.TemporaryDirectory()
         self.start = time.monotonic()
         self.process = subprocess.Popen(
-            ['qemu-system-x86_64', '-accel', 'kvm', '-cpu', 'host', '-smp', '4', '-m', memory, '-snapshot', '-no-reboot',
+            ['qemu-system-x86_64', '-machine', 'pc,mem-merge=off', '-accel', 'kvm', '-cpu', 'host', '-smp', '4', '-m', memory, '-snapshot', '-no-reboot',
              '-kernel', f'{directory}/build/kernel32.elf', '-append', options, '-display', 'none', '-serial',
              f'file:{self.log.name}', '-monitor', f'unix:{self.scratch.name}/monitor,server,nowait', '-drive', f'file={directory}/build/fat.img,format=raw,if=ide', *arguments],
             stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
@@ -101,7 +101,10 @@ def linux_drive(image):
 
 def linux(directory, image):
     with Guest(directory, 'lxport lxout noprobes nonetdemo', '2G', *linux_drive(image)) as guest:
-        guest.wait_for(BENCH_ENDS, 300)
+        try:
+            guest.wait_for(BENCH_ENDS, 60)
+        except TimeoutError:
+            print(f'{directory}: the benchmark did not end in 60 s', file=sys.stderr)
         found = re.findall(r'BENCH (\w+) ([\d.]+) (\S+)', guest.text())
     return {f'{name.replace("_", " ")}, {unit}': float(value) for name, value, unit in found}
 
