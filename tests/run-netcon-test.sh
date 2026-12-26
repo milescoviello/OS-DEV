@@ -100,6 +100,64 @@ for outer in 1 2 3 4; do
     sleep 2
 done
 
+cat > "$TMP/screen.py" <<'PY'
+import os, socket, sys, time
+
+port, monitor, ppm = int(sys.argv[1]), sys.argv[2], sys.argv[3]
+
+
+def read_screen():
+    console = socket.create_connection(("127.0.0.1", port), timeout=60)
+    data = b""
+    while b"netcon> " not in data:
+        data += console.recv(8192)
+    console.sendall(b"cat /proc/screen\n")
+    data = b""
+    while not data.endswith(b"netcon> "):
+        chunk = console.recv(1 << 16)
+        if not chunk:
+            break
+        data += chunk
+    console.close()
+    picture = data[data.index(b"BM"):]
+    number = lambda at: int.from_bytes(picture[at : at + 4], "little", signed=True)
+    width, height = number(18), -number(22)
+    pixels = picture[54 : 54 + width * height * 4]
+    return width, height, b"".join(pixels[2 - color :: 4] for color in range(3))
+
+
+def read_display():
+    qemu = socket.socket(socket.AF_UNIX)
+    qemu.connect(monitor)
+    qemu.sendall(f"screendump {ppm}\n".encode())
+    time.sleep(1)
+    qemu.close()
+    magic, size, _, pixels = open(ppm, "rb").read().split(b"\n", 3)
+    width, height = map(int, size.split())
+    return width, height, b"".join(pixels[color::3] for color in range(3))
+
+
+for _ in range(5):
+    screen, display = read_screen(), read_display()
+    if screen[:2] == display[:2]:
+        rows = screen[1] - 40
+        color_bytes = screen[0] * screen[1]
+        different = sum(
+            screen[2][color * color_bytes + y * screen[0] :][: screen[0]]
+            != display[2][color * color_bytes + y * screen[0] :][: screen[0]]
+            for color in range(3)
+            for y in range(rows)
+        )
+        if different == 0:
+            print(f"  ok: /proc/screen is the {screen[0]}x{screen[1]} picture on the display")
+            sys.exit(0)
+        print(f"  {different} rows differ")
+    else:
+        print(f"  {screen[:2]} is not {display[:2]}")
+sys.exit("FAIL: /proc/screen is not what the display shows")
+PY
+[ "$ok" -ne 1 ] || python3 "$TMP/screen.py" "$HPORT" "$SOCK" "$TMP/screen.ppm" || exit 1
+
 MOST_USED=122
 used=$(printf '%s' "$out" | sed -n 's/.* \([0-9]*\) MiB used.*/\1/p' | head -1)
 if [ "$ok" -eq 1 ] && [ "${used:-$MOST_USED}" -ge "$MOST_USED" ]; then

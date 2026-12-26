@@ -125,9 +125,16 @@ fn print_file(out: &mut Output, path: &[u8]) -> fmt::Result {
         return out.write_str("cat: usage: cat <path>\r\n");
     }
     let mut room = zeroed(LARGEST_SHOWN).ok_or(fmt::Error)?;
-    let Ok(len) = files::read_at(path, 0, &mut room) else { return out.write_str("cat: cannot read\r\n") };
-    out.add(&room[..len])?;
-    if room[..len].ends_with(b"\n") { Ok(()) } else { out.write_str("\r\n") }
+    let has_end = !path.starts_with(b"/dev/");
+    let mut offset = 0;
+    loop {
+        let Ok(len) = files::read_at(path, offset, &mut room) else { return out.write_str("cat: cannot read\r\n") };
+        out.add(&room[..len])?;
+        offset += len as u64;
+        if len < room.len() || !has_end {
+            return if room[..len].ends_with(b"\n") { Ok(()) } else { out.write_str("\r\n") };
+        }
+    }
 }
 
 fn run(out: &mut Output, line: &[u8]) -> fmt::Result {
