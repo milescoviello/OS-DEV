@@ -2,7 +2,7 @@ use alloc::collections::VecDeque;
 use alloc::vec::Vec;
 use core::fmt;
 
-use wifi::commands::HELPER_QUEUE;
+use wifi::commands::{DATA_QUEUE, HELPER_QUEUE};
 
 use super::copying::*;
 use super::registers::*;
@@ -22,6 +22,12 @@ pub enum Failure {
     NoAnswer(u16),
     Refused(u16),
     Crashed([u32; 4]),
+    NotHeard,
+    NotAnswered,
+    RefusedByNetwork(u16),
+    ThrownOut(u16),
+    WrongPassword,
+    Unsafe,
 }
 
 impl fmt::Display for Failure {
@@ -31,6 +37,12 @@ impl fmt::Display for Failure {
             Self::Stuck(what) => write!(out, "the card does not {what}"),
             Self::NoAnswer(command) => write!(out, "no answer to command {command:#x}"),
             Self::Refused(command) => write!(out, "command {command:#x} was refused"),
+            Self::NotHeard => out.write_str("the network is not there any more"),
+            Self::NotAnswered => out.write_str("the network does not answer"),
+            Self::RefusedByNetwork(why) => write!(out, "the network does not let this machine in, reason {why}"),
+            Self::ThrownOut(why) => write!(out, "the network ended the connection, reason {why}"),
+            Self::WrongPassword => out.write_str("the password is wrong"),
+            Self::Unsafe => out.write_str("the network is not what it announces, so it is not used"),
             Self::Crashed([valid, error, first, second]) => {
                 write!(out, "the firmware stopped: {valid} entries, error {error:#x}, {first:#x}, {second:#x}")
             }
@@ -43,7 +55,8 @@ pub type Result<T> = core::result::Result<T, Failure>;
 pub struct Event {
     pub code: u8,
     pub data: Vec<u8>,
-    answers: Option<u8>,
+    pub queue: u8,
+    pub index: u8,
     has_failed: bool,
 }
 
@@ -52,6 +65,7 @@ pub struct Card {
     pub receiving: ReceiveRing,
     pub commands: SendRing,
     pub helper: SendRing,
+    pub frames: SendRing,
     pub lengths: Lengths,
     pub keep_warm: Buffer,
     pub firmware_piece: Buffer,
@@ -67,6 +81,7 @@ impl Card {
             receiving: ReceiveRing::new()?,
             commands: SendRing::new(COMMAND_QUEUE)?,
             helper: SendRing::new(HELPER_QUEUE.into())?,
+            frames: SendRing::new(DATA_QUEUE.into())?,
             lengths: Lengths::new()?,
             keep_warm: Buffer::new(4096)?,
             firmware_piece: Buffer::new(FIRMWARE_PIECE)?,
@@ -98,8 +113,8 @@ impl Card {
                 return;
             }
             data.extend_from_slice(message.data);
-            let answers = (!message.is_by_itself()).then_some(message.index);
-            events.push_back(Event { code: message.code, data, answers, has_failed: message.has_failed() });
+            let (code, queue, index) = (message.code, message.queue, message.index);
+            events.push_back(Event { code, data, queue, index, has_failed: message.has_failed() });
         });
         if self.registers.read(CAUSE) & (SOFTWARE_ERROR | HARDWARE_ERROR) != 0 {
             return Err(self.crash());
@@ -142,10 +157,11 @@ impl Card {
         all.try_reserve_exact(1 + parts.len()).map_err(|_| Failure::NoMemory)?;
         all.push(head);
         all.extend_from_slice(parts);
-        self.commands.put(&all).ok_or(Failure::Refused(command))?;
+        self.commands.put(&all, 0).ok_or(Failure::Refused(command))?;
         self.lengths.set(&self.commands, 0, 0);
         self.commands.send(&self.registers);
-        let answer = self.wait_for(LONGEST_COMMAND_MS, |event| event.answers == Some(index))?;
+        let answer = self
+            .wait_for(LONGEST_COMMAND_MS, |event| (usize::from(event.queue), event.index) == (COMMAND_QUEUE, index))?;
         let answer = answer.ok_or(Failure::NoAnswer(command))?;
         if answer.has_failed { Err(Failure::Refused(command)) } else { Ok(answer.data) }
     }

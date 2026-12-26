@@ -281,3 +281,6 @@ dependencies = [
 [[package]]
 name = "wifi"
 version = "0.0.0"
+dependencies = [
+ "crypto",
+]

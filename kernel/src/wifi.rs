@@ -1,12 +1,17 @@
 mod boot;
 mod card;
 mod copying;
+mod link;
 mod registers;
+mod requests;
 mod rings;
 mod setup;
+mod traffic;
 
 use alloc::vec::Vec;
 use core::fmt::{self, Write};
+use core::ptr::null_mut;
+use core::sync::atomic::{AtomicBool, AtomicPtr, Ordering::*};
 
 use ::wifi::Address;
 use ::wifi::firmware::Firmware;
@@ -14,12 +19,20 @@ use ::wifi::frames::Security;
 use ::wifi::networks::Networks;
 
 use card::{Card, Failure, Result};
+use link::Link;
 use registers::Registers;
+use requests::{Request, Wanted};
+use setup::Storage;
 
 use crate::lock::TaskLock;
+use crate::once::Once;
 use crate::pci::{self, Device};
+use crate::task::Task;
 use crate::task::new::Plan;
-use crate::{files, log, task};
+use crate::{cards, files, log, net, task, timer};
+
+pub use requests::ask;
+pub use traffic::{receive, send};
 
 const INTEL: u16 = 0x8086;
 const CARDS: [u16; 2] = [0x08B1, 0x08B2];
@@ -28,14 +41,38 @@ const FIRMWARE: &[u8] = b"/disk2/lib/firmware/iwlwifi-7260-17.ucode";
 struct State {
     says: &'static str,
     address: Address,
+    joined: Option<(Vec<u8>, i8)>,
     networks: Networks,
 }
 
-static STATE: TaskLock<State> =
-    TaskLock::new(State { says: "there is no wireless card", address: [0; 6], networks: Networks::new() });
+static STATE: TaskLock<State> = TaskLock::new(State {
+    says: "there is no wireless card",
+    address: [0; 6],
+    joined: None,
+    networks: Networks::new(),
+});
+static TASK: AtomicPtr<Task> = AtomicPtr::new(null_mut());
+static TELL: Once<fn()> = Once::new();
+static IS_JOINED: AtomicBool = AtomicBool::new(false);
 
 fn say(what: &'static str) {
     STATE.lock().says = what;
+}
+
+fn wake() {
+    let task = TASK.load(Acquire);
+    if !task.is_null() {
+        // SAFETY: the task of the card is only set while it runs.
+        unsafe { task::wake(task) };
+    }
+}
+
+pub fn is_joined() -> bool {
+    IS_JOINED.load(Relaxed)
+}
+
+pub fn address() -> Address {
+    STATE.lock().address
 }
 
 fn read_firmware() -> Option<Vec<u8>> {
@@ -50,7 +87,118 @@ fn read_firmware() -> Option<Vec<u8>> {
     Some(file)
 }
 
-fn run(device: Device) -> Result<()> {
+struct Driver<'a> {
+    card: Card,
+    device: Device,
+    firmware: Firmware<'a>,
+    storage: Storage,
+    wanted: Option<Wanted>,
+}
+
+impl Driver<'_> {
+    fn scan(&mut self) -> Result<()> {
+        say("looks for networks");
+        let mut networks = Networks::new();
+        setup::scan(&mut self.card, &self.firmware, &self.storage.channels, &mut networks)?;
+        STATE.lock().networks = networks;
+        say("is not connected");
+        Ok(())
+    }
+
+    fn take_request(&mut self) -> Result<bool> {
+        match requests::take() {
+            None => return Ok(false),
+            Some(Request::Scan) => self.scan()?,
+            Some(Request::Join(wanted)) => self.wanted = Some(wanted),
+            Some(Request::Leave) => self.wanted = None,
+        }
+        Ok(true)
+    }
+
+    fn join(&mut self) -> Result<Option<Link>> {
+        let Some(wanted) = &self.wanted else { return Ok(None) };
+        let network = STATE.lock().networks.best_named(&wanted.name).cloned().ok_or(Failure::NotHeard)?;
+        say("connects");
+        Link::join(&mut self.card, &self.firmware, self.storage.address, &network, wanted.key).map(Some)
+    }
+
+    /// A request ends the connection, because the card has to start over for another one.
+    fn stay(&mut self, link: &mut Link) -> Result<()> {
+        const SIGNAL_EVERY_MS: u64 = 1000;
+        let mut next_look = 0;
+        while !requests::is_waiting() {
+            self.card.look()?;
+            while let Some(event) = self.card.next_event() {
+                if let Some(packet) = link.handle(&mut self.card, &event)? {
+                    traffic::hand_over(packet);
+                }
+            }
+            while self.card.frames.has_room()
+                && let Some(packet) = traffic::next_to_send()
+            {
+                link.send(&mut self.card, &packet)?;
+            }
+            if timer::ms() >= next_look {
+                next_look = timer::ms() + SIGNAL_EVERY_MS;
+                if let Some((_, signal)) = &mut STATE.lock().joined {
+                    *signal = link.signal();
+                }
+            }
+            task::sleep_until_woken(1);
+        }
+        link.leave(&mut self.card);
+        Ok(())
+    }
+
+    fn serve(&mut self) -> Result<()> {
+        const IDLE_MS: u64 = 1000;
+        self.scan()?;
+        loop {
+            if self.take_request()? {
+                continue;
+            }
+            let Some(mut link) = self.join()? else {
+                task::sleep_until_woken(IDLE_MS);
+                continue;
+            };
+            let name = self.wanted.as_ref().map_or(Vec::new(), |wanted| wanted.name.clone());
+            log!("[wifi] connected to '{}'", name.escape_ascii());
+            STATE.lock().joined = Some((name, link.signal()));
+            say("is connected");
+            IS_JOINED.store(true, Relaxed);
+            let result = self.stay(&mut link);
+            IS_JOINED.store(false, Relaxed);
+            STATE.lock().joined = None;
+            return result;
+        }
+    }
+
+    /// What a new start of the card cannot change ends the wish to connect.
+    fn run(&mut self) -> Result<()> {
+        const AGAIN_AFTER_MS: u64 = 5000;
+        loop {
+            let result = self.serve();
+            boot::power_down(&self.card);
+            traffic::forget();
+            if let Err(failure) = result {
+                log!("[wifi] {failure}");
+                say(match failure {
+                    Failure::WrongPassword => "is not connected: the password is wrong",
+                    Failure::Unsafe => "is not connected: only open networks and WPA2 with a password work",
+                    Failure::RefusedByNetwork(_) => "is not connected: the network does not let this machine in",
+                    _ => "lost the connection and tries again",
+                });
+                if matches!(failure, Failure::WrongPassword | Failure::Unsafe | Failure::RefusedByNetwork(_)) {
+                    self.wanted = None;
+                }
+                task::sleep_until_woken(AGAIN_AFTER_MS);
+            }
+            self.storage = setup::start(&mut self.card, self.device, &self.firmware)?;
+        }
+    }
+}
+
+fn start_card(device: Device) -> Result<()> {
     device.enable_registers();
     let start = device.memory_64(0).ok_or(Failure::Stuck("have registers"))?;
     // SAFETY: the card says that its registers are there, and it gets only addresses of buffers that stay.
@@ -68,35 +216,54 @@ fn run(device: Device) -> Result<()> {
     let count = storage.channels.len();
     log!("[wifi] Intel 7260 up, address {a:02x}:{b:02x}:{c:02x}:{d:02x}:{e:02x}:{f:02x}, {count} channels");
     STATE.lock().address = storage.address;
-    say("looks for networks");
-    let mut networks = Networks::new();
-    setup::scan(&mut card, &firmware, &storage.channels, &mut networks)?;
-    log!("[wifi] {} networks", networks.strongest_first().len());
-    STATE.lock().networks = networks;
-    say("is not connected");
-    boot::power_down(&card);
-    Ok(())
+    Driver { card, device, firmware, storage, wanted: None }.run()
 }
 
 fn serve() {
     let Some(device) = CARDS.into_iter().find_map(|id| pci::find(INTEL, id)) else { return };
-    if let Err(failure) = run(device) {
+    TASK.store(task::current(), Release);
+    if let Err(failure) = start_card(device) {
         log!("[wifi] {failure}");
         say("has stopped, and the log says why");
         device.keep_from_memory();
     }
+    TASK.store(null_mut(), Release);
 }
 
-pub fn start() {
+/// The cable is faster, so it is used whenever it is plugged in.
+fn choose_card() {
+    const EVERY_MS: u64 = 500;
+    let mut has_address = true;
+    loop {
+        let is_other = cards::use_wifi(is_joined() && (requests::is_preferred() || !cards::has_cable()));
+        if is_other || !has_address {
+            has_address = net::lease::start_over().is_some();
+            if has_address && let Some(tell) = TELL.done() {
+                tell();
+            }
+        }
+        task::sleep_ms(EVERY_MS);
+    }
+}
+
+pub fn start(has_new_address: fn()) {
     const STACK_SIZE: u64 = 256 << 10;
-    if !task::new::spawn(serve, Plan { stack_size: STACK_SIZE, ..Plan::KERNEL }) {
-        log!("[wifi] no memory for its task");
+    let plan = || Plan { stack_size: STACK_SIZE, ..Plan::KERNEL };
+    if CARDS.into_iter().all(|id| pci::find(INTEL, id).is_none()) {
+        return;
+    }
+    TELL.get(|| has_new_address);
+    if !task::new::spawn(serve, plan()) || !task::new::spawn(choose_card, plan()) {
+        log!("[wifi] no memory for its tasks");
     }
 }
 
 pub fn print(out: &mut impl Write) -> fmt::Result {
     let mut state = STATE.lock();
-    writeln!(out, "Wi-Fi: {}", state.says)?;
+    match &state.joined {
+        Some((name, signal)) => writeln!(out, "Wi-Fi: {} to {} at {signal} dBm", state.says, name.escape_ascii())?,
+        None => writeln!(out, "Wi-Fi: {}", state.says)?,
+    }
     for network in state.networks.strongest_first() {
         let security = match network.security {
             Security::Open => "open",

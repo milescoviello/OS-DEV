@@ -336,7 +336,8 @@ fn write_kernel(name: &[u8], data: &[u8]) -> Option<()> {
             net::filter::control(line);
         }
         b"sysrq-trigger" => answer_key(data.first()),
-        b"trial" if data.is_empty() => {}
+        b"trial" | b"wifi" if data.is_empty() => {}
+        b"wifi" => wifi::ask(data)?,
         b"trial" => match first_word(data) {
             b"keep" => _ = trial::keep(),
             seconds => trial::restart_in(str::from_utf8(seconds).ok()?.parse().ok()?),

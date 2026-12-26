@@ -2,7 +2,7 @@ use alloc::vec::Vec;
 
 use wifi::Address;
 use wifi::channels::{Channel, allowed};
-use wifi::commands::{self, HELPER_QUEUE, HELPER_STATION};
+use wifi::commands::{self, ALL_TRAFFIC, Action, HELPER_QUEUE, HELPER_STATION};
 use wifi::firmware::{Firmware, Image};
 use wifi::frames::Announcement;
 use wifi::networks::Networks;
@@ -63,7 +63,7 @@ fn measure(card: &mut Card, firmware: &Firmware) -> Result<Vec<RadioData>> {
     const IS_DONE: u8 = 0x04;
     const LONGEST_MS: u64 = 2000;
     card.command(commands::BLUETOOTH, &[&commands::bluetooth()])?;
-    card.command(commands::GATHERING, &[&commands::gathering()])?;
+    card.command(commands::GATHERING, &[&commands::gathering(false)])?;
     card.command(commands::SENDERS, &[&commands::senders(firmware)])?;
     card.command(commands::RADIO, &[&commands::radio(firmware, Image::First)])?;
     let mut all = Vec::new();
@@ -84,9 +84,9 @@ fn give(card: &mut Card, data: &RadioData) -> Result<()> {
     card.command(commands::RADIO_DATA, &[&head, &data.data]).map(|_| ())
 }
 
-fn start_queue(card: &mut Card, queue: u8, station: u8, channel: u8) -> Result<()> {
+pub fn start_queue(card: &mut Card, queue: u8, station: u8, traffic: u8, channel: u8) -> Result<()> {
     card.registers.write(NEXT_TO_SEND, u32::from(queue) << 8);
-    card.command(commands::QUEUE, &[&commands::queue(queue, station, channel)]).map(|_| ())
+    card.command(commands::QUEUE, &[&commands::queue(queue, station, traffic, channel)]).map(|_| ())
 }
 
 fn configure(card: &mut Card, firmware: &Firmware, radio: &[RadioData], first: Channel) -> Result<()> {
@@ -96,11 +96,11 @@ fn configure(card: &mut Card, firmware: &Firmware, radio: &[RadioData], first: C
     card.command(commands::RADIO, &[&commands::radio(firmware, Image::Normal)])?;
     card.command(commands::BLUETOOTH, &[&commands::bluetooth()])?;
     card.command(commands::COMMAND_QUEUE, &[&[0; 4]])?;
-    start_queue(card, HELPER_QUEUE, HELPER_STATION, HELPER_CHANNEL)?;
+    start_queue(card, HELPER_QUEUE, HELPER_STATION, ALL_TRAFFIC, HELPER_CHANNEL)?;
     let answer = card.command(commands::STATION, &[&commands::helper_station()])?;
     commands::station_was_added(&answer).then_some(()).ok_or(Failure::Refused(commands::STATION))?;
     for index in 0..CONTEXTS {
-        card.command(commands::RADIO_CONTEXT, &[&commands::new_radio_context(firmware, index, first)])?;
+        card.command(commands::RADIO_CONTEXT, &[&commands::radio_context(firmware, index, first, Action::Add)])?;
     }
     card.command(commands::HEAT, &[&[0; 4]])?;
     card.command(commands::POWER, &[&[0; 4]])?;

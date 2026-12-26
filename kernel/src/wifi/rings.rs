@@ -71,6 +71,7 @@ pub struct SendRing {
     descriptors: Buffer,
     buffers: Buffer,
     next: usize,
+    done: usize,
 }
 
 impl SendRing {
@@ -81,11 +82,11 @@ impl SendRing {
     pub fn new(queue: usize) -> Option<Self> {
         let (descriptors, buffers) =
             (Buffer::new(ENTRIES * Self::DESCRIPTOR)?, Buffer::new(Self::BUFFERS * Self::BUFFER)?);
-        Some(Self { queue, descriptors, buffers, next: 0 })
+        Some(Self { queue, descriptors, buffers, next: 0, done: 0 })
     }
 
     pub fn start(&mut self, registers: &Registers) {
-        self.next = 0;
+        (self.next, self.done) = (0, 0);
         registers.write(ring_address(self.queue), (self.descriptors.address() >> 8) as u32);
     }
 
@@ -93,31 +94,49 @@ impl SendRing {
         self.next as u8
     }
 
-    /// The length of a piece has only 12 bits.
-    pub fn put(&mut self, parts: &[&[u8]]) -> Option<()> {
+    fn place(&self) -> usize {
+        self.next % Self::BUFFERS * Self::BUFFER
+    }
+
+    pub fn address_of_next(&self) -> u64 {
+        self.buffers.address() + self.place() as u64
+    }
+
+    pub fn has_room(&self) -> bool {
+        (self.next + ENTRIES - self.done) % ENTRIES < Self::BUFFERS - 1
+    }
+
+    pub fn note_done(&mut self, index: u8) {
+        self.done = (usize::from(index) + 1) % ENTRIES;
+    }
+
+    /// The first piece is what the card changes itself. The length of a piece has only 12 bits.
+    pub fn put(&mut self, parts: &[&[u8]], first: usize) -> Option<()> {
         const PIECE: usize = 2048;
         const COUNT: usize = 3;
+        const MOST: usize = 20;
         let len: usize = parts.iter().map(|part| part.len()).sum();
-        if len == 0 || len > Self::BUFFER {
+        if len <= first || len > Self::BUFFER {
             return None;
         }
-        let start = self.next % Self::BUFFERS * Self::BUFFER;
-        let mut at = start;
+        let mut at = self.place();
         for part in parts {
             self.buffers.copy_from(at, part);
             at += part.len();
         }
         let descriptor = self.next * Self::DESCRIPTOR;
-        for (index, offset) in (0..len).step_by(PIECE).enumerate() {
-            let address = self.buffers.address() + (start + offset) as u64;
-            let piece = PIECE.min(len - offset) as u16;
-            let [low, high] = [address as u16, (address >> 16) as u16];
-            let place = descriptor + COUNT + 1 + index * 6;
-            self.descriptors.write(place, low);
-            self.descriptors.write(place + 2, high);
-            self.descriptors.write(place + 4, (address >> 32) as u16 | piece << 4);
+        let rest = (first..len).step_by(PIECE).map(|offset| (offset, PIECE.min(len - offset)));
+        let pieces = (first > 0).then_some((0, first)).into_iter().chain(rest).take(MOST);
+        let mut count = 0;
+        for (offset, len) in pieces {
+            let address = self.address_of_next() + offset as u64;
+            let place = descriptor + COUNT + 1 + count * 6;
+            self.descriptors.write(place, address as u16);
+            self.descriptors.write(place + 2, (address >> 16) as u16);
+            self.descriptors.write(place + 4, (address >> 32) as u16 | (len as u16) << 4);
+            count += 1;
         }
-        self.descriptors.write(descriptor + COUNT, len.div_ceil(PIECE) as u8);
+        self.descriptors.write(descriptor + COUNT, count as u8);
         Some(())
     }
 

@@ -2,6 +2,7 @@ use net::Address;
 use net::dhcp::{CLIENT_PORT, Kind, LARGEST_MESSAGE, Lease, SERVER_PORT, read_message, write_message};
 use net::wire::{Frame, Route};
 
+use super::neighbours::Neighbours;
 use super::{has_lease, mac, random_number, wait, with};
 use crate::lock::TaskLock;
 use crate::log;
@@ -69,6 +70,16 @@ pub fn get() -> Option<()> {
         renew()?;
     }
     Some(())
+}
+
+/// Another card has another address, and what is known about the neighbours may be about another network.
+pub fn start_over() -> Option<()> {
+    let _turn = TURN.lock();
+    with(|network, _| {
+        network.wire.settings.is_leased = false;
+        network.wire.neighbours = Neighbours::new();
+    });
+    renew().map(|_| ())
 }
 
 /// A router that starts after the machine has no address for it yet, and one that gave an address wants to be asked again

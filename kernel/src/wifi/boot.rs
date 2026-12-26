@@ -128,6 +128,7 @@ fn configure(card: &mut Card, device: Device, radio: u32) -> Result<()> {
     registers.write(KEEP_WARM, (card.keep_warm.address() >> 4) as u32);
     card.commands.start(registers);
     card.helper.start(registers);
+    card.frames.start(registers);
     registers.set_internal(SCHEDULER_CONTROL, STARTS_BY_ITSELF | HAS_31_QUEUES);
     registers.set(SHADOW, SHADOWS_ALL);
     Ok(())

@@ -1,6 +1,9 @@
 #![no_std]
 #![forbid(unsafe_code)]
 
+#[cfg(test)]
+extern crate std;
+
 pub mod aes;
 pub mod chacha20poly1305;
 #[rustfmt::skip]

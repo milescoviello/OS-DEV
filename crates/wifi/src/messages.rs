@@ -5,7 +5,6 @@ const HEAD: usize = 8;
 const ALIGNMENT: usize = 64;
 /// The card writes this behind the last message of a buffer.
 const NO_MESSAGE: u32 = 0x5555_0000;
-const BY_ITSELF: u8 = 1 << 7;
 const FAILED: u8 = 1 << 6;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -13,19 +12,11 @@ pub struct Message<'a> {
     pub code: u8,
     pub group: u8,
     pub index: u8,
-    queue: u8,
+    pub queue: u8,
     pub data: &'a [u8],
 }
 
 impl Message<'_> {
-    pub fn answers(&self, index: u8) -> bool {
-        self.queue == 0 && self.index == index
-    }
-
-    pub fn is_by_itself(&self) -> bool {
-        self.queue & BY_ITSELF != 0
-    }
-
     pub fn has_failed(&self) -> bool {
         self.group & FAILED != 0
     }
@@ -65,9 +56,9 @@ mod tests {
         let found: Vec<_> = messages(&buffer).collect();
         assert_eq!(found.len(), 2);
         assert_eq!((found[0].code, found[0].data), (1, &b"answer"[..]));
-        assert!(found[0].answers(3) && !found[0].answers(4) && !found[0].is_by_itself() && !found[0].has_failed());
+        assert!((found[0].queue, found[0].index) == (0, 3) && !found[0].has_failed());
         assert_eq!((found[1].code, found[1].data.len()), (0xC1, 100));
-        assert!(!found[1].answers(0) && found[1].is_by_itself() && found[1].has_failed());
+        assert!((found[1].queue, found[1].index) == (0x80, 0) && found[1].has_failed());
     }
 
     #[test]
