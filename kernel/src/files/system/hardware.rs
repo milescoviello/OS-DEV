@@ -1,12 +1,13 @@
 use core::fmt::{self, Write};
 
 use super::window::Window;
-use crate::cpu;
 use crate::display::virtio_gpu;
 use crate::nvidia;
+use crate::{audio, cpu};
 
 pub const GRAPHICS_NODE: &[u8] = b"renderD128";
 const GRAPHICS_NUMBER: u64 = 226 << 8 | 128;
+const SOUND_NUMBER: u64 = 14 << 8 | 3;
 const DEVICE: &[u8] = b"/sys/dev/char/226:128/device/";
 const ONLINE: [&[u8]; 3] =
     [b"/sys/devices/system/cpu/online", b"/sys/devices/system/cpu/possible", b"/sys/devices/system/cpu/present"];
@@ -63,7 +64,11 @@ pub fn has_graphics() -> bool {
 }
 
 pub fn device_number(name: &[u8]) -> Option<u64> {
-    (name == b"dri/renderD128" && has_graphics()).then_some(GRAPHICS_NUMBER)
+    match name {
+        b"dri/renderD128" => has_graphics().then_some(GRAPHICS_NUMBER),
+        b"dsp" => audio::is_there().then_some(SOUND_NUMBER),
+        _ => None,
+    }
 }
 
 pub fn is_directory(path: &[u8]) -> bool {

@@ -176,3 +176,27 @@ fn a_client_in_front_can_hold_the_pointer_and_hears_its_movement() {
     request(&mut server, LOCK, 0, &[]);
     assert!(!server.holds_pointer(0));
 }
+
+#[test]
+fn a_client_knows_when_it_has_the_keyboard_and_which_keys_are_down() {
+    const KEYBOARD: u32 = 60;
+    const W: u32 = 17;
+    const ENTER: u16 = 1;
+    const LEAVE: u16 = 2;
+    const KEY: u16 = 3;
+    const MODIFIERS: u16 = 4;
+    let mut server = connected(FILE_BYTES);
+    open_toplevel(&mut server, 10, [100, 100]);
+    request(&mut server, SEAT, 1, &[KEYBOARD]);
+    events(&mut server);
+    let kinds = |server: &mut Server<Machine>| -> Vec<(u16, Option<u32>)> {
+        let of_keyboard = events(server).into_iter().filter(|event| event.0 == KEYBOARD && event.1 != MODIFIERS);
+        of_keyboard.map(|(_, kind, words)| (kind, (kind == KEY).then(|| words[3]))).collect()
+    };
+    server.focus(Some(0));
+    assert_eq!(kinds(&mut server), [(ENTER, None)], "without any key");
+    (0..3).for_each(|_| server.press_key(W, true));
+    assert_eq!(kinds(&mut server), [(KEY, Some(1))], "a held key comes once");
+    server.focus(None);
+    assert_eq!(kinds(&mut server), [(KEY, Some(0)), (LEAVE, None)], "nothing stays down");
+}

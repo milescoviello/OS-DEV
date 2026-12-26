@@ -18,6 +18,7 @@ mod text;
 mod wire;
 
 use alloc::boxed::Box;
+use alloc::vec::Vec;
 
 use client::{Client, Commit, MOST_INCOMING, Tokens};
 pub use host::{End, Host, Memory, Received};
@@ -53,6 +54,7 @@ pub struct Server<H: Host> {
     focused: Option<usize>,
     under_pointer: Option<usize>,
     modifiers: Modifiers,
+    pressed: Vec<u32>,
     tokens: Tokens,
     frame_rate: FrameRate,
     latency: Latency,
@@ -68,6 +70,7 @@ impl<H: Host> Server<H> {
             focused: None,
             under_pointer: None,
             modifiers: Modifiers::NONE,
+            pressed: Vec::new(),
             tokens: Tokens(0),
             frame_rate: FrameRate::new(),
             latency: Latency::new(),

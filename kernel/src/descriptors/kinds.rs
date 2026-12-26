@@ -7,6 +7,7 @@ use super::event::{Event, Timer};
 use super::file::{MemoryFile, RegularFile};
 use super::handles::{Buffer, Console, Program};
 use super::sockets::Socket;
+use super::sound::Sound;
 use super::transfer::Slow;
 use crate::processes::Process;
 use crate::render_node::Node;
@@ -108,6 +109,7 @@ pub enum Kind {
     Console(Console),
     Node(Node),
     Buffer(Buffer),
+    Sound(Sound),
 }
 
 impl Kind {
@@ -126,6 +128,7 @@ impl Kind {
             Self::Console(file) => file,
             Self::Node(file) => file,
             Self::Buffer(file) => file,
+            Self::Sound(file) => file,
         }
     }
 
@@ -144,6 +147,7 @@ impl Kind {
             Self::Console(_) => 14,
             Self::Node(_) => 17,
             Self::Buffer(_) => 18,
+            Self::Sound(_) => 19,
         }
     }
 }

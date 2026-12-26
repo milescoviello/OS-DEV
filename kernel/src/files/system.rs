@@ -15,6 +15,7 @@ use crate::processes::{self, memory_use, names};
 use crate::signals;
 
 use super::{Entry, Error, FileSystem, Kind, Path, Result, Status, binds};
+use crate::audio;
 use crate::cpu::{self, interrupt};
 use crate::ipc::{board, file_lock, queue, shared_memory, socket, system_v};
 use crate::lock::Lock;
@@ -355,7 +356,11 @@ impl FileSystem for System {
         };
         match without_last_slash(path.bytes()) {
             b"/proc" => add(&mut FILES.iter().map(|(name, _)| *name).filter(|name| !name.contains(&b'/'))),
-            b"/dev" => add(&mut hardware::has_graphics().then_some(&b"dri"[..]).into_iter().chain(DEVICES)),
+            b"/dev" => {
+                let graphics = hardware::has_graphics().then_some(&b"dri"[..]);
+                let sound = audio::is_there().then_some(&b"dsp"[..]);
+                add(&mut graphics.into_iter().chain(sound).chain(DEVICES));
+            }
             b"/dev/dri" => add(&mut hardware::has_graphics().then_some(hardware::GRAPHICS_NODE).into_iter()),
             _ => {}
         }

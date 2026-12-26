@@ -219,6 +219,7 @@ impl<M: Memory> Client<M> {
             Request::GetKeyboard(id) => self.create_keyboard(host, object, id),
             Request::GetRelativePointer(id, ()) => self.add_stateless(id, Interface::RelativePointer),
             Request::LockPointer(id, surface) => {
+                host.log(format_args!("[wl] client {}: surface {surface} wants to hold the pointer", self.end));
                 self.objects.add(id, Kind::PointerLock { surface, is_active: false });
             }
             Request::ConfinePointer(id) => self.add_stateless(id, Interface::PointerConfinement),

@@ -202,6 +202,13 @@ impl<M: Memory> Client<M> {
         self.has_keyboard = true;
     }
 
+    fn leave_keyboard(&mut self, host: &mut impl Host) {
+        if core::mem::replace(&mut self.has_keyboard, false) && self.window != NO_OBJECT {
+            let (serial, window) = (self.next_serial(), self.window);
+            self.send_to_keyboards(host, |id| keyboard::leave(id, serial, window));
+        }
+    }
+
     fn send_modifiers(&mut self, host: &mut impl Host, modifiers: Modifiers) {
         let serial = self.next_serial();
         self.send_to_keyboards(host, |id| keyboard::modifiers(id, serial, modifiers.0, 0, 0, 0));
@@ -220,7 +227,15 @@ impl<M: Memory> Client<M> {
 
 impl<H: Host> Server<H> {
     pub fn focus(&mut self, client: Option<usize>) {
-        self.focused = client;
+        if self.focused != client {
+            while let Some(key) = self.pressed.pop() {
+                self.modifiers.change(key, false);
+                self.send_key(key, false);
+            }
+            self.on_client(self.known(self.focused), |client, host| client.leave_keyboard(host));
+            self.focused = client;
+        }
+        self.on_client(self.known(client), |client, host| client.enter_keyboard(host));
         for (index, place) in self.clients.iter_mut().enumerate() {
             if let Some(known) = place {
                 known.hold_pointer(&mut self.host, client == Some(index));
@@ -285,7 +300,21 @@ impl<H: Host> Server<H> {
         if is_pressed && modifier(key).is_none() {
             self.latency.start(&self.host);
         }
+        let known = self.pressed.iter().position(|&pressed| pressed == key);
+        match known {
+            // A held key repeats, but clients count its time themselves.
+            Some(_) if is_pressed => return,
+            Some(place) => {
+                self.pressed.swap_remove(place);
+            }
+            None if is_pressed && self.pressed.try_reserve(1).is_ok() => self.pressed.push(key),
+            None => {}
+        }
         self.modifiers.change(key, is_pressed);
+        self.send_key(key, is_pressed);
+    }
+
+    fn send_key(&mut self, key: u32, is_pressed: bool) {
         let modifiers = self.modifiers;
         self.on_client(self.with_keyboard(), |client, host| client.press_key(host, modifiers, key, is_pressed));
     }

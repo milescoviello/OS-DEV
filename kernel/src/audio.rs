@@ -11,10 +11,11 @@ use crate::lock::Lock;
 use crate::shared::Buffer;
 use crate::{log, task, timer};
 
-const FRAMES_PER_SECOND: u32 = 48_000;
+pub const FRAMES_PER_SECOND: u32 = 48_000;
 const MOST_WAITING: usize = FRAMES_PER_SECOND as usize - 1;
 const PAGE: usize = 4096;
 const PAGES: usize = 32;
+const PAGES_AHEAD: usize = 4;
 const FRAMES_PER_PAGE: usize = PAGE / size_of::<Frame>();
 const FRAMES_AT_ONCE: usize = 256;
 const LOOK_AGAIN_MS: u64 = 10;
@@ -37,6 +38,7 @@ struct Player {
     pages: Buffer,
     has_sound: [bool; PAGES],
     next: usize,
+    playing: usize,
     is_running: bool,
     waiting: VecDeque<Frame>,
     music: Option<Music>,
@@ -79,14 +81,31 @@ impl Device {
 }
 
 impl Player {
+    fn silence(&mut self, page: usize) {
+        (0..FRAMES_PER_PAGE).for_each(|at| self.pages.write(page * PAGE + at * size_of::<Frame>(), 0u32));
+        self.has_sound[page] = false;
+    }
+
     fn fill_next_page(&mut self) {
-        self.has_sound[self.next] = !self.waiting.is_empty();
-        for at in 0..FRAMES_PER_PAGE {
+        for at in 0..FRAMES_PER_PAGE.min(self.waiting.len()) {
             let [left, right] =
                 self.waiting.pop_front().unwrap_or_default().map(|sample| u32::from(sample.cast_unsigned()));
             self.pages.write(self.next * PAGE + at * size_of::<Frame>(), left | right << 16);
         }
+        self.has_sound[self.next] = true;
         self.next = (self.next + 1) % PAGES;
+    }
+
+    /// What is written now is heard after the pages that are filled already, so only a few are. A page that is not full
+    /// makes a gap, so it goes only when nothing else is left to play.
+    fn fill(&mut self) {
+        while !self.waiting.is_empty() {
+            let ahead = (self.next + PAGES - self.playing) % PAGES;
+            if ahead > PAGES_AHEAD || self.waiting.len() < FRAMES_PER_PAGE && ahead > 1 {
+                return;
+            }
+            self.fill_next_page();
+        }
     }
 
     fn is_silent(&self) -> bool {
@@ -94,9 +113,10 @@ impl Player {
     }
 
     fn start(&mut self) {
-        if !self.is_running {
-            self.next = 0;
-            (0..PAGES).for_each(|_| self.fill_next_page());
+        if !self.is_running && !self.waiting.is_empty() {
+            (0..PAGES).for_each(|page| self.silence(page));
+            (self.playing, self.next) = (0, 1);
+            self.fill();
             self.device.start();
             self.is_running = true;
         }
@@ -128,9 +148,14 @@ impl Player {
             return;
         }
         let playing = self.device.page_playing();
-        while self.next != playing {
-            self.fill_next_page();
+        while self.playing != playing {
+            self.silence(self.playing);
+            self.playing = (self.playing + 1) % PAGES;
+            if self.next == self.playing {
+                self.next = (self.next + 1) % PAGES;
+            }
         }
+        self.fill();
         if self.is_silent() {
             self.stop();
         }
@@ -232,6 +257,18 @@ pub fn audio_stream_avail() -> c_int {
     with(|player| MOST_WAITING - player.waiting.len()).unwrap_or(0) as c_int
 }
 
+pub fn waiting() -> usize {
+    with(|player| player.waiting.len()).unwrap_or(0)
+}
+
+pub fn drop_waiting() {
+    with(|player| player.waiting.clear());
+}
+
+pub fn is_there() -> bool {
+    with(|_| ()).is_some()
+}
+
 pub fn audio_stop_bg() {
     let _stopped = with(|player| player.music.take());
 }
@@ -243,6 +280,7 @@ pub fn start() {
             pages,
             has_sound: [false; PAGES],
             next: 0,
+            playing: 0,
             is_running: false,
             waiting: VecDeque::new(),
             music: None,

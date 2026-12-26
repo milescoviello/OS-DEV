@@ -9,6 +9,7 @@ mod options;
 pub mod programs;
 pub mod socket_programs;
 mod sockets;
+pub mod sound;
 #[cfg(test)]
 mod tests;
 pub mod transfer;

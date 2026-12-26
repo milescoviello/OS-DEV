@@ -5,6 +5,8 @@ pub mod mouse;
 
 use core::sync::atomic::{AtomicU64, Ordering::Relaxed};
 
+use desktop::system::Key;
+
 use crate::lock::Lock;
 use crate::log;
 
@@ -39,12 +41,21 @@ impl<T: Copy> Waiting<T> {
     }
 }
 
-static CHARACTERS: Lock<Waiting<u8>> = Lock::new(Waiting::new(0));
+static CHARACTERS: Lock<Waiting<Key>> = Lock::new(Waiting::new(Key { character: 0, has_events: false }));
 static EVENTS: Lock<Waiting<u16>> = Lock::new(Waiting::new(0));
 
+/// The serial port only has characters.
 pub fn push(character: u8) {
+    put(Key { character, has_events: false });
+}
+
+pub fn push_from_keyboard(character: u8) {
+    put(Key { character, has_events: true });
+}
+
+fn put(key: Key) {
     static DROPPED: AtomicU64 = AtomicU64::new(0);
-    let has_room = CHARACTERS.lock().put(character);
+    let has_room = CHARACTERS.lock().put(key);
     if !has_room && DROPPED.fetch_add(1, Relaxed) < MOST_REPORTS {
         log!("[kbd] nobody reads the keyboard: a character was dropped");
     }
@@ -54,7 +65,7 @@ pub fn push_event(event: u16) {
     EVENTS.lock().put(event);
 }
 
-pub fn next_character() -> Option<u8> {
+pub fn next_character() -> Option<Key> {
     CHARACTERS.lock().take()
 }
 

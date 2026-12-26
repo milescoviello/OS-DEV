@@ -81,6 +81,10 @@ impl Status {
         Self { mode, links: 1, size: 0, inode, modified: 0, device: 0, block: BLOCK }
     }
 
+    pub fn of_link(target: &[u8]) -> Self {
+        Self { size: target.len() as u64, ..Self::made_up(LINK | 0o777, 0x4000) }
+    }
+
     pub fn of_path(path: &[u8], follows: bool) -> Result<Self, Errno> {
         let found = files::shown_status(path, follows).ok_or(ENOENT)?;
         let is_directory = found.stx_mode & KIND == DIRECTORY;

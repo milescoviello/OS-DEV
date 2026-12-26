@@ -135,6 +135,9 @@ fn print_directory(a: &Arguments) -> Result<usize, Errno> {
 fn status_at(a: &Arguments, flags_at: usize) -> Result<Status, Errno> {
     let name = a.text(1)?;
     let follows = !a.flag(flags_at, NO_FOLLOW);
+    if !follows && let Ok(target) = target_in_proc(a, &name) {
+        return Ok(Status::of_link(target.bytes()));
+    }
     if !name.is_empty() {
         return status(&a.path_at(0, 1)?, follows);
     }
@@ -149,7 +152,13 @@ fn status_at(a: &Arguments, flags_at: usize) -> Result<Status, Errno> {
 
 fn status_of(a: &Arguments, follows: bool) -> Result<Stat, Errno> {
     let name = a.text(0)?;
-    if name.is_empty() { Err(ENOENT) } else { Ok(status(&a.path(0)?, follows)?.stat()) }
+    if name.is_empty() {
+        return Err(ENOENT);
+    }
+    match target_in_proc(a, &name) {
+        Ok(target) if !follows => Ok(Status::of_link(target.bytes()).stat()),
+        _ => Ok(status(&a.path(0)?, follows)?.stat()),
+    }
 }
 
 fn write_status(a: &Arguments, status: impl FnOnce() -> Result<Stat, Errno>) -> Result<(), Errno> {
@@ -235,8 +244,11 @@ fn open_path(path: &Path, flags: u64) -> Result<c_int, Errno> {
     if flags & DIRECTORY != 0 && !status(path, true)?.is_directory() {
         return Err(ENOTDIR);
     }
-    open_files::open(path.as_c(), own_flags(flags))
-        .ok_or_else(|| if status(path, true).is_ok() { EMFILE } else { ENOENT })
+    open_files::open(path.as_c(), own_flags(flags)).ok_or_else(|| match status(path, true) {
+        Ok(_) if path.bytes() == b"/dev/dsp" => EBUSY,
+        Ok(_) => EMFILE,
+        Err(_) => ENOENT,
+    })
 }
 
 fn open(a: &Arguments, directory: i32, name_at: usize) -> Result<c_int, Errno> {

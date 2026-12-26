@@ -1,7 +1,7 @@
 use core::ffi::c_int;
 
 use super::errors::*;
-use super::{Arguments, calls, interfaces};
+use super::{Arguments, calls, interfaces, sound};
 use crate::descriptors::programs::{self as open_files, NoCount, Sort, set_ends_at_exec, set_waits, sort};
 use crate::ipc::terminal;
 use crate::render_node;
@@ -149,6 +149,9 @@ fn control(a: &Arguments) -> Result<c_int, Errno> {
     let sort = sort(number);
     if let Some(result) = open_files::on_node(number, |node| render_node::control(node, request, a.word(2))) {
         return result;
+    }
+    if let Some(result) = open_files::on_sound(number, |output| sound::control(a, output, request)) {
+        return result.map(|()| 0);
     }
     match request {
         UNREAD => unread(a)?,

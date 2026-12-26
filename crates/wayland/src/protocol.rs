@@ -223,6 +223,7 @@ events! {
     keyboard {
         0 keymap(format: u32, size: u32);
         1 enter(serial: u32, surface: Id, keys: &[u32]);
+        2 leave(serial: u32, surface: Id);
         3 key(serial: u32, ms: u32, key: u32, state: u32);
         4 modifiers(serial: u32, pressed: u32, latched: u32, locked: u32, group: u32);
         5 repeat_info(rate: i32, delay: i32);

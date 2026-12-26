@@ -6,7 +6,7 @@ use std::vec::Vec;
 use draw::{Layer, Rect, Surface};
 use testkit::{Fold, Rng};
 
-use crate::system::{self, Client, Clients, Date, Disk, Entry, Files, Pointer, Programs, System};
+use crate::system::{self, Client, Clients, Date, Disk, Entry, Files, Key, Pointer, Programs, System};
 use crate::text::{Line, Path};
 use crate::wallpaper;
 
@@ -78,6 +78,7 @@ pub struct Machine {
     pub pointer: Pointer,
     pub moved: [i32; 2],
     pub client_movement: [i32; 2],
+    pub client_keys: Vec<(u8, bool)>,
     pub wheel: i32,
     pub clicks_left: u32,
     pub keys: Vec<u8>,
@@ -102,6 +103,7 @@ impl Machine {
             programs: Default::default(),
             clients: Default::default(),
             client_movement: [0, 0],
+            client_keys: Vec::new(),
             pointer: Pointer { x: 300, y: 200, buttons: 0 },
             moved: [0, 0],
             wheel: 0,
@@ -389,6 +391,7 @@ impl Clients for Machine {
     }
 
     fn press_key_in_client(&mut self, code: u8, is_pressed: bool) {
+        self.client_keys.push((code, is_pressed));
         self.note("client key", [code.into(), is_pressed.into(), 0]);
     }
 }
@@ -486,8 +489,8 @@ impl System for Machine {
         self.note("restart", [0; 3]);
     }
 
-    fn next_key(&mut self) -> Option<u8> {
-        self.keys.pop()
+    fn next_key(&mut self) -> Option<Key> {
+        self.keys.pop().map(|character| Key { character, has_events: false })
     }
 
     fn next_key_event(&mut self) -> Option<u16> {

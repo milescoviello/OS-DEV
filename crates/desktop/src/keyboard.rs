@@ -7,7 +7,7 @@ use crate::layout::Half;
 use crate::menu::{self, Opens};
 use crate::overlays::Switcher;
 use crate::paint::Area;
-use crate::system::System;
+use crate::system::{Key, System};
 use crate::text::Line;
 use crate::windows::{Content, WORKSPACES, Window};
 
@@ -52,6 +52,10 @@ impl<S: System> Desktop<S> {
             let is_shortcut = if is_pressed { self.press_shortcut(code) } else { self.release_shortcut(code) };
             if let Some(program) = reader.filter(|_| !is_shortcut) {
                 self.system.send_key_event(program, event);
+            }
+            let is_for_client = !self.overlays.is_any_open() && !is_shortcut && self.focused_client().is_some();
+            if let Some(code) = keys::linux_code_of_event(event).filter(|_| is_for_client || !is_pressed) {
+                self.system.press_key_in_client(code, is_pressed);
             }
         }
     }
@@ -219,7 +223,7 @@ impl<S: System> Desktop<S> {
         self.windows.focused().and_then(|index| self.windows.list()[index].client())
     }
 
-    fn press(&mut self, key: u8) {
+    fn press(&mut self, Key { character: key, has_events }: Key) {
         if self.overlays.context.is_some() {
             if key == keys::ESCAPE {
                 self.overlays.context = None;
@@ -258,6 +262,7 @@ impl<S: System> Desktop<S> {
             Some(keys::F2 | keys::F3 | keys::F4 | keys::F5 | keys::F6) => self.arrange_with_key(key),
             Some(keys::F8) => self.close_front(),
             Some(keys::F12) => self.save_screen(),
+            _ if has_events && self.focused_client().is_some() => {}
             _ => self.press_in_window(key),
         }
     }
@@ -348,7 +353,7 @@ impl<S: System> Desktop<S> {
         }
     }
 
-    /// The kernel's keyboard gives characters, so the held keys go to the client around each one.
+    /// The serial port gives characters without events, so the held keys go to the client around each one.
     fn press_in_client(&mut self, key: u8) {
         let Some((code, has_shift)) = keys::linux_code(key) else {
             return self.system.log(format_args!("[desktop] key {key} has no code that a client knows"));

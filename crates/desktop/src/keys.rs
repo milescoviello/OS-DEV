@@ -39,6 +39,28 @@ pub mod ps2 {
     pub const SUPER: u8 = 0x5B;
 }
 
+/// The codes of a PC keyboard up to F12 are Linux's own. Those of keys that came later have a mark and got others.
+pub fn linux_code_of_event(event: u16) -> Option<u8> {
+    const HAS_MARK: u16 = 0x200;
+    const LAST_WITHOUT_MARK: u8 = 0x58;
+    let code = (event & 0x7F) as u8;
+    if event & HAS_MARK == 0 {
+        return (1..=LAST_WITHOUT_MARK).contains(&code).then_some(code);
+    }
+    Some(match code {
+        0x1C => 96,
+        0x1D => 97,
+        0x35 => 98,
+        0x38 => 100,
+        0x47..=0x49 => code - 0x47 + 102,
+        0x4B => 105,
+        0x4D => 106,
+        0x4F..=0x53 => code - 0x4F + 107,
+        0x5B..=0x5D => code - 0x5B + 125,
+        _ => return None,
+    })
+}
+
 pub mod linux {
     pub const CONTROL: u8 = 29;
     pub const SHIFT: u8 = 42;

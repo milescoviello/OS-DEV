@@ -13,6 +13,7 @@ pub mod processes;
 pub mod record;
 mod signals;
 mod sockets;
+mod sound;
 mod status;
 mod system;
 mod terminals;

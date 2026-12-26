@@ -31,6 +31,12 @@ pub struct Disk {
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
+pub struct Key {
+    pub character: u8,
+    pub has_events: bool,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
 pub struct Pointer {
     pub x: i32,
     pub y: i32,
@@ -133,7 +139,7 @@ pub trait System: Programs + Clients + Files {
     fn power_off(&mut self);
     fn restart(&mut self);
 
-    fn next_key(&mut self) -> Option<u8>;
+    fn next_key(&mut self) -> Option<Key>;
     fn next_key_event(&mut self) -> Option<u16>;
     fn pointer(&self) -> Pointer;
     fn take_pointer_movement(&mut self) -> [i32; 2];

@@ -1,0 +1,58 @@
+use super::Arguments;
+use super::errors::*;
+use crate::audio::{self, FRAMES_PER_SECOND};
+use crate::descriptors::sound::{FRAME_BYTES, Sound};
+use crate::lock::with_interrupts;
+use crate::task;
+
+const DROP: u64 = 0x5000;
+const FINISH: u64 = 0x5001;
+const SPEED: u64 = 0xC004_5002;
+const IS_STEREO: u64 = 0xC004_5003;
+const PART_SIZE: u64 = 0xC004_5004;
+const FORMAT: u64 = 0xC004_5005;
+const CHANNELS: u64 = 0xC004_5006;
+const START: u64 = 0x5008;
+const PARTS: u64 = 0xC004_500A;
+const FORMATS: u64 = 0x8004_500B;
+const ROOM: u64 = 0x8010_500C;
+const WAITING: u64 = 0x8004_5017;
+
+const SIGNED_16_BIT: i32 = 0x10;
+const LOOK_AGAIN_MS: u64 = 10;
+
+/// The interface of OSS. It has the driver answer with what it does when a program asks for something else, so there is
+/// one speed and one format here.
+pub fn control(a: &Arguments, sound: &Sound, request: u64) -> Result<(), Errno> {
+    let (bytes, count) = sound.parts();
+    match request {
+        SPEED => a.write(2, FRAMES_PER_SECOND as i32),
+        IS_STEREO => a.write(2, 1i32),
+        CHANNELS => a.write(2, 2i32),
+        FORMAT | FORMATS => a.write(2, SIGNED_16_BIT),
+        PART_SIZE => a.write(2, bytes as i32),
+        PARTS => {
+            let asked = a.read::<i32>(2)?.cast_unsigned();
+            let (size, count) = ((asked & 0xFFFF).clamp(6, 15), (asked >> 16).clamp(2, 32));
+            sound.set_parts(1 << size, count as usize);
+            a.write(2, (count << 16 | size).cast_signed())
+        }
+        ROOM => {
+            let room = sound.room();
+            a.write(2, [(room / bytes) as i32, count as i32, bytes as i32, room as i32])
+        }
+        WAITING => a.write(2, (audio::waiting() * FRAME_BYTES) as i32),
+        DROP => {
+            audio::drop_waiting();
+            Ok(())
+        }
+        FINISH => {
+            while audio::waiting() > 0 {
+                with_interrupts(|| task::sleep_ms(LOOK_AGAIN_MS));
+            }
+            Ok(())
+        }
+        START => Ok(()),
+        _ => Err(EINVAL),
+    }
+}
