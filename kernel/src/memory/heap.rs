@@ -36,12 +36,26 @@ struct Overflow {
     past_end: usize,
 }
 
-/// The blocks lie one behind the other from `start` to `end`, so each one's size says where the next begins.
+/// A free block names its neighbours in the list of its size class where the user's bytes were.
+#[repr(C)]
+struct Links {
+    next: usize,
+    before: usize,
+}
+
+const NO_BLOCK: usize = 0;
+const CLASSES: usize = u64::BITS as usize;
+
+fn class_of(size: usize) -> usize {
+    size.ilog2() as usize
+}
+
+/// The blocks lie one behind the other up to `end`, so each one's size says where the next begins.
 struct Heap {
-    start: usize,
     end: usize,
-    /// No free block lies before this one.
-    first_free: usize,
+    last: usize,
+    free_lists: [usize; CLASSES],
+    filled_lists: u64,
     grow: fn(Range<usize>) -> Option<()>,
     overflows: u64,
     checks: u64,
@@ -49,7 +63,8 @@ struct Heap {
 
 impl Heap {
     const fn new(start: usize, grow: fn(Range<usize>) -> Option<()>) -> Self {
-        Self { start, end: start, first_free: start, grow, overflows: 0, checks: 0 }
+        let free_lists = [NO_BLOCK; CLASSES];
+        Self { end: start, last: NO_BLOCK, free_lists, filled_lists: 0, grow, overflows: 0, checks: 0 }
     }
 
     fn block(&mut self, at: usize) -> &mut Block {
@@ -62,6 +77,11 @@ impl Heap {
         unsafe { with_exposed_provenance_mut::<Block>(at).write(block) };
     }
 
+    fn links(&mut self, at: usize) -> &mut Links {
+        // SAFETY: the block is free, so its first bytes are the heap's. Every block has room for the links.
+        unsafe { &mut *with_exposed_provenance_mut(at + HEADER) }
+    }
+
     fn after(&mut self, at: usize) -> Option<usize> {
         let next = at + HEADER + self.block(at).size;
         (next < self.end).then_some(next)
@@ -69,8 +89,9 @@ impl Heap {
 
     fn set_size(&mut self, at: usize, size: usize) {
         self.block(at).size = size;
-        if let Some(next) = self.after(at) {
-            self.block(next).before = at;
+        match self.after(at) {
+            Some(next) => self.block(next).before = at,
+            None => self.last = at,
         }
     }
 
@@ -79,60 +100,95 @@ impl Heap {
         self.set_size(at, size);
     }
 
+    fn list(&mut self, at: usize) {
+        let class = class_of(self.block(at).size);
+        self.block(at).state = FREE;
+        let next = core::mem::replace(&mut self.free_lists[class], at);
+        *self.links(at) = Links { next, before: NO_BLOCK };
+        if next != NO_BLOCK {
+            self.links(next).before = at;
+        }
+        self.filled_lists |= 1 << class;
+    }
+
+    fn unlist(&mut self, at: usize) {
+        let class = class_of(self.block(at).size);
+        let Links { next, before } = *self.links(at);
+        if next != NO_BLOCK {
+            self.links(next).before = before;
+        }
+        if before != NO_BLOCK {
+            self.links(before).next = next;
+        } else {
+            self.free_lists[class] = next;
+            if next == NO_BLOCK {
+                self.filled_lists &= !(1 << class);
+            }
+        }
+    }
+
     fn extend(&mut self, needed: usize) -> Option<()> {
         let size = (needed + HEADER).next_multiple_of(PAGE as usize).max(LEAST_GROWTH);
         (self.grow)(self.end..self.end + size)?;
-        let (at, mut last) = (self.end, None);
-        let mut next = (self.start < self.end).then_some(self.first_free.min(self.end));
-        while let Some(at) = next.filter(|&at| at < self.end) {
-            last = Some(at);
-            next = self.after(at);
-        }
-        self.write_block(at, Block { size: size - HEADER, before: last.unwrap_or(0), state: FREE, asked: 0 });
+        let (mut at, last) = (self.end, self.last);
+        self.write_block(at, Block { size: 0, before: last, state: FREE, asked: 0 });
         self.end += size;
-        match last {
-            Some(last) if self.block(last).state == FREE => self.join(last, at),
-            _ => {}
+        self.set_size(at, size - HEADER);
+        if last != NO_BLOCK && self.block(last).state == FREE {
+            self.unlist(last);
+            self.join(last, at);
+            at = last;
         }
+        self.list(at);
         Some(())
     }
 
-    fn first_fit(&mut self, needed: usize) -> Option<usize> {
-        let mut next = Some(self.first_free).filter(|&at| at < self.end);
-        let mut is_first = true;
-        while let Some(at) = next {
-            let Block { size, state, .. } = *self.block(at);
-            if state == FREE {
-                if is_first {
-                    self.first_free = at;
-                    is_first = false;
-                }
-                if size >= needed {
-                    return Some(at);
-                }
+    fn find_in(&mut self, class: usize, needed: usize, most: usize) -> Option<usize> {
+        let mut at = self.free_lists[class];
+        for _ in 0..most {
+            if at == NO_BLOCK {
+                return None;
             }
-            next = self.after(at);
+            if self.block(at).size >= needed {
+                return Some(at);
+            }
+            at = self.links(at).next;
         }
         None
+    }
+
+    /// Every block of a larger class fits. The rest of the block's own class is only searched before the heap grows.
+    fn find(&mut self, needed: usize) -> Option<usize> {
+        const MOST_TRIED: usize = 16;
+        let class = class_of(needed);
+        if let Some(at) = self.find_in(class, needed, MOST_TRIED) {
+            return Some(at);
+        }
+        match (self.filled_lists >> class & !1).trailing_zeros() {
+            u64::BITS => self.find_in(class, needed, usize::MAX),
+            above => Some(self.free_lists[class + above as usize]),
+        }
     }
 
     fn allocate(&mut self, asked: usize) -> Option<usize> {
         let asked = asked.max(1);
         let needed = asked.checked_add(GUARD)?.checked_next_multiple_of(ALIGN)?;
         needed.checked_add(HEADER + LEAST_GROWTH)?;
-        let at = match self.first_fit(needed) {
+        let at = match self.find(needed) {
             Some(at) => at,
             None => {
                 self.extend(needed)?;
-                self.first_fit(needed)?
+                self.find(needed)?
             }
         };
+        self.unlist(at);
         let size = self.block(at).size;
         if size >= needed + HEADER + ALIGN {
             let rest = at + HEADER + needed;
-            self.write_block(rest, Block { size: size - needed - HEADER, before: at, state: FREE, asked: 0 });
+            self.write_block(rest, Block { size: 0, before: at, state: FREE, asked: 0 });
             self.block(at).size = needed;
             self.set_size(rest, size - needed - HEADER);
+            self.list(rest);
         }
         let block = self.block(at);
         block.state = IN_USE;
@@ -160,19 +216,20 @@ impl Heap {
         }
         let overflow = self.check_guard(start);
         let Block { size, before, .. } = *self.block(at);
-        self.block(at).state = FREE;
         // SAFETY: the block belongs to nobody any more.
         unsafe { with_exposed_provenance_mut::<u8>(start).write_bytes(FREED_BYTE, size.min(MOST_FREED_BYTES)) };
         if let Some(next) = self.after(at)
             && self.block(next).state == FREE
         {
+            self.unlist(next);
             self.join(at, next);
         }
-        if at > self.start && self.block(before).state == FREE {
+        if before != NO_BLOCK && self.block(before).state == FREE {
+            self.unlist(before);
             self.join(before, at);
             at = before;
         }
-        self.first_free = self.first_free.min(at);
+        self.list(at);
         overflow
     }
 }
@@ -249,17 +306,18 @@ pub fn overflows_and_checks() -> (u64, u64) {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use testkit::{Fold, Recording, Rng};
+    use testkit::Rng;
 
     const ARENA: usize = 64 << 20;
 
-    fn new_heap() -> Heap {
+    fn new_heap() -> (Heap, usize) {
         let layout = Layout::from_size_align(ARENA, PAGE as usize).expect("a layout");
         // SAFETY: the size is not zero. The arena stays until the test ends.
         let arena = unsafe { std::alloc::alloc_zeroed(layout) };
-        let mut heap = Heap::new(arena.expose_provenance(), |_| Some(()));
+        let start = arena.expose_provenance();
+        let mut heap = Heap::new(start, |_| Some(()));
         heap.extend(1).expect("room");
-        heap
+        (heap, start)
     }
 
     fn fill(start: usize, len: usize, value: u8) {
@@ -274,39 +332,47 @@ mod tests {
     }
 
     #[test]
-    fn blocks_lie_where_the_c_heap_put_them() {
-        let mut recording = Recording::open("heap");
-        let mut heap = new_heap();
+    fn blocks_never_overlap_and_join_when_they_are_free() {
+        let (mut heap, first) = new_heap();
         let mut rng = Rng::new(17);
         let mut live: Vec<(usize, usize, u8)> = Vec::new();
-        for round in 0..20 {
-            let mut fold = Fold::default();
-            for _ in 0..5000 {
-                if live.is_empty() || live.len() < 1000 && rng.below(2) == 0 {
-                    let len = if rng.below(50) == 0 { rng.below(70000) } else { rng.below(1024) };
-                    let start = heap.allocate(len).expect("room");
-                    let value = rng.byte();
-                    fill(start, len, value);
-                    live.push((start, len, value));
-                    fold.number((start - heap.start) as i64);
-                } else {
-                    let (start, len, value) = live.swap_remove(rng.below(live.len() as u32));
-                    assert!(is_filled(start, len, value), "another block changed this one");
-                    assert!(heap.free(start).is_none());
-                }
+        for _ in 0..100_000 {
+            if live.is_empty() || live.len() < 1000 && rng.below(2) == 0 {
+                let len = if rng.below(50) == 0 { rng.below(70000) } else { rng.below(1024) };
+                let start = heap.allocate(len).expect("room");
+                assert!(start.is_multiple_of(ALIGN));
+                let value = rng.byte();
+                fill(start, len, value);
+                live.push((start, len, value));
+            } else {
+                let (start, len, value) = live.swap_remove(rng.below(live.len() as u32));
+                assert!(is_filled(start, len, value), "another block changed this one");
+                assert!(heap.free(start).is_none());
             }
-            fold.number((heap.end - heap.start) as i64);
-            recording.check_fold(&format!("round {round}"), &mut fold);
         }
-        recording.finish();
+        assert!(heap.end - first < 4 << 20, "{} bytes for blocks of about 1 MiB", heap.end - first);
         live.into_iter().for_each(|(start, ..)| assert!(heap.free(start).is_none()));
-        let (start, all) = (heap.start, heap.end - heap.start - HEADER);
-        assert_eq!(heap.block(start).size, all, "the free blocks did not join");
+        let all = heap.end - first - HEADER;
+        assert_eq!((heap.block(first).size, heap.last), (all, first), "the free blocks did not join");
+        assert_eq!(heap.filled_lists, 1 << class_of(all));
+    }
+
+    #[test]
+    fn a_full_heap_finds_the_block_that_fits_before_it_grows() {
+        let (mut heap, _) = new_heap();
+        let sizes = (0..100).map(|index| 520 + index * 4);
+        let blocks: Vec<usize> = sizes.map(|size| heap.allocate(size).expect("room")).collect();
+        let rest = heap.end - heap.last - HEADER;
+        heap.allocate(rest - 2 * GUARD).expect("the rest");
+        blocks.iter().step_by(2).for_each(|&start| assert!(heap.free(start).is_none()));
+        let end = heap.end;
+        assert_eq!(heap.allocate(520 + 98 * 4), Some(blocks[98]));
+        assert_eq!(heap.end, end);
     }
 
     #[test]
     fn a_write_past_the_end_is_found_when_the_block_is_freed() {
-        let mut heap = new_heap();
+        let (mut heap, _) = new_heap();
         let start = heap.allocate(10).expect("room");
         fill(start, 13, 1);
         let overflow = heap.free(start).expect("the overflow");
@@ -317,7 +383,7 @@ mod tests {
 
     #[test]
     fn a_size_that_overflows_is_refused() {
-        let mut heap = new_heap();
+        let (mut heap, _) = new_heap();
         assert!([usize::MAX, usize::MAX - 100].into_iter().all(|size| heap.allocate(size).is_none()));
     }
 }

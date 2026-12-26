@@ -241,7 +241,7 @@ impl Device {
 }
 
 pub fn flush_all() -> bool {
-    devices().fold(true, |is_written, device| device.flush().is_some() && is_written)
+    devices().filter(|device| device.flush().is_none()).count() == 0
 }
 
 pub fn flush_regularly() {

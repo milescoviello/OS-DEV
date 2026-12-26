@@ -8,18 +8,20 @@ import argparse, os, re, shutil, socket, statistics, subprocess, sys, tempfile, 
 
 DESKTOP = 'launching the desktop environment'
 BENCH_ENDS = 'BENCH end|lxport exit'
-PAGE = r'PAGE ON SCREEN at (\d+) ms'
+PAGE_COLOUR = bytes([0x10, 0x18, 0x20])
+FIREFOX_STARTS = 'spawning FIREFOX'
 NODE_STARTS, NODE_ENDS = 'running real Node.js', r'node --version -> 0'
 
 
 class Guest:
     def __init__(self, directory, options, memory, *arguments):
         self.log = tempfile.NamedTemporaryFile(suffix='.log')
+        self.scratch = tempfile.TemporaryDirectory()
         self.start = time.monotonic()
         self.process = subprocess.Popen(
             ['qemu-system-x86_64', '-accel', 'kvm', '-cpu', 'host', '-smp', '4', '-m', memory, '-snapshot', '-no-reboot',
              '-kernel', f'{directory}/build/kernel32.elf', '-append', options, '-display', 'none', '-serial',
-             f'file:{self.log.name}', '-drive', f'file={directory}/build/fat.img,format=raw,if=ide', *arguments],
+             f'file:{self.log.name}', '-monitor', f'unix:{self.scratch.name}/monitor,server,nowait', '-drive', f'file={directory}/build/fat.img,format=raw,if=ide', *arguments],
             stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
 
     def __enter__(self):
@@ -41,6 +43,32 @@ class Guest:
                 return found, time.monotonic() - self.start
             time.sleep(0.005)
         raise TimeoutError(f'"{pattern}" did not come:\n{self.text()[-1500:]}')
+
+    def wait_for_page(self, seconds):
+        with socket.socket(socket.AF_UNIX) as monitor:
+            monitor.connect(f'{self.scratch.name}/monitor')
+            end = time.monotonic() + seconds
+            while time.monotonic() < end and self.process.poll() is None:
+                monitor.sendall(f'screendump {self.scratch.name}/screen\n'.encode())
+                time.sleep(0.2)
+                if shows_page(f'{self.scratch.name}/screen'):
+                    return time.monotonic() - self.start
+        raise TimeoutError('no page')
+
+
+def shows_page(path):
+    """Looks at the middle of the screen, where the page is and the bars of the browser are not."""
+    try:
+        with open(path, 'rb') as file:
+            kind, size, _, pixels = file.read().split(b'\n', 3)
+    except (FileNotFoundError, ValueError):
+        return False
+    width, height = map(int, size.split())
+    if kind != b'P6' or len(pixels) != width * height * 3:
+        return False
+    places = [(row * width + column) * 3 for row in range(height // 3, height * 2 // 3, 16)
+              for column in range(width // 4, width * 3 // 4, 16)]
+    return sum(pixels[at:at + 3] == PAGE_COLOUR for at in places) * 2 > len(places)
 
 
 def ask_console(port, command):
@@ -85,7 +113,8 @@ def programs(directory, image):
     results = {'node --version, s': end - start}
     with Guest(directory, 'ffshow nonetdemo', '3G', *linux_drive(image)) as guest:
         try:
-            results['Firefox shows a page, s'] = int(guest.wait_for(PAGE, 180)[0].group(1)) / 1000
+            guest.wait_for(FIREFOX_STARTS, 60)
+            results['boot until Firefox shows a page, s'] = guest.wait_for_page(180)
         except TimeoutError:
             print(f'{directory}: Firefox showed no page in 180 s', file=sys.stderr)
     return results

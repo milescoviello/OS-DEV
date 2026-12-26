@@ -139,12 +139,25 @@ pub fn date_and_time() -> [i32; 6] {
     [time.year, time.month, time.day, time.hour, time.min, time.sec]
 }
 
-pub fn set(seconds: u32) {
-    CHIP.lock().write_time(&from_seconds_since_1970(seconds));
+const NOT_KNOWN: u32 = 0;
+static SECONDS_AT_START: AtomicU32 = AtomicU32::new(NOT_KNOWN);
+
+fn seconds_running() -> u32 {
+    (super::ms() / 1000) as u32
 }
 
+pub fn set(seconds: u32) {
+    CHIP.lock().write_time(&from_seconds_since_1970(seconds));
+    SECONDS_AT_START.store(seconds.wrapping_sub(seconds_running()), Relaxed);
+}
+
+/// Reading the chip takes 14 slow port accesses, and every change of a file wants the time, so it is asked once.
 pub fn seconds() -> u32 {
-    seconds_since_1970(&now())
+    if SECONDS_AT_START.load(Relaxed) == NOT_KNOWN {
+        let seconds = seconds_since_1970(&now());
+        SECONDS_AT_START.store(seconds.wrapping_sub(seconds_running()), Relaxed);
+    }
+    SECONDS_AT_START.load(Relaxed).wrapping_add(seconds_running())
 }
 
 struct Test {
