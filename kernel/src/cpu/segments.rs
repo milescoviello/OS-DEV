@@ -17,6 +17,7 @@ const SLOTS: usize = SEGMENTS + 2 * MOST_CPUS;
 const TASK_STATE_WORDS: usize = 26;
 const RING_0_STACK: usize = 1;
 const DOUBLE_FAULT_STACK: usize = 9;
+const NON_MASKABLE_STACK: usize = 11;
 const IO_MAP: usize = 25;
 
 type TaskState = [AtomicU32; TASK_STATE_WORDS];
@@ -44,6 +45,8 @@ impl<const SIZE: usize> Stack<SIZE> {
 static STACKS: [Stack<16384>; MOST_CPUS] = [const { Stack::new() }; MOST_CPUS];
 /// A kernel stack overflow faults again when the CPU pushes the first fault, so that one needs a stack of its own.
 static DOUBLE_FAULT_STACKS: [Stack<8192>; MOST_CPUS] = [const { Stack::new() }; MOST_CPUS];
+/// The interrupt also comes between the start of a system call and its change of the stack.
+static NON_MASKABLE_STACKS: [Stack<8192>; MOST_CPUS] = [const { Stack::new() }; MOST_CPUS];
 
 fn set_address(state: &TaskState, word: usize, address: u64) {
     state[word].store(address as u32, Relaxed);
@@ -74,6 +77,7 @@ fn fill() {
     for (cpu, state) in TASK_STATES.iter().enumerate() {
         set_address(state, RING_0_STACK, STACKS[cpu].top());
         set_address(state, DOUBLE_FAULT_STACK, DOUBLE_FAULT_STACKS[cpu].top());
+        set_address(state, NON_MASKABLE_STACK, NON_MASKABLE_STACKS[cpu].top());
         let size = size_of::<TaskState>() as u32;
         state[IO_MAP].store(size << 16, Relaxed);
         let base = (&raw const *state).addr() as u64;

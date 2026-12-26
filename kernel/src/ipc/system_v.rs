@@ -114,7 +114,7 @@ pub fn change_set(id: c_int, changes: &[sembuf]) -> c_int {
             set.waiting.wake();
             return Some(0);
         }
-        if blocking.any(|change| c_int::from(change.sem_flg) & DO_NOT_WAIT != 0) || set.waiting.is_full() {
+        if blocking.any(|change| c_int::from(change.sem_flg) & DO_NOT_WAIT != 0) {
             return Some(-1);
         }
         set.waiting.join();
@@ -160,7 +160,7 @@ pub fn send(id: c_int, kind: c_long, bytes: &[u8], flags: c_int) -> c_int {
             queue.receivers.wake();
             return Some(0);
         }
-        if flags & DO_NOT_WAIT != 0 || queue.senders.is_full() {
+        if flags & DO_NOT_WAIT != 0 {
             return Some(-1);
         }
         queue.senders.join();
@@ -186,7 +186,7 @@ pub fn receive(id: c_int, wanted: c_long, flags: c_int) -> Option<Message> {
             queue.senders.wake();
             return Some(Some(message));
         }
-        if flags & DO_NOT_WAIT != 0 || queue.receivers.is_full() {
+        if flags & DO_NOT_WAIT != 0 {
             return Some(None);
         }
         queue.receivers.join();

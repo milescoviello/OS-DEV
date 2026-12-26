@@ -67,7 +67,8 @@ fn log_place(process: Process, instruction: u64, stack: u64) {
         let name = path.rsplit(|&byte| byte == b'/').next().unwrap_or(path);
         name.starts_with(b"libc.") || name.starts_with(b"libpt")
     };
-    let words = (stack & !7..).step_by(8).take(WORDS as usize).map_while(|address| word(process.root(), address));
+    let visit = process.visit();
+    let words = (stack & !7..).step_by(8).take(WORDS as usize).map_while(|address| word(visit.root()?, address));
     let callers =
         words.filter_map(|word| mappings::place_of(process, word)).filter(|(path, _)| !is_general(path.bytes()));
     for (path, offset) in callers.take(MOST_CALLERS) {

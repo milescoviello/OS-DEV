@@ -27,7 +27,8 @@ pub fn score(process: Process) -> Option<i64> {
     const PAGES_PER_STEP: i64 = 256;
     let change = change(process);
     (!process.has_ended() && change > NEVER).then_some(())?;
-    Some(space::working_set(process.root()).resident.cast_signed() + i64::from(change) * PAGES_PER_STEP)
+    let resident = space::working_set(process.visit().root()?).resident;
+    Some(resident.cast_signed() + i64::from(change) * PAGES_PER_STEP)
 }
 
 pub fn end_the_largest() -> Option<c_int> {

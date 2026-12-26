@@ -15,7 +15,7 @@ use core::sync::atomic::Ordering::Relaxed;
 
 use alloc::vec::Vec;
 
-use crate::cpu::{self, fault, fpu, gdb, interrupt, io_apic, segments, start as other_cpus};
+use crate::cpu::{self, fault, fpu, gdb, interrupt, io_apic, lockup, segments, start as other_cpus};
 use crate::display::{self, virtio_gpu, vmware};
 use crate::files;
 use crate::input::{keyboard, mouse};
@@ -79,6 +79,12 @@ unsafe extern "C" fn start_kernel(info: u32, magic: u32) -> ! {
     test_disks(&options);
     test_kernel(&options);
     budget::report("the desktop is taking over");
+    if options.watchdog {
+        lockup::watch();
+    }
+    if options.stucktest {
+        lockup::lock_up();
+    }
     log!("[main] launching the desktop environment...");
     speaker::chime();
     desktop::run()

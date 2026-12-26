@@ -69,7 +69,8 @@ pub fn print_maps(process: Process, out: &mut impl Write) -> fmt::Result {
 
 fn usage(process: Process, range: Range<u64>) -> Usage {
     let mut usage = Usage::default();
-    for (_, entry) in tables::pages(root_of(process), range) {
+    let visit = process.visit();
+    for (_, entry) in visit.root().into_iter().flat_map(|root| tables::pages(root & ADDRESS, range.clone())) {
         let value = entry.load(Relaxed);
         let size = if value & HUGE != 0 { HUGE_PAGE } else { PAGE };
         if value & PRESENT != 0 {
@@ -110,7 +111,8 @@ pub fn print_usage(process: Process, out: &mut impl Write) -> fmt::Result {
 pub fn print_pages(process: Process, out: &mut impl Write) -> fmt::Result {
     for_each_part(process, |range, name| {
         writeln!(out, "{:#x}-{:#x} {name}", range.start, range.end)?;
-        for (address, entry) in tables::pages(root_of(process), range) {
+        let visit = process.visit();
+        for (address, entry) in visit.root().into_iter().flat_map(|root| tables::pages(root & ADDRESS, range.clone())) {
             let value = entry.load(Relaxed);
             if value & PRESENT == 0 {
                 writeln!(out, "  {address:#x} swap")?;

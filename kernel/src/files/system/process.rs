@@ -223,7 +223,7 @@ impl Process {
     }
 
     fn pages(&self) -> WorkingSet {
-        space::working_set(self.process.root())
+        self.process.visit().root().map(space::working_set).unwrap_or_default()
     }
 
     fn usage(&self) -> Usage {
@@ -289,7 +289,9 @@ impl Process {
     /// The variables lie before the arguments, and those reach to the end of the stack.
     fn texts_at_start(&self, out: &mut Window, choose: impl Fn([u64; 2]) -> Range<u64>) -> fmt::Result {
         const WORD: u64 = 8;
-        let byte = |address| space::user_byte(self.process.root(), address);
+        let visit = self.process.visit();
+        let Some(root) = visit.root() else { return Ok(()) };
+        let byte = |address| space::user_byte(root, address);
         let word = |address: u64| {
             let bytes = [0, 1, 2, 3, 4, 5, 6, 7].map(|at| byte(address + at).unwrap_or(0));
             u64::from_le_bytes(bytes)
@@ -336,7 +338,8 @@ impl Process {
             b"environ" => Ok(()),
             _ => {
                 let wanted = file.strip_prefix(b"mem/").unwrap_or_default();
-                memory(out, wanted, |address| space::user_byte(process.root(), address))
+                let visit = process.visit();
+                memory(out, wanted, |address| space::user_byte(visit.root()?, address))
             }
         }
     }
@@ -347,7 +350,7 @@ impl Process {
             b"stop" => signals::send(self.process, STOP),
             b"cont" => signals::send(self.process, CONTINUE),
             b"trace" | b"untrace" => tracing::set_logged(self.process, command == b"trace"),
-            b"clearref" => space::clear_accessed(self.process.root()),
+            b"clearref" => self.process.visit().root().map_or((), space::clear_accessed),
             _ => return None,
         }
         Some(())

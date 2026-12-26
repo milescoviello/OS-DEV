@@ -75,9 +75,6 @@ pub fn wait_for(index: c_int) -> c_int {
         if take(semaphore).is_some() {
             return Some(0);
         }
-        if semaphore.waiting.is_full() {
-            return Some(-1);
-        }
         semaphore.waiting.join();
         None
     })

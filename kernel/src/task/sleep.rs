@@ -1,4 +1,5 @@
 use core::arch::naked_asm;
+use core::ffi::c_int;
 
 use super::queue::{QUEUE, is_on_a_cpu, ring};
 use super::switch::{exit, switch};
@@ -7,6 +8,8 @@ use crate::cpu::{local_apic, start, time_stamp};
 use crate::timer::NS_PER_MS;
 
 const NO_LIMIT: u64 = 0;
+const WAS_WOKEN: c_int = 1;
+const WAITS_SHORTLY: c_int = 2;
 
 /// The nearest time that a sleeper asked for, or 0. It spares the timer a walk over every task on every tick.
 static NEXT_WAKE: AtomicU64 = AtomicU64::new(0);
@@ -26,8 +29,13 @@ pub fn block(until: u64, from: u64, forgets_wakes: bool) {
         drop(queue);
         exit();
     }
-    if !forgets_wakes && core::mem::take(&mut task.wake_pending) != 0 {
-        return;
+    let mut until = until;
+    if !forgets_wakes {
+        match core::mem::take(&mut task.wake_pending) {
+            0 => {}
+            WAITS_SHORTLY => until = timer::ns() + NS_PER_MS,
+            _ => return,
+        }
     }
     task.wchan = from;
     task.wake_at = until;
@@ -69,8 +77,8 @@ pub fn wait() {
 #[cfg(test)]
 pub struct WouldWait;
 
-pub fn do_not_wait() {
-    with_current((), |task| task.wake_pending = 1);
+pub fn wait_only_shortly() {
+    with_current((), |task| task.wake_pending = WAITS_SHORTLY);
 }
 
 pub fn forget_wake() {
@@ -118,9 +126,9 @@ pub unsafe fn wake(task: *mut Task) {
     let is_ready = {
         let queue = QUEUE.lock();
         if task.state != BLOCKED {
-            task.wake_pending = 1;
+            task.wake_pending = WAS_WOKEN;
         } else if is_on_a_cpu(task) {
-            task.wake_pending = 1;
+            task.wake_pending = WAS_WOKEN;
             wake_when_off(task);
         } else {
             task.wake_pending = 0;

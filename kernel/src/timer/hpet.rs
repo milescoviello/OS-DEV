@@ -62,6 +62,42 @@ fn hpet() -> Option<&'static Hpet> {
     HPET.get(Hpet::find).as_ref()
 }
 
+pub struct Alarm {
+    hpet: &'static Hpet,
+    registers: usize,
+}
+
+impl Alarm {
+    /// The first two timers can stand in for older ones of the PC.
+    const INDEX: u64 = 2;
+    const SETTINGS: usize = 0x00;
+    const TIME: usize = 0x08;
+
+    pub fn find() -> Option<Self> {
+        const FIRST: usize = 0x100;
+        const SIZE_EACH: usize = 0x20;
+        let hpet = hpet()?;
+        let last = hpet.read(CAPABILITIES) >> 8 & 0x1F;
+        (last >= Self::INDEX).then_some(Self { hpet, registers: FIRST + Self::INDEX as usize * SIZE_EACH })
+    }
+
+    pub fn reachable_inputs(&self) -> u32 {
+        (self.hpet.read(self.registers + Self::SETTINGS) >> 32) as u32
+    }
+
+    pub fn start(&self, input: u32) {
+        const IS_ON: u64 = 1 << 2;
+        const KEPT: u64 = !(1 << 1 | 1 << 2 | 1 << 3 | 1 << 8 | 0x1F << 9 | 1 << 14);
+        let settings = self.registers + Self::SETTINGS;
+        self.hpet.write(settings, self.hpet.read(settings) & KEPT | IS_ON | u64::from(input) << 9);
+    }
+
+    pub fn set(&self, ms: u64) {
+        let cycles = self.hpet.hz() / 1000 * ms;
+        self.hpet.write(self.registers + Self::TIME, self.hpet.read(COUNTER).wrapping_add(cycles));
+    }
+}
+
 pub fn hpet_present() -> c_int {
     hpet().is_some().into()
 }
