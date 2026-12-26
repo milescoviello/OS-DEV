@@ -86,9 +86,11 @@ pub fn send_file(end: c_int, number: c_int) -> Option<()> {
 }
 
 pub fn receive_file(end: c_int) -> Option<c_int> {
-    let process = Process::current()?;
-    let open = socket::receive_file(end)?;
-    let number = add(process, open.clone(), false);
+    keep(end, socket::receive_file(end)?)
+}
+
+fn keep(end: c_int, open: Arc<Open>) -> Option<c_int> {
+    let number = add(Process::current()?, open.clone(), false);
     if number.is_none() {
         socket::put_file_back(end, open);
     }
@@ -208,12 +210,20 @@ pub fn pass_file(number: c_int, file: c_int) -> Option<()> {
     send_file(local_end(number)?, file)
 }
 
-pub fn take_file(number: c_int) -> Option<c_int> {
-    receive_file(local_end(number)?)
+pub fn take_read_file(number: c_int) -> Option<c_int> {
+    let end = local_end(number)?;
+    keep(end, socket::receive_read_file(end)?)
 }
 
-pub fn has_file(number: c_int) -> bool {
-    local_end(number).is_some_and(socket::has_file)
+pub fn has_read_file(number: c_int) -> bool {
+    local_end(number).is_some_and(socket::has_read_file)
+}
+
+pub fn drop_read_files(number: c_int) {
+    let Some(end) = local_end(number) else { return };
+    while let Some(file) = socket::receive_read_file(end) {
+        drop(file);
+    }
 }
 
 fn answer(number: c_int, run: impl FnOnce(&Socket) -> Result<c_int, c_int>) -> c_int {

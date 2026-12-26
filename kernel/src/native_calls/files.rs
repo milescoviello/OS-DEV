@@ -6,14 +6,14 @@ use crypto::sha2::{sha256, sha512};
 
 use super::{Arguments, calls};
 use crate::descriptors::programs::path_of;
-use crate::descriptors::set_times;
+use crate::descriptors::{Refusal, set_times};
 use crate::files::Extent;
 use crate::files::{self, Path, binds, directory, overlay, records};
 use crate::ipc::file_lock;
 use crate::processes::rights::{READ, WRITE};
 use crate::storage::{boot_volume, list, mount};
 use crate::text::Hex;
-use crate::user_files;
+use crate::{user, user_files};
 use abi::{fiemap_extent, statvfs, statx};
 
 const FROM_CURRENT_DIRECTORY: i64 = -100;
@@ -160,7 +160,7 @@ fn wait_until_ready(a: &Arguments) -> Option<usize> {
     let mut names = alloc::vec::Vec::new();
     let mut address = a.word(0);
     for _ in 0..count {
-        let name = crate::user::text(address, Path::MOST)?;
+        let name = user::text(address, Path::MOST)?;
         address += name.len() as u64 + 1;
         names.push(name);
     }
@@ -171,7 +171,7 @@ fn wait_until_ready(a: &Arguments) -> Option<usize> {
 calls! {
     SYS_list RPATH |a| => list_directory(a)?;
     SYS_getdents64 NOTHING |a| => { a.can_fill(0, a.len(1))?; records::getdents64(a.word(0), a.word(1), a.int(2)) };
-    SYS_readfile RPATH |a| => a.fill(1, a.len(2), |out| files::read_once(a.path_to_read(0)?.bytes(), out).ok())?;
+    SYS_readfile RPATH |a| => read_file(a)?;
     SYS_writefile WPATH |a| => files::write(a.path_to_write(0)?.bytes(), &a.input(1, a.len(2))?);
     SYS_delete WPATH |a| => files::remove(a.path_to_write(0)?.bytes());
     SYS_unlinkat WPATH |a| => files::remove(path_at_for(a, 0, 1, WRITE)?.bytes());
@@ -232,11 +232,21 @@ calls! {
     SYS_fanotify_provide NOTHING |a| => user_files::answer(&a.input(0, a.len(1))?);
 }
 
+/// Programs offer much more room than most files need.
+fn read_file(a: &Arguments) -> Option<usize> {
+    let path = a.path_to_read(0)?;
+    let read = |out: &mut [u8], done: usize| match done {
+        0 => files::read_once(path.bytes(), out),
+        _ => files::read_at(path.bytes(), done as u64, out),
+    };
+    user::fill_in_parts(a.word(1), a.len(2), |out, done| read(out, done).map_err(|_| Refusal::Failed)).ok()
+}
+
 fn wait_for_name(a: &Arguments) -> Option<usize> {
     const LONGEST: usize = 80;
     let room = a.small_len(2).filter(|&room| room > 0)?;
     a.can_fill(1, room)?;
     let mut name = [0; LONGEST];
     let len = user_files::next_name(&mut name[..room.min(LONGEST)])?;
-    crate::user::write(a.word(1), &name[..len]).then_some(len)
+    user::write(a.word(1), &name[..len]).then_some(len)
 }

@@ -25,9 +25,17 @@ type Path = Name<127>;
 
 pub static LOGS_SOCKETS: AtomicBool = AtomicBool::new(false);
 
+/// Linux hands over a file together with the bytes of its message, and some programs count on it.
+struct Passed {
+    start: u64,
+    end: Option<u64>,
+    file: Arc<Open>,
+}
+
 struct Side {
     incoming: Ring<ROOM>,
-    files: VecDeque<Arc<Open>>,
+    came: u64,
+    files: VecDeque<Passed>,
     program: c_int,
     is_closed: bool,
     has_stopped_writing: bool,
@@ -39,6 +47,7 @@ impl Side {
     fn new(program: c_int) -> Self {
         Self {
             incoming: Ring::new(),
+            came: 0,
             files: VecDeque::new(),
             program,
             is_closed: false,
@@ -50,6 +59,34 @@ impl Side {
 
     fn writes_no_more(&self) -> bool {
         self.is_closed || self.has_stopped_writing
+    }
+
+    fn taken(&self) -> u64 {
+        self.came - self.incoming.len() as u64
+    }
+
+    fn put(&mut self, bytes: &[u8]) -> usize {
+        let len = self.incoming.put(bytes);
+        self.came += len as u64;
+        if len > 0 {
+            let waiting = self.files.iter_mut().rev().take_while(|passed| passed.end.is_none());
+            waiting.for_each(|passed| passed.end = Some(self.came));
+        }
+        len
+    }
+
+    fn take(&mut self, out: &mut [u8]) -> usize {
+        let (taken, len) = (self.taken(), out.len().min(self.incoming.len()));
+        let next = self.files.iter().find_map(|passed| Some((passed.start, passed.end.filter(|&end| end > taken)?)));
+        let len = match next {
+            Some((start, end)) if start < taken + len as u64 => len.min((end - taken) as usize),
+            _ => len,
+        };
+        self.incoming.take(&mut out[..len])
+    }
+
+    fn has_read_file(&self) -> bool {
+        self.files.front().is_some_and(|passed| passed.start < self.taken())
     }
 }
 
@@ -191,7 +228,7 @@ pub fn send(number: c_int, bytes: &[u8], wait: Wait) -> Step {
         if peer.is_closed || own.has_stopped_writing {
             return Step::Done(Err(Refusal::PeerIsGone));
         }
-        let len = peer.incoming.put(bytes);
+        let len = peer.put(bytes);
         if len > 0 {
             peer.readers.wake();
             return Step::Done(Ok(len));
@@ -212,7 +249,7 @@ pub fn receive(number: c_int, out: &mut [u8], wait: Wait) -> Step {
             return FAILED;
         }
         if !own.incoming.is_empty() {
-            let len = own.incoming.take(out);
+            let len = own.take(out);
             if len > 0 {
                 peer.writers.wake();
             }
@@ -236,20 +273,25 @@ pub fn send_file(number: c_int, file: Arc<Open>) -> Option<()> {
     }
     let (_, peer) = all.sides(End::from_number(number)?)?;
     peer.files.try_reserve(1).ok()?;
-    peer.files.push_back(file);
+    peer.files.push_back(Passed { start: peer.came, end: None, file });
     Some(())
 }
 
 pub fn receive_file(number: c_int) -> Option<Arc<Open>> {
-    with(number, None, |own, _| own.files.pop_front())
+    with(number, None, |own, _| own.files.pop_front()).map(|passed| passed.file)
+}
+
+pub fn receive_read_file(number: c_int) -> Option<Arc<Open>> {
+    let passed = with(number, None, |own, _| if own.has_read_file() { own.files.pop_front() } else { None });
+    passed.map(|passed| passed.file)
 }
 
 pub fn put_file_back(number: c_int, file: Arc<Open>) {
-    with(number, (), |own, _| own.files.push_front(file));
+    with(number, (), |own, _| own.files.push_front(Passed { start: 0, end: Some(0), file }));
 }
 
-pub fn has_file(number: c_int) -> bool {
-    with(number, false, |own, _| !own.files.is_empty())
+pub fn has_read_file(number: c_int) -> bool {
+    with(number, false, |own, _| own.has_read_file())
 }
 
 pub fn room_for_files() -> usize {

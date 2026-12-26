@@ -322,6 +322,83 @@ static void contested_memory(void)
     printf("LXCALLS: %ld calls moved bytes and %ld were refused\n", moved, refused);
 }
 
+static void pass(int end, const char *text, size_t len, int with_file)
+{
+    char control[CMSG_SPACE(sizeof(int))] = { 0 };
+    struct iovec part = { (void *)text, len };
+    struct msghdr message = { .msg_iov = &part, .msg_iovlen = 1 };
+    if (with_file) {
+        message.msg_control = control;
+        message.msg_controllen = sizeof control;
+        *CMSG_FIRSTHDR(&message) = (struct cmsghdr){ CMSG_LEN(sizeof(int)), SOL_SOCKET, SCM_RIGHTS };
+        memcpy(CMSG_DATA(CMSG_FIRSTHDR(&message)), &end, sizeof end);
+    }
+    while (len > 0 && sendmsg(end, &message, 0) < 0 && errno == EAGAIN)
+        usleep(100);
+}
+
+static ssize_t take(int end, char *text, size_t room, int *files)
+{
+    int numbers[16];
+    char control[CMSG_SPACE(sizeof numbers)];
+    struct iovec part = { text, room };
+    struct msghdr message = { .msg_iov = &part, .msg_iovlen = 1, .msg_control = control, .msg_controllen = sizeof control };
+    ssize_t len = recvmsg(end, &message, 0);
+    struct cmsghdr *header = len > 0 ? CMSG_FIRSTHDR(&message) : NULL;
+    *files = header ? (header->cmsg_len - CMSG_LEN(0)) / sizeof(int) : 0;
+    if (header)
+        memcpy(numbers, CMSG_DATA(header), *files * sizeof(int));
+    for (int at = 0; at < *files; at++)
+        close(numbers[at]);
+    return len;
+}
+
+#define MESSAGES 3000
+
+static void *pass_many(void *end)
+{
+    char text[200];
+    for (int at = 0; at < MESSAGES; at++) {
+        memset(text, '.', sizeof text);
+        text[0] = at % 3 ? '.' : 'F';
+        pass(*(int *)end, text, 1 + at % sizeof text, at % 3 == 0);
+    }
+    shutdown(*(int *)end, SHUT_WR);
+    return NULL;
+}
+
+static void passed_files(void)
+{
+    int ends[2], files;
+    char text[4096];
+    pthread_t sender;
+    socketpair(AF_UNIX, SOCK_STREAM, 0, ends);
+    pass(ends[0], "ab", 2, 0);
+    pass(ends[0], "cd", 2, 1);
+    pass(ends[0], "ef", 2, 0);
+    ssize_t len = take(ends[1], text, sizeof text, &files);
+    check(len == 4 && files == 1, "a read ends after the message that brings a file");
+    len = take(ends[1], text, sizeof text, &files);
+    check(len == 2 && files == 0, "and the next one goes on behind it");
+    pass(ends[0], "g", 1, 1);
+    len = read(ends[1], text, sizeof text);
+    pass(ends[0], "h", 1, 0);
+    check(len == 1 && take(ends[1], text, sizeof text, &files) == 1 && files == 0, "a plain read drops the file");
+    int is_right = 1, all = 0;
+    pthread_create(&sender, NULL, pass_many, &ends[0]);
+    while ((len = take(ends[1], text, sizeof text, &files)) > 0) {
+        int wanted = 0;
+        for (ssize_t at = 0; at < len; at++)
+            wanted += text[at] == 'F';
+        is_right &= wanted == files;
+        all += files;
+    }
+    pthread_join(sender, NULL);
+    check(is_right && all == MESSAGES / 3, "each file comes with its own message while another thread sends");
+    close(ends[0]);
+    close(ends[1]);
+}
+
 int main(void)
 {
     struct sigaction action = { .sa_handler = handle };
@@ -340,6 +417,7 @@ int main(void)
     fixed_places();
     long_paths();
     contested_memory();
+    passed_files();
     unlink(FILE_NAME);
     unlink(DIRECTORY "/link");
     rmdir(DIRECTORY);
