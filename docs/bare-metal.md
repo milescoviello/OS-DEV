@@ -21,8 +21,9 @@ other machine.
 GRUB reads the disk image from the stick and leaves it in memory, so the system needs no driver for the stick, which can
 be pulled out once the desktop is there. Changes to the image are lost with the power.
 
-`make usb LINUX_IMG=FILE` adds an ext2 image with Linux programs as `/disk2`. It has to be smaller than about 2 GiB, and
-its programs have to run on the machine's processor: those that `make` copies are built for the one it runs on.
+`make usb LINUX_IMG=FILE` adds an ext2 image with Linux programs as `/disk2`. What is in it has to be smaller than about
+2 GiB. The image itself can be larger: its empty pages are left out, and get memory when something is written to them.
+Its programs have to run on the machine's processor: those that `make` copies are built for the one it runs on.
 `USB_OPTIONS` replaces the words on the kernel's command line.
 
 ## Network console

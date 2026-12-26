@@ -111,10 +111,10 @@ fn start_machine(report: &Report) {
     serial::receive_by_interrupt();
     // SAFETY: only the kernel's image and what the boot loader left are in the memory, and the report was copied.
     unsafe { frames::start(report.usable_memory(), report.disk_images()) };
-    // SAFETY: the frames of these images are kept above.
-    unsafe { storage::memory::keep_loaded(report.disk_images()) };
     space::start();
     heap::start();
+    // SAFETY: the frames of these images are kept above.
+    unsafe { storage::memory::keep_loaded(report.disk_images()) };
     acpi::start();
     hpet::start();
     other_cpus::start_others();
