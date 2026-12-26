@@ -206,10 +206,6 @@ pub fn stop_local(number: c_int, how: c_int) -> bool {
     local_end(number).is_some_and(|end| socket::stop(end, how) == 0)
 }
 
-pub fn room_to_write(number: c_int) -> Option<usize> {
-    socket::room_to_write(local_end(number)?)
-}
-
 pub fn pass_file(number: c_int, file: c_int) -> Option<()> {
     send_file(local_end(number)?, file)
 }

@@ -122,6 +122,10 @@ impl Connection {
         matches!(self.stage, Stage::Open | Stage::Answering { .. })
     }
 
+    pub fn is_answering(&self) -> bool {
+        matches!(self.stage, Stage::Answering { .. })
+    }
+
     pub fn is_asking(&self) -> bool {
         matches!(self.stage, Stage::Asking { .. })
     }

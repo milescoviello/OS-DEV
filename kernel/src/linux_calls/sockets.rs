@@ -18,6 +18,7 @@ const LOCAL: u16 = 1;
 const INTERNET: u16 = 2;
 const THIS_COMPUTER: Address = Address([127, 0, 0, 1]);
 pub const INTERNET_SIZE: u32 = 16;
+pub const JUST_TRIES: u64 = 0x40;
 
 pub type Place = (Address, u16);
 pub type InternetAddress = [u8; INTERNET_SIZE as usize];
@@ -175,7 +176,7 @@ fn option(a: &Arguments) -> Result<(), Errno> {
 fn send(a: &Arguments) -> Result<usize, Errno> {
     let len = length(a, 2)?;
     if !a.has(4) {
-        return user::take_in_parts(a.word(1), len, |data, _| write_some(a.int(0), data));
+        return user::take_in_parts(a.word(1), len, |data, _| write_some(a.int(0), data, !a.flag(3, JUST_TRIES)));
     }
     let data = a.input(1, len)?;
     let address = a.read::<[u8; 8]>(4)?;
@@ -194,8 +195,7 @@ pub fn send_to(number: c_int, to: Place, data: &[u8]) -> Result<usize, Errno> {
 }
 
 fn receive(a: &Arguments) -> Result<usize, Errno> {
-    const DO_NOT_WAIT: u64 = 0x40;
-    let (room, waits) = (length(a, 2)?, !a.flag(3, DO_NOT_WAIT));
+    let (room, waits) = (length(a, 2)?, !a.flag(3, JUST_TRIES));
     if !matches!(sort(a.int(0)), Some(Sort::Socket(State::Datagrams { .. }))) {
         return user::fill_in_parts(a.word(1), room, |out, done| {
             Ok(transfer::read_part(a.int(0), out, waits && done == 0)?)

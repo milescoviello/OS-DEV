@@ -254,6 +254,7 @@ impl Socket {
         if self.port() == 0 {
             self.bind(0).ok()?;
         }
+        stream::listen(self.port())?;
         self.replace(State::Server { port: self.port() });
         Some(())
     }
@@ -292,7 +293,8 @@ impl State {
             Self::LocalServer { listener } => {
                 socket::stop_listening(listener);
             }
-            Self::Datagrams { .. } | Self::Server { .. } | Self::Local { end: None } => {}
+            Self::Server { port } => stream::stop_listening(port),
+            Self::Datagrams { .. } | Self::Local { end: None } => {}
         }
     }
 }

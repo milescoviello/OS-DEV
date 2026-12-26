@@ -1,3 +1,5 @@
+use alloc::vec::Vec;
+
 use net::Address;
 use net::tcp::{End, Read};
 
@@ -65,7 +67,31 @@ impl Network {
 }
 
 pub fn has_request(port: u16) -> bool {
-    with(|network, now| network.requests.iter().any(|request| request.is_for(port, now)))
+    with(|network, now| {
+        network.connections.iter().any(|entry| entry.waits_on(port))
+            || network.requests.iter().any(|request| request.is_for(port, now))
+    })
+}
+
+pub fn listen(port: u16) -> Option<()> {
+    with(|network, _| {
+        network.listeners.try_reserve(1).ok()?;
+        network.listeners.push(port);
+        Some(())
+    })
+}
+
+pub fn stop_listening(port: u16) {
+    let waiting: Vec<Stream> = with(|network, _| {
+        network.listeners.retain(|&known| known != port);
+        let entries = network.connections.iter_mut().filter(|entry| !entry.is_accepted && entry.own_port == port);
+        let leave = |entry: &mut Entry| {
+            entry.is_accepted = true;
+            Stream(entry.id)
+        };
+        entries.map(leave).collect()
+    });
+    waiting.into_iter().for_each(Stream::close);
 }
 
 impl Stream {
@@ -110,7 +136,7 @@ impl Stream {
     }
 
     pub fn accept(port: u16, most_ms: u64) -> Option<Self> {
-        wait(most_ms, |network, now| network.answer_request(port, now)).map(Self)
+        wait(most_ms, |network, now| network.accept(port, now)).map(Self)
     }
 
     /// The copy is because a program that unmaps `out` meanwhile would end here with the network locked. It is made

@@ -34,11 +34,11 @@ pub fn write(a: &Arguments, number: c_int, data: &[u8]) -> Result<usize, Errno> 
         handles::print(a.process()?, data);
         return Ok(data.len());
     }
-    write_some(number, data)
+    write_some(number, data, true)
 }
 
-pub fn write_some(number: c_int, data: &[u8]) -> Result<usize, Errno> {
-    let len = transfer::write(number, data)?;
+pub fn write_some(number: c_int, data: &[u8], waits: bool) -> Result<usize, Errno> {
+    let len = transfer::write_part(number, data, waits)?;
     let is_local = || matches!(sort(number), Some(Sort::Socket(State::Local { .. })));
     if len == 0 && !data.is_empty() && is_local() { Err(EAGAIN) } else { Ok(len) }
 }

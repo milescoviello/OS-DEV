@@ -7,6 +7,7 @@ use net::tcp::Read;
 use super::kinds::{Caller, Kind, Outcome, Refusal, Step};
 use super::sockets::Place;
 use super::{Open, epoll, get};
+use crate::ipc::socket;
 use crate::lock::with_interrupts;
 use crate::net::datagrams::Datagram;
 use crate::net::stream::Stream;
@@ -166,9 +167,24 @@ fn read_unless(number: c_int, out: &mut [u8], gives_up: bool) -> Outcome {
 }
 
 pub fn write(number: c_int, data: &[u8]) -> Outcome {
+    write_part(number, data, true)
+}
+
+pub fn wait_for_room(number: c_int, len: usize, files: usize, waits: bool) -> Outcome {
+    let attempt = |open: &Open, by: Caller, _| match &open.kind {
+        Kind::Socket(socket) => match socket.local_end() {
+            Some(end) => socket::wait_for_room(end, len, files, by.wait),
+            None => Step::Done(Ok(0)),
+        },
+        _ => Step::Done(Ok(0)),
+    };
+    run(number, !waits, attempt, |_, _| Ok(0))
+}
+
+pub fn write_part(number: c_int, data: &[u8], waits: bool) -> Outcome {
     let outcome = run(
         number,
-        false,
+        !waits,
         |open, by, done| open.kind.file().write(by, &data[done..]),
         |slow, wait| slow.write(wait, data),
     );

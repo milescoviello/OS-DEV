@@ -4,7 +4,7 @@ use std::cell::Cell;
 use net::Address;
 use net::tcp::Read;
 
-use super::stream::Stream;
+use super::stream::{self, Stream};
 use super::{timer, with};
 use crate::wait::Wait;
 
@@ -76,6 +76,31 @@ fn what_one_end_writes_the_other_reads_until_the_end() {
     client.close();
     assert_eq!(server.read(&mut room, 100), Read::End);
     server.close();
+}
+
+#[test]
+fn a_client_does_not_wait_until_the_server_accepts() {
+    let _alone = crate::cpu::TEST_TURN.lock();
+    let here = Address([127, 0, 0, 1]);
+    let ask = || {
+        with(|network, now| {
+            let route = network.wire.route_inside(here).unwrap();
+            Stream(network.ask_for_connection(route, 10, now).unwrap())
+        })
+    };
+    stream::listen(10).unwrap();
+    let start = timer::ms();
+    let (first, second) = (ask(), ask());
+    assert_eq!((first.wait_for_answer(), second.wait_for_answer()), (Ok(()), Ok(())));
+    assert_eq!(first.write(b"early"), Some(()));
+    assert!(stream::has_request(10));
+    let accepted = Stream::accept(10, 0).unwrap();
+    let mut room = [0; 100];
+    assert_eq!((accepted.read(&mut room, 0), timer::ms()), (Read::Data(5), start));
+    stream::stop_listening(10);
+    assert_eq!(second.read(&mut room, 100), Read::End, "nobody will accept it any more");
+    assert!(!stream::has_request(10));
+    [first, second, accepted].into_iter().for_each(Stream::close);
 }
 
 #[test]
