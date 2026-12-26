@@ -72,7 +72,7 @@ fn turn_on(registers: &Registers, device: Device) -> Result<()> {
 }
 
 pub fn power_up(card: &Card, device: Device) -> Result<()> {
-    let registers = &card.registers;
+    let registers = card.registers;
     ask_for_card(registers)?;
     registers.write(RESET, RESETS);
     sleep_ms(5);
@@ -85,7 +85,7 @@ pub fn power_up(card: &Card, device: Device) -> Result<()> {
 }
 
 pub fn power_down(card: &Card) {
-    let registers = &card.registers;
+    let registers = card.registers;
     registers.write(INTERRUPTS, 0);
     if registers.keep_awake().is_some() {
         registers.write_internal(SCHEDULER_CHANNELS, 0);
@@ -112,8 +112,8 @@ pub fn power_down(card: &Card) {
 }
 
 fn configure(card: &mut Card, device: Device, radio: u32) -> Result<()> {
-    turn_on(&card.registers, device)?;
-    let registers = &card.registers;
+    turn_on(card.registers, device)?;
+    let registers = card.registers;
     registers.write_internal(POWER_SOURCE, registers.read_internal(POWER_SOURCE) & !SOURCE_MASK);
     let kind = registers.read(REVISION) & 0xF | (radio & 0x3) << RADIO_KIND_SHIFT;
     let kind = kind | (radio >> 2 & 0x3) << (RADIO_KIND_SHIFT + 4) | (radio >> 4 & 0x3) << (RADIO_KIND_SHIFT + 2);
@@ -165,7 +165,7 @@ pub fn start(card: &mut Card, device: Device, firmware: &Firmware, image: Image)
     card.forget_events();
     card.registers.write(CAUSE, u32::MAX);
     configure(card, device, firmware.radio)?;
-    let registers = &card.registers;
+    let registers = card.registers;
     registers.write(CLEAR_DRIVER_STATE, RADIO_IS_OFF);
     registers.write(CLEAR_DRIVER_STATE, COMMANDS_ARE_BLOCKED);
     registers.write(CAUSE, u32::MAX);

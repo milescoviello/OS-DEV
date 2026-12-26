@@ -1,20 +1,37 @@
 use alloc::collections::VecDeque;
 use alloc::vec::Vec;
 use core::fmt;
+use core::sync::atomic::{AtomicBool, Ordering::Relaxed};
 
 use wifi::commands::{DATA_QUEUE, HELPER_QUEUE};
 
 use super::copying::*;
 use super::registers::*;
 use super::rings::{Lengths, ReceiveRing, SendRing};
+use crate::cpu;
+use crate::cpu::msi;
+use crate::once::Once;
+use crate::pci::Device;
 use crate::shared::Buffer;
-use crate::task::sleep_ms;
-use crate::timer;
+use crate::{task, timer};
 
 pub const COMMAND_QUEUE: usize = 0;
 const COMMAND_CHANNEL: u32 = 7;
 const FIRMWARE_PIECE: usize = 0x2_0000;
 const LONGEST_COMMAND_MS: u64 = 1000;
+const WANTED: u32 = HAS_STARTED | HAS_WOKEN | HAS_ANSWER | HAS_SENT | HAS_RECEIVED | SOFTWARE_ERROR | HARDWARE_ERROR;
+
+static REGISTERS: Once<Registers> = Once::new();
+static HAS_INTERRUPTS: AtomicBool = AtomicBool::new(false);
+
+/// The card stays quiet until the task has looked at it.
+unsafe extern "C" fn has_news(_: *mut cpu::Registers) {
+    if let Some(registers) = REGISTERS.done() {
+        registers.write(INTERRUPTS, 0);
+        HAS_INTERRUPTS.store(true, Relaxed);
+        super::wake();
+    }
+}
 
 pub enum Failure {
     NoMemory,
@@ -61,7 +78,7 @@ pub struct Event {
 }
 
 pub struct Card {
-    pub registers: Registers,
+    pub registers: &'static Registers,
     pub receiving: ReceiveRing,
     pub commands: SendRing,
     pub helper: SendRing,
@@ -75,7 +92,9 @@ pub struct Card {
 }
 
 impl Card {
-    pub fn new(registers: Registers) -> Option<Self> {
+    pub fn new(registers: Registers, device: Device) -> Option<Self> {
+        let registers = REGISTERS.get(|| registers);
+        msi::connect_only(device, Some(has_news));
         Some(Self {
             registers,
             receiving: ReceiveRing::new()?,
@@ -103,10 +122,19 @@ impl Card {
         Failure::Crashed(words)
     }
 
+    pub fn sleep_until_news(&self, most_ms: u64) {
+        const WITHOUT_INTERRUPTS_MS: u64 = 1;
+        self.registers.write(INTERRUPTS, WANTED);
+        task::sleep_until_woken(if HAS_INTERRUPTS.load(Relaxed) { most_ms } else { WITHOUT_INTERRUPTS_MS });
+    }
+
     pub fn look(&mut self) -> Result<()> {
         let mut has_room = true;
+        let cause = self.registers.read(CAUSE);
+        self.registers.write(CAUSE, cause);
+        self.registers.write(COPY_CAUSE, HAS_COPIED_RECEIVED);
         let events = &mut self.events;
-        self.receiving.take(&self.registers, |message| {
+        self.receiving.take(self.registers, |message| {
             let mut data = Vec::new();
             if data.try_reserve_exact(message.data.len()).is_err() || events.try_reserve(1).is_err() {
                 has_room = false;
@@ -116,7 +144,7 @@ impl Card {
             let (code, queue, index) = (message.code, message.queue, message.index);
             events.push_back(Event { code, data, queue, index, has_failed: message.has_failed() });
         });
-        if self.registers.read(CAUSE) & (SOFTWARE_ERROR | HARDWARE_ERROR) != 0 {
+        if cause & (SOFTWARE_ERROR | HARDWARE_ERROR) != 0 {
             return Err(self.crash());
         }
         if has_room { Ok(()) } else { Err(Failure::NoMemory) }
@@ -138,10 +166,11 @@ impl Card {
             if let Some(event) = self.take(&is_wanted) {
                 return Ok(Some(event));
             }
-            if timer::ms() >= end {
+            let now = timer::ms();
+            if now >= end {
                 return Ok(None);
             }
-            sleep_ms(1);
+            self.sleep_until_news(end - now);
         }
     }
 
@@ -159,7 +188,7 @@ impl Card {
         all.extend_from_slice(parts);
         self.commands.put(&all, 0).ok_or(Failure::Refused(command))?;
         self.lengths.set(&self.commands, 0, 0);
-        self.commands.send(&self.registers);
+        self.commands.send(self.registers);
         let answer = self
             .wait_for(LONGEST_COMMAND_MS, |event| (usize::from(event.queue), event.index) == (COMMAND_QUEUE, index))?;
         let answer = answer.ok_or(Failure::NoAnswer(command))?;
@@ -168,7 +197,7 @@ impl Card {
 
     pub fn start_queue(&self, queue: u32, channel: u32) {
         const WINDOW: u32 = 64;
-        let registers = &self.registers;
+        let registers = self.registers;
         registers.write(NEXT_TO_SEND, queue << 8);
         registers.write_internal(queue_state(queue), QUEUE_CHANGES_STATE);
         registers.clear_internal(SCHEDULER_GROUPS, 1 << queue);
@@ -179,7 +208,7 @@ impl Card {
     }
 
     pub fn start_commands(&self) {
-        let registers = &self.registers;
+        let registers = self.registers;
         let size = (END_OF_CONTEXTS - CONTEXTS) as usize / 4;
         registers.write_memory(self.scheduler + CONTEXTS, core::iter::repeat_n(0, size));
         registers.write_internal(SCHEDULER_TABLE, (self.lengths.address() >> 10) as u32);

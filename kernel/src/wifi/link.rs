@@ -76,7 +76,7 @@ impl Link {
         card.frames.put(&[&command, body], FIRST_PIECE).ok_or(Failure::NoMemory)?;
         let len = head.len() + body.len() + if key.is_some() { CODE_BYTES } else { 0 };
         card.lengths.set(&card.frames, STATION, len);
-        card.frames.send(&card.registers);
+        card.frames.send(card.registers);
         Ok(())
     }
 

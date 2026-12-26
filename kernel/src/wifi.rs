@@ -144,7 +144,7 @@ impl Driver<'_> {
                     *signal = link.signal();
                 }
             }
-            task::sleep_until_woken(1);
+            self.card.sleep_until_news(SIGNAL_EVERY_MS);
         }
         link.leave(&mut self.card);
         Ok(())
@@ -203,7 +203,7 @@ fn start_card(device: Device) -> Result<()> {
     let start = device.memory_64(0).ok_or(Failure::Stuck("have registers"))?;
     // SAFETY: the card says that its registers are there, and it gets only addresses of buffers that stay.
     let registers = unsafe { Registers::new(start) };
-    let mut card = Card::new(registers).ok_or(Failure::NoMemory)?;
+    let mut card = Card::new(registers, device).ok_or(Failure::NoMemory)?;
     let Some(file) = read_firmware() else {
         say("the firmware is missing");
         log!("[wifi] an Intel 7260, but no firmware for it at {}", FIRMWARE.escape_ascii());

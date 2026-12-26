@@ -18,9 +18,15 @@ pub const USUAL_DELAY: u32 = 0x40;
 pub const CAUSE: usize = 0x008;
 pub const SOFTWARE_ERROR: u32 = 1 << 25;
 pub const HARDWARE_ERROR: u32 = 1 << 29;
+pub const HAS_STARTED: u32 = 1 << 0;
+pub const HAS_WOKEN: u32 = 1 << 1;
+pub const HAS_ANSWER: u32 = 1 << 3;
+pub const HAS_SENT: u32 = 1 << 27;
+pub const HAS_RECEIVED: u32 = 1 << 31;
 pub const INTERRUPTS: usize = 0x00C;
 pub const COPY_CAUSE: usize = 0x010;
 pub const HAS_COPIED: u32 = 0b11;
+pub const HAS_COPIED_RECEIVED: u32 = 0b11 << 16 | 1 << 30;
 
 pub const RESET: usize = 0x020;
 pub const RESETS: u32 = 1 << 7;
