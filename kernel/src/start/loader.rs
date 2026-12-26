@@ -108,7 +108,7 @@ impl<'a> Report<'a> {
         }
         if has(HAS_MODULES) {
             let modules = low_memory(number(info, 24), (number(info, 20) as usize).min(MOST_IMAGES) * MODULE);
-            modules.chunks_exact(MODULE).for_each(|module| report.add_image(module));
+            modules.as_chunks::<MODULE>().0.iter().for_each(|module| report.add_image(module));
         }
         if has(HAS_MEMORY_MAP) {
             let mut map = low_memory(number(info, 48), number(info, 44) as usize);
