@@ -8,7 +8,8 @@ import argparse, os, re, shutil, socket, statistics, subprocess, sys, tempfile, 
 
 DESKTOP = 'launching the desktop environment'
 BENCH_ENDS = 'BENCH end|lxport exit'
-PAGE_COLOUR = bytes([0x10, 0x18, 0x20])
+# The C kernel sends Firefox a key that opens a dialog, and behind that the page is darker.
+PAGE_COLOURS = [bytes([0x10, 0x18, 0x20]), bytes([0x08, 0x0C, 0x10])]
 FIREFOX_STARTS = 'spawning FIREFOX'
 NODE_STARTS, NODE_ENDS = 'running real Node.js', r'node --version -> 0'
 
@@ -57,7 +58,7 @@ class Guest:
 
 
 def shows_page(path):
-    """Looks at the middle of the screen, where the page is and the bars of the browser are not."""
+    """Looks where the window of the browser opens, below its bars."""
     try:
         with open(path, 'rb') as file:
             kind, size, _, pixels = file.read().split(b'\n', 3)
@@ -66,9 +67,9 @@ def shows_page(path):
     width, height = map(int, size.split())
     if kind != b'P6' or len(pixels) != width * height * 3:
         return False
-    places = [(row * width + column) * 3 for row in range(height // 3, height * 2 // 3, 16)
-              for column in range(width // 4, width * 3 // 4, 16)]
-    return sum(pixels[at:at + 3] == PAGE_COLOUR for at in places) * 2 > len(places)
+    places = [(row * width + column) * 3 for row in range(height * 35 // 100, height * 75 // 100, 16)
+              for column in range(width * 12 // 100, width * 55 // 100, 16)]
+    return sum(pixels[at:at + 3] in PAGE_COLOURS for at in places) * 2 > len(places)
 
 
 def ask_console(port, command):
@@ -158,7 +159,7 @@ def main():
         image = options.linux and with_benchmark(options.linux, scratch)
         for run in range(options.runs):
             for name, directory in builds if run % 2 == 0 else builds[::-1]:
-                parts = [boot(directory)] + ([linux(directory, image), programs(directory, image)] if image else [])
+                parts = [boot(directory)] + ([linux(directory, image), programs(directory, options.linux)] if image else [])
                 for key, value in (item for part in parts for item in part.items()):
                     results[name].setdefault(key, []).append(value)
                 print(f'run {run + 1} of {options.runs}: {name}', file=sys.stderr)

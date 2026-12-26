@@ -46,15 +46,14 @@ changelog and design notes. [`tests/measure.py`](tests/measure.py) compares the 
 | own code without tests, lines | 139,900 | 105,900 |
 | of these in `unsafe` | | 1,800 |
 | kernel without symbols, MiB | 8.9 | 10.7 |
-| boot to the desktop, s | 19 | 1.3 |
+| boot to the desktop, s | 8.8 | 1.3 |
 | memory in use at the idle desktop, MiB | 176 | 118 |
-| system call from a Linux program, ns | 518 | 180 |
-| `fork` and `wait`, µs | 9,900 | 76 |
-| pipe, MiB/s | 10 | 1,600 |
-| writing to ext2, MiB/s | 6 | 540 |
-| reading from ext2, MiB/s | 695 | 640 |
-| `node --version`, s | 0.23 | 0.07 |
-| boot until Firefox shows a page, s | over 180 | 7.4 |
+| system call from a Linux program, ns | 489 | 173 |
+| `fork` and `wait`, µs | 9,800 | 76 |
+| pipe, MiB/s | 11 | 1,180 |
+| writing to ext2, MiB/s | 6 | 555 |
+| `node --version`, s | 0.22 | 0.08 |
+| boot until Firefox shows a page, s | 36 | 5.6 |
 
 The Rust count includes the NES and Game Boy emulators and the C compiler. In the C version those were other people's
 code and are not counted.
