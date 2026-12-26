@@ -9,12 +9,15 @@ publish.workspace = true
 [dependencies]
 browser = { path = "../crates/browser" }
 codec = { path = "../crates/codec" }
+compiler = { path = "../crates/compiler" }
 documents = { path = "../crates/documents" }
 shell = { path = "../crates/shell" }
 draw = { path = "../crates/draw" }
 formula = { path = "../crates/formula" }
+gb = { path = "../crates/gb" }
 image = { path = "../crates/image" }
 js = { path = "../crates/js" }
+nes = { path = "../crates/nes" }
 number = { path = "../crates/number" }
 tls = { path = "../crates/tls" }
 ulib = { path = "../crates/ulib" }

@@ -58,7 +58,7 @@ CARGO_OUT := $(BUILD)/cargo
 CARGO_BUILD = $(CARGO) --locked --offline --quiet
 KERNEL_RS := $(CARGO_OUT)/x86_64-unknown-none/release/libkernel.a
 PROGRAMS_OUT := $(CARGO_OUT)/x86_64-unknown-linux-gnu/release
-RUST_PROGRAMS := aclock adv asteroids badcalls battleship bclock bj breakout c4 calc calendar checkers chess clock columns crash crashinfo demoscene dotsbox editor featuretest fifteen flappy forth freecell frogger g2048 garc gauges gbase gcal gcalc gclip gcolor gconv gdiff gems gfire gfont gfxdemo ghash gjson gmetro gomoku gpaint gpass gregex gseq gsw gtimer gtodo halflife hangman hexedit httpd httpget imgdec imgview jsrun jukebox lander life lights mancala mandel mastermind matrix maze memory mines missile pacman paint piano pig plot pong raycast reversi scene3d sharedheap sheet shell simon snake sokoban solitaire spaceinv spider sudoku sysgraph taskman terrain tetris timer tron ttt typing vpoker webview wordle yahtzee
+RUST_PROGRAMS := aclock adv asteroids badcalls battleship bclock bj breakout c4 calc calendar cc checkers chess clock columns crash crashinfo demoscene dotsbox editor featuretest fifteen flappy forth freecell frogger g2048 garc gauges gb gbase gcal gcalc gclip gcolor gconv gdiff gems gfire gfont gfxdemo ghash gjson gmetro gomoku gpaint gpass gregex gseq gsw gtimer gtodo halflife hangman hexedit httpd httpget imgdec imgview jsrun jukebox lander life lights mancala mandel mastermind matrix maze memory mines missile nes pacman paint piano pig plot pong raycast reversi scene3d sharedheap sheet shell simon snake sokoban solitaire spaceinv spider sudoku sysgraph taskman terrain tetris timer tron ttt typing vpoker webview wordle yahtzee
 
 .PHONY: FORCE
 PROGRAM_RS := $(PROGRAMS_OUT)/libprogram_c.a
@@ -610,21 +610,7 @@ $(BUILD)/testmod.ko: $(wildcard crates/testmod/src/*.rs) Makefile
 	@CARGO_PROFILE_RELEASE_LTO=off $(CARGO_BUILD) rustc -p testmod --lib --release --target x86_64-unknown-none --target-dir $(CARGO_OUT) -- \
 	    -Ccodegen-units=1 --emit obj=$@
 
-USER_CFLAGS := -ffreestanding -nostdlib -fno-pic -fno-pie -mno-red-zone \
-               -mgeneral-regs-only -std=gnu11 -O2 -fwrapv -Wall -MMD -MP
 USER_ELFS := $(BUILD)/shell.elf $(BUILD)/clock.elf $(BUILD)/calc.elf $(BUILD)/snake.elf $(BUILD)/editor.elf $(BUILD)/g2048.elf $(BUILD)/life.elf $(BUILD)/tetris.elf $(BUILD)/breakout.elf $(BUILD)/mines.elf $(BUILD)/sudoku.elf $(BUILD)/calendar.elf $(BUILD)/timer.elf $(BUILD)/mandel.elf $(BUILD)/piano.elf $(BUILD)/maze.elf $(BUILD)/adv.elf $(BUILD)/matrix.elf $(BUILD)/paint.elf $(BUILD)/hangman.elf $(BUILD)/jukebox.elf $(BUILD)/ttt.elf $(BUILD)/bj.elf $(BUILD)/typing.elf $(BUILD)/simon.elf $(BUILD)/c4.elf $(BUILD)/wordle.elf $(BUILD)/gfxdemo.elf $(BUILD)/scene3d.elf $(BUILD)/terrain.elf $(BUILD)/demoscene.elf $(BUILD)/doom.elf $(BUILD)/quake.elf $(BUILD)/nes.elf $(BUILD)/reversi.elf $(BUILD)/lights.elf $(BUILD)/fifteen.elf $(BUILD)/mastermind.elf $(BUILD)/pong.elf $(BUILD)/halflife.elf $(BUILD)/memory.elf $(BUILD)/sokoban.elf $(BUILD)/battleship.elf $(BUILD)/pig.elf $(BUILD)/raycast.elf $(BUILD)/tron.elf $(BUILD)/spaceinv.elf $(BUILD)/asteroids.elf $(BUILD)/flappy.elf $(BUILD)/gb.elf $(BUILD)/lander.elf $(BUILD)/yahtzee.elf $(BUILD)/checkers.elf $(BUILD)/gomoku.elf $(BUILD)/frogger.elf $(BUILD)/chess.elf $(BUILD)/vpoker.elf $(BUILD)/mancala.elf $(BUILD)/dotsbox.elf $(BUILD)/missile.elf $(BUILD)/pacman.elf $(BUILD)/solitaire.elf $(BUILD)/gems.elf $(BUILD)/columns.elf $(BUILD)/freecell.elf $(BUILD)/spider.elf $(BUILD)/forth.elf $(BUILD)/cc.elf $(BUILD)/crash.elf $(BUILD)/crashinfo.elf $(BUILD)/httpd.elf $(BUILD)/hexedit.elf $(BUILD)/aclock.elf $(BUILD)/sysgraph.elf $(BUILD)/taskman.elf $(BUILD)/gcal.elf $(BUILD)/gauges.elf $(BUILD)/gsw.elf $(BUILD)/bclock.elf $(BUILD)/gfont.elf $(BUILD)/gtimer.elf $(BUILD)/imgview.elf $(BUILD)/gcalc.elf $(BUILD)/gcolor.elf $(BUILD)/gfire.elf $(BUILD)/gmetro.elf $(BUILD)/gconv.elf $(BUILD)/gbase.elf $(BUILD)/gpass.elf $(BUILD)/gclip.elf $(BUILD)/gtodo.elf $(BUILD)/gseq.elf $(BUILD)/pietest.elf $(BUILD)/jsrun.elf $(BUILD)/imgdec.elf $(BUILD)/httpget.elf $(BUILD)/webview.elf $(BUILD)/sheet.elf $(BUILD)/plot.elf $(BUILD)/gpaint.elf $(BUILD)/gjson.elf $(BUILD)/gregex.elf $(BUILD)/gdiff.elf $(BUILD)/garc.elf $(BUILD)/ghash.elf $(BUILD)/badcalls.elf $(BUILD)/featuretest.elf $(BUILD)/sharedheap.elf
-
-$(BUILD)/user_%.o: user/%.c Makefile
-	@mkdir -p $(BUILD)
-	$(CC) $(USER_CFLAGS) -c $< -o $@
-
-$(BUILD)/user_cc.o: user/cc.c Makefile
-	@mkdir -p $(BUILD)
-	$(CC) $(USER_CFLAGS) -w -c user/cc.c -o $@
-
-$(BUILD)/%.elf: $(BUILD)/user_%.o $(PROGRAM_RS) user/user.ld
-	$(LD) --gc-sections --strip-debug -T user/user.ld -o $@ $(BUILD)/user_$*.o $(PROGRAM_RS)
-	@echo "Built $@ (userspace program)"
 
 $(BUILD)/pietest.elf: programs/parts/pietest.rs Makefile
 	@mkdir -p $(BUILD)
@@ -661,36 +647,6 @@ $(BUILD)/quake/%.o: user/quake/%.c Makefile
 $(BUILD)/quake.elf: $(QUAKE_OBJS) $(PROGRAM_RS) user/user.ld
 	$(LD) --gc-sections --strip-debug -T user/user.ld -o $@ $(QUAKE_OBJS) $(PROGRAM_RS)
 	@echo "Built $@ (Quake)"
-
-NES_CFLAGS := -ffreestanding -nostdlib -fno-pic -fno-pie -mno-red-zone \
-              -std=gnu11 -O2 -w -fcommon -msse2 -mfpmath=sse \
-              -Iuser/nes -Iuser/nes/include
-
-NES_SRCS := $(wildcard user/nes/*.c)
-NES_OBJS := $(patsubst user/nes/%.c,$(BUILD)/nes/%.o,$(NES_SRCS))
-
-$(BUILD)/nes/%.o: user/nes/%.c Makefile
-	@mkdir -p $(BUILD)/nes
-	$(CC) $(NES_CFLAGS) -c $< -o $@
-
-$(BUILD)/nes.elf: $(NES_OBJS) $(PROGRAM_RS) user/user.ld
-	$(LD) --gc-sections --strip-debug -T user/user.ld -o $@ $(NES_OBJS) $(PROGRAM_RS)
-	@echo "Built $@ (NES)"
-
-GB_CFLAGS := -ffreestanding -nostdlib -fno-pic -fno-pie -mno-red-zone \
-             -std=gnu11 -O2 -w -fcommon -msse2 -mfpmath=sse \
-             -Iuser/gb -Iuser/gb/include
-
-GB_SRCS := $(wildcard user/gb/*.c)
-GB_OBJS := $(patsubst user/gb/%.c,$(BUILD)/gb/%.o,$(GB_SRCS))
-
-$(BUILD)/gb/%.o: user/gb/%.c Makefile
-	@mkdir -p $(BUILD)/gb
-	$(CC) $(GB_CFLAGS) -c $< -o $@
-
-$(BUILD)/gb.elf: $(GB_OBJS) $(PROGRAM_RS) user/user.ld
-	$(LD) --gc-sections --strip-debug -T user/user.ld -o $@ $(GB_OBJS) $(PROGRAM_RS)
-	@echo "Built $@ (Game Boy)"
 
 $(KERNEL_RS): $(USER_ELFS)
 

@@ -6,6 +6,5 @@ subdirectory:
 
   - user/doom  -- id Software's DOOM source (GPL-2.0)      -- see user/doom/COPYING
   - user/quake -- id Software's Quake source (GPL-2.0)     -- see user/quake/LICENSE
-  - user/nes   -- xnes NES emulator core (MIT)              -- see user/nes/LICENSE
-  - user/cc.c  -- c4 by Robert Swierczek                   -- see the header of user/cc.c
-  - user/gb    -- Peanut-GB Game Boy emulator core (MIT)    -- see the header of user/gb/peanut_gb.h
+
+crates/compiler follows c4 by Robert Swierczek and has the license of c4, GPL-2.0.

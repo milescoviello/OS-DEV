@@ -48,6 +48,11 @@ pub mod place {
     pub const A: u8 = 0x1E;
     pub const S: u8 = 0x1F;
     pub const D: u8 = 0x20;
+    pub const ENTER: u8 = 0x1C;
+    pub const LEFT_SHIFT: u8 = 0x2A;
+    pub const Z: u8 = 0x2C;
+    pub const X: u8 = 0x2D;
+    pub const RIGHT_SHIFT: u8 = 0x36;
     pub const SPACE: u8 = 0x39;
     pub const UP: u8 = 0x48;
     pub const LEFT: u8 = 0x4B;

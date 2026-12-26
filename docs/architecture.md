@@ -5,8 +5,8 @@
 | Path | What it holds |
 |---|---|
 | `kernel/` | The kernel: memory, tasks, drivers, filesystems, network, window manager, both system call layers |
-| `user/`, `programs/` | Programs written for this system. Their library is `crates/ulib`; `crates/program-c` offers it to C programs as `user/ulib.h` |
-| `user/doom`, `user/quake`, `user/nes`, `user/gb`, `user/cc.c` | Third-party programs |
+| `programs/` | Programs written for this system. Their library is `crates/ulib` |
+| `user/doom`, `user/quake` | Third-party programs in C. `crates/program-c` offers them the library |
 | `tools/` | Test drivers, and Linux programs that probe the Linux layer (`tools/lx`) |
 | `disk/` | The files on the demo disk: pages, scripts, pictures, text |
 | `tests/` | Host suites and guest suites |
