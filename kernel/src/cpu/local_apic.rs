@@ -1,6 +1,6 @@
 use core::hint::spin_loop;
 use core::ptr::null_mut;
-use core::sync::atomic::{AtomicBool, AtomicPtr, AtomicU32, Ordering::*};
+use core::sync::atomic::{AtomicBool, AtomicPtr, AtomicU8, AtomicU32, Ordering::*};
 
 use super::interrupt::{CPU_TIMER, FLUSH_MAPPINGS, RESCHEDULE, SPURIOUS, WAKE};
 use super::{MOST_CPUS, count, read_register, this, write_register};
@@ -39,6 +39,8 @@ const MOST_POLLS: u32 = 1_000_000;
 
 static REGISTERS: AtomicPtr<u32> = AtomicPtr::new(null_mut());
 static TIMER_COUNT: AtomicU32 = AtomicU32::new(0);
+/// Machines leave gaps between these, such as 0 and 2 for two CPUs, so they do not number anything else.
+static IDS: [AtomicU8; MOST_CPUS] = [const { AtomicU8::new(0) }; MOST_CPUS];
 static IS_IDLE: [AtomicBool; MOST_CPUS] = [const { AtomicBool::new(false) }; MOST_CPUS];
 static IS_POKED: [AtomicBool; MOST_CPUS] = [const { AtomicBool::new(false) }; MOST_CPUS];
 
@@ -72,15 +74,15 @@ fn wait_until_sent(polls: u32) {
     let _ = (0..polls).take_while(|_| read(COMMAND) & IS_PENDING != 0).map(|_| spin_loop()).count();
 }
 
-fn send(cpu: usize, command: u32) {
-    write(TARGET, (cpu as u32) << 24);
+fn send(id: u8, command: u32) {
+    write(TARGET, u32::from(id) << 24);
     write(COMMAND, command);
 }
 
 pub fn start_cpu(id: u8, page: u32, is_up: impl Fn() -> bool) -> bool {
     const TRIES: u32 = 100;
     let send = |command| {
-        send(id.into(), command);
+        send(id, command);
         wait_until_sent(u32::MAX);
     };
     send(START_AGAIN);
@@ -115,7 +117,7 @@ pub fn poke(cpu: usize) -> bool {
     if !is_on() || cpu == this() || count() <= 1 || IS_POKED[cpu].swap(true, AcqRel) {
         return false;
     }
-    send(cpu, RESCHEDULE as u32 | ASSERT);
+    send(IDS[cpu].load(Relaxed), RESCHEDULE as u32 | ASSERT);
     wait_until_sent(MOST_POLLS);
     true
 }
@@ -135,6 +137,7 @@ pub fn set_idle(is_idle: bool) {
 pub fn turn_on() {
     // SAFETY: turns on this CPU's own interrupt controller, whose vectors are filled in.
     unsafe { write_register(BASE_REGISTER, read_register(BASE_REGISTER) | BASE_ENABLE) };
+    IDS[this()].store(id() as u8, Relaxed);
     write(TASK_PRIORITY, 0);
     write(SPURIOUS_VECTOR, ENABLE | SPURIOUS as u32);
 }

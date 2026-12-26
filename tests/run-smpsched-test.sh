@@ -15,8 +15,10 @@ if ! command -v "$QEMU" >/dev/null 2>&1; then
     exit 0
 fi
 
-echo "booting with -append smpschedtest (8 ordinary tasks across -smp 4 cores, general scheduler)..."
-timeout -s KILL 300 "$QEMU" -snapshot -no-reboot -no-shutdown -m 256M -smp 4 -kernel "$KERNEL" \
+# Two sockets of three cores have the numbers 0, 1, 2, 4, 5 and 6. Real machines have such gaps, too.
+echo "booting with -append smpschedtest (8 ordinary tasks across 6 cores, general scheduler)..."
+timeout -s KILL 300 "$QEMU" -snapshot -no-reboot -no-shutdown -m 256M \
+    -smp 6,sockets=2,cores=3 -kernel "$KERNEL" \
     -drive file="$DISK",format=raw,if=ide \
     -append smpschedtest \
     -display none -serial file:"$LOG" >/dev/null 2>&1 &
@@ -40,6 +42,12 @@ if grep -qiF "KERNEL PANIC" "$LOG"; then
 fi
 need "smpschedtest] spawning" "the test ran (spawned ordinary tasks via the general scheduler)"
 need "counter=12000000 (want 12000000)" "the shared counter is EXACT -- no lost/duplicated updates under real cross-core concurrency"
+
+need "TLB shootdown IPI: 5 core(s) acked" "every core has a number of its own"
+if grep -qE "TLB shootdown timed out|another CPU may still use" "$LOG"; then
+    echo "  FAIL: a core that does not exist was asked"
+    fail=1
+fi
 
 distinct=$(grep -o "[0-9]* distinct core" "$LOG" | grep -o "^[0-9]*" | head -1)
 if [ -n "$distinct" ] && [ "$distinct" -gt 1 ] 2>/dev/null; then

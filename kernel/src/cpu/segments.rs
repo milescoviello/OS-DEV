@@ -120,8 +120,8 @@ fn load(task_state: u16) {
     }
 }
 
-pub fn load_this_cpu() {
-    load(FIRST_TASK_STATE + 16 * this() as u16);
+pub fn load_for(cpu: usize) {
+    load(FIRST_TASK_STATE + 16 * cpu as u16);
 }
 
 fn cpu_with_task_state(selector: u16) -> Option<usize> {

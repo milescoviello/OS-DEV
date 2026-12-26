@@ -127,8 +127,9 @@ pub fn idle() {
 }
 
 unsafe extern "C" fn run() -> ! {
+    // They start one after the other, so this one is the next.
+    segments::load_for(count());
     local_apic::turn_on();
-    segments::load_this_cpu();
     vectors::load();
     fpu::turn_on();
     linux_calls::set_up_this_cpu();
