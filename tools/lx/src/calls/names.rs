@@ -83,6 +83,11 @@ fn check_special_files(report: &mut Report) {
     let first = std::env::vars_os()
         .next()
         .map(|(name, value)| [name.as_encoded_bytes(), b"=", value.as_encoded_bytes()].concat());
+    let is_link = |name: &str| std::fs::symlink_metadata(name).is_ok_and(|status| status.is_symlink());
+    let file = File::open("/proc/self/exe").expect("/proc/self/exe");
+    let descriptor = format!("/proc/self/fd/{}", std::os::fd::AsRawFd::as_raw_fd(&file));
+    let are_links = ["/proc/self/exe", "/proc/self/cwd", &descriptor].map(is_link);
+    report.check_eq(are_links, [true; 3], "exe, cwd and descriptors are links");
     let environment = read("/proc/self/environ");
     report.check(first.is_none_or(|first| environment.starts_with(&first)), "environ starts with the first variable");
     report.check(Path::new(&format!("/proc/self/task/{}", thread_id())).is_dir(), "the thread is in /proc/self/task");

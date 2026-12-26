@@ -8,7 +8,7 @@ use crate::linux::{EINVAL, last_error, result};
 pub const ETIMEDOUT: i32 = 110;
 
 unsafe extern "C" {
-    fn syscall(number: c_long, ...) -> c_long;
+    pub fn syscall(number: c_long, ...) -> c_long;
     #[link_name = "poll"]
     fn ask_poll(wanted: *mut Wanted, count: usize, ms: c_int) -> c_int;
     fn epoll_create1(flags: c_int) -> c_int;
@@ -17,14 +17,14 @@ unsafe extern "C" {
     fn ppoll(wanted: *mut Wanted, count: usize, time: *const Time, mask: *const [u64; 16]) -> c_int;
     fn nanosleep(time: *const Time, left: *mut Time) -> c_int;
     fn eventfd(start: u32, flags: c_int) -> c_int;
-    fn clock_gettime(clock: c_int, time: *mut Time) -> c_int;
+    pub fn clock_gettime(clock: c_int, time: *mut Time) -> c_int;
     fn clock_getres(clock: c_int, time: *mut Time) -> c_int;
     fn clock_nanosleep(clock: c_int, flags: c_int, time: *const Time, left: *mut Time) -> c_int;
 }
 
 #[repr(C)]
 #[derive(Clone, Copy, Default)]
-struct Time {
+pub struct Time {
     seconds: i64,
     nanoseconds: i64,
 }

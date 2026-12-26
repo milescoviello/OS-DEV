@@ -335,6 +335,41 @@ fn the_window_of_a_client_follows_its_size_until_it_fills_the_screen() {
 }
 
 #[test]
+fn a_client_gets_the_keys_themselves() {
+    const W: u16 = 0x11;
+    const RIGHT_ARROW: u16 = 0x24D;
+    const RELEASED: u16 = 0x100;
+    let mut desktop = new_desktop();
+    desktop.system.clients[0] =
+        machine::FakeClient { is_used: true, is_ready: true, size: [200, 100], process: 9, ..Default::default() };
+    desktop.step();
+    desktop.system.client_keys.clear();
+    desktop.system.key_events = [W, RIGHT_ARROW, W | RELEASED, RIGHT_ARROW | RELEASED].into_iter().rev().collect();
+    desktop.step();
+    assert_eq!(desktop.system.client_keys, [(17, true), (106, true), (17, false), (106, false)]);
+}
+
+#[test]
+fn a_client_that_holds_the_pointer_hears_only_how_it_moves() {
+    let mut desktop = new_desktop();
+    desktop.system.clients[0] =
+        machine::FakeClient { is_used: true, is_ready: true, size: [200, 100], process: 9, ..Default::default() };
+    desktop.step();
+    let canvas = desktop.windows.list().last().unwrap().canvas();
+    let start = [canvas.x + 20, canvas.y + 10];
+    (desktop.system.pointer.x, desktop.system.pointer.y) = (start[0], start[1]);
+    desktop.system.clients[0].holds_pointer = true;
+    desktop.step();
+    (desktop.system.pointer.x, desktop.system.moved) = (0, [7, 3]);
+    desktop.step();
+    assert_eq!(desktop.system.client_movement, [7, -3], "up is negative for a client");
+    assert_eq!(desktop.mouse.held_at, Some(start));
+    desktop.system.clients[0].holds_pointer = false;
+    desktop.step();
+    assert_eq!(desktop.mouse.held_at, None);
+}
+
+#[test]
 fn a_program_that_ends_loses_its_window_on_another_workspace() {
     let count = |desktop: &Test| count_everywhere(desktop, |content| matches!(content, Content::Program(_)));
     let mut desktop = new_desktop();

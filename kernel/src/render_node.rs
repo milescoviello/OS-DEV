@@ -15,10 +15,11 @@ pub use requests::control;
 
 pub const PATH: &[u8] = b"/dev/dri/renderD128";
 const MOST_NODES: usize = 16;
-const MOST_BUFFERS: usize = 512;
-const MOST_PAGES: usize = 4096;
-const SHOWN_PAGES: usize = 256;
-const PLACE_BYTES: u64 = 16 << 20;
+const MOST_BUFFERS: usize = 8192;
+const MOST_PAGES: usize = 1 << 16;
+/// The card gets a list of the pieces, and a picture in one piece comes back from the host without another copy.
+const PAGES_IN_A_ROW: [usize; 3] = [MOST_PAGES, 512, 32];
+const PLACE_BYTES: u64 = MOST_PAGES as u64 * PAGE;
 
 static USED: Lock<[bool; MOST_NODES]> = Lock::new([false; MOST_NODES]);
 
@@ -69,13 +70,13 @@ impl Buffer {
             return None;
         }
         self.pages.try_reserve_exact(count).ok()?;
-        let run = if count >= SHOWN_PAGES { Frame::zeroed_run(count as u64) } else { None };
-        match run {
-            Some(run) => self.pages.extend(run),
-            None => {
-                for _ in 0..count {
-                    self.pages.push(Frame::zeroed()?);
-                }
+        while self.pages.len() < count {
+            let left = count - self.pages.len();
+            let least = PAGES_IN_A_ROW[PAGES_IN_A_ROW.len() - 1];
+            let mut sizes = PAGES_IN_A_ROW.iter().map(|&most| most.min(left)).filter(|&size| size >= least);
+            match sizes.find_map(|size| Frame::zeroed_run(size as u64)) {
+                Some(run) => self.pages.extend(run),
+                None => self.pages.push(Frame::zeroed()?),
             }
         }
         let mut pieces: Vec<(u64, u32)> = Vec::new();

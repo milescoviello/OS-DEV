@@ -1,4 +1,5 @@
 use alloc::format;
+use alloc::vec::Vec;
 
 use super::browser;
 use super::options::Options;
@@ -7,7 +8,7 @@ use crate::memory::{flush, frames};
 use crate::processes::{end, start};
 use crate::{files, log, net, task};
 
-const PROBES: [&str; 41] = [
+const PROBES: [&str; 42] = [
     "lxzero",
     "lxnone",
     "lxsigctx",
@@ -48,6 +49,7 @@ const PROBES: [&str; 41] = [
     "lxscm",
     "lxmemfd",
     "lxtcp",
+    "lxif",
     "lxthread",
 ];
 
@@ -178,6 +180,7 @@ pub fn run_programs(options: &Options) {
     prepare_files();
     if options.lxdesktop {
         browser::start_display();
+        options.programs().for_each(start_program);
         return log!("[lxabi] Linux environment ready; skipping the test suite (lxdesktop)");
     }
     if options.lxabitest && start::linux(b"/disk2/hellofree", &[]).is_none() {
@@ -209,6 +212,17 @@ pub fn run_programs(options: &Options) {
     if options.lxdns && !options.starts_browser() {
         probe("lxdns", &["1", "200", "50"]);
         probe("lxdns", &["12", "80", "30"]);
+    }
+    options.programs().for_each(start_program);
+}
+
+fn start_program(command: &[u8]) {
+    let mut words = command.split(|&byte| byte == b',');
+    let path = [b"/disk2", words.next().unwrap_or(b"")].concat();
+    let arguments: Vec<&[u8]> = words.collect();
+    match start::linux(&path, &arguments) {
+        Some(process) => log!("[run] {} is pid {}", command.escape_ascii(), process.id()),
+        None => log!("[run] {} could not be started", command.escape_ascii()),
     }
 }
 

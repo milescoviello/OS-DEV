@@ -286,6 +286,7 @@ $(LXROOT)/.tools-staged: tools/stage-linux-tool.sh $(LXROOT)/lxwl Makefile tools
 	@mkdir -p $(LXROOT)/bin && for t in echo cat ls; do cp -fp $(LXROOT)/usr/bin/$$t $(LXROOT)/bin/$$t 2>/dev/null || true; done
 	@if [ -n "$(CLAUDE_BIN)" ] && [ -f "$(CLAUDE_BIN)" ]; then 	    tools/stage-linux-tool.sh $(LXROOT) claude "$(CLAUDE_BIN)"; 	 else echo "  SKIP    claude (not installed; set CLAUDE_BIN=/path to stage it)"; fi
 	@if [ -d "$(FIREFOX_DIR)" ]; then 	    mkdir -p $(LXROOT)$(FIREFOX_DIR) && cp -a "$(FIREFOX_DIR)/." $(LXROOT)$(FIREFOX_DIR)/ && 	    echo "  STAGE   firefox <- $(FIREFOX_DIR) ($$(du -sh $(FIREFOX_DIR) | cut -f1))"; 	    tools/stage-linux-tool.sh $(LXROOT) libxul "$(FIREFOX_DIR)/libxul.so" >/dev/null 2>&1 || true; 	    n=0; for so in $$(ldd "$(FIREFOX_DIR)/libxul.so" 2>/dev/null | grep -oE '/[^ ]+\.so[^ ]*' | sort -u); do 	        r=$$(readlink -f "$$so" 2>/dev/null) || continue; [ -f "$$r" ] || continue; 	        mkdir -p $(LXROOT)$$(dirname "$$so") $(LXROOT)/usr/lib64; 	        cp -f "$$r" $(LXROOT)$$so; cp -f "$$r" $(LXROOT)/usr/lib64/$$(basename "$$so") 2>/dev/null || true; 	        n=$$((n+1)); done; 	    echo "  STAGE   libxul closure (+ $$n shared libs)"; 	 mkdir -p $(LXROOT)$(FIREFOX_DIR)/browser/defaults/preferences && cp -f tools/lx/osdev-firefox-prefs.js $(LXROOT)$(FIREFOX_DIR)/browser/defaults/preferences/osdev-prefs.js && echo "  STAGE   osdev-prefs.js (software WebRender: there is no EGL in this image)"; 	 for so in libsoftokn3.so libfreebl3.so libfreeblpriv3.so libnssckbi.so libnssdbm3.so libnsssysinit.so; do for d in "$(FIREFOX_DIR)" /usr/lib64 /usr/lib; do if [ -f "$$d/$$so" ]; then cp -f "$$d/$$so" $(LXROOT)/usr/lib64/$$so; cp -f "$$d/$$so" $(LXROOT)$(FIREFOX_DIR)/$$so; break; fi; done; done; echo "  STAGE   NSS dlopen modules (softokn/freebl/nssckbi -- ldd cannot see these)"; 	 else echo "  SKIP    firefox (not installed; set FIREFOX_DIR=)"; fi
+	@mkdir -p $(LXROOT)/etc/openal && printf '[general]\ndrivers = oss\n' > $(LXROOT)/etc/openal/alsoft.conf
 	@if [ -d /etc/fonts ]; then 	    mkdir -p $(LXROOT)/etc/fonts && cp -a /etc/fonts/. $(LXROOT)/etc/fonts/ && 	    echo "  STAGE   /etc/fonts"; fi
 	@if [ -d /usr/share/fontconfig ]; then 	    mkdir -p $(LXROOT)/usr/share/fontconfig && cp -a /usr/share/fontconfig/. $(LXROOT)/usr/share/fontconfig/; fi
 	@for f in dejavu liberation-fonts; do 	    if [ -d /usr/share/fonts/$$f ]; then mkdir -p $(LXROOT)/usr/share/fonts/$$f && 	      cp -a /usr/share/fonts/$$f/. $(LXROOT)/usr/share/fonts/$$f/ && 	      echo "  STAGE   fonts/$$f ($$(du -sh /usr/share/fonts/$$f | cut -f1))"; fi; done
@@ -511,7 +512,7 @@ usblatetest: $(KERNEL) $(DISK)
 run-hda: $(KERNEL) $(DISK)
 	$(QEMU) $(QEMUFLAGS) $(ACCEL) -kernel $(KERNEL) $(DISKFLAGS) $(NICFLAGS) $(USBFLAGS) $(HDAAUDIOFLAGS) -serial stdio
 
-hdatest: $(KERNEL) $(DISK)
+hdatest: $(KERNEL) $(DISK) $(EXT2IMG)
 	@tests/run-hda-tests.sh
 
 test: $(KERNEL) $(DISK)

@@ -8,6 +8,7 @@ use super::handles::{Buffer, Console, Program};
 pub use super::kinds::NoCount;
 use super::kinds::{Kind, Outcome};
 pub use super::sockets::State;
+use super::sound::Sound;
 use super::*;
 use crate::files::{self, Path};
 use crate::ipc::{named_pipe, terminal};
@@ -64,6 +65,8 @@ pub fn open(path: &CStr, flags: c_int) -> Option<c_int> {
     let path = path.to_bytes();
     let kind = if path == render_node::PATH {
         Kind::Node(Node::open()?)
+    } else if path == b"/dev/dsp" {
+        Kind::Sound(Sound::open()?)
     } else if path == b"/dev/ptmx" {
         Kind::Terminal(Terminal::open()?)
     } else if path.starts_with(b"/dev/pts/") {
@@ -453,6 +456,13 @@ pub fn add_graphics_buffer(buffer: Arc<render_node::Buffer>) -> Option<c_int> {
 pub fn graphics_buffer(number: c_int) -> Option<Arc<render_node::Buffer>> {
     match &own(number)?.kind {
         Kind::Buffer(buffer) => Some(buffer.0.clone()),
+        _ => None,
+    }
+}
+
+pub fn on_sound<T>(number: c_int, run: impl FnOnce(&Sound) -> T) -> Option<T> {
+    match &own(number)?.kind {
+        Kind::Sound(sound) => Some(run(sound)),
         _ => None,
     }
 }

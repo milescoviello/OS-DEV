@@ -129,3 +129,74 @@ fn a_graphics_buffer_that_does_not_fit_is_refused() {
     let sent = &server.host_mut().ends[0].sent;
     assert_eq!((sent[0], sent[4], sent[8]), (1, 0, 41), "an error of the display about the parameters");
 }
+
+fn events(server: &mut Server<Machine>) -> Vec<(u32, u16, Vec<u32>)> {
+    let sent = std::mem::take(&mut server.host_mut().ends[0].sent);
+    let (mut rest, mut all) = (&sent[..], Vec::new());
+    while let Some((header, _)) = rest.split_first_chunk::<8>() {
+        let word = |at: usize| u16::from_le_bytes([header[at], header[at + 1]]);
+        let (event, after) = rest.split_at(word(6).into());
+        let words = event[8..].as_chunks().0.iter().map(|&word| u32::from_le_bytes(word)).collect();
+        all.push((u32::from(word(0)), word(4), words));
+        rest = after;
+    }
+    all
+}
+
+#[test]
+fn a_client_in_front_can_hold_the_pointer_and_hears_its_movement() {
+    const CONSTRAINTS: u32 = 50;
+    const RELATIVE: u32 = 51;
+    const POINTER: u32 = 52;
+    const LOCK: u32 = 53;
+    const MOVEMENT: u32 = 54;
+    let mut server = connected(FILE_BYTES);
+    open_toplevel(&mut server, 10, [100, 100]);
+    request(&mut server, 2, 0, &[12, 0, 1, CONSTRAINTS]);
+    request(&mut server, 2, 0, &[11, 0, 1, RELATIVE]);
+    request(&mut server, SEAT, 0, &[POINTER]);
+    request(&mut server, RELATIVE, 1, &[MOVEMENT, POINTER]);
+    server.focus(Some(0));
+    assert!(!server.holds_pointer(0));
+    request(&mut server, CONSTRAINTS, 1, &[LOCK, 10, POINTER, 0, 2]);
+    events(&mut server);
+    server.focus(Some(0));
+    assert!(server.holds_pointer(0));
+    assert_eq!(events(&mut server), [(LOCK, 0, Vec::new())], "locked");
+    server.move_by([3, -2]);
+    let moved = events(&mut server);
+    assert_eq!(
+        (moved[0].0, moved[0].1, &moved[0].2[2..]),
+        (MOVEMENT, 0, &[768, 512_u32.wrapping_neg(), 768, 512_u32.wrapping_neg()][..])
+    );
+    server.focus(None);
+    assert!(!server.holds_pointer(0));
+    assert_eq!(events(&mut server), [(LOCK, 1, Vec::new())], "unlocked");
+    server.focus(Some(0));
+    request(&mut server, LOCK, 0, &[]);
+    assert!(!server.holds_pointer(0));
+}
+
+#[test]
+fn a_client_knows_when_it_has_the_keyboard_and_which_keys_are_down() {
+    const KEYBOARD: u32 = 60;
+    const W: u32 = 17;
+    const ENTER: u16 = 1;
+    const LEAVE: u16 = 2;
+    const KEY: u16 = 3;
+    const MODIFIERS: u16 = 4;
+    let mut server = connected(FILE_BYTES);
+    open_toplevel(&mut server, 10, [100, 100]);
+    request(&mut server, SEAT, 1, &[KEYBOARD]);
+    events(&mut server);
+    let kinds = |server: &mut Server<Machine>| -> Vec<(u16, Option<u32>)> {
+        let of_keyboard = events(server).into_iter().filter(|event| event.0 == KEYBOARD && event.1 != MODIFIERS);
+        of_keyboard.map(|(_, kind, words)| (kind, (kind == KEY).then(|| words[3]))).collect()
+    };
+    server.focus(Some(0));
+    assert_eq!(kinds(&mut server), [(ENTER, None)], "without any key");
+    (0..3).for_each(|_| server.press_key(W, true));
+    assert_eq!(kinds(&mut server), [(KEY, Some(1))], "a held key comes once");
+    server.focus(None);
+    assert_eq!(kinds(&mut server), [(KEY, Some(0)), (LEAVE, None)], "nothing stays down");
+}

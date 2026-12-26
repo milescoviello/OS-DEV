@@ -9,7 +9,7 @@ use crate::signals::SEGV;
 const NODE: &str = "/dev/dri/renderD128";
 
 unsafe extern "C" {
-    fn ioctl(file: i32, request: u64, argument: *mut u8) -> i32;
+    pub fn ioctl(file: i32, request: u64, argument: *mut u8) -> i32;
 }
 
 /// The number of a request says how many bytes go in and out.

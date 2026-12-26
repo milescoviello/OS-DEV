@@ -6,7 +6,7 @@ pub mod wallpaper;
 use core::fmt;
 
 use desktop::Desktop;
-use desktop::system::{Date, Disk, Machine, Pointer, System};
+use desktop::system::{Date, Disk, Key, Machine, Pointer, System};
 use draw::{Rect, Surface};
 
 use crate::input::{self, mouse};
@@ -68,7 +68,7 @@ impl System for Kernel {
         acpi::restart();
     }
 
-    fn next_key(&mut self) -> Option<u8> {
+    fn next_key(&mut self) -> Option<Key> {
         input::next_character()
     }
 

@@ -31,6 +31,12 @@ pub struct Disk {
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
+pub struct Key {
+    pub character: u8,
+    pub has_events: bool,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
 pub struct Pointer {
     pub x: i32,
     pub y: i32,
@@ -105,6 +111,8 @@ pub trait Clients {
     fn set_client_under_pointer(&mut self, index: Option<usize>);
     fn pointer_left_client(&mut self);
     fn pointer_moved_in_client(&mut self, x: i32, y: i32);
+    fn holds_pointer(&self, client: usize) -> bool;
+    fn move_client_by(&mut self, movement: [i32; 2]);
     fn press_button_in_client(&mut self, x: i32, y: i32, button: u32, is_pressed: bool);
     fn turn_wheel_in_client(&mut self, x: i32, y: i32, down: i32);
     fn press_key_in_client(&mut self, code: u8, is_pressed: bool);
@@ -131,7 +139,7 @@ pub trait System: Programs + Clients + Files {
     fn power_off(&mut self);
     fn restart(&mut self);
 
-    fn next_key(&mut self) -> Option<u8>;
+    fn next_key(&mut self) -> Option<Key>;
     fn next_key_event(&mut self) -> Option<u16>;
     fn pointer(&self) -> Pointer;
     fn take_pointer_movement(&mut self) -> [i32; 2];

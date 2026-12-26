@@ -158,6 +158,26 @@ requests! { 'a
         destroy 0;
         1 CreateParameters(Id);
     }
+    RelativePointers {
+        destroy 0;
+        1 GetRelativePointer(Id, ());
+    }
+    RelativePointer {
+        destroy 0;
+    }
+    PointerConstraints {
+        destroy 0;
+        1 LockPointer(Id, Id);
+        2 ConfinePointer(Id);
+    }
+    PointerLock {
+        destroy 0;
+        ignore 1 2;
+    }
+    PointerConfinement {
+        destroy 0;
+        ignore 1;
+    }
     BufferParameters {
         destroy 0;
         1 AddPlane(u32, u32, u32, (), ());
@@ -203,6 +223,7 @@ events! {
     keyboard {
         0 keymap(format: u32, size: u32);
         1 enter(serial: u32, surface: Id, keys: &[u32]);
+        2 leave(serial: u32, surface: Id);
         3 key(serial: u32, ms: u32, key: u32, state: u32);
         4 modifiers(serial: u32, pressed: u32, latched: u32, locked: u32, group: u32);
         5 repeat_info(rate: i32, delay: i32);
@@ -238,5 +259,12 @@ events! {
     }
     buffer_parameters {
         1 failed();
+    }
+    relative_pointer {
+        0 motion(us_high: u32, us_low: u32, x: Fixed, y: Fixed, raw_x: Fixed, raw_y: Fixed);
+    }
+    pointer_lock {
+        0 locked();
+        1 unlocked();
     }
 }

@@ -120,7 +120,7 @@ pub fn poll(mut typed: impl FnMut(u8, u8)) {
     let Some(Keyboard { reports, keys }) = keyboard.as_mut() else { return };
     if let Some((report, _)) = reports.next().filter(|&(_, len)| len >= SHORTEST) {
         keys.change(report, input::push_event, |usage, character| {
-            input::push(character);
+            input::push_from_keyboard(character);
             typed(usage, character);
         });
     }

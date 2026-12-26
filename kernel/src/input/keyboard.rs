@@ -98,7 +98,7 @@ unsafe extern "C" fn receive(_: *mut Registers) {
     let stroke = byte.and_then(|byte| KEYBOARD.lock().receive(byte));
     if let Some(stroke) = stroke {
         super::push_event(stroke.event);
-        stroke.character.into_iter().for_each(super::push);
+        stroke.character.into_iter().for_each(super::push_from_keyboard);
     }
 }
 

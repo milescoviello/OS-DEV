@@ -49,11 +49,21 @@ fn random_bytes(a: &Arguments) -> Result<usize, Errno> {
 fn cpus(a: &Arguments) -> Result<usize, Errno> {
     let len = usize::try_from(a.signed(1)).ok().filter(|&len| len >= 8).ok_or(EINVAL)?;
     let mut out = a.output(2, len)?;
-    for cpu in 0..cpu::count().min(len * 8) {
+    let mask = task::own_affinity();
+    for cpu in (0..cpu::count().min(len * 8)).filter(|cpu| mask >> cpu & 1 != 0) {
         out[cpu / 8] |= 1 << (cpu % 8);
     }
     out.give(len).ok_or(EFAULT)?;
     Ok(len)
+}
+
+fn choose_cpus(a: &Arguments) -> Result<(), Errno> {
+    if ![0, task::id()].contains(&a.int(0)) {
+        return Err(EPERM);
+    }
+    let len = usize::try_from(a.signed(1)).map_err(|_| EINVAL)?.min(size_of::<u32>());
+    let mask = a.input(2, len)?.iter().rev().fold(0, |mask, &byte| mask << 8 | u32::from(byte));
+    (task::set_own_affinity(mask) == 0).then_some(()).ok_or(EINVAL)
 }
 
 fn change_process(a: &Arguments) {
@@ -88,6 +98,7 @@ calls! {
     sched_getscheduler 145 |_a| => ();
     prctl 157 |a| => change_process(a);
     arch_prctl 158 |a| => { if a.int(0) != 0x1002 { return Err(EINVAL) }; task::thread_pointer::change(a.word(1)) };
+    sched_setaffinity 203 |a| => choose_cpus(a)?;
     sched_getaffinity 204 |a| => cpus(a)?;
     ioprio_set 251 |_a| => ();
     ioprio_get 252 |_a| => 2 << 13 | 4;

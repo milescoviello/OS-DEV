@@ -94,6 +94,10 @@ fn measure() -> u64 {
     TICKS.load(Acquire) * TICK_NS
 }
 
+pub fn ns_of_cycles(cycles: u64) -> u64 {
+    (u128::from(cycles) * u128::from(NS_PER_MS) / u128::from(cycles_per_ms().max(1))) as u64
+}
+
 /// The CPUs' counters differ a little, and the clock must not go back when a task moves to another CPU.
 pub fn ns() -> u64 {
     let now = measure();

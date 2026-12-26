@@ -77,6 +77,7 @@ struct Place {
     first_stack: AtomicU64,
     shown_in: AtomicPtr<c_void>,
     stack_of_parent: AtomicU64,
+    cycles_of_ended_threads: AtomicU64,
     left_there: Lock<Vec<u8>>,
 }
 
@@ -121,6 +122,7 @@ impl Place {
         first_stack: AtomicU64::new(0),
         shown_in: AtomicPtr::new(null_mut()),
         stack_of_parent: AtomicU64::new(0),
+        cycles_of_ended_threads: AtomicU64::new(0),
         left_there: Lock::new(Vec::new()),
     };
 
@@ -186,6 +188,7 @@ impl Process {
 
     /// Another process had this place before.
     fn start_anew(self) {
+        self.0.cycles_of_ended_threads.store(0, Relaxed);
         limits::start(self);
         rights::start(self);
         trace::start(self);
@@ -356,6 +359,11 @@ impl Process {
 
     pub fn threads(self) -> impl Iterator<Item = *mut Task> {
         self.0.threads.iter().map(|place| place.load(Acquire)).filter(|task| !task.is_null())
+    }
+
+    pub fn cycles_used(self) -> u64 {
+        let of_tasks = self.with_tasks(|tasks| tasks.map(Task::cycles_used).sum::<u64>());
+        self.0.cycles_of_ended_threads.load(Relaxed) + of_tasks
     }
 
     fn tasks(self) -> impl Iterator<Item = *mut Task> {

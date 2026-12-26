@@ -1,7 +1,9 @@
+use alloc::vec::Vec;
+
 use crate::client::Client;
 use crate::host::{Host, Memory};
-use crate::objects::Input;
-use crate::protocol::{keyboard, pointer};
+use crate::objects::{Input, Kind};
+use crate::protocol::{Interface, keyboard, pointer, pointer_lock, relative_pointer};
 use crate::wire::{Event, Fixed, Id, NO_OBJECT};
 use crate::{MOST_CLIENTS, Server};
 
@@ -114,6 +116,52 @@ impl<M: Memory> Client<M> {
         self.send_to_pointers(host, |id| pointer::motion(id, ms, Fixed(x), Fixed(y)));
     }
 
+    fn has_lock(&self) -> bool {
+        let of_window = |surface: Id| self.objects.surface(surface).is_some();
+        self.objects.iter().any(|object| matches!(object.kind, Kind::PointerLock { surface, .. } if of_window(surface)))
+    }
+
+    fn hold_pointer(&mut self, host: &mut impl Host, is_held: bool) {
+        let mut changed = Vec::new();
+        for object in self.objects.iter_mut() {
+            if let Kind::PointerLock { is_active, .. } = &mut object.kind
+                && *is_active != is_held
+                && changed.try_reserve(1).is_ok()
+            {
+                *is_active = is_held;
+                changed.push(object.id);
+            }
+        }
+        for id in changed {
+            self.send(host, if is_held { pointer_lock::locked(id) } else { pointer_lock::unlocked(id) });
+        }
+    }
+
+    fn move_by(&mut self, host: &mut impl Host, [right, down]: [i32; 2]) {
+        const US_PER_MS: u64 = 1000;
+        let us = host.ms() * US_PER_MS;
+        let mut ids = Vec::new();
+        for object in self.objects.iter() {
+            if matches!(object.kind, Kind::Stateless(Interface::RelativePointer)) && ids.try_reserve(1).is_ok() {
+                ids.push(object.id);
+            }
+        }
+        let [x, y] = [right, down].map(|by| move || Fixed(by));
+        for id in ids {
+            self.send(host, relative_pointer::motion(id, (us >> 32) as u32, us as u32, x(), y(), x(), y()));
+        }
+        self.send_frames(host);
+    }
+
+    fn send_frames(&mut self, host: &mut impl Host) {
+        for index in 0..self.pointers.len() {
+            let input = self.pointers[index];
+            if input.version >= FRAMES_SINCE {
+                self.send(host, pointer::frame(input.id));
+            }
+        }
+    }
+
     fn press_button(&mut self, host: &mut impl Host, place: [i32; 2], button: u32, is_pressed: bool) {
         if self.pointers.is_empty() {
             return;
@@ -154,6 +202,13 @@ impl<M: Memory> Client<M> {
         self.has_keyboard = true;
     }
 
+    fn leave_keyboard(&mut self, host: &mut impl Host) {
+        if core::mem::replace(&mut self.has_keyboard, false) && self.window != NO_OBJECT {
+            let (serial, window) = (self.next_serial(), self.window);
+            self.send_to_keyboards(host, |id| keyboard::leave(id, serial, window));
+        }
+    }
+
     fn send_modifiers(&mut self, host: &mut impl Host, modifiers: Modifiers) {
         let serial = self.next_serial();
         self.send_to_keyboards(host, |id| keyboard::modifiers(id, serial, modifiers.0, 0, 0, 0));
@@ -172,7 +227,29 @@ impl<M: Memory> Client<M> {
 
 impl<H: Host> Server<H> {
     pub fn focus(&mut self, client: Option<usize>) {
-        self.focused = client;
+        if self.focused != client {
+            while let Some(key) = self.pressed.pop() {
+                self.modifiers.change(key, false);
+                self.send_key(key, false);
+            }
+            self.on_client(self.known(self.focused), |client, host| client.leave_keyboard(host));
+            self.focused = client;
+        }
+        self.on_client(self.known(client), |client, host| client.enter_keyboard(host));
+        for (index, place) in self.clients.iter_mut().enumerate() {
+            if let Some(known) = place {
+                known.hold_pointer(&mut self.host, client == Some(index));
+            }
+        }
+    }
+
+    /// A game that turns the view with the mouse wants its movement and not its place.
+    pub fn holds_pointer(&self, client: usize) -> bool {
+        self.focused == Some(client) && self.client(client).is_some_and(Client::has_lock)
+    }
+
+    pub fn move_by(&mut self, movement: [i32; 2]) {
+        self.on_client(self.with_keyboard(), |client, host| client.move_by(host, movement));
     }
 
     pub fn put_pointer_over(&mut self, client: Option<usize>) {
@@ -223,7 +300,21 @@ impl<H: Host> Server<H> {
         if is_pressed && modifier(key).is_none() {
             self.latency.start(&self.host);
         }
+        let known = self.pressed.iter().position(|&pressed| pressed == key);
+        match known {
+            // A held key repeats, but clients count its time themselves.
+            Some(_) if is_pressed => return,
+            Some(place) => {
+                self.pressed.swap_remove(place);
+            }
+            None if is_pressed && self.pressed.try_reserve(1).is_ok() => self.pressed.push(key),
+            None => {}
+        }
         self.modifiers.change(key, is_pressed);
+        self.send_key(key, is_pressed);
+    }
+
+    fn send_key(&mut self, key: u32, is_pressed: bool) {
         let modifiers = self.modifiers;
         self.on_client(self.with_keyboard(), |client, host| client.press_key(host, modifiers, key, is_pressed));
     }

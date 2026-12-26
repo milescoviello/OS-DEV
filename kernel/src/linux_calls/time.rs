@@ -3,8 +3,9 @@ use super::errors::*;
 use super::files::{CLOSE_AT_EXEC, DO_NOT_WAIT};
 use super::{Arguments, calls};
 use crate::descriptors::programs as open_files;
+use crate::processes::Process;
 use crate::signals::{self, timers};
-use crate::task;
+use crate::task::{self, Task};
 use crate::timer::{self, clock_chip};
 
 const REAL_TIME: i32 = 0;
@@ -37,9 +38,36 @@ fn time_of(ms: i64) -> Time {
     [ms / MS_PER_SECOND, ms % MS_PER_SECOND * NS_PER_MS]
 }
 
-fn now(clock: i32) -> Time {
-    let ns = timer::ns().cast_signed();
-    [if clock == REAL_TIME { now_seconds() } else { ns / NS_PER_SECOND }, ns % NS_PER_SECOND]
+fn time_of_ns(ns: u64) -> Time {
+    [(ns / NS_PER_SECOND as u64).cast_signed(), (ns % NS_PER_SECOND as u64).cast_signed()]
+}
+
+/// The clock of one thread or process has its number in the upper bits, turned around, and 0 is the caller.
+fn cycles_of(process: Process, clock: i32) -> Option<u64> {
+    const OF_PROCESS: i32 = 2;
+    const OF_THREAD: i32 = 6;
+    let id = !(clock >> 3);
+    match clock & 7 {
+        OF_PROCESS if id == 0 => Some(process.cycles_used()),
+        OF_PROCESS => Process::find(id).map(Process::cycles_used),
+        OF_THREAD if id == 0 => Some(task::cycles_used()),
+        OF_THREAD => {
+            process.with_tasks(|mut tasks| Iterator::find(&mut tasks, |task| task.id == id).map(Task::cycles_used))
+        }
+        _ => None,
+    }
+}
+
+fn now(process: Process, clock: i32) -> Result<Time, Errno> {
+    let ns = timer::ns();
+    match clock {
+        0 | 5 | 8 | 11 => Ok([now_seconds(), time_of_ns(ns)[1]]),
+        1 | 4 | 6 | 7 | 9 => Ok(time_of_ns(ns)),
+        2 => Ok(time_of_ns(timer::ns_of_cycles(process.cycles_used()))),
+        3 => Ok(time_of_ns(timer::ns_of_cycles(task::cycles_used()))),
+        _ if clock < 0 => Ok(time_of_ns(timer::ns_of_cycles(cycles_of(process, clock).ok_or(EINVAL)?))),
+        _ => Err(EINVAL),
+    }
 }
 
 fn sleep(a: &Arguments, clock: i32, is_absolute: bool, times_at: usize) -> Result<(), Errno> {
@@ -137,7 +165,15 @@ fn show_timer(a: &Arguments) -> Result<(), Errno> {
 }
 
 fn usage(a: &Arguments) -> Result<(), Errno> {
-    let [seconds, ns] = time_of(timer::ms().cast_signed());
+    const CHILDREN: i32 = -1;
+    const THREAD: i32 = 1;
+    let cycles = match a.int(0) {
+        0 => a.process()?.cycles_used(),
+        THREAD => task::cycles_used(),
+        CHILDREN => 0,
+        _ => return Err(EINVAL),
+    };
+    let [seconds, ns] = time_of_ns(timer::ns_of_cycles(cycles));
     let mut usage = [0i64; 18];
     (usage[0], usage[1]) = (seconds, ns / 1000);
     a.write(1, usage)
@@ -151,7 +187,7 @@ calls! {
     gettimeofday 96 |a| => a.write_if_wanted(0, [now_seconds(), timer::ms().cast_signed() % MS_PER_SECOND * 1000])?;
     getrusage 98 |a| => usage(a)?;
     time 201 |a| => { a.write_if_wanted(0, now_seconds())?; now_seconds() };
-    clock_gettime 228 |a| => a.write(1, now(a.int(0)))?;
+    clock_gettime 228 |a| => a.write(1, now(a.process()?, a.int(0))?)?;
     clock_getres 229 |a| => a.write_if_wanted(1, [0, timer::resolution_ns().cast_signed()])?;
     clock_nanosleep 230 waits |a| => sleep(a, a.int(0), a.flag(1, 1), 2)?;
     timerfd_create 283 |a| => new_timer(a)?;

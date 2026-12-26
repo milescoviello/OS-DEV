@@ -13,7 +13,7 @@ pub const MOST_INCOMING: usize = 16 << 10;
 const MOST_INPUT_OBJECTS: usize = 8;
 const KEYMAP: &[u8] = concat!(include_str!("keymap.xkb"), "\0").as_bytes();
 
-const GLOBALS: [(&str, u32, Interface); 10] = [
+const GLOBALS: [(&str, u32, Interface); 12] = [
     ("wl_compositor", 4, Interface::Compositor),
     ("wl_subcompositor", 1, Interface::Subcompositor),
     ("wl_data_device_manager", 3, Interface::DataDeviceManager),
@@ -24,6 +24,8 @@ const GLOBALS: [(&str, u32, Interface); 10] = [
     ("xdg_activation_v1", 1, Interface::Activation),
     ("wl_drm", 2, Interface::Drm),
     ("zwp_linux_dmabuf_v1", 3, Interface::GraphicsBuffers),
+    ("zwp_relative_pointer_manager_v1", 1, Interface::RelativePointers),
+    ("zwp_pointer_constraints_v1", 1, Interface::PointerConstraints),
 ];
 const ARGB8888: u32 = u32::from_le_bytes(*b"AR24");
 const XRGB8888: u32 = u32::from_le_bytes(*b"XR24");
@@ -215,6 +217,12 @@ impl<M: Memory> Client<M> {
             Request::Add(x, y, width, height) => self.add_to_region(object, Area { x, y, width, height }),
             Request::GetPointer(id) => self.create_pointer(object, id),
             Request::GetKeyboard(id) => self.create_keyboard(host, object, id),
+            Request::GetRelativePointer(id, ()) => self.add_stateless(id, Interface::RelativePointer),
+            Request::LockPointer(id, surface) => {
+                host.log(format_args!("[wl] client {}: surface {surface} wants to hold the pointer", self.end));
+                self.objects.add(id, Kind::PointerLock { surface, is_active: false });
+            }
+            Request::ConfinePointer(id) => self.add_stateless(id, Interface::PointerConfinement),
             Request::SetCursor((), surface) => self.give_role(host, surface, Role::Cursor, object),
             Request::CreateDataSource(id) => self.add_stateless(id, Interface::DataSource),
             Request::GetDataDevice(id, ()) => self.add_stateless(id, Interface::DataDevice),
