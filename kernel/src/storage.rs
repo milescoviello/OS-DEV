@@ -169,10 +169,9 @@ impl Device {
             self.driver.write(first, data)?;
         } else {
             let _turn = self.turn.lock();
-            cache::forget(self.cache_owner(), first, count as u32);
-            data.chunks(MOST_AT_ONCE * SECTOR)
-                .zip((first..).step_by(MOST_AT_ONCE))
-                .try_for_each(|(batch, first)| self.driver.write(first, batch))?;
+            for (batch, first) in data.chunks(MOST_AT_ONCE * SECTOR).zip((first..).step_by(MOST_AT_ONCE)) {
+                cache::write_through(self.cache_owner(), first, batch, || self.driver.write(first, batch))?;
+            }
         }
         self.shown.writes.fetch_add(1, Relaxed);
         self.shown.sectors_written.fetch_add(count, Relaxed);

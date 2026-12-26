@@ -10,6 +10,7 @@ use crate::memory::frames;
 const SMALLEST: usize = 128;
 const SHARE_OF_FREE_MEMORY: u64 = 32;
 const MOST_BYTES: u64 = 128 << 20;
+pub const MOST_AT_ONCE: usize = 256;
 
 static CACHE: Lock<Cache> = Lock::new(Cache::empty());
 
@@ -39,6 +40,16 @@ pub fn keep(owner: u32, first: u64, data: &[u8]) {
     for (sector, data) in (first..).zip(data.as_chunks::<SECTOR>().0) {
         CACHE.lock().put(Key { owner, sector }, data);
     }
+}
+
+/// A file system reads its tables again right after it wrote them. A write that failed can have changed any part.
+pub fn write_through(owner: u32, first: u64, data: &[u8], write: impl FnOnce() -> Option<()>) -> Option<()> {
+    forget(owner, first, (data.len() / SECTOR) as u32);
+    write()?;
+    if data.len() <= MOST_AT_ONCE * SECTOR {
+        keep(owner, first, data);
+    }
+    Some(())
 }
 
 pub fn forget(owner: u32, first: u64, count: u32) {
