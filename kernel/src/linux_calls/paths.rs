@@ -1,6 +1,7 @@
+use alloc::vec::Vec;
 use core::sync::atomic::{AtomicU32, Ordering::Relaxed};
 
-use super::errors::{ENAMETOOLONG, Errno};
+use super::errors::{ENAMETOOLONG, ENOMEM, Errno};
 use crate::descriptors::programs::path_of;
 use crate::files::Path;
 use crate::log;
@@ -60,7 +61,7 @@ pub fn own_descriptor(id: i32, name: &[u8]) -> Option<(i32, &[u8])> {
     split_number(in_own_proc(id, name)?.strip_prefix(b"fd/")?)
 }
 
-fn is_made_by_the_kernel(name: &[u8]) -> bool {
+pub fn is_made_by_the_kernel(name: &[u8]) -> bool {
     let below = |directory: &[u8]| name.strip_prefix(directory).is_some_and(|rest| rest.is_empty() || rest[0] == b'/');
     [&b"/proc"[..], b"/dev", b"/sys"].into_iter().any(below)
 }
@@ -72,8 +73,39 @@ fn without_dots(mut name: &[u8]) -> &[u8] {
     name
 }
 
-/// Linux programs see the second disk as their root.
+fn has_dots(path: &[u8]) -> bool {
+    path.split(|&byte| byte == b'/').any(|name| matches!(name, b"." | b".."))
+}
+
+/// What the kernel makes has no entries for `.` and `..`, and it is not on the disk where a relative path leads.
+fn into_what_the_kernel_makes(path: Path) -> Result<Path, Errno> {
+    let seen = as_seen(path.bytes());
+    if !has_dots(seen) {
+        return if is_made_by_the_kernel(seen) { join(&[seen]) } else { Ok(path) };
+    }
+    let mut parts: Vec<&[u8]> = Vec::new();
+    for name in seen.split(|&byte| byte == b'/').filter(|name| !name.is_empty() && *name != b".") {
+        if name == b".." {
+            parts.truncate(parts.len().saturating_sub(2));
+        } else {
+            parts.try_reserve(2).map_err(|_| ENOMEM)?;
+            parts.extend([b"/", name]);
+        }
+    }
+    let settled = join(&parts)?;
+    match (is_made_by_the_kernel(settled.bytes()), is_made_by_the_kernel(seen)) {
+        (true, _) => Ok(settled),
+        (false, true) => join(&[ROOT, settled.bytes()]),
+        (false, false) => Ok(path),
+    }
+}
+
 pub fn translate(process: Process, name: &[u8]) -> Result<Path, Errno> {
+    into_what_the_kernel_makes(translate_as_written(process, name)?)
+}
+
+/// Linux programs see the second disk as their root.
+fn translate_as_written(process: Process, name: &[u8]) -> Result<Path, Errno> {
     if name.starts_with(b"/") {
         let inside_open = own_descriptor(process.id(), name).filter(|(_, rest)| rest.starts_with(b"/"));
         if let Some((directory, rest)) = inside_open.and_then(|(number, rest)| Some((path_of(number)?, rest))) {
@@ -105,7 +137,7 @@ pub fn translate_at(process: Process, directory: i32, name: &[u8]) -> Result<Pat
     match path_of(directory) {
         Some(directory) => {
             let slash: &[u8] = if directory.bytes().ends_with(b"/") { b"" } else { b"/" };
-            without_slashes(join(&[directory.bytes(), slash, without_dots(name)])?.bytes())
+            into_what_the_kernel_makes(without_slashes(join(&[directory.bytes(), slash, without_dots(name)])?.bytes())?)
         }
         None => translate(process, name),
     }
@@ -140,6 +172,23 @@ mod tests {
             assert_eq!(translate(process, name.as_bytes()).unwrap().bytes(), path.as_bytes(), "{name}");
             assert_eq!(translate_at(process, -100, name.as_bytes()).unwrap().bytes(), path.as_bytes(), "{name}");
         }
+        for (directory, name, path) in [
+            ("/proc", ".", "/proc"),
+            ("/proc", "", "/proc"),
+            ("/proc", "..", "/disk2"),
+            ("/proc", "./self/../uptime", "/proc/uptime"),
+            ("/proc", "../etc", "/disk2/etc"),
+            ("/disk2", "proc/uptime", "/proc/uptime"),
+            ("/disk2", "dev", "/dev"),
+            ("/disk2/etc", "../proc", "/proc"),
+            ("/disk2/etc", "../home", "/disk2/etc/../home"),
+            ("/disk2/etc", "proc", "/disk2/etc/proc"),
+            ("/disk2/etc", "/proc/../../usr", "/disk2/usr"),
+        ] {
+            names(process).directory.set(Path::new(&[directory.as_bytes()]).unwrap());
+            assert_eq!(translate(process, name.as_bytes()).unwrap().bytes(), path.as_bytes(), "{directory} {name}");
+        }
+        names(process).directory.set(Path::new(&[b"/disk2/home"]).unwrap());
         let deep = b"deep/".repeat(Path::MOST / 5);
         assert_eq!(translate(process, &deep[..4074]).unwrap().len(), 4074 + "/disk2/home/".len());
         assert_eq!(translate(process, &deep).err(), Some(ENAMETOOLONG));

@@ -146,7 +146,12 @@ fn change_times(a: &Arguments) -> Result<(), Errno> {
 
 fn enter(a: &Arguments, path: &Path, error: Errno) -> Result<(), Errno> {
     let resolved = binds::resolve(path.bytes()).map_err(|_| error)?;
-    directory::change(&resolved).map_err(|_| error)?;
+    if paths::is_made_by_the_kernel(&resolved) {
+        let (status, _) = files::status(&resolved, true).map_err(|_| error)?;
+        status.is_directory().then_some(()).ok_or(ENOTDIR)?;
+    } else {
+        directory::change(&resolved).map_err(|_| error)?;
+    }
     enter_directory(a.process()?, path.bytes());
     Ok(())
 }

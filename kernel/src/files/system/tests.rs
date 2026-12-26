@@ -169,3 +169,21 @@ fn a_program_that_reads_the_log_once_gets_its_newest_part() {
     assert_eq!(SYSTEM.read(&log, 0, &mut out), Ok(17));
     assert_ne!(out[..15], *b"the newest line");
 }
+
+#[test]
+fn each_read_of_the_log_device_gives_one_record_until_the_end() {
+    let device = Path::new(&[b"/dev/kmsg"]).unwrap();
+    console::add_to_log(b"one");
+    console::add_to_log(b"and another");
+    let (mut offset, mut records) = (0, Vec::new());
+    let mut out = [0; 256];
+    while let Ok(len @ 1..) = SYSTEM.read(&device, offset, &mut out) {
+        records.push(out[..len].to_vec());
+        offset += len as u64;
+    }
+    let texts: Vec<_> = records.iter().map(|record| record.splitn(2, |&byte| byte == b';').nth(1).unwrap()).collect();
+    assert_eq!(texts[texts.len() - 2..], [&b"one\n"[..], b"and another\n"]);
+    assert!(
+        records.iter().all(|record| record.starts_with(b"6,") && record.iter().filter(|&&b| b == b'\n').count() == 1)
+    );
+}
