@@ -174,7 +174,6 @@ impl Card {
         }
     }
 
-    /// A command of a group has a longer head.
     pub fn command(&mut self, command: u16, parts: &[&[u8]]) -> Result<Vec<u8>> {
         let [code, group] = command.to_le_bytes();
         let index = self.commands.next();

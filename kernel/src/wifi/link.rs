@@ -26,8 +26,7 @@ pub struct Link {
     handshake: Option<Handshake>,
     pair: Option<Key>,
     sent: u64,
-    /// The last counter from each group key and, behind them, from the key of the pair.
-    seen: [u64; PAIR + 1],
+    last_counters: [u64; PAIR + 1],
     last_number: Option<u16>,
     heard: Heard,
 }
@@ -57,7 +56,7 @@ impl Link {
             handshake,
             pair: None,
             sent: 0,
-            seen: [0; PAIR + 1],
+            last_counters: [0; PAIR + 1],
             last_number: None,
             heard: Heard::default(),
         })
@@ -158,7 +157,7 @@ impl Link {
         done(&card.command(commands::BINDING, &[&commands::binding(Action::Add)])?, commands::BINDING)?;
         start_queue(card, DATA_QUEUE, 0, DATA_TRAFFIC, DATA_CHANNEL)?;
         self.set_station(card, true)?;
-        card.command(commands::RATES, &[&commands::rates(self.channel, 0)])?;
+        card.command(commands::RATES, &[&commands::rates(self.channel)])?;
         let answer = card.command(commands::STAYS_ON_CHANNEL, &[&commands::stay_on_channel(JOINING_UNITS)])?;
         done(&answer, commands::STAYS_ON_CHANNEL)
     }
@@ -181,11 +180,11 @@ impl Link {
     fn set_keys(&mut self, card: &mut Card, pair: Option<Key>, group: Option<GroupKey>) -> Result<()> {
         if let Some(pair) = pair {
             card.command(commands::KEY, &[&commands::pair_key(&pair)])?;
-            (self.pair, self.sent, self.seen[PAIR]) = (Some(pair), 0, 0);
+            (self.pair, self.sent, self.last_counters[PAIR]) = (Some(pair), 0, 0);
         }
         if let Some(group) = group {
             card.command(commands::KEY, &[&commands::group_key(&group)])?;
-            self.seen[usize::from(group.index)] = 0;
+            self.last_counters[usize::from(group.index)] = 0;
         }
         Ok(())
     }
@@ -253,7 +252,7 @@ impl Link {
             return false;
         }
         let Some(encrypted) = data.encrypted else { return true };
-        let seen = &mut self.seen[if data.is_to_all { encrypted.key.into() } else { PAIR }];
+        let seen = &mut self.last_counters[if data.is_to_all { encrypted.key.into() } else { PAIR }];
         let is_later = encrypted.counter > *seen;
         *seen = encrypted.counter.max(*seen);
         is_later
@@ -268,7 +267,7 @@ impl Link {
         let Some(data) = Data::read(received.frame, self.other).filter(|data| self.is_new(data)) else {
             return Ok(None);
         };
-        let is_opened = data.encrypted.is_some() && received.is_opened();
+        let is_opened = data.encrypted.is_some() && received.is_opened_and_right();
         let is_key_message = data::kind(&data.ethernet) == Some(KEY_MESSAGE);
         let is_trusted = is_opened || self.handshake.is_none() || is_key_message && self.pair.is_none();
         if !is_trusted {

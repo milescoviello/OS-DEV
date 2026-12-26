@@ -1,6 +1,5 @@
 use alloc::vec::Vec;
 
-/// The fields of a message in their order, all with the low byte first.
 #[derive(Default)]
 pub struct Bytes(pub Vec<u8>);
 

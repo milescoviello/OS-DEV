@@ -1,4 +1,4 @@
-use crate::networks::signal;
+use crate::networks::best_signal_dbm;
 use crate::{half, word};
 
 pub const HEARD: u8 = 0xC0;
@@ -19,7 +19,7 @@ impl Heard {
         const STRENGTHS: usize = 24 + 4;
         let channel = half(data.get(CHANNEL..)?)? as u8;
         let at_us = word(data.get(AT..)?)?;
-        Some(Self { at_us, channel, signal: signal(word(data.get(STRENGTHS..)?)?) })
+        Some(Self { at_us, channel, signal: best_signal_dbm(word(data.get(STRENGTHS..)?)?) })
     }
 }
 
@@ -30,8 +30,7 @@ pub struct Received<'a> {
 }
 
 impl<'a> Received<'a> {
-    /// The card has opened it, and the code at its end was right.
-    pub fn is_opened(&self) -> bool {
+    pub fn is_opened_and_right(&self) -> bool {
         const KIND: u32 = 7 << 8;
         const AES: u32 = 2 << 8;
         const HAS_RIGHT_CODE: u32 = 1 << 6;

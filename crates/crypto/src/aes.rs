@@ -160,7 +160,8 @@ mod tests {
             assert_eq!(aes.unwrap(&mut wrong), Err(Invalid));
         }
         for len in [0, 8, 16, 23] {
-            assert_eq!(aes.unwrap(&mut wrapped.clone()[..len]), Err(Invalid));
+            let mut short = wrapped;
+            assert_eq!(aes.unwrap(&mut short[..len]), Err(Invalid));
         }
     }
 }

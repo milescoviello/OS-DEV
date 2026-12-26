@@ -110,7 +110,7 @@ impl SendRing {
         self.done = (usize::from(index) + 1) % ENTRIES;
     }
 
-    /// The first piece is what the card changes itself. The length of a piece has only 12 bits.
+    /// The length of a piece has only 12 bits.
     pub fn put(&mut self, parts: &[&[u8]], first: usize) -> Option<()> {
         const PIECE: usize = 2048;
         const COUNT: usize = 3;
@@ -147,7 +147,6 @@ impl SendRing {
     }
 }
 
-/// The card looks here for the length of each frame before it copies one.
 pub struct Lengths(Buffer);
 
 impl Lengths {

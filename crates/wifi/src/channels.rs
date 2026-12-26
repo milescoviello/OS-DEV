@@ -21,15 +21,15 @@ impl Channel {
     }
 }
 
-/// From the software section of the card's storage.
-pub fn allowed(section: &[u8]) -> Vec<Channel> {
+pub fn allowed(software_section: &[u8]) -> Vec<Channel> {
     const SKU: usize = 2 * 2;
     const HAS_5_GHZ: u16 = 1 << 1;
     const FLAGS: usize = 0x20 * 2;
     const IS_ALLOWED: u16 = 1 << 0;
     const MAY_SEND_FIRST: u16 = 1 << 3;
-    let has_5_ghz = section.get(SKU..).and_then(half).is_some_and(|sku| sku & HAS_5_GHZ != 0);
-    let flags = section.get(FLAGS..).unwrap_or_default().as_chunks().0.iter().map(|flags| u16::from_le_bytes(*flags));
+    let has_5_ghz = software_section.get(SKU..).and_then(half).is_some_and(|sku| sku & HAS_5_GHZ != 0);
+    let flags =
+        software_section.get(FLAGS..).unwrap_or_default().as_chunks().0.iter().map(|flags| u16::from_le_bytes(*flags));
     let channels = IN_STORAGE.into_iter().zip(flags).filter(|(_, flags)| flags & IS_ALLOWED != 0);
     channels
         .map(|(number, flags)| Channel { number, is_quiet: flags & MAY_SEND_FIRST == 0 })

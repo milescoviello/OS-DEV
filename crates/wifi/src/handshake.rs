@@ -39,7 +39,6 @@ pub struct GroupKey {
 #[derive(Debug, Default, PartialEq, Eq)]
 pub struct Answer {
     pub message: Vec<u8>,
-    /// To be used from the moment on that the message has left.
     pub pair: Option<Key>,
     pub group: Option<GroupKey>,
 }

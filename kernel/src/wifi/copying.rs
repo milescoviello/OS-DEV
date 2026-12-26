@@ -1,5 +1,3 @@
-//! The part of the card that copies between its memory and that of the machine.
-
 pub const KEEP_WARM: usize = 0x197C;
 const RINGS: usize = 0x19D0;
 

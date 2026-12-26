@@ -3,9 +3,14 @@ ENV DEBIAN_FRONTEND=noninteractive
 RUN apt-get update -qq && apt-get install -y -qq --no-install-recommends \
         ca-certificates curl xz-utils tmux dropbear-bin openssh-sftp-server openssh-client git rsync python3 \
         gcc libc6-dev binutils make nasm nano less procps strace file e2fsprogs dosfstools mtools netcat-openbsd \
-        libgtk-3-0 libdbus-1-3 libasound2 libx11-xcb1 libxt6 libxtst6 libpci3 fontconfig fonts-dejavu-core \
+        libgtk-3-0 libdbus-1-3 libasound2 libx11-xcb1 libxt6 libxtst6 libpci3 iputils-ping fontconfig fonts-dejavu-core \
         fonts-liberation adwaita-icon-theme \
     && rm -rf /var/lib/apt/lists/* /var/cache/apt/* /usr/share/doc/* /usr/share/man/* /usr/share/locale/*
+
+RUN sed -i 's/^Components: main$/& non-free-firmware/' /etc/apt/sources.list.d/debian.sources && apt-get update -qq \
+    && cd /tmp && apt-get download -qq firmware-iwlwifi && dpkg-deb -x firmware-iwlwifi_*.deb firmware \
+    && install -Dm644 -t /lib/firmware firmware/lib/firmware/iwlwifi-7260-17.ucode \
+    && rm -rf /tmp/firmware* /var/lib/apt/lists/*
 
 ARG FIREFOX=162.0.1
 RUN url=https://ftp.mozilla.org/pub/firefox/releases/$FIREFOX && name=linux-x86_64/en-US/firefox-$FIREFOX.tar.xz \

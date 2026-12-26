@@ -61,7 +61,6 @@ pub fn bluetooth() -> Vec<u8> {
     Bytes::default().u32(WIFI).u32(RETRIES_AT_5_GHZ).0
 }
 
-/// How long the card gathers frames before it wakes the machine.
 pub fn gathering(is_joined: bool) -> Vec<u8> {
     const ON: u32 = 1;
     const OFF: u32 = 3;
@@ -125,7 +124,6 @@ pub fn time_shares() -> Vec<u8> {
     (1..4).fold(start, |bytes, _| bytes.u32(u32::MAX).zeros(8)).0
 }
 
-/// When a beacon came, by the clock of the card and by that of the network.
 #[derive(Clone, Copy, Default)]
 pub struct Beat {
     pub arrived_us: u32,
@@ -219,23 +217,19 @@ fn slowest(channel: Channel) -> u32 {
     FIRST_SENDER | if channel.is_2_ghz() { ONE_MBIT } else { SIX_MBIT }
 }
 
-/// The card tries these in turn until a frame gets through. The list starts at `first`, from the fastest one on.
-pub fn rates(channel: Channel, first: usize) -> Vec<u8> {
-    const MBIT_54_TO_6: [u32; FASTER_RATES] = [3, 1, 11, 9, 7, 5, 15, 13];
+pub fn rates(channel: Channel) -> Vec<u8> {
+    const MBIT_54_TO_6: [u32; 8] = [3, 1, 11, 9, 7, 5, 15, 13];
     const TRIES: usize = 16;
     const LONGEST_US: u16 = 4000;
     let start =
         Bytes::default().u8(0).zeros(3).u8(0).u8(0).u8(1).u8(3).zeros(4).u16(LONGEST_US).u8(3).u8(0x3F).zeros(4);
-    let faster = MBIT_54_TO_6.into_iter().skip(first).flat_map(|rate| [rate | FIRST_SENDER; 2]);
+    let faster = MBIT_54_TO_6.into_iter().flat_map(|rate| [rate | FIRST_SENDER; 2]);
     let all = faster.chain(core::iter::repeat(slowest(channel))).take(TRIES);
     all.fold(start, Bytes::u32).zeros(4).0
 }
 
-pub const FASTER_RATES: usize = 8;
-
 pub struct Sending<'a> {
     pub index: u8,
-    /// Where the card finds this command, because it notes its tries there.
     pub address: u64,
     pub head: &'a [u8],
     pub body_len: usize,
@@ -243,7 +237,6 @@ pub struct Sending<'a> {
     pub channel: Channel,
 }
 
-/// The command for a frame, up to the end of the frame's head. What follows is copied on its own.
 pub fn send(sending: &Sending) -> Vec<u8> {
     const NOTES: u64 = 4 + 8;
     const WANTS_ANSWER: u32 = 1 << 3;
@@ -269,18 +262,6 @@ pub fn send(sending: &Sending) -> Vec<u8> {
     start.u16(stays_awake).u16(0).all(head).0
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub struct Sent {
-    pub has_arrived: bool,
-    pub more_tries: u8,
-}
-
-pub fn sent(data: &[u8]) -> Option<Sent> {
-    const STATE: usize = 36;
-    const DONE: [u8; 2] = [1, 2];
-    Some(Sent { has_arrived: DONE.contains(data.get(STATE)?), more_tries: *data.get(3)? })
-}
-
 /// Only listens, for a little longer than the usual time between two beacons.
 pub fn scan(firmware: &Firmware, channels: &[Channel]) -> Vec<u8> {
     const SENDING_MS: u8 = 10;
@@ -302,7 +283,7 @@ pub fn scan(firmware: &Firmware, channels: &[Channel]) -> Vec<u8> {
     const ONCE: u32 = 1 << 28;
     const PROBE: usize = 4 * 4 + 512;
     let count = channels.len().min(firmware.most_scan_channels);
-    let receivers = (firmware.receivers() * (1 << 1 | 1 << 4 | 1 << 7) | 1) as u16;
+    let receivers = ((firmware.receivers() * (1 << 1 | 1 << 4 | 1 << 7)) | 1) as u16;
     let start = Bytes::default().zeros(4).u8(count as u8).u8(SENDING_MS).u8(LISTENING_MS).u8(PART_MS).u8(MORE_MS);
     let start = start.u8(0).u16(receivers).u32(REPORTS_ALL | LISTENS | TELLS_END | STAYS_LONGER).zeros(8);
     let start = start.u32(BOTH_BANDS).u32(TO_GROUPS | BEACONS);
@@ -335,7 +316,7 @@ mod tests {
         assert_eq!((binding(Action::Add).len(), time_shares().len(), stay_on_channel(500).len()), (24, 48, 36));
         assert_eq!((network_power().len(), all_groups([2; 6]).len(), pair_key(&[1; 16]).len()), (40, 12, 64));
         let channel = Channel { number: 36, is_quiet: false };
-        assert_eq!((rates(channel, 0).len(), rates(channel, 7).len()), (88, 88));
+        assert_eq!(rates(channel).len(), 88);
     }
 
     #[test]
@@ -350,11 +331,6 @@ mod tests {
         assert_eq!((&command[4..6], command[21], &command[24..40]), (&[124, 0][..], 2, &key[..]));
         assert_eq!((&command[48..52], command[52]), (&[0x0C, 0x10, 0, 0][..], 3), "where the card notes its tries");
         assert_eq!(&command[60..], head);
-        assert_eq!(
-            sent(&[&[1, 0, 0, 2][..], &[0; 32], &[1, 0]].concat()),
-            Some(Sent { has_arrived: true, more_tries: 2 })
-        );
-        assert_eq!(sent(&[0; 36]), None);
     }
 
     #[test]

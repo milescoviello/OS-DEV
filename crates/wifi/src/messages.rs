@@ -41,7 +41,7 @@ mod tests {
     use super::*;
 
     fn message(head: [u8; 4], data: &[u8]) -> Vec<u8> {
-        let mut message = (0x4000_0000 | 4 + data.len() as u32).to_le_bytes().to_vec();
+        let mut message = (0x4000_0000 | (4 + data.len() as u32)).to_le_bytes().to_vec();
         message.extend(head);
         message.extend(data);
         message.resize(message.len().next_multiple_of(ALIGNMENT), 0xAA);

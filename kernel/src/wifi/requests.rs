@@ -32,7 +32,6 @@ fn key(secret: &[u8], name: &[u8]) -> Option<[u8; 32]> {
     Some(key)
 }
 
-/// The lines are what to do, the name of the network, and its password or the key made of that.
 fn read(text: &[u8]) -> Option<Request> {
     const LONGEST_NAME: usize = 32;
     let mut lines = text.split(|&byte| byte == b'\n');

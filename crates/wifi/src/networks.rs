@@ -72,8 +72,7 @@ impl Networks {
     }
 }
 
-/// How strong the best antenna heard a frame, in dBm.
-pub fn signal(strengths: u32) -> i8 {
+pub fn best_signal_dbm(strengths: u32) -> i8 {
     let strongest = strengths.to_le_bytes().into_iter().take(3).filter(|&below_zero| below_zero != 0).min();
     strongest.map_or(i8::MIN, |below_zero| (-i16::from(below_zero)).max(i8::MIN.into()) as i8)
 }
@@ -107,8 +106,8 @@ mod tests {
 
     #[test]
     fn the_best_antenna_counts() {
-        assert_eq!(signal(0x0000_2D37), -45);
-        assert_eq!(signal(0x0000_0037), -55);
-        assert_eq!((signal(0), signal(0xC8)), (i8::MIN, i8::MIN));
+        assert_eq!(best_signal_dbm(0x0000_2D37), -45);
+        assert_eq!(best_signal_dbm(0x0000_0037), -55);
+        assert_eq!((best_signal_dbm(0), best_signal_dbm(0xC8)), (i8::MIN, i8::MIN));
     }
 }

@@ -77,7 +77,6 @@ pub fn read(frame: &[u8], own: Address, other: Address) -> Option<Step> {
     }
 }
 
-/// Every how many beacons the access point sends what it kept for sleeping machines.
 pub fn beacons_per_delivery(elements: &[u8]) -> u8 {
     const DELIVERY: u8 = 5;
     let delivery = Elements(elements).find(|(kind, _)| *kind == DELIVERY);
