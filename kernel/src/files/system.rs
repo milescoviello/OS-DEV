@@ -6,7 +6,9 @@ mod process;
 mod tests;
 pub mod window;
 
+use alloc::format;
 use alloc::string::{String, ToString};
+use alloc::vec::Vec;
 use core::fmt::{self, Write};
 
 use process::Process;
@@ -271,6 +273,25 @@ fn read_newest_log(out: &mut [u8]) -> usize {
     len
 }
 
+/// `dmesg` expects one record from each read, and nothing after the last one.
+fn read_log_record(offset: u64, out: &mut [u8]) -> Option<usize> {
+    let mut log = Vec::new();
+    let newest = console::recent(usize::MAX);
+    log.try_reserve_exact(newest.size_hint().1?).ok()?;
+    log.extend(newest);
+    let mut start = 0;
+    for (number, line) in log.split(|&byte| byte == b'\n').filter(|line| !line.is_empty()).enumerate() {
+        const INFORMATION: u32 = 6;
+        let head = format!("{INFORMATION},{number},0,-;");
+        if start >= offset {
+            let record = head.bytes().chain(line.iter().copied()).chain(*b"\n");
+            return Some(out.iter_mut().zip(record).map(|(place, byte)| *place = byte).count());
+        }
+        start += (head.len() + line.len() + 1) as u64;
+    }
+    Some(0)
+}
+
 fn read_device(name: &[u8], offset: u64, out: &mut [u8]) -> Option<usize> {
     match name {
         b"null" => Some(0),
@@ -283,7 +304,7 @@ fn read_device(name: &[u8], offset: u64, out: &mut [u8]) -> Option<usize> {
             Some(out.len())
         }
         b"clipboard" => Some(Window::fill(offset, out, print_clipboard)),
-        b"kmsg" => Some(read_newest_log(out)),
+        b"kmsg" => read_log_record(offset, out),
         _ => None,
     }
 }
@@ -370,7 +391,8 @@ impl FileSystem for System {
     }
 
     fn read_once(&self, path: &Path, out: &mut [u8]) -> Result<usize> {
-        if path.bytes() == b"/proc/kmsg" { Ok(read_newest_log(out)) } else { self.read(path, 0, out) }
+        let is_log = matches!(path.bytes(), b"/proc/kmsg" | b"/dev/kmsg");
+        if is_log { Ok(read_newest_log(out)) } else { self.read(path, 0, out) }
     }
 
     fn status(&self, path: &Path, _: bool) -> Result<Status> {
