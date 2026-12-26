@@ -1,8 +1,8 @@
+use crate::files::open_path::OpenPath;
 use alloc::sync::Arc;
 use alloc::vec::Vec;
 use core::ops::Range;
 
-use crate::files::Path;
 use crate::memory::PAGE;
 use crate::memory_files::Shared;
 
@@ -18,7 +18,7 @@ pub enum Content {
     HugeZeros,
     /// Behind the `filled` bytes come zeros, because a program's image can ask for more memory than its file has.
     File {
-        path: Arc<Path>,
+        path: Arc<OpenPath>,
         offset: u64,
         filled: Option<u64>,
     },

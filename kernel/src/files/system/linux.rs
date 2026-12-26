@@ -14,8 +14,8 @@ const FIRST_TERMINAL: u32 = 136 << 8;
 pub fn short_name(process: processes::Process) -> Vec<u8> {
     let names = names(process);
     let (path, title) = (names.path.get(), names.title.get());
-    // A title without a path is a name that the program gave itself. The other titles can be cut off.
-    let whole = if title.contains(&b'/') || title.starts_with(b" ") { &path } else { &title };
+    let is_own_name = !title.contains(&b'/') && !title.starts_with(b" ");
+    let whole = if is_own_name { &title[..] } else { path.bytes() };
     let mut name = whole.rsplit(|&byte| byte == b'/').next().unwrap_or_default().to_vec();
     name.truncate(SHORT_NAME);
     name
@@ -61,8 +61,10 @@ impl Process {
         write!(out, "{} {} {} {terminal} -1 0 ", process.parent(), process.group(), process.session())?;
         write!(out, "{minor} 0 {major} 0 {} {} {} {} ", own[0], own[1], children[0], children[1])?;
         write!(out, "{} {nice} {threads} 0 {start} ", 20 + nice)?;
-        write!(out, "{} {} {}", mappings::bytes(process), usage.resident, u64::MAX)?;
-        writeln!(out, " 0 0 0 0 0 0 0 0 0 0 0 0 17 0 0 0 0 0 0 0 0 0 0 0 0 0 0")
+        let (code, stack) = (process.entry() & !(PAGE - 1), process.first_stack());
+        write!(out, "{} {} {} ", mappings::bytes(process), usage.resident, u64::MAX)?;
+        write!(out, "{code} {} {stack}", code + PAGE)?;
+        writeln!(out, " 0 0 0 0 0 0 0 0 0 17 0 0 0 0 0 0 0 0 0 0 0 0 0 0")
     }
 }
 

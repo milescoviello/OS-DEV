@@ -1,3 +1,5 @@
+use crate::files::open_path::OpenPath;
+use alloc::sync::Arc;
 use core::ffi::{c_int, c_long};
 
 pub use super::map::{ANYWHERE, At};
@@ -65,10 +67,17 @@ fn advise_other(process: Process, other: c_int, start: u64, len: u64, advice: c_
 }
 
 pub fn map_file(process: Process, path: &[u8], len: u64, is_shared: bool) -> Option<u64> {
-    map_file_at(process, path, ANYWHERE, len, 0, is_shared)
+    map_file_at(process, Arc::new(OpenPath::new(path)?), ANYWHERE, len, 0, is_shared)
 }
 
-pub fn map_file_at(process: Process, path: &[u8], at: At, len: u64, offset: u64, is_shared: bool) -> Option<u64> {
+pub fn map_file_at(
+    process: Process,
+    path: Arc<OpenPath>,
+    at: At,
+    len: u64,
+    offset: u64,
+    is_shared: bool,
+) -> Option<u64> {
     map::map_file(process, at, path, len, offset, is_shared)
 }
 

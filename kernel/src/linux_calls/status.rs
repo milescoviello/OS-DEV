@@ -99,7 +99,7 @@ impl Status {
         let usual = if is_directory { DIRECTORY | 0o755 } else { REGULAR | 0o644 };
         Ok(Self {
             mode: if found.mode & PERMISSIONS == 0 { usual } else { found.mode },
-            links: u64::from(found.links).max(if is_directory { 2 } else { 1 }),
+            links: u64::from(found.links).max(if is_directory { 2 } else { 0 }),
             size: found.size,
             inode: files::inode_of(&found, &name).into(),
             modified: found.modified,

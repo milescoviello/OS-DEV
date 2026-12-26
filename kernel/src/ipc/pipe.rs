@@ -14,6 +14,8 @@ struct Pipe {
     bytes: Ring<ROOM>,
     read_ends: u32,
     write_ends: u32,
+    /// Whoever waits for the other end can miss one that was there only for a moment, but not that it came.
+    times_opened: [u32; 2],
     /// A named pipe that nobody has opened for writing yet is not at its end.
     had_writer: bool,
     is_named: bool,
@@ -56,6 +58,7 @@ pub fn new(is_named: bool) -> Option<usize> {
         bytes: Ring::new(),
         read_ends: ends,
         write_ends: ends,
+        times_opened: [0; 2],
         had_writer: !is_named,
         is_named,
         readers: Waiters::new(),
@@ -66,6 +69,8 @@ pub fn new(is_named: bool) -> Option<usize> {
 
 pub fn open_end(index: usize, is_write_end: bool) {
     with(index, (), |pipe| {
+        let times = &mut pipe.times_opened[usize::from(is_write_end)];
+        *times = times.wrapping_add(1);
         if is_write_end {
             pipe.write_ends += 1;
             pipe.had_writer = true;
@@ -94,8 +99,12 @@ pub fn free_if_unused(index: usize) -> bool {
     is_unused
 }
 
-pub fn ends(index: usize) -> [u32; 2] {
-    with(index, [0; 2], |pipe| [pipe.read_ends, pipe.write_ends])
+pub fn count(index: usize, write_ends: bool) -> u32 {
+    with(index, 0, |pipe| if write_ends { pipe.write_ends } else { pipe.read_ends })
+}
+
+pub fn times_opened(index: usize, as_write_end: bool) -> u32 {
+    with(index, 0, |pipe| pipe.times_opened[usize::from(as_write_end)])
 }
 
 pub fn close_end(index: usize, is_write_end: bool) {

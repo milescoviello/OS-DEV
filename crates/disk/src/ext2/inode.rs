@@ -129,6 +129,14 @@ impl Inode {
         self.put(12, now);
     }
 
+    pub(super) fn time_deleted(&self) -> u32 {
+        self.u32_at(20)
+    }
+
+    pub(super) fn set_time_deleted(&mut self, time: u32) {
+        self.put(20, time);
+    }
+
     pub fn links(&self) -> u16 {
         u16_at(&self.0, 26)
     }
@@ -184,7 +192,7 @@ impl Inode {
 
     fn mark_deleted(&mut self, now: u32) {
         self.set_links(0);
-        self.put(20, now);
+        self.set_time_deleted(now);
         self.put(28, 0);
         self.map_mut().fill(0);
     }

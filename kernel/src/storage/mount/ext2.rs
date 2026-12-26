@@ -71,6 +71,21 @@ impl Files<'_> {
         Ok(change(self.volume, clock_chip::seconds())?)
     }
 
+    pub fn regular_file(self, path: &Path) -> Option<u32> {
+        const KIND: u16 = 0xF000;
+        const REGULAR: u16 = 0x8000;
+        let Node { number, inode } = self.find(path).ok()?;
+        (inode.mode() & KIND == REGULAR).then(|| number.get())
+    }
+
+    pub fn delete_unnamed(self, inode: u32) -> Result<()> {
+        self.change(|volume, now| volume.delete_unnamed(inode, now))
+    }
+
+    pub fn delete_all_unnamed(self) -> Result<usize> {
+        self.change(|volume, now| volume.delete_all_unnamed(now))
+    }
+
     pub fn read(self, path: &Path, offset: u64, out: &mut [u8]) -> Result<usize> {
         Ok(self.volume.read_file(&self.find(path)?, offset, out)?)
     }

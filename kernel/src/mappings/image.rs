@@ -1,7 +1,7 @@
 use alloc::sync::Arc;
 
 use super::*;
-use crate::files::Path;
+use crate::files::open_path::OpenPath;
 use crate::memory::frames::Frame;
 use crate::memory::space::{self as address_space, fork as share_pages};
 use crate::memory::{tables, time_page, window};
@@ -19,7 +19,7 @@ impl Drop for Fresh {
 }
 
 pub struct Source<'a> {
-    pub path: &'a Arc<Path>,
+    pub path: &'a Arc<OpenPath>,
     pub offset: u64,
     pub filled: u64,
 }

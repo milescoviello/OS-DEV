@@ -103,8 +103,13 @@ impl<D: Disk> Volume<D> {
 
     fn drop_link(&self, node: Node, now: u32) -> Result<()> {
         let Node { number, mut inode, .. } = node;
-        if inode.links() <= 1 {
+        if inode.links() <= 1 && !(self.is_open)(self.number, number.get()) {
             return self.delete_inode(number, &mut inode, now);
+        }
+        if inode.links() <= 1 {
+            inode.set_links(0);
+            inode.stamp(now);
+            return self.keep_unnamed(number, &mut inode);
         }
         inode.set_links(inode.links() - 1);
         inode.stamp(now);

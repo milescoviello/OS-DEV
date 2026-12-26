@@ -1,3 +1,4 @@
+use crate::files::open_path::OpenPath;
 use alloc::sync::Arc;
 use alloc::vec::Vec;
 
@@ -22,7 +23,7 @@ pub struct Loaded {
 /// Programs that need a linker are read page by page as they run, so only their headers are here. The others are
 /// copied, because their file can change while they run.
 pub struct File {
-    path: Arc<Path>,
+    path: Arc<OpenPath>,
     size: u64,
     bytes: Vec<u8>,
 }
@@ -57,7 +58,7 @@ impl File {
     pub fn open(path: &[u8]) -> Option<Self> {
         let (status, _) = files::status(path, true).ok()?;
         let bytes = read(path, status.size.min(HEADERS))?;
-        let mut file = Self { path: Arc::new(Path::new(&[path]).ok()?), size: status.size, bytes };
+        let mut file = Self { path: Arc::new(OpenPath::new(path)?), size: status.size, bytes };
         if file.image()?.interpreter().is_none() {
             file.bytes = read_whole(path)?;
         }

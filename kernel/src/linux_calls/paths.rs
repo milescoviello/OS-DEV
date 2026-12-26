@@ -80,7 +80,8 @@ pub fn translate(process: Process, name: &[u8]) -> Result<Path, Errno> {
             let directory = directory.bytes();
             return join(&[directory.strip_suffix(b"/").unwrap_or(directory), rest]);
         }
-        if in_own_proc(process.id(), name) == Some(b"exe") {
+        let own = in_own_proc(process.id(), name).map(|file| (process, file));
+        if let Some((process, b"exe")) = own.or_else(|| in_proc(name)) {
             return join(&[&names(process).path.get()]);
         }
         if name == b"/dev/fd/" {

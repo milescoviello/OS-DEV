@@ -11,6 +11,7 @@ use super::signal_file::Signals;
 pub use super::sockets::State;
 use super::sound::Sound;
 use super::*;
+use crate::files::open_path::OpenPath;
 use crate::files::{self, Path};
 use crate::ipc::{named_pipe, pipe, terminal};
 use crate::render_node::{self, Node};
@@ -59,7 +60,7 @@ fn open_file(path: &[u8], flags: c_int) -> Option<RegularFile> {
     };
     let is_flushed = flags & FLUSHED != 0;
     let access = Access { may_read: flags & NOT_TO_READ == 0, may_write, appends, is_flushed };
-    Some(RegularFile::new(Path::new(&[path]).ok()?, if appends { size } else { 0 }, access))
+    Some(RegularFile::new(OpenPath::new(path)?, if appends { size } else { 0 }, access))
 }
 
 pub fn terminal_in_path(path: &[u8]) -> Option<c_int> {
@@ -327,7 +328,7 @@ pub fn ready(process: Process, number: c_int, wanted: u32) -> u32 {
 pub fn target_of(number: c_int) -> Option<Path> {
     let open = own(number)?;
     let kind = match &open.kind {
-        Kind::File(_) => return path_of(number),
+        Kind::File(file) => return Some(file.path().name()),
         Kind::Terminal(_) => {
             let digits = number_on_program_side(number).map(|terminal| alloc::format!("{terminal}"));
             return match digits {
@@ -343,8 +344,17 @@ pub fn target_of(number: c_int) -> Option<Path> {
     Path::new(&[alloc::format!("{kind}:[{}]", open.id).as_bytes()]).ok()
 }
 
+/// Leads to the file even when it has another name by now, or none.
 pub fn path_of(number: c_int) -> Option<Path> {
-    on_file(number, |file| Path::new(&[file.path().to_bytes()]).ok()).flatten()
+    on_file(number, |file| Path::clone(file.path()))
+}
+
+pub fn name_of(number: c_int) -> Option<Path> {
+    on_file(number, |file| file.path().name())
+}
+
+pub fn file_of(number: c_int) -> Option<Arc<OpenPath>> {
+    on_file(number, |file| file.path().clone())
 }
 
 pub fn read_at(number: c_int, out: &mut [u8], offset: c_long) -> Option<usize> {
@@ -435,7 +445,7 @@ pub fn is_file(number: c_int) -> Option<()> {
 }
 
 pub fn set_times_of(number: c_int, read: c_long, modified: c_long) -> Option<()> {
-    on_file(number, |file| set_times(file.path().to_bytes(), read, modified)).flatten()
+    on_file(number, |file| set_times(file.path().bytes(), read, modified)).flatten()
 }
 
 pub fn close_own(number: c_int) -> Option<()> {

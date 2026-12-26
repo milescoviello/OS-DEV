@@ -1,4 +1,5 @@
 use super::directory::{Name, entries, is_dots};
+use super::unnamed::number_in;
 use super::{Error, Inode, InodeNumber, LARGEST_BLOCK, Node, Result, Volume};
 use crate::Disk;
 
@@ -33,6 +34,9 @@ impl<D: Disk> Volume<D> {
     }
 
     pub fn find(&self, path: &[u8]) -> Result<Node> {
+        if let Some(number) = number_in(path) {
+            return self.node(number);
+        }
         self.find_from(InodeNumber::ROOT, path, 0)
     }
 
@@ -67,6 +71,10 @@ impl<D: Disk> Volume<D> {
     }
 
     pub(super) fn place_to_write(&self, path: &[u8]) -> Result<Place> {
+        if let Some(number) = number_in(path) {
+            let name = Name::new(b".")?;
+            return Ok(Place { directory: InodeNumber::ROOT, name, existing: Some(self.node(number)?) });
+        }
         let mut place = self.place(path)?;
         for _ in 0..=MOST_LINKS {
             let Some(link) = place.existing.take_if(|node| node.inode.is_symlink()) else {

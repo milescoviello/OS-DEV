@@ -96,7 +96,11 @@ fn add_name(old: &Path, new: &Path) -> Result<(), Errno> {
 }
 
 fn make_link(a: &Arguments, link: &Path) -> Result<(), Errno> {
-    files::make_link(link.bytes(), &a.text(0)?).map_err(|_| EPERM)
+    files::make_link(link.bytes(), &a.text(0)?).map_err(|error| match error {
+        files::Error::Exists => EEXIST,
+        files::Error::Full => ENOSPC,
+        _ => EPERM,
+    })
 }
 
 fn new_time([seconds, ns]: [i64; 2], now: i64) -> Result<Option<u32>, Errno> {
@@ -292,11 +296,11 @@ fn open_pipe(path: &Path, flags: u64) -> Result<c_int, Errno> {
     let end = open_files::new_end(key.as_bytes(), writes).ok_or(ENFILE)?;
     // A task that is ended while it waits never drops the end that it opened, unless it seems to hold a lock.
     task::count_lock(1);
-    while !end.has_other_end() && flags & DO_NOT_WAIT == 0 && !is_interrupted() {
+    while !end.has_met_other_end() && flags & DO_NOT_WAIT == 0 && !is_interrupted() {
         with_interrupts(|| task::sleep_ms(LOOK_AGAIN_MS));
     }
     task::count_lock(-1);
-    match end.has_other_end() {
+    match end.has_met_other_end() {
         false if flags & DO_NOT_WAIT == 0 => Err(EINTR),
         false if writes => Err(ENXIO),
         _ => open_files::add_end(end).ok_or(EMFILE),

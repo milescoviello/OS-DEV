@@ -1,3 +1,4 @@
+use crate::files::open_path::OpenPath;
 use std::sync::{MutexGuard, PoisonError};
 
 use super::channels::Pipe;
@@ -89,7 +90,7 @@ fn a_new_descriptor_gets_the_lowest_free_number() {
 fn copies_share_the_file_and_its_place() {
     let machine = Machine::new();
     let file = RegularFile::new(
-        Path::new(&[b"/a"]).unwrap(),
+        OpenPath::without_inode(b"/a"),
         0,
         Access { may_read: true, may_write: true, appends: false, is_flushed: false },
     );

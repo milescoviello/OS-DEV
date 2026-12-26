@@ -2,6 +2,7 @@ pub mod binds;
 pub mod check;
 pub mod directory;
 mod memory;
+pub mod open_path;
 pub mod overlay;
 mod path;
 pub mod records;
@@ -15,6 +16,7 @@ use crate::trace;
 use abi::statx;
 pub use directory::boot_cluster;
 use disk::ext2::Space;
+use open_path::Place;
 pub use path::Path;
 pub use system::window::Window;
 
@@ -155,6 +157,9 @@ pub trait FileSystem: Sync {
         true
     }
     fn target(&self, _: &Path) -> Option<Path> {
+        None
+    }
+    fn place_of(&self, _: &Path) -> Option<Place> {
         None
     }
     fn keeps_files(&self) -> bool {
@@ -325,7 +330,12 @@ pub fn add_name(name: &[u8], new: &[u8]) -> Result<()> {
 }
 
 pub fn rename(name: &[u8], new: &[u8], flags: c_int) -> Result<()> {
-    change_both(name, new, b'r', |system, path, new| system.rename(path, new, flags))
+    let place = open_path::place_of(name);
+    change_both(name, new, b'r', |system, path, new| system.rename(path, new, flags))?;
+    if let (Some(place), Ok(new)) = (place, Path::new(&[new])) {
+        open_path::has_new_name(place, &new);
+    }
+    Ok(())
 }
 
 pub fn set_permissions(name: &[u8], permissions: u16) -> Result<()> {

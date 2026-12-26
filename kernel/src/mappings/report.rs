@@ -1,4 +1,5 @@
 use super::*;
+use crate::files::open_path::OpenPath;
 use crate::files::{self, Path};
 use crate::lock::with_interrupts;
 use crate::memory::tables::{self, PRESENT};
@@ -78,7 +79,7 @@ pub fn describe(address: u64) {
         return log!("[fault] {address:x} is in memory without a file, {start:x}-{end:x} access={access}");
     };
     let offset = offset + (address - start);
-    log!("[fault] {address:x} is in {:?} at offset {offset:x}, {start:x}-{end:x} access={access}", path.as_c());
+    log!("[fault] {address:x} is in {:?} at offset {offset:x}, {start:x}-{end:x} access={access}", path.name().as_c());
     if let Some(library_address) = library_address(path, offset) {
         log!("[fault]   objdump --start-address={library_address:#x} shows it");
     }
@@ -88,7 +89,7 @@ pub fn describe(address: u64) {
 }
 
 /// For the threads of any process: where in which file an address is.
-pub fn place_of(process: Process, address: u64) -> Option<(alloc::sync::Arc<Path>, u64)> {
+pub fn place_of(process: Process, address: u64) -> Option<(alloc::sync::Arc<OpenPath>, u64)> {
     let space = space(process);
     let mapping = space.ranges.find(address)?;
     match &mapping.content {

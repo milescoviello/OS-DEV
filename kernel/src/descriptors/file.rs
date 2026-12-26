@@ -1,10 +1,12 @@
+use alloc::sync::Arc;
 use alloc::vec::Vec;
-use core::ffi::{CStr, c_int, c_long};
+use core::ffi::{c_int, c_long};
 use core::fmt::{self, Write};
 use core::sync::atomic::{AtomicI64, Ordering::Relaxed};
 
 use super::kinds::{Caller, FAILED, File, NoCount, Refusal, Step};
-use crate::files::{self, Error, Path, Status, records};
+use crate::files::open_path::OpenPath;
+use crate::files::{self, Error, Status, records};
 use crate::lock::Lock;
 use crate::processes::Process;
 use crate::processes::limits::{self, Limit};
@@ -29,7 +31,7 @@ pub struct Access {
 }
 
 pub struct RegularFile {
-    path: Path,
+    path: Arc<OpenPath>,
     at: Position,
     access: Access,
     listing: Lock<Vec<u8>>,
@@ -73,16 +75,21 @@ impl Position {
 }
 
 impl RegularFile {
-    pub fn new(path: Path, at: u64, access: Access) -> Self {
-        Self { path, at: Position(AtomicI64::new(at.cast_signed())), access, listing: Lock::new(Vec::new()) }
+    pub fn new(path: OpenPath, at: u64, access: Access) -> Self {
+        Self {
+            path: Arc::new(path),
+            at: Position(AtomicI64::new(at.cast_signed())),
+            access,
+            listing: Lock::new(Vec::new()),
+        }
     }
 
     pub fn access(&self) -> Access {
         self.access
     }
 
-    pub fn path(&self) -> &CStr {
-        self.path.as_c()
+    pub fn path(&self) -> &Arc<OpenPath> {
+        &self.path
     }
 
     fn status(&self) -> Option<Status> {
@@ -151,7 +158,11 @@ impl RegularFile {
             return Err(Refusal::IsDirectory);
         }
         let Some(len) = self.read_at(at, out) else {
-            log!("[app] reading {} bytes at {at} of an open file failed: {:?}", out.len(), self.path());
+            log!(
+                "[app] reading {} bytes at {at} of an open file failed: {}",
+                out.len(),
+                self.path.name().bytes().escape_ascii()
+            );
             return Err(Refusal::Failed);
         };
         self.at.go_to(at + len as u64);
@@ -204,7 +215,7 @@ impl File for RegularFile {
     }
 
     fn print(&self, out: &mut dyn Write) -> fmt::Result {
-        write!(out, "file {} @{}", self.path().to_bytes().escape_ascii(), self.at.0.load(Relaxed))
+        write!(out, "file {} @{}", self.path.name().bytes().escape_ascii(), self.at.0.load(Relaxed))
     }
 }
 

@@ -1,3 +1,4 @@
+use crate::files::open_path::OpenPath;
 use alloc::sync::Arc;
 use std::collections::BTreeMap;
 
@@ -21,7 +22,7 @@ fn mapping(range: Range<u64>, access: u8) -> Mapping {
 }
 
 fn file(range: Range<u64>, offset: u64, filled: Option<u64>) -> Mapping {
-    let path = Arc::new(Path::new(&[b"/a"]).unwrap());
+    let path = Arc::new(OpenPath::without_inode(b"/a"));
     Mapping::new(pages(range), Content::File { path, offset, filled }, READ)
 }
 

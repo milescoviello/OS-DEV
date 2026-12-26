@@ -56,8 +56,12 @@ pub fn print_maps(process: Process, out: &mut impl Write) -> fmt::Result {
         print_line(out, &heap, READ | WRITE, 0, b"[heap]")?;
     }
     for mapping in each(process).filter(|mapping| !STACK.contains(&mapping.start)) {
+        let file_name;
         let (offset, name) = match &mapping.content {
-            Content::File { path, offset, .. } => (*offset, path.bytes()),
+            Content::File { path, offset, .. } => {
+                file_name = path.name();
+                (*offset, file_name.bytes())
+            }
             Content::MemoryFile { offset, .. } => (*offset, &[][..]),
             Content::HugeZeros => (0, &b"[mmap-huge]"[..]),
             Content::Zeros => (0, &[][..]),

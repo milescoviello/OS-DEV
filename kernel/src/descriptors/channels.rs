@@ -10,6 +10,7 @@ use crate::signals::{self, BROKEN_PIPE};
 pub struct Pipe {
     index: usize,
     is_write_end: bool,
+    others_before: u32,
 }
 
 pub struct Terminal(c_int);
@@ -19,17 +20,18 @@ pub struct Watches(usize);
 impl Pipe {
     pub fn pair() -> Option<[Self; 2]> {
         let index = pipe::new(false)?;
-        Some([false, true].map(|is_write_end| Self { index, is_write_end }))
+        Some([false, true].map(|is_write_end| Self { index, is_write_end, others_before: 0 }))
     }
 
     pub fn open(index: usize, is_write_end: bool) -> Self {
+        let others_before = pipe::times_opened(index, !is_write_end);
         pipe::open_end(index, is_write_end);
-        Self { index, is_write_end }
+        Self { index, is_write_end, others_before }
     }
 
-    pub fn has_other_end(&self) -> bool {
-        let [readers, writers] = pipe::ends(self.index);
-        if self.is_write_end { readers > 0 } else { writers > 0 }
+    pub fn has_met_other_end(&self) -> bool {
+        let other = !self.is_write_end;
+        pipe::count(self.index, other) > 0 || pipe::times_opened(self.index, other) != self.others_before
     }
 
     pub fn is_write_end(&self) -> bool {

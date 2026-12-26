@@ -23,8 +23,8 @@ fn read_part(path: &Path, offset: u64, out: &mut [u8]) -> files::Result<usize> {
     Ok(len)
 }
 
-/// Programs unlink files that they still have mapped. Paths are all that this kernel keeps of a file, so its pages are
-/// zeros then. Code is never replaced by zeros, and neither is anything that the disk failed to deliver.
+/// A file that is deleted while a program has it mapped stays on a volume with inodes. On the others it is gone, and its
+/// pages are zeros then. Code is never replaced by zeros, and neither is anything that the disk failed to deliver.
 fn is_gone(path: &Path, errors_before: u64) -> bool {
     files::status(path.bytes(), true).is_err() && volume::errors() == errors_before
 }
@@ -56,7 +56,7 @@ impl Space {
         let Some(mapping) = self.ranges.find(page) else { return Some(()) };
         let is_same = match (&mapping.content, &before.content) {
             (Content::File { path: now, offset, .. }, Content::File { offset: old, .. }) => {
-                core::ptr::eq(&raw const **now, path) && offset + (page - mapping.start) == old + (page - before.start)
+                core::ptr::eq(&raw const ***now, path) && offset + (page - mapping.start) == old + (page - before.start)
             }
             _ => false,
         };

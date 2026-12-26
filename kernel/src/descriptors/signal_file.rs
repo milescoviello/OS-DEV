@@ -37,7 +37,7 @@ impl File for Signals {
     fn read(&self, by: Caller, out: &mut [u8]) -> Step {
         const LOOK_AGAIN_MS: u64 = 5;
         let mut len = 0;
-        for record in out.chunks_exact_mut(RECORD) {
+        for record in out.as_chunks_mut::<RECORD>().0 {
             let Some(signal) = signals::take_for_descriptor(by.process, self.0.load(Relaxed)) else { break };
             fill(record, signal, by.process);
             len += RECORD;
