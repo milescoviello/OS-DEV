@@ -72,7 +72,7 @@ unsafe extern "C" fn start_kernel(info: u32, magic: u32) -> ! {
     show_boot_volume(&options);
     start_disks(&options);
     start_graphics(&options);
-    start_usb();
+    start_usb(&options);
     test_disks(&options);
     test_kernel(&options);
     budget::report("the desktop is taking over");
@@ -304,7 +304,7 @@ fn start_graphics(options: &Options) {
     vmware::test();
 }
 
-fn start_usb() {
+fn start_usb(options: &Options) {
     if tablet::start().is_some() {
         log!("[ ok ] USB tablet active (absolute pointer).");
     } else {
@@ -312,13 +312,13 @@ fn start_usb() {
         log!("[ ok ] PS/2 mouse on IRQ12 (relative fallback).");
     }
     uhci::start();
-    uhci::test_disk();
+    uhci::test_disk(!options.nodisk);
     usb_keyboard::start();
     usb_keyboard::self_test();
     ehci::start();
-    ehci::self_test();
+    ehci::self_test(!options.nodisk);
     xhci::start();
-    xhci::self_test();
+    xhci::self_test(!options.nodisk);
 }
 
 fn test_disks(options: &Options) {

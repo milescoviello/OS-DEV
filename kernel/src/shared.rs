@@ -36,6 +36,10 @@ impl Shared {
         Self { start, len }
     }
 
+    pub fn len(&self) -> usize {
+        self.len
+    }
+
     fn at<T>(&self, offset: usize, count: usize) -> *mut T {
         let size = count * size_of::<T>();
         assert!(offset <= self.len && size <= self.len - offset, "{size} bytes at {offset} of {}", self.len);
@@ -90,10 +94,6 @@ impl Buffer {
 
     pub fn address(&self) -> u64 {
         self.address
-    }
-
-    pub fn len(&self) -> usize {
-        self.memory.len
     }
 }
 

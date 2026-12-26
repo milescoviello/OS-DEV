@@ -334,8 +334,8 @@ pub fn start() {
     first_device(|found| UHCI.open_disk(found));
 }
 
-pub fn test_disk() {
-    if UHCI.check_disk().is_none() {
+pub fn test_disk(can_write: bool) {
+    if UHCI.check_disk(can_write).is_none() {
         log!("[usb-storage] no USB mass-storage device found (none attached; USB tablet + legacy ATA boot intact).\n");
     }
 }

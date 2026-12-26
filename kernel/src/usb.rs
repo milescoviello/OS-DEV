@@ -1,4 +1,5 @@
 pub mod ehci;
+mod firmware;
 pub mod keyboard;
 pub mod tablet;
 pub mod uhci;
@@ -16,6 +17,7 @@ use crate::task::sleep_ms;
 
 const DEVICE_DESCRIPTOR: usize = 18;
 const SMALLEST_PACKET: u16 = 8;
+const MOST_PORTS: usize = 64;
 
 pub static UHCI: Bus<uhci::Uhci> = Bus::new("usb-storage", "UHCI");
 pub static EHCI: Bus<ehci::Ehci> = Bus::new("ehci", "EHCI");
@@ -171,7 +173,7 @@ impl<H: Host> Bus<H> {
         self.disk.lock().as_mut()?.write(first, data)
     }
 
-    fn check_disk(&self) -> Option<()> {
+    fn check_disk(&self, can_write: bool) -> Option<()> {
         let (name, controller) = (self.name, self.controller);
         let (maker, blocks, size) = {
             let mut disk = self.disk.lock();
@@ -184,7 +186,9 @@ impl<H: Host> Bus<H> {
         );
         log!("[{name}] INQUIRY: '{}'", check::Printable(&maker));
         check::show_sectors(name, self);
-        check::check_write(name, self, blocks);
+        if can_write {
+            check::check_write(name, self, blocks);
+        }
         log!("[ ok ] {name} read self-test complete (bytes above are the real flash-disk content).\n");
         Some(())
     }
@@ -199,6 +203,25 @@ impl<H: Host> disk::Disk for Bus<H> {
         Bus::write(self, first, data)
     }
 }
+
+/// After a reset of the controller, a device shows up within a tenth of a second, and one with USB 3 can take longer.
+fn wait_for_devices(ports: usize, is_connected: impl Fn(usize) -> bool) {
+    const STEP_MS: u64 = 20;
+    const MOST_STEPS: usize = 50;
+    const STEADY_STEPS: usize = 15;
+    let mut steady = 0;
+    let mut before = [false; MOST_PORTS];
+    for _ in 0..MOST_STEPS {
+        sleep_ms(STEP_MS);
+        let now = core::array::from_fn(|index| index < ports && is_connected(index));
+        steady = if now == before { steady + 1 } else { 0 };
+        before = now;
+        if steady >= STEADY_STEPS && now.contains(&true) {
+            return;
+        }
+    }
+}
+
 pub fn poll_input() {
     tablet::poll();
     keyboard::poll(|_, _| {});
