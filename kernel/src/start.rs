@@ -114,8 +114,8 @@ fn start_machine(report: &Report) {
     cpu::enable_interrupts();
     timer::calibrate();
     serial::receive_by_interrupt();
-    // SAFETY: only the kernel's image and what the boot loader left are in the memory, and the report was copied.
-    unsafe { frames::start(report.usable_memory(), report.disk_images(), &report.firmware_memory) };
+    // SAFETY: only the kernel's image and what the boot loader left are in the memory.
+    unsafe { frames::start(report.usable_memory(), report.kept_memory(), &report.firmware_memory) };
     space::start();
     heap::start();
     // SAFETY: the frames of these images are kept above.
@@ -215,6 +215,15 @@ fn start_devices(options: &Options) {
     bpf::test();
 }
 
+fn keep_address() {
+    net::lease::keep(|| {
+        net::clock::set();
+        if files::status(b"/disk2/etc", true).is_ok() {
+            linux::name_the_servers();
+        }
+    });
+}
+
 fn start_network(options: &Options) {
     let has_card = cards::is_there();
     if !options.netcon || options.starts_linux() {
@@ -224,6 +233,9 @@ fn start_network(options: &Options) {
         log!("[net] {name} up, IP = {} ({source})", net::own_address());
     }
     task::new::spawn(net::serve, Plan { stack_size: SMALL_STACK, ..Plan::KERNEL });
+    if has_card {
+        task::new::spawn(keep_address, Plan { stack_size: SMALL_STACK, ..Plan::KERNEL });
+    }
     if has_card && !options.nonetdemo {
         net::clock::set();
     }
@@ -308,6 +320,10 @@ fn start_graphics(options: &Options) {
 }
 
 fn start_usb(options: &Options) {
+    if options.nousb {
+        mouse::start();
+        return log!("[usb] nousb: the controllers stay as the firmware left them");
+    }
     if tablet::start().is_some() {
         log!("[ ok ] USB tablet active (absolute pointer).");
     } else {

@@ -22,7 +22,8 @@ pub struct Report<'a> {
     pub framebuffer: Option<Framebuffer>,
     ranges: [Range<u64>; MOST_RANGES],
     count: usize,
-    images: [Range<u64>; MOST_IMAGES],
+    /// The first place is where the boot loader left the text and the tables of this report.
+    kept: [Range<u64>; 1 + MOST_IMAGES],
     image_count: usize,
     pub firmware_tables: Option<&'a [u8]>,
     /// The tables can lie above the last memory that is usable, and the kernel has to map that far.
@@ -59,7 +60,7 @@ impl<'a> Report<'a> {
         framebuffer: None,
         ranges: [const { 0..0 }; MOST_RANGES],
         count: 0,
-        images: [const { 0..0 }; MOST_IMAGES],
+        kept: [const { 0..0 }; 1 + MOST_IMAGES],
         image_count: 0,
         firmware_tables: None,
         firmware_memory: 0..0,
@@ -70,12 +71,16 @@ impl<'a> Report<'a> {
     }
 
     pub fn disk_images(&self) -> &[Range<u64>] {
-        &self.images[..self.image_count]
+        &self.kept_memory()[1..]
+    }
+
+    pub fn kept_memory(&self) -> &[Range<u64>] {
+        &self.kept[..=self.image_count]
     }
 
     fn add_image(&mut self, module: &[u8]) {
         let image = u64::from(number(module, 0))..u64::from(number(module, 4));
-        if let Some(place) = self.images.get_mut(self.image_count).filter(|_| !image.is_empty()) {
+        if let Some(place) = self.kept.get_mut(1 + self.image_count).filter(|_| !image.is_empty()) {
             *place = image;
             self.image_count += 1;
         }
@@ -169,12 +174,17 @@ pub unsafe fn read(magic: u32, info: u32) -> Report<'static> {
         // SAFETY: passed on to the caller.
         unsafe { core::slice::from_raw_parts(core::ptr::with_exposed_provenance(start as usize), len) }
     };
-    if magic == MULTIBOOT_2 {
-        let len = number(low_memory(info, 4), 0);
-        Report::second_version(low_memory(info, len as usize))
+    let (mut report, own) = if magic == MULTIBOOT_2 {
+        let tags = low_memory(info, number(low_memory(info, 4), 0) as usize);
+        (Report::second_version(tags), tags)
     } else {
-        Report::first_version(low_memory(info, FIRST_VERSION_LEN), &low_memory)
-    }
+        let report = Report::first_version(low_memory(info, FIRST_VERSION_LEN), &low_memory);
+        let line = report.command_line;
+        (report, line)
+    };
+    let start = own.as_ptr().addr() as u64;
+    report.kept[0] = start..start + own.len() as u64;
+    report
 }
 
 #[cfg(test)]

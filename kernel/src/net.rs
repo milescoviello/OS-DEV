@@ -430,6 +430,19 @@ pub fn print_connections(out: &mut impl Write) -> fmt::Result {
     Ok(())
 }
 
+/// Without a lease, the addresses are the ones of QEMU's own network, which are no route on a real one.
+pub fn print_routes(out: &mut impl Write) -> fmt::Result {
+    const IS_UP: u32 = 1;
+    const HAS_GATEWAY: u32 = 2;
+    let (own, gateway, mask, is_leased) = settings(|own| (own.own, own.gateway, own.mask, own.is_leased));
+    writeln!(out, "Iface\tDestination\tGateway \tFlags\tRefCnt\tUse\tMetric\tMask\t\tMTU\tWindow\tIRTT")?;
+    let [own, gateway, mask] = [own, gateway, mask].map(|Address(bytes)| u32::from_le_bytes(bytes));
+    let routes = [(0, gateway, IS_UP | HAS_GATEWAY, 0), (own & mask, 0, IS_UP, mask)];
+    routes.into_iter().filter(|_| is_leased).try_for_each(|(to, gateway, flags, mask)| {
+        writeln!(out, "eth0\t{to:08X}\t{gateway:08X}\t{flags:04X}\t0\t0\t0\t{mask:08X}\t0\t0\t0")
+    })
+}
+
 pub fn print(out: &mut impl Write) -> fmt::Result {
     let (own, gateway, name_server) = settings(|settings| (settings.own, settings.gateway, settings.name_server));
     writeln!(out, "iface    ip {own}  mac {}", ShownMac(mac()))?;

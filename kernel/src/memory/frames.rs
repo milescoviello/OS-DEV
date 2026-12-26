@@ -183,6 +183,10 @@ pub fn zeroed_run(len: u64) -> Option<u64> {
     Some(address)
 }
 
+pub fn aligned_run(len: u64) -> Option<u64> {
+    FRAMES.lock().take_run(len, len).map(|frame| frame * PAGE)
+}
+
 pub fn release_run(address: u64, len: u64) {
     let mut frames = FRAMES.lock();
     (address / PAGE..address / PAGE + len).for_each(|frame| frames.give(frame));

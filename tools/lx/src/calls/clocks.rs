@@ -2,7 +2,8 @@ use std::hint::black_box;
 use std::thread::{scope, sleep};
 use std::time::{Duration, Instant};
 
-use crate::linux::{EINVAL, result};
+use crate::linux::Ending::Exit;
+use crate::linux::{EINVAL, in_child, result};
 use crate::report::Report;
 use crate::waits::{Time, clock_gettime, syscall};
 
@@ -14,6 +15,8 @@ const COARSE_REAL_TIME: i32 = 5;
 unsafe extern "C" {
     fn sched_setaffinity(id: i32, len: usize, mask: *const u64) -> i32;
     fn sched_getaffinity(id: i32, len: usize, mask: *mut u64) -> i32;
+    fn getrusage(of: i32, usage: *mut [i64; 18]) -> i32;
+    fn times(times: *mut [i64; 4]) -> i64;
 }
 
 fn read(clock: i32) -> Result<Duration, i32> {
@@ -38,7 +41,41 @@ fn used(run: impl FnOnce()) -> [Duration; 2] {
     [after[0] - before[0], after[1] - before[1]]
 }
 
+fn used_by_children() -> [Duration; 2] {
+    const CHILDREN: i32 = -1;
+    const US_PER_TICK: u64 = 10_000;
+    let (mut usage, mut ticks) = ([0; 18], [0; 4]);
+    // SAFETY: the kernel writes one structure for each.
+    let _now = unsafe { (getrusage(CHILDREN, &mut usage), times(&mut ticks)) };
+    let us = |[seconds, us]: [i64; 2]| Duration::from_micros((seconds * 1_000_000 + us) as u64);
+    let from_ticks = Duration::from_micros((ticks[2] + ticks[3]) as u64 * US_PER_TICK);
+    [us([usage[0], usage[1]]) + us([usage[2], usage[3]]), from_ticks]
+}
+
+fn check_children(report: &mut Report) {
+    const LONG: Duration = Duration::from_millis(120);
+    const HALF: Duration = Duration::from_millis(60);
+    let before = used_by_children();
+    let ended = in_child(|| {
+        work(LONG);
+        in_child(|| {
+            work(LONG);
+            0
+        })
+        .wait();
+        0
+    })
+    .wait();
+    let after = used_by_children();
+    let [usage, ticks] = [0, 1].map(|at| after[at] - before[at]);
+    report.check_eq(ended, Exit(0), "a child works and has a child that works");
+    report
+        .check(usage > 3 * HALF && usage < 3 * LONG, format_args!("the parent is told how long both took: {usage:?}"));
+    report.check(ticks > 3 * HALF && ticks < 3 * LONG, format_args!("...and in ticks: {ticks:?}"));
+}
+
 pub fn check(report: &mut Report) {
+    check_children(report);
     const LONG: Duration = Duration::from_millis(60);
     const HALF: Duration = Duration::from_millis(30);
     let [real, coarse] = [REAL_TIME, COARSE_REAL_TIME].map(|clock| read(clock).unwrap_or_default());

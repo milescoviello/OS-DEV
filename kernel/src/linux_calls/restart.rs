@@ -23,6 +23,7 @@ fn load(a: &Arguments) -> Result<(), Errno> {
     let path = path_of(a.int(0)).ok_or(EBADF)?;
     let line = a.input(3, len)?;
     let line = line.split(|&byte| byte == 0).next().unwrap_or_default();
+    drop(NEXT.lock().take());
     let next = next::prepare(path.bytes(), line).map_err(|refused| match refused {
         Refused::File => EIO,
         Refused::NotAKernel => ENOEXEC,

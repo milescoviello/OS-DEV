@@ -128,7 +128,7 @@ fn show_root() {
     }
 }
 
-fn name_the_servers() {
+pub fn name_the_servers() {
     let (.., server) = net::addresses();
     if server.0 == [0; 4] {
         return log!("[lxabi] no DNS server in the lease; getaddrinfo will report EAI_AGAIN");

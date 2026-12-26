@@ -21,5 +21,5 @@ docker export "$container" | docker run --rm -i -e KEY="$key" -e SIZE="$size" -v
     printf "%s\n" "$KEY" > root/.ssh/authorized_keys && chmod 600 root/.ssh/authorized_keys
     dropbearkey -t ed25519 -f etc/dropbear/host_key 2>/dev/null | grep ^ssh-ed25519
     git clone -q https://github.com/milescoviello/OS-DEV src/OS-DEV
-    mke2fs -F -q -b 4096 -O ^resize_inode,^dir_index,^ext_attr,^has_journal,^extent -d . /disk.img "$SIZE"'
+    mke2fs -F -q -b 4096 -O ^resize_inode,^dir_index,^ext_attr,^has_journal,^extent -L osdev-root -d . /disk.img "$SIZE"'
 du -h "$image"

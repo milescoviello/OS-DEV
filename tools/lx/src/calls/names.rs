@@ -95,7 +95,7 @@ fn check_special_files(report: &mut Report) {
     report.check(id[0].len() == 37 && id[0][14] == b'4' && id[0] == id[1], "boot_id is a UUID that stays the same");
     let has = |path: &str, word: &str| String::from_utf8_lossy(&read(path)).contains(word);
     report.check(
-        has("/proc/net/tcp", "local_address") && has("/proc/net/dev", "|bytes"),
+        has("/proc/net/tcp", "local_address") && has("/proc/net/dev", "|bytes") && has("/proc/net/route", "Gateway"),
         "the network tables have their headlines",
     );
     let copy = duplicate(1, None, 0).expect("dup");

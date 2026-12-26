@@ -8,8 +8,8 @@ use crate::log;
 use crate::memory::frames;
 
 const SMALLEST: usize = 128;
-const SHARE_OF_FREE_MEMORY: u64 = 32;
-const MOST_BYTES: u64 = 128 << 20;
+const SHARE_OF_FREE_MEMORY: u64 = 16;
+const MOST_BYTES: u64 = 1 << 30;
 pub const MOST_AT_ONCE: usize = 256;
 
 static CACHE: Lock<Cache> = Lock::new(Cache::empty());

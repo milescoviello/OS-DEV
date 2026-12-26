@@ -43,6 +43,17 @@ fn check_protection(report: &mut Report) {
     report.check_eq((text(&map, 0), map.get::<u8>(PAGE)), (*b"new", 0), "...and leaves both pages alone");
 }
 
+fn check_devices(report: &mut Report) {
+    const LARGE: usize = 3 << 20;
+    let mut bytes = vec![7; LARGE];
+    let zeros =
+        File::open("/dev/zero").and_then(|mut file| file.read(&mut bytes)).map_err(|error| error.raw_os_error());
+    report.check_eq((zeros, bytes.iter().all(|&byte| byte == 0)), (Ok(LARGE), true), "/dev/zero fills a large buffer");
+    let mut null = File::options().write(true).open("/dev/null").expect("/dev/null");
+    let written: Vec<_> = (0..4).map(|_| null.write(&bytes).map_err(|error| error.raw_os_error())).collect();
+    report.check_eq(written, [Ok(LARGE); 4], "/dev/null takes any amount");
+}
+
 fn check_fixed(report: &mut Report) {
     const KEEP: i32 = 0x10_0000;
     let file = File::from(memory_file("fixed", 0).expect("memfd_create"));
@@ -146,5 +157,6 @@ pub fn check(report: &mut Report) {
     check_space(report);
     check_permissions(report);
     check_protection(report);
+    check_devices(report);
     check_fixed(report);
 }

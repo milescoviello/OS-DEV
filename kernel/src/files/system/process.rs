@@ -243,10 +243,9 @@ impl Process {
     fn statistics(&self, out: &mut Window) -> fmt::Result {
         let process = self.process;
         let title = names(process).title.get();
-        let main = |tasks: &mut dyn Iterator<Item = &Task>| {
-            tasks.next().map_or((0, 0, 0), |task| (task.utime_ms, task.stime_ms, task.nice))
-        };
-        let (user_ms, system_ms, nice) = process.with_tasks(main);
+        let nice =
+            process.with_tasks(|tasks: &mut dyn Iterator<Item = &Task>| tasks.next().map_or(0, |task| task.nice));
+        let [user_ms, system_ms] = process.used().user_and_system_ns().map(|ns| ns / 1_000_000);
         let activity = activity(process);
         let of = Statistics {
             id: self.id,

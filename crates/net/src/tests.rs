@@ -64,6 +64,7 @@ fn build(rng: &mut Rng, fold: &mut Fold, udp_number: &mut u16, bytes: &mut [u8])
         mask: None,
         router: None,
         name_server: None,
+        seconds: None,
     };
     for offer in [None, Some(&offer)] {
         let mut message = [0; dhcp::LARGEST_MESSAGE];

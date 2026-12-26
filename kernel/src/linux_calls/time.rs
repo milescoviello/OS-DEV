@@ -4,6 +4,7 @@ use super::files::{CLOSE_AT_EXEC, DO_NOT_WAIT};
 use super::{Arguments, calls};
 use crate::descriptors::programs as open_files;
 use crate::processes::Process;
+use crate::processes::usage::Used;
 use crate::signals::timers;
 use crate::task::{self, Task};
 use crate::timer::{self, clock_chip};
@@ -49,8 +50,8 @@ fn cycles_of(process: Process, clock: i32) -> Option<u64> {
     const OF_THREAD: i32 = 6;
     let id = !(clock >> 3);
     match clock & 7 {
-        OF_PROCESS if id == 0 => Some(process.cycles_used()),
-        OF_PROCESS => Process::find(id).map(Process::cycles_used),
+        OF_PROCESS if id == 0 => Some(process.used().cycles),
+        OF_PROCESS => Process::find(id).map(|process| process.used().cycles),
         OF_THREAD if id == 0 => Some(task::cycles_used()),
         OF_THREAD => {
             process.with_tasks(|mut tasks| Iterator::find(&mut tasks, |task| task.id == id).map(Task::cycles_used))
@@ -64,7 +65,7 @@ fn now(process: Process, clock: i32) -> Result<Time, Errno> {
     match clock {
         0 | 5 | 8 | 11 => Ok([now_seconds(), time_of_ns(ns)[1]]),
         1 | 4 | 6 | 7 | 9 => Ok(time_of_ns(ns)),
-        2 => Ok(time_of_ns(timer::ns_of_cycles(process.cycles_used()))),
+        2 => Ok(time_of_ns(timer::ns_of_cycles(process.used().cycles))),
         3 => Ok(time_of_ns(timer::ns_of_cycles(task::cycles_used()))),
         _ if clock < 0 => Ok(time_of_ns(timer::ns_of_cycles(cycles_of(process, clock).ok_or(EINVAL)?))),
         _ => Err(EINVAL),
@@ -176,16 +177,30 @@ fn set_clock(clock: i32, [seconds, _]: Time) -> Result<(), Errno> {
 fn usage(a: &Arguments) -> Result<(), Errno> {
     const CHILDREN: i32 = -1;
     const THREAD: i32 = 1;
-    let cycles = match a.int(0) {
-        0 => a.process()?.cycles_used(),
-        THREAD => task::cycles_used(),
-        CHILDREN => 0,
+    let used = match a.int(0) {
+        0 => a.process()?.used(),
+        THREAD => Used::by_this_task(),
+        CHILDREN => a.process()?.used_by_children(),
         _ => return Err(EINVAL),
     };
-    let [seconds, ns] = time_of_ns(timer::ns_of_cycles(cycles));
-    let mut usage = [0i64; 18];
-    (usage[0], usage[1]) = (seconds, ns / 1000);
-    a.write(1, usage)
+    a.write(1, shown_usage(&used))
+}
+
+pub fn shown_usage(used: &Used) -> [i64; 18] {
+    let mut usage = [0; 18];
+    let times = used.user_and_system_ns().map(time_of_ns);
+    for (place, [seconds, ns]) in usage.as_chunks_mut::<2>().0.iter_mut().zip(times) {
+        *place = [seconds, ns / 1000];
+    }
+    usage
+}
+
+fn times(a: &Arguments) -> Result<i64, Errno> {
+    let process = a.process()?;
+    let ticks = |ns: u64| (ns / (timer::TICK_MS * 1_000_000)).cast_signed();
+    let [own, children] = [process.used(), process.used_by_children()].map(|used| used.user_and_system_ns().map(ticks));
+    a.write_if_wanted(0, [own, children])?;
+    Ok(timer::ticks().cast_signed())
 }
 
 calls! {
@@ -195,6 +210,7 @@ calls! {
     setitimer 38 |a| => set_interval_timer(a)?;
     gettimeofday 96 |a| => a.write_if_wanted(0, [now_seconds(), timer::ms().cast_signed() % MS_PER_SECOND * 1000])?;
     getrusage 98 |a| => usage(a)?;
+    times 100 |a| => times(a)?;
     time 201 |a| => { a.write_if_wanted(0, now_seconds())?; now_seconds() };
     settimeofday 164 |a| => if a.has(0) { set_clock(REAL_TIME, a.read::<Time>(0)?)? };
     clock_settime 227 |a| => set_clock(a.int(0), a.read::<Time>(1)?)?;

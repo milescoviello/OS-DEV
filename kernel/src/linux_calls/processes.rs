@@ -2,8 +2,10 @@ use core::ffi::c_int;
 
 use super::errors::*;
 use super::record::{self, Of};
+use super::time::shown_usage;
 use super::{Arguments, backtrace, calls};
 use crate::processes::threads::{self, NewThread};
+use crate::processes::usage::Used;
 use crate::processes::{Process, fork, wait};
 use crate::signals::{Outcome, Signal, groups, send};
 use crate::{log, task};
@@ -42,7 +44,6 @@ fn known(id: c_int) -> Result<c_int, Errno> {
 
 fn wait_for_child(a: &Arguments) -> Result<c_int, Errno> {
     const RETURNS: u64 = 1;
-    const USAGE_WORDS: usize = 18;
     if a.has(1) {
         a.can_write::<c_int>(1)?;
     }
@@ -50,7 +51,7 @@ fn wait_for_child(a: &Arguments) -> Result<c_int, Errno> {
     let wanted = wait::Wanted { id, can_wait: !a.flag(2, RETURNS), stays: false };
     let Some(ended) = wait::wait(a.process()?, &wanted).map_err(|_| ECHILD)? else { return Ok(0) };
     a.write_if_wanted(1, if ended.signal != 0 { ended.signal & 0x7F } else { (ended.code & 0xFF) << 8 })?;
-    a.write_if_wanted(3, [0u64; USAGE_WORDS])?;
+    a.write_if_wanted(3, shown_usage(&ended.used))?;
     Ok(ended.id)
 }
 
@@ -67,7 +68,8 @@ fn wait_for_details(a: &Arguments) -> Result<(), Errno> {
         (details[0], details[2]) = (found.si_signo, found.si_code);
         (details[4], details[6]) = (found.si_pid, found.si_status);
     }
-    a.write_if_wanted(2, details)
+    a.write_if_wanted(2, details)?;
+    a.write_if_wanted(4, shown_usage(&ended.map_or(Used::default(), |ended| ended.used)))
 }
 
 fn end_thread(a: &Arguments) -> Result<(), Errno> {

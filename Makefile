@@ -49,7 +49,7 @@ TESTAUDIOFLAGS := -device AC97,audiodev=snd0 -audiodev none,id=snd0
 HDAAUDIOFLAGS := -device intel-hda -device hda-output,audiodev=snd0 -audiodev $(AUDIODEV),id=snd0
 TESTHDAFLAGS := -device intel-hda -device hda-output,audiodev=snd0 -audiodev none,id=snd0
 
-.PHONY: all usb loadeddisktest nextkerneltest stackusagetest guestlogintest nodetest selfhosttest linuxabitest run run-rtl8139 run-virtio-net run-hda test rtl8139test virtionettest virtioblktest virtiorngtest virtioconsoletest nvmetest floppytest parttest blockdevtest raidtest nodisktest ahcitest atapitest atalba48test idedmatest virtiogputest rendernodetest svgatest firstkeystest usbstoragetest usbkbdtest ehcitest xhcitest usblatetest usbsecondtest usbroottest desktoptest ipctest hdatest httpdtest lxinettest claudetest waylandtest firefoxtest firefoxpagetest lanreachabletest claudebashtest firefoxonscreentest faultvaddrtest readerstest check check-all clean
+.PHONY: all usb loadeddisktest nextkerneltest stackusagetest guestlogintest nodetest selfhosttest linuxabitest run run-rtl8139 run-virtio-net run-hda test rtl8139test virtionettest virtioblktest virtiorngtest virtioconsoletest nvmetest floppytest parttest blockdevtest raidtest nodisktest ahcitest atapitest atalba48test idedmatest virtiogputest rendernodetest svgatest firstkeystest usbstoragetest usbkbdtest ehcitest xhcitest usblatetest usbsecondtest usbroottest latenettest desktoptest ipctest hdatest httpdtest lxinettest claudetest waylandtest firefoxtest firefoxpagetest lanreachabletest claudebashtest firefoxonscreentest faultvaddrtest readerstest check check-all clean
 
 all: $(KERNEL) $(DISK)
 
@@ -505,6 +505,9 @@ usbsecondtest: $(KERNEL) $(DISK)
 usbroottest: $(KERNEL) $(DISK)
 	@tests/run-usb-root-tests.sh
 
+latenettest: $(KERNEL) $(DISK)
+	@tests/run-late-network-tests.sh
+
 usblatetest: $(KERNEL) $(DISK)
 	@tests/run-usb-late-tests.sh
 
@@ -595,13 +598,15 @@ usb: $(KERNEL) $(DISK) $(LINUX_IMG)
 	cp $(DISK) $(USB)/osdev/boot.img
 	$(if $(LINUX_IMG),tools/pack-image.py $(LINUX_IMG) $(USB)/osdev/linux.img)
 	printf '%s\n' 'set timeout=3' 'insmod all_video' 'search --no-floppy --file --set=root /osdev/boot.img' \
-	    $(if $(LINUX_IMG),'menuentry "OS-DEV with Linux programs" {' \
+	    $(if $(LINUX_IMG),'menuentry "OS-DEV with Linux programs" --id memory {' \
 	        'multiboot2 (memdisk)/boot/kernel32.elf lxdesktop $(USB_OPTIONS)' \
 	        'module2 /osdev/boot.img' 'module2 /osdev/linux.img' '}') \
 	    'menuentry "OS-DEV" {' 'multiboot2 (memdisk)/boot/kernel32.elf nodisk netcon' 'module2 /osdev/boot.img' '}' \
+	    'search --no-floppy --label --set=stick osdev-root' \
+	    'if [ -f ($$stick)/boot/boot.cfg ]; then source ($$stick)/boot/boot.cfg; fi' \
 	    > $(BUILD)/grub-usb.cfg
 	grub-mkstandalone -O x86_64-efi -o $(USB)/EFI/BOOT/BOOTX64.EFI \
-	    --modules="multiboot2 normal all_video efi_gop part_gpt part_msdos fat search search_fs_file" \
+	    --modules="multiboot2 normal all_video efi_gop part_gpt part_msdos fat ext2 search search_fs_file search_label loadenv test" \
 	    "boot/grub/grub.cfg=$(BUILD)/grub-usb.cfg" "boot/kernel32.elf=$(KERNEL)"
 	@echo "Built $(USB) — copy what is in it to a FAT-formatted USB stick"
 
@@ -674,7 +679,7 @@ HOST_SUITES := xkbtest ext2test programtest
 GUEST_SUITES := stackusagetest guestlogintest waylandtest browsertest gfxtest desktoptest httpdtest usbkbdtest lxinettest boottest featuretest kstacktest ustacktest wxtest smeptest smpthreadtest smpschedtest \
 	journalguesttest fatjournaltest netcontest gdbstubtest loadeddisktest nextkerneltest efitest rtl8139test virtionettest virtioblktest virtiorngtest \
 	virtioconsoletest nvmetest floppytest parttest blockdevtest raidtest nodisktest ahcitest atapitest atalba48test idedmatest \
-	virtiogputest rendernodetest svgatest firstkeystest usbstoragetest ehcitest xhcitest usblatetest usbsecondtest usbroottest hdatest ipctest faultvaddrtest readerstest linuxabitest
+	virtiogputest rendernodetest svgatest firstkeystest usbstoragetest ehcitest xhcitest usblatetest usbsecondtest usbroottest latenettest hdatest ipctest faultvaddrtest readerstest linuxabitest
 
 programtest: $(USER_ELFS)
 	@$(CARGO_BUILD) run -p playback --release --target-dir $(CARGO_OUT) -- check tests/programs.txt $(BUILD) tests/recorded/programs.txt

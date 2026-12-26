@@ -18,6 +18,7 @@ pub mod start;
 pub mod tests;
 pub mod threads;
 pub mod trace;
+pub mod usage;
 pub mod wait;
 pub mod waiting_windows;
 
@@ -81,7 +82,8 @@ struct Place {
     first_stack: AtomicU64,
     shown_in: AtomicPtr<c_void>,
     stack_of_parent: AtomicU64,
-    cycles_of_ended_threads: AtomicU64,
+    used_by_ended_threads: usage::Sum,
+    used_by_children: usage::Sum,
     umask: AtomicU64,
     left_there: Lock<Vec<u8>>,
 }
@@ -128,7 +130,8 @@ impl Place {
         first_stack: AtomicU64::new(0),
         shown_in: AtomicPtr::new(null_mut()),
         stack_of_parent: AtomicU64::new(0),
-        cycles_of_ended_threads: AtomicU64::new(0),
+        used_by_ended_threads: usage::Sum::new(),
+        used_by_children: usage::Sum::new(),
         umask: AtomicU64::new(USUAL_UMASK),
         left_there: Lock::new(Vec::new()),
     };
@@ -195,7 +198,8 @@ impl Process {
 
     /// Another process had this place before.
     fn start_anew(self) {
-        self.0.cycles_of_ended_threads.store(0, Relaxed);
+        self.0.used_by_ended_threads.start();
+        self.0.used_by_children.start();
         self.0.umask.store(USUAL_UMASK, Relaxed);
         self.0.terminal.store(NO_TERMINAL, Relaxed);
         limits::start(self);
@@ -387,11 +391,6 @@ impl Process {
 
     pub fn change_umask(self, umask: u64) -> u64 {
         self.0.umask.swap(umask, Relaxed)
-    }
-
-    pub fn cycles_used(self) -> u64 {
-        let of_tasks = self.with_tasks(|tasks| tasks.map(Task::cycles_used).sum::<u64>());
-        self.0.cycles_of_ended_threads.load(Relaxed) + of_tasks
     }
 
     fn tasks(self) -> impl Iterator<Item = *mut Task> {
