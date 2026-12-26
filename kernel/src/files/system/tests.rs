@@ -1,5 +1,6 @@
 use core::ffi::CStr;
 use core::fmt::Write;
+use std::sync::{Mutex, PoisonError};
 
 use testkit::{Fold, Recording, Rng};
 
@@ -155,8 +156,11 @@ fn a_path_names_a_program_and_its_file() {
     }
 }
 
+static WRITES_THE_LOG: Mutex<()> = Mutex::new(());
+
 #[test]
 fn a_program_that_reads_the_log_once_gets_its_newest_part() {
+    let _alone = WRITES_THE_LOG.lock().unwrap_or_else(PoisonError::into_inner);
     let log = Path::new(&[b"/proc/kmsg"]).unwrap();
     let device = Path::new(&[b"/dev/kmsg"]).unwrap();
     (0..100).for_each(|_| console::add_to_log(b"an old line"));
@@ -172,6 +176,7 @@ fn a_program_that_reads_the_log_once_gets_its_newest_part() {
 
 #[test]
 fn each_read_of_the_log_device_gives_one_record_until_the_end() {
+    let _alone = WRITES_THE_LOG.lock().unwrap_or_else(PoisonError::into_inner);
     let device = Path::new(&[b"/dev/kmsg"]).unwrap();
     console::add_to_log(b"one");
     console::add_to_log(b"and another");

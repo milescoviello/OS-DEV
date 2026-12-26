@@ -19,4 +19,6 @@ expect "^\[trace\] was stopped" "the network card is stopped before it uses memo
 expect_no "^\[trace\] was running" "...every time"
 expect "^\[trace\] was reset" "...and reset before it gets new rings"
 expect_no "^\[trace\] was not reset" "...every time"
+expect "e1000: interrupt-driven RX enabled \(message to vector" "a card that can send messages is asked for them"
+expect "^\[e1000\] [1-9][0-9]* interrupts" "...and they arrive"
 finish "a card that the kernel before left running"
