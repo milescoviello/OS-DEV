@@ -3,6 +3,7 @@ use super::{Arguments, calls};
 use crate::acpi;
 use crate::descriptors::programs::path_of;
 use crate::lock::TaskLock;
+use crate::log;
 use crate::start::next::{self, Prepared, Refused};
 
 static NEXT: TaskLock<Option<Prepared>> = TaskLock::new(None);
@@ -45,8 +46,8 @@ fn restart(a: &Arguments) -> Result<(), Errno> {
         POWER_OFF | HALT => acpi::power_off(),
         START_NEXT => {
             let next = NEXT.lock().take().ok_or(EINVAL)?;
-            next::start(&next);
-            Err(EIO)
+            log!("[next] refused: {:?}", next::start(&next));
+            Err(ENOMEM)
         }
         _ => Err(EINVAL),
     }

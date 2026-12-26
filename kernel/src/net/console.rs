@@ -142,13 +142,8 @@ fn run(out: &mut Output, line: &[u8]) -> fmt::Result {
             let (path, options) = rest.split_at(rest.iter().position(|&byte| byte == b' ').unwrap_or(rest.len()));
             out.write_str("starting it...\r\n")?;
             out.send()?;
-            let refused = match next::prepare(path, &next::command_line(options.trim_ascii())) {
-                Ok(prepared) => {
-                    next::start(&prepared);
-                    return out.write_str("boot: this CPU cannot start it\r\n");
-                }
-                Err(refused) => refused,
-            };
+            let prepared = next::prepare(path, &next::command_line(options.trim_ascii()));
+            let refused = prepared.map_or_else(|refused| refused, |prepared| next::start(&prepared));
             write!(out, "boot: refused ({refused:?})\r\n")
         }
         b"keep" => out.write_str(if trial::keep() { "kept\r\n" } else { "there is no trial\r\n" }),

@@ -293,7 +293,8 @@ fn write_kernel(name: &[u8], data: &[u8]) -> Option<()> {
             net::filter::control(line);
         }
         b"sysrq-trigger" => answer_key(data.first()),
-        b"trial" => trial::keep().then_some(())?,
+        b"trial" if data.is_empty() => {}
+        b"trial" => _ = trial::keep(),
         _ => {
             let (id, file) = process::split(name)?;
             let process = Process::find(id)?;

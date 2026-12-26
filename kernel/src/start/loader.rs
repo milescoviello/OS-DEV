@@ -3,6 +3,7 @@ use core::ops::Range;
 pub const MULTIBOOT_2: u32 = 0x36D7_6289;
 const FIRST_MEGABYTE: u64 = 1 << 20;
 pub const USABLE: u32 = 1;
+pub const FIRMWARE_TABLES: u32 = 3;
 const TRUE_COLOUR: u8 = 1;
 const MOST_RANGES: usize = 128;
 const MOST_IMAGES: usize = crate::storage::memory::MOST_LOADED;
@@ -23,6 +24,9 @@ pub struct Report<'a> {
     count: usize,
     images: [Range<u64>; MOST_IMAGES],
     image_count: usize,
+    pub firmware_tables: Option<&'a [u8]>,
+    /// The tables can lie above the last memory that is usable, and the kernel has to map that far.
+    pub firmware_memory: Range<u64>,
 }
 
 type LowMemory<'a> = dyn Fn(u32, usize) -> &'a [u8];
@@ -57,6 +61,8 @@ impl<'a> Report<'a> {
         count: 0,
         images: [const { 0..0 }; MOST_IMAGES],
         image_count: 0,
+        firmware_tables: None,
+        firmware_memory: 0..0,
     };
 
     pub fn usable_memory(&self) -> &[Range<u64>] {
@@ -83,9 +89,12 @@ impl<'a> Report<'a> {
     }
 
     fn add_entry(&mut self, entry: &[u8]) {
-        if number(entry, 16) == USABLE {
-            let start = long(entry, 0);
-            self.add(start..start.saturating_add(long(entry, 8)));
+        let start = long(entry, 0);
+        let range = start..start.saturating_add(long(entry, 8));
+        match number(entry, 16) {
+            USABLE => self.add(range),
+            FIRMWARE_TABLES if range.end > self.firmware_memory.end => self.firmware_memory = range,
+            _ => {}
         }
     }
 
@@ -140,6 +149,8 @@ impl<'a> Report<'a> {
                     content.get(8..).unwrap_or_default().chunks_exact(size).for_each(|entry| report.add_entry(entry));
                 }
                 8 => report.framebuffer = framebuffer(content),
+                14 if report.firmware_tables.is_none() => report.firmware_tables = Some(content),
+                15 => report.firmware_tables = Some(content),
                 _ => {}
             }
             rest = rest.get(size.next_multiple_of(HEADER)..).unwrap_or_default();
@@ -171,7 +182,8 @@ mod tests {
     use super::*;
 
     const LINE: &[u8] = b"selftest fbres=800x600\0rest";
-    const MAP: [(u64, u64, u32); 3] = [(0, 0x9F000, 1), (0xF0000, 0x10000, 2), (0x10_0000, 0x7F0_0000, 1)];
+    const MAP: [(u64, u64, u32); 4] =
+        [(0, 0x9F000, 1), (0xF0000, 0x10000, 2), (0x10_0000, 0x7F0_0000, 1), (0x900_0000, 0x1000, 3)];
 
     fn numbers(numbers: &[u32]) -> Vec<u8> {
         numbers.iter().flat_map(|number| number.to_le_bytes()).collect()
@@ -188,6 +200,7 @@ mod tests {
     fn assert_is_right(report: &Report) {
         assert_eq!(report.command_line, b"selftest fbres=800x600");
         assert_eq!(report.usable_memory(), [0..0x9F000, 0x10_0000..0x800_0000]);
+        assert_eq!(report.firmware_memory, 0x900_0000..0x900_1000);
         let screen = Framebuffer { address: 0xFD00_0000, size: [2560, 1440], row_bytes: 10_240, bits: 32 };
         assert_eq!(report.framebuffer, Some(screen));
         assert_eq!(report.disk_images(), [0x20_0000..0x30_0000, 0x40_0000..0x40_0200]);

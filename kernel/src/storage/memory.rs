@@ -57,11 +57,12 @@ impl Sparse {
     }
 
     pub fn table_size(&self) -> u64 {
-        (TABLE_HEADER + self.pages.len() * TABLE_ENTRY) as u64
+        let stored = self.pages.iter().filter(|page| !page.load(Relaxed).is_null()).count();
+        (TABLE_HEADER + stored * TABLE_ENTRY) as u64
     }
 
     /// # Safety
-    /// There is room for `table_size`, and nobody writes to the disk any more.
+    /// There is room for `table_size`, and nobody wrote to the disk since it was asked for.
     pub unsafe fn write_table(&self, to: u64) {
         let mut stored = 0;
         for (index, page) in self.pages.iter().enumerate() {

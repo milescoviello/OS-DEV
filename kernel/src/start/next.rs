@@ -4,7 +4,7 @@ use core::ops::Range;
 
 use elf::kernel::Kernel;
 
-use super::loader::{Framebuffer, MULTIBOOT_2, Report, USABLE};
+use super::loader::{self, Framebuffer, MULTIBOOT_2, Report, USABLE};
 use crate::cpu::{self, interrupt, io_apic, local_apic};
 use crate::memory::{PAGE, frames, window};
 use crate::once::Once;
@@ -19,8 +19,6 @@ const TABLES: u64 = 0x2_0000;
 const CODE: u64 = 0x2_6000;
 const END: u64 = CODE + PAGE;
 
-/// The next kernel reads the tables before it maps more than this.
-const ONE_GIB: u64 = 1 << 30;
 const FOUR_GIB: u64 = 1 << 32;
 const ROOM_FOR_THE_MAP: u64 = 16 << 20;
 const LARGEST_FILE: u64 = 64 << 20;
@@ -37,6 +35,8 @@ struct Kept {
     memory: Vec<Range<u64>>,
     images: Vec<Range<u64>>,
     framebuffer: Option<Framebuffer>,
+    firmware_tables: Option<Vec<u8>>,
+    firmware_memory: Range<u64>,
 }
 
 static KEPT: Once<Kept> = Once::new();
@@ -47,6 +47,8 @@ pub fn keep(report: &Report) {
         memory: report.usable_memory().to_vec(),
         images: report.disk_images().iter().filter(|image| !is_table(image)).cloned().collect(),
         framebuffer: report.framebuffer,
+        firmware_tables: report.firmware_tables.map(<[u8]>::to_vec),
+        firmware_memory: report.firmware_memory.clone(),
     });
 }
 
@@ -85,6 +87,7 @@ impl Kept {
         const MODULE: u32 = 3;
         const MEMORY_MAP: u32 = 6;
         const FRAMEBUFFER: u32 = 8;
+        const FIRMWARE_TABLES: u32 = 15;
         const ENTRY: u32 = 24;
         const TRUE_COLOUR: u8 = 1;
         let mut tags = Tags::new();
@@ -92,15 +95,20 @@ impl Kept {
         for image in self.images.iter().chain(tables) {
             tags.add(MODULE, numbers(&[image.start as u32, image.end as u32]).chain([0]));
         }
-        let entry = |range: &Range<u64>| {
-            let place = [range.start, range.end - range.start].into_iter().flat_map(u64::to_le_bytes);
-            place.chain(numbers(&[USABLE, 0]))
+        let entry = |(range, kind): (&Range<u64>, u32)| {
+            let [start, len] = [range.start, range.end - range.start].map(u64::to_le_bytes);
+            [start, len, (u64::from(kind)).to_le_bytes()].concat()
         };
-        tags.add(MEMORY_MAP, numbers(&[ENTRY, 0]).chain(self.memory.iter().flat_map(entry)));
+        let usable = self.memory.iter().map(|range| (range, USABLE));
+        let entries = usable.chain([(&self.firmware_memory, loader::FIRMWARE_TABLES)]).flat_map(entry);
+        tags.add(MEMORY_MAP, numbers(&[ENTRY, 0]).chain(entries));
         if let Some(Framebuffer { address, size: [width, height], row_bytes, bits }) = self.framebuffer {
             let sizes = [row_bytes, width, height];
             let place = address.to_le_bytes().into_iter().chain(numbers(&sizes));
             tags.add(FRAMEBUFFER, place.chain([bits, TRUE_COLOUR, 0, 0]));
+        }
+        if let Some(tables) = &self.firmware_tables {
+            tags.add(FIRMWARE_TABLES, tables.iter().copied());
         }
         tags.finish()
     }
@@ -173,9 +181,13 @@ unsafe extern "C" {
 
 pub struct Prepared {
     pages: Range<u64>,
-    tables: Runs,
     memory: Range<u64>,
     entry: u32,
+    command_line: Vec<u8>,
+}
+
+struct HandOver {
+    tables: Runs,
     tags: Vec<u8>,
 }
 
@@ -214,17 +226,13 @@ impl Prepared {
         let kernel = Kernel::parse(file).map_err(|_| Refused::NotAKernel)?;
         let kept = KEPT.done().filter(|kept| kept.has_low_memory()).ok_or(Refused::Memory)?;
         let memory = kernel.memory();
-        let is_there = kept.memory.iter().any(|range| range.start <= memory.start && memory.end <= range.end);
+        // The firmware can have pieces of its own in what the boot loader gave to this kernel, which are as good.
+        let rest = memory.start.max(frames::end_of_image())..memory.end;
+        let is_there =
+            rest.is_empty() || kept.memory.iter().any(|range| range.start <= rest.start && rest.end <= range.end);
         let is_free = kept.images.iter().all(|image| image.end <= memory.start || memory.end <= image.start);
         if !is_there || !is_free || memory.end > LOWEST_NEW_PAGE - ROOM_FOR_THE_MAP {
-            return Err(Refused::Memory);
-        }
-        let mut tables = Runs(Vec::new());
-        for disk in sparse_disks() {
-            tables.0.push(run_away_from(&memory, disk.table_size(), ONE_GIB).ok_or(Refused::Memory)?);
-        }
-        let tags = kept.tags(command_line, &tables.0);
-        if tags.len() as u64 > TABLES - REPORT {
+            log!("[next] {memory:#x?} is not free: there {is_there}, without images {is_free}");
             return Err(Refused::Memory);
         }
         let pages = run_away_from(&memory, memory.end - memory.start, FOUR_GIB).ok_or(Refused::Memory)?;
@@ -235,12 +243,22 @@ impl Prepared {
                 to.copy_from_nonoverlapping(data.as_ptr(), data.len());
             }
         }
-        Ok(Self { pages, tables, memory, entry: kernel.entry(), tags })
+        Ok(Self { pages, memory, entry: kernel.entry(), command_line: command_line.to_vec() })
+    }
+
+    /// Nobody may write to the disks from here on.
+    fn hand_over(&self) -> Option<HandOver> {
+        let mut tables = Runs(Vec::new());
+        for disk in sparse_disks() {
+            tables.0.push(run_away_from(&self.memory, disk.table_size(), FOUR_GIB)?);
+        }
+        let tags = KEPT.done()?.tags(&self.command_line, &tables.0);
+        (tags.len() as u64 <= TABLES - REPORT).then_some(HandOver { tables, tags })
     }
 
     /// # Safety
     /// This is the only CPU that still runs, and its interrupts are off.
-    unsafe fn enter(&self) -> ! {
+    unsafe fn enter(&self, HandOver { tables: disks, tags }: &HandOver) -> ! {
         const PRESENT_WRITABLE: u64 = 0b11;
         const HUGE: u64 = 1 << 7;
         const ENTRIES: usize = 512;
@@ -263,10 +281,10 @@ impl Prepared {
             for index in 0..GIBIBYTES * ENTRIES {
                 tables.add(THIRD + index).write((index as u64) << 21 | HUGE | PRESENT_WRITABLE);
             }
-            for (disk, table) in sparse_disks().zip(&self.tables.0) {
+            for (disk, table) in sparse_disks().zip(&disks.0) {
                 disk.write_table(table.start);
             }
-            window::<u8>(REPORT).copy_from_nonoverlapping(self.tags.as_ptr(), self.tags.len());
+            window::<u8>(REPORT).copy_from_nonoverlapping(tags.as_ptr(), tags.len());
             let (start, end) = (&raw const next_start, &raw const next_end);
             window::<u8>(CODE).copy_from_nonoverlapping(start, end.addr() - start.addr());
             asm!(
@@ -323,17 +341,21 @@ pub fn prepare(path: &[u8], command_line: &[u8]) -> Result<Prepared, Refused> {
     Ok(prepared)
 }
 
-/// Comes back only when this task cannot get to the first CPU.
-pub fn start(prepared: &Prepared) {
+pub fn start(prepared: &Prepared) -> Refused {
     const FIRST_CPU: u32 = 1;
     // A start interrupt restarts the first CPU of the machine instead of parking it.
     if task::set_own_affinity(FIRST_CPU) != 0 || cpu::this() != 0 {
-        return log!("[next] this task cannot run on the first CPU");
+        log!("[next] this task cannot run on the first CPU");
+        return Refused::Memory;
     }
     log!("[next] starting the next kernel");
     storage::flush_all();
     // Another CPU that is parked in the middle of a change would leave half of it.
     let _still = (ext2::stop_changes(), boot_volume::stop_changes());
+    let Some(hand_over) = prepared.hand_over() else {
+        log!("[next] no room for what the next kernel has to know");
+        return Refused::Memory;
+    };
     serial::send_all_now();
     interrupt::disable();
     quiet_devices();
@@ -341,7 +363,7 @@ pub fn start(prepared: &Prepared) {
     local_apic::park_others();
     local_apic::stop_timer();
     // SAFETY: the others are parked, and interrupts are off.
-    unsafe { prepared.enter() }
+    unsafe { prepared.enter(&hand_over) }
 }
 
 #[cfg(test)]
@@ -357,6 +379,8 @@ mod tests {
             memory: vec![0..0x9_F000, 0x10_0000..0x8000_0000, 1 << 32..5 << 30],
             images: vec![0x4000_0000..0x4400_0000],
             framebuffer: Some(screen),
+            firmware_tables: Some(b"RSD PTR and so on".to_vec()),
+            firmware_memory: 0x8000_0000..0x8000_4000,
         };
         let table = 0x5000_0000..0x5000_0200;
         let tags = kept.tags(b"netcon nodisk", core::slice::from_ref(&table));
@@ -365,6 +389,8 @@ mod tests {
         assert_eq!(report.usable_memory(), kept.memory);
         assert_eq!(report.disk_images(), [kept.images[0].clone(), table]);
         assert_eq!(report.framebuffer, kept.framebuffer);
+        assert_eq!(report.firmware_memory, kept.firmware_memory);
+        assert_eq!(report.firmware_tables, kept.firmware_tables.as_deref());
         assert!(kept.has_low_memory());
     }
 }
