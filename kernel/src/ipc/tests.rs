@@ -310,7 +310,9 @@ impl Machine {
                 let (mut s, mut at): ([c_int; 2], [c_long; 2]) = ([0; 2], [0; 2]);
                 let (start, length) = (c_long::from(a * 10), c_long::from(b * 10));
                 match which {
-                    0 => self.result(status(lock_file(name, program, 1 << (len % 4) | (count & 4)).then_some(()))),
+                    0 => {
+                        self.result(status(lock_file(name, program.into(), 1 << (len % 4) | (count & 4)).then_some(())))
+                    }
                     1 | 2 => {
                         let range = Range { start, len: length };
                         self.result(status(lock_range(name, program, count % 3, range, nb != 0).then_some(())));

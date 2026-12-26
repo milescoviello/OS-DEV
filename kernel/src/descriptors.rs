@@ -20,6 +20,7 @@ use alloc::vec::Vec;
 use core::ffi::c_int;
 use core::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, Ordering::Relaxed};
 
+use crate::ipc::file_lock;
 use crate::lock::Lock;
 use crate::processes::limits::{self, Limit};
 use crate::processes::{MOST as MOST_PROCESSES, Process};
@@ -95,6 +96,14 @@ impl Open {
         let can_read = wanted & TO_READ != 0 && file.can_read(process);
         let can_write = wanted & TO_WRITE != 0 && file.can_write(process);
         [(TO_READ, can_read), (TO_WRITE, can_write)].iter().filter(|(_, is_so)| *is_so).map(|(bit, _)| bit).sum()
+    }
+}
+
+impl Drop for Open {
+    fn drop(&mut self) {
+        if matches!(self.kind, Kind::File(_)) {
+            file_lock::end_opening(self.id);
+        }
     }
 }
 
@@ -195,9 +204,16 @@ fn change(process: Process, number: c_int, change: impl FnOnce(&mut Descriptor))
     table(process).lock().0.get_mut(index(number)?)?.as_mut().map(change)
 }
 
+fn give_up(process: Process, descriptor: Descriptor) {
+    if let Kind::File(file) = &descriptor.open.kind {
+        file_lock::end_ranges(file.path().bytes(), process.id());
+    }
+}
+
 fn close(process: Process, number: c_int) -> Option<()> {
-    let descriptor = table(process).lock().0.get_mut(index(number)?)?.take();
-    descriptor.map(drop)
+    let descriptor = table(process).lock().0.get_mut(index(number)?)?.take()?;
+    give_up(process, descriptor);
+    Some(())
 }
 
 fn duplicate(process: Process, from: c_int, to: usize, ends_at_exec: bool) -> Option<c_int> {
@@ -207,7 +223,9 @@ fn duplicate(process: Process, from: c_int, to: usize, ends_at_exec: bool) -> Op
         table.make_room(to)?;
         table.0[to].replace(Descriptor { open, ends_at_exec })
     };
-    drop(before);
+    if let Some(before) = before {
+        give_up(process, before);
+    }
     Some(to as c_int)
 }
 
@@ -217,7 +235,7 @@ fn close_all(process: Process, is_wanted: impl Fn(&Descriptor) -> bool) {
         table.0.iter_mut().find(|place| place.as_ref().is_some_and(&is_wanted))?.take()
     };
     while let Some(descriptor) = take_next() {
-        drop(descriptor);
+        give_up(process, descriptor);
     }
 }
 

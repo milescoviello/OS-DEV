@@ -1,7 +1,7 @@
 FROM debian:12-slim
 ENV DEBIAN_FRONTEND=noninteractive
 RUN apt-get update -qq && apt-get install -y -qq --no-install-recommends \
-        ca-certificates curl xz-utils dropbear-bin openssh-sftp-server openssh-client git rsync python3 \
+        ca-certificates curl xz-utils tmux dropbear-bin openssh-sftp-server openssh-client git rsync python3 \
         gcc libc6-dev binutils make nasm nano less procps strace file e2fsprogs dosfstools mtools netcat-openbsd \
         libgtk-3-0 libdbus-1-3 libasound2 libx11-xcb1 libxt6 libxtst6 libpci3 fontconfig fonts-dejavu-core \
         fonts-liberation adwaita-icon-theme \
@@ -29,4 +29,5 @@ COPY profile.sh /etc/profile.d/osdev.sh
 RUN ln -s osboot /usr/local/sbin/reboot && ln -s osboot /usr/local/sbin/poweroff \
     && mkdir -p /root/.ssh /etc/dropbear /run /src /etc/openal && chmod 700 /root/.ssh \
     && python3 -c "open('/boot/grubenv', 'wb').write(b'# GRUB Environment Block\\ntries=0\\n'.ljust(1024, b'#'))" \
+    && echo 'APT::Sandbox::User "root";' > /etc/apt/apt.conf.d/90osdev \
     && printf '[general]\ndrivers = oss\n' > /etc/openal/alsoft.conf

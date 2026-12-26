@@ -162,6 +162,9 @@ pub trait FileSystem: Sync {
     fn place_of(&self, _: &Path) -> Option<Place> {
         None
     }
+    fn place_of_link(&self, _: &Path) -> Option<Place> {
+        None
+    }
     fn keeps_files(&self) -> bool {
         false
     }

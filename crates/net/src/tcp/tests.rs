@@ -154,6 +154,24 @@ fn a_closed_window_is_asked_with_one_byte() {
 }
 
 #[test]
+fn a_peer_with_a_whole_frame_hears_of_new_room() {
+    const LEFT: usize = 1407;
+    let ((mut connection, _), mut sent) = (open(), Vec::new());
+    let filled = usize::from(connection.receiver.window()) - LEFT;
+    let data = std::vec![7; filled];
+    let mut start = 0;
+    for part in data.chunks(1440) {
+        let segment = Segment { data: part, ..answer(100, Flags(Flags::ACK), 4000) };
+        connection.receive(&Segment { sequence: segment.sequence.plus(start), ..segment }, 0, &mut |_| {});
+        start += part.len();
+    }
+    assert_eq!(usize::from(connection.receiver.window()), LEFT);
+    let mut room = std::vec![0; filled];
+    assert_eq!(connection.read(&mut room, &mut |segment| sent.push(segment.window)), Read::Data(filled));
+    assert_eq!(sent, [connection.receiver.window()]);
+}
+
+#[test]
 fn an_end_that_stops_writing_can_still_read() {
     let (mut connection, mut sent) = open();
     connection.write(&[1; 10], 0, &mut |_| {});

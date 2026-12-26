@@ -13,7 +13,7 @@ use super::sound::Sound;
 use super::*;
 use crate::files::open_path::OpenPath;
 use crate::files::{self, Path};
-use crate::ipc::{named_pipe, pipe, terminal};
+use crate::ipc::{file_lock, named_pipe, pipe, terminal};
 use crate::render_node::{self, Node};
 use crate::signals::Signal;
 use crate::{memory_files, signals};
@@ -347,6 +347,10 @@ pub fn target_of(number: c_int) -> Option<Path> {
 /// Leads to the file even when it has another name by now, or none.
 pub fn path_of(number: c_int) -> Option<Path> {
     on_file(number, |file| Path::clone(file.path()))
+}
+
+pub fn lock_owner(number: c_int) -> Option<file_lock::Owner> {
+    Some(file_lock::owner_of_opening(own(number)?.id))
 }
 
 pub fn name_of(number: c_int) -> Option<Path> {

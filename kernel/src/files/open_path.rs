@@ -49,6 +49,20 @@ pub fn has_new_name(place: Place, name: &Path) {
     }
 }
 
+/// A path that does not go on to the target when it leads to a symbolic link.
+pub fn to_link_itself(name: &Path) -> Path {
+    let found = binds::resolve(name.bytes()).ok().and_then(|name| {
+        let (system, path) = directory::find(&name).ok()?;
+        by_number(system.place_of_link(&path)?)
+    });
+    found.unwrap_or_else(|| name.clone())
+}
+
+fn by_number(place: Place) -> Option<Path> {
+    let number = ext2::path_of(ext2::InodeNumber::new(place.inode)?);
+    Path::new(&[alloc::format!("/disk{}/", place.mount + 1).as_bytes(), &number]).ok()
+}
+
 fn add_user(place: Place, name: &Path) -> Option<()> {
     let mut open = OPEN.lock();
     if let Some(file) = open.iter_mut().find(|file| file.place == place) {
@@ -69,8 +83,7 @@ impl OpenPath {
     pub fn new(name: &[u8]) -> Option<Self> {
         let name = Path::new(&[name]).ok()?;
         let Some(place) = place_of(name.bytes()) else { return Some(Self { path: name, place: None }) };
-        let number = ext2::path_of(ext2::InodeNumber::new(place.inode)?);
-        let path = Path::new(&[alloc::format!("/disk{}/", place.mount + 1).as_bytes(), &number]).ok()?;
+        let path = by_number(place)?;
         add_user(place, &name)?;
         Some(Self { path, place: Some(place) })
     }

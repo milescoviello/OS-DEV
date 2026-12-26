@@ -63,10 +63,21 @@ pub fn has_graphics() -> bool {
     card().is_some()
 }
 
+/// The C library only starts a program in the background when `/dev/null` has the number that Linux gives it.
+const MEMORY_DEVICES: u64 = 1 << 8;
+const OWN_TERMINAL: u64 = 5 << 8;
+
 pub fn device_number(name: &[u8]) -> Option<u64> {
     match name {
         b"dri/renderD128" => has_graphics().then_some(GRAPHICS_NUMBER),
         b"dsp" => audio::is_there().then_some(SOUND_NUMBER),
+        b"null" => Some(MEMORY_DEVICES + 3),
+        b"zero" => Some(MEMORY_DEVICES + 5),
+        b"full" => Some(MEMORY_DEVICES + 7),
+        b"random" => Some(MEMORY_DEVICES + 8),
+        b"urandom" => Some(MEMORY_DEVICES + 9),
+        b"kmsg" => Some(MEMORY_DEVICES + 11),
+        b"tty" => Some(OWN_TERMINAL),
         _ => None,
     }
 }

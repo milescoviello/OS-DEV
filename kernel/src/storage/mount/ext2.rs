@@ -78,6 +78,10 @@ impl Files<'_> {
         (inode.mode() & KIND == REGULAR).then(|| number.get())
     }
 
+    pub fn link(self, path: &Path) -> Option<u32> {
+        self.volume.find_link(path.bytes()).ok().map(|node| node.number.get())
+    }
+
     pub fn delete_unnamed(self, inode: u32) -> Result<()> {
         self.change(|volume, now| volume.delete_unnamed(inode, now))
     }

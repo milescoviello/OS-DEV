@@ -12,8 +12,12 @@ use crate::report::Report;
 unsafe extern "C" {
     fn mkfifo(path: *const std::ffi::c_char, mode: u32) -> i32;
     fn chown(path: *const std::ffi::c_char, user: u32, group: u32) -> i32;
+    fn daemon(keeps_directory: i32, keeps_output: i32) -> i32;
+    fn lchown(path: *const std::ffi::c_char, user: u32, group: u32) -> i32;
+    fn utimensat(directory: i32, path: *const std::ffi::c_char, times: *const [i64; 2], flags: i32) -> i32;
     fn posix_fallocate(file: i32, offset: i64, len: i64) -> i32;
     fn fallocate(file: i32, mode: i32, offset: i64, len: i64) -> i32;
+    fn flock(file: i32, operation: i32) -> i32;
     fn signalfd(file: i32, mask: *const [u64; 16], flags: i32) -> i32;
     fn sigprocmask(how: i32, mask: *const [u64; 16], before: *mut [u64; 16]) -> i32;
 }
@@ -72,11 +76,70 @@ fn check_files(report: &mut Report) {
     std::fs::remove_file(&path).expect("unlink");
 }
 
+fn check_link_itself(report: &mut Report) {
+    let link = format!("{FOLDER}/to-nowhere");
+    std::os::unix::fs::symlink("nowhere", &link).expect("symlink");
+    // SAFETY: the path ends with a zero.
+    let changed = unsafe { lchown(c(&link).as_ptr(), u32::MAX, u32::MAX) };
+    let time = std::time::UNIX_EPOCH + Duration::from_secs(1_000_000);
+    let times = [[1_000_000_i64, 0]; 2];
+    // SAFETY: as above, and the kernel reads two times.
+    let timed = unsafe { utimensat(-100, c(&link).as_ptr(), times.as_ptr(), 0x100) };
+    let modified = std::fs::symlink_metadata(&link).and_then(|status| status.modified()).ok();
+    report.check_eq((changed, timed, modified), (0, 0, Some(time)), "a link has an owner and times of its own");
+    std::fs::remove_file(&link).expect("unlink");
+}
+
+fn check_locks(report: &mut Report) {
+    const WRITE: i16 = 1;
+    const SET_LOCK: i32 = 6;
+    const EXCLUSIVE_AT_ONCE: i32 = 2 | 4;
+    let path = format!("{FOLDER}/lock");
+    let open = || OpenOptions::new().create(true).append(true).open(&path).expect("open");
+    let lock_range = |file: &File| {
+        let whole = [WRITE, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0];
+        // SAFETY: the kernel reads one `struct flock`, which is 32 bytes.
+        i32::from(unsafe { fcntl(file.as_raw_fd(), SET_LOCK, whole.as_ptr().expose_provenance()) } != 0)
+    };
+    // SAFETY: this call takes no memory.
+    let lock_file = |file: &File| i32::from(unsafe { flock(file.as_raw_fd(), EXCLUSIVE_AT_ONCE) } != 0);
+
+    let (first, second) = (open(), open());
+    let own = lock_range(&first);
+    let of_child = in_child(|| lock_range(&open())).wait();
+    report.check_eq((own, of_child), (0, Exit(1)), "a range that a process has locked is taken");
+    drop(second);
+    report.check_eq(
+        in_child(|| lock_range(&open())).wait(),
+        Exit(0),
+        "...until it closes the file, wherever it is open",
+    );
+
+    let of_child = in_child(|| lock_file(&first)).wait();
+    let of_other = in_child(|| lock_file(&open())).wait();
+    report.check_eq((of_child, of_other), (Exit(0), Exit(1)), "a lock that a child takes for its parent stays");
+    drop(first);
+    report.check_eq(in_child(|| lock_file(&open())).wait(), Exit(0), "...until nobody has that opening any more");
+    std::fs::remove_file(&path).expect("unlink");
+}
+
 fn check_devices(report: &mut Report) {
     let full = OpenOptions::new().write(true).open("/dev/full").and_then(|mut full| full.write(b"x"));
     report.check_eq(full.map_err(|error| error.kind()), Err(ErrorKind::StorageFull), "/dev/full has no room");
     let random = OpenOptions::new().write(true).open("/dev/urandom").and_then(|mut random| random.write(b"x"));
     report.check_eq(random.ok(), Some(1), "/dev/urandom takes what is written");
+}
+
+fn check_background(report: &mut Report) {
+    const KEEPS_BOTH: i32 = 1;
+    let numbers = ["null", "zero", "full"].map(|name| {
+        let number = std::fs::metadata(format!("/dev/{name}")).map_or(0, |status| status.rdev());
+        (number >> 8, number & 0xFF)
+    });
+    report.check_eq(numbers, [(1, 3), (1, 5), (1, 7)], "devices have the numbers that they have on Linux");
+    // SAFETY: the child has one thread, and leaves right after the call.
+    let ending = in_child(|| i32::from(unsafe { daemon(KEEPS_BOTH, 0) } != 0)).wait();
+    report.check_eq(ending, Exit(0), "a program can go on in the background");
 }
 
 fn check_signals(report: &mut Report) {
@@ -126,7 +189,10 @@ pub fn check(report: &mut Report) {
     check_descriptors(report);
     check_named_pipe(report);
     check_files(report);
+    check_link_itself(report);
+    check_locks(report);
     check_devices(report);
+    check_background(report);
     check_signals(report);
     check_process_files(report);
 }
