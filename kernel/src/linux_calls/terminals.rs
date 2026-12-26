@@ -1,7 +1,7 @@
 use core::ffi::c_int;
 
 use super::errors::*;
-use super::{Arguments, calls};
+use super::{Arguments, calls, interfaces};
 use crate::descriptors::programs::{self as open_files, NoCount, Sort, set_ends_at_exec, set_waits, sort};
 use crate::ipc::terminal;
 use crate::render_node;
@@ -157,6 +157,7 @@ fn control(a: &Arguments) -> Result<c_int, Errno> {
         _ if matches!(sort, Some(Sort::Terminal)) => {
             control_terminal(a, request, open_files::inner_number(number).ok_or(EBADF)?)?;
         }
+        _ if matches!(sort, Some(Sort::Socket(_))) => interfaces::control(a, request)?,
         _ if is_console(number) => control_console(a, request)?,
         _ => return Err(ENOTTY),
     }

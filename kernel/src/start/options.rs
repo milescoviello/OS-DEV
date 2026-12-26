@@ -62,8 +62,16 @@ impl Options {
         options
     }
 
+    fn values(&self, name: &'static [u8]) -> impl Iterator<Item = &[u8]> {
+        self.line.0.split(|&byte| byte == b' ').filter_map(move |word| word.strip_prefix(name))
+    }
+
     pub fn variables(&self) -> impl Iterator<Item = &[u8]> {
-        self.line.0.split(|&byte| byte == b' ').filter_map(|word| word.strip_prefix(b"env="))
+        self.values(b"env=")
+    }
+
+    pub fn programs(&self) -> impl Iterator<Item = &[u8]> {
+        self.values(b"run=")
     }
 
     pub fn starts_browser(&self) -> bool {
@@ -80,6 +88,7 @@ impl Options {
 
     pub fn starts_linux(&self) -> bool {
         self.starts_browser()
+            || self.programs().next().is_some()
             || self.asks_claude()
             || self.lxabitest
             || self.lxbuildtest
@@ -112,6 +121,12 @@ mod tests {
         assert!(!options.nodisk && !options.probes && !options.lxgl && !options.starts_linux());
         assert_eq!(options.screen, [1280, 800]);
         assert!(options.variables().eq([&b"A=B=C"[..], b"D="]));
+    }
+
+    #[test]
+    fn a_program_on_the_line_starts_linux() {
+        let options = Options::parse(b"nonetdemo run=/bin/sh,/start.sh");
+        assert!(options.starts_linux() && options.programs().eq([&b"/bin/sh,/start.sh"[..]]));
     }
 
     #[test]

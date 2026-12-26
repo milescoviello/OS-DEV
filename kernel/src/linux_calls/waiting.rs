@@ -189,6 +189,7 @@ calls! {
     poll 7 waits |a| => poll(a, a.signed(2))?;
     sched_yield 24 |_a| => task::give_way();
     futex 202 |a| => use_futex(a)?;
+    epoll_create 213 |a| => { if a.int(0) <= 0 { return Err(EINVAL) }; open_files::new_epoll().ok_or(EMFILE)? };
     epoll_wait 232 waits |a| => wait_for_events(a, a.signed(3))?;
     epoll_ctl 233 |a| => change_epoll(a)?;
     ppoll 271 waits |a| => with_mask(a, 3, |a| poll(a, timeout(a, 2)?))?;

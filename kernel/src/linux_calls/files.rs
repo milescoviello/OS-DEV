@@ -303,6 +303,7 @@ calls! {
     readlinkat 267 |a| => read_link(a, a.int(0), 1)?;
     fchmodat 268 |_a| => ();
     faccessat 269 |a| => { status(&a.path_at(0, 1)?, true)?; };
+    faccessat2 439 |a| => { status(&a.path_at(0, 1)?, !a.flag(3, NO_FOLLOW))?; };
     utimensat 280 |a| => change_times(a)?;
     statx 332 |a| => { a.can_write::<Statx>(4)?; a.write(4, status_at(a, 2)?.statx())? };
 }

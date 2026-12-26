@@ -8,6 +8,7 @@ use std::sync::{Barrier, Mutex};
 use std::thread::{scope, sleep, spawn};
 use std::time::{Duration, Instant};
 
+use crate::linux::{ENODEV, result};
 use crate::report::Report;
 use crate::waits::{POLL_IN, POLL_OUT, state_of};
 
@@ -91,6 +92,43 @@ pub fn lxtcp(_: &[String]) -> i32 {
     let error = std::iter::repeat_with(|| client.write(&bytes)).find_map(Result::err).map(|error| error.kind());
     let is_soon = start.elapsed() < Duration::from_secs(1);
     report.check_eq((error, is_soon), (Some(WouldBlock), true), "a socket that does not wait says that nobody reads");
+    report.finish()
+}
+
+unsafe extern "C" {
+    fn ioctl(file: i32, request: u64, argument: *mut u8) -> i32;
+}
+
+type Interface = [u8; 40];
+
+fn ask(socket: &UdpSocket, request: u64, name: &[u8]) -> Result<[u8; 24], i32> {
+    let mut words: Interface = [0; 40];
+    words[..name.len()].copy_from_slice(name);
+    // SAFETY: each of these requests reads and writes one such structure.
+    result(unsafe { ioctl(socket.as_raw_fd(), request, words.as_mut_ptr()) })?;
+    Ok(words[16..].try_into().expect("24 bytes"))
+}
+
+pub fn lxif(_: &[String]) -> i32 {
+    const LIST: u64 = 0x8912;
+    let [flags, address, mask, index]: [u64; 4] = [0x8913, 0x8915, 0x891B, 0x8933];
+    const IS_LOOPBACK: u8 = 8;
+    let mut report = Report::new("LXIF");
+    let socket = UdpSocket::bind("0.0.0.0:0").expect("a socket");
+    let mut all: [Interface; 16] = [[0; 40]; 16];
+    let mut list = [size_of_val(&all) as u64, all.as_mut_ptr().addr() as u64];
+    // SAFETY: the kernel writes as many interfaces as fit.
+    let answer = result(unsafe { ioctl(socket.as_raw_fd(), LIST, list.as_mut_ptr().cast()) });
+    let count = list[0] as u32 as usize / size_of::<Interface>();
+    report.check(answer.is_ok() && count >= 1, format_args!("{count} interfaces are listed"));
+    let inside = all.iter().take(count).find(|one| one.starts_with(b"lo\0")).map(|one| &one[20..24]);
+    report.check_eq(inside, Some(&[127, 0, 0, 1][..]), "one of them is lo, with its address");
+    let content = |request| ask(&socket, request, b"lo");
+    report.check(content(flags).is_ok_and(|words| words[0] & IS_LOOPBACK != 0), "it leads back to this machine");
+    report.check(content(address).is_ok_and(|words| words[4..8] == [127, 0, 0, 1]), "it says its address alone");
+    report.check(content(mask).is_ok_and(|words| words[4..8] == [255, 0, 0, 0]), "...and its mask");
+    report.check(content(index).is_ok_and(|words| words[0] == 1), "...and its number");
+    report.check_eq(ask(&socket, flags, b"none7").err(), Some(ENODEV), "an unknown one is ENODEV");
     report.finish()
 }
 

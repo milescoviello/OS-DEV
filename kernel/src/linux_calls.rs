@@ -4,6 +4,7 @@ mod descriptors;
 mod entry;
 pub mod errors;
 mod files;
+mod interfaces;
 mod memory;
 mod messages;
 mod names;

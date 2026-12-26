@@ -452,6 +452,10 @@ pub fn addresses() -> (Address, Address, Address) {
     settings(|settings| (settings.own, settings.gateway, settings.name_server))
 }
 
+pub fn mask() -> net::Address {
+    settings(|settings| settings.mask)
+}
+
 pub fn own_address() -> net::Address {
     settings(|settings| settings.own)
 }
