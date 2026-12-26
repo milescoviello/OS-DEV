@@ -200,6 +200,12 @@ pub fn bytes_of_ram() -> u64 {
     FRAMES.lock().ram * PAGE
 }
 
+#[cfg(test)]
+pub fn end_of_image() -> u64 {
+    0
+}
+
+#[cfg(not(test))]
 pub fn end_of_image() -> u64 {
     unsafe extern "C" {
         static kernel_end: u8;
