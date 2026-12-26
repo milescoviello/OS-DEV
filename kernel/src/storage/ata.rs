@@ -15,7 +15,6 @@ pub use drive::*;
 pub use tests::{compare_dma as test_dma, use_cache as test_cache, write_past_128_gib as test_large_disk};
 
 const MOST_SECTORS: usize = 256;
-const MOST_CACHED_AT_ONCE: usize = 256;
 const LAST_SHORT_SECTOR: u64 = 1 << 28;
 const RETRIES: usize = 3;
 
@@ -192,8 +191,8 @@ pub fn read(drive: Drive, first: u64, out: &mut [u8]) -> Option<()> {
     }
     let first = first + known as u64;
     let result = read_from_drive(drive, first, rest);
-    if result.is_some() && rest.len() <= MOST_CACHED_AT_ONCE * SECTOR {
-        cache::keep(owner, first, rest);
+    if result.is_some() {
+        cache::keep_read(owner, first, rest);
     }
     STATISTICS.commands.fetch_add(1, Relaxed);
     STATISTICS.sectors.fetch_add((rest.len() / SECTOR) as u64, Relaxed);
@@ -207,16 +206,25 @@ pub fn read_directly(drive: Drive, first: u64, out: &mut [u8]) -> Option<()> {
     read_by_port(drive, first, out).ok()
 }
 
-pub fn write(drive: Drive, first: u64, data: &[u8]) -> Option<()> {
-    range(drive, first, data.len())?;
-    let _turn = TURN.lock();
-    cache::forget(drive.index() as u32, first, (data.len() / SECTOR) as u32);
+fn write_to_drive(drive: Drive, first: u64, data: &[u8]) -> Option<()> {
     if write_by_dma(drive, first, data).is_some() {
         STATISTICS.commands_by_dma.fetch_add(1, Relaxed);
         flush(drive, SHORT.flush);
         return Some(());
     }
     write_by_port(drive, first, data).ok()
+}
+
+/// `take` chooses what to write once it is this write's turn, so nobody reads those sectors in between.
+pub fn write_taken<'a>(drive: Drive, take: impl FnOnce() -> Option<(u64, &'a [u8])>) -> Option<Option<()>> {
+    let _turn = TURN.lock();
+    take().map(|(first, data)| write_to_drive(drive, first, data))
+}
+
+pub fn write(drive: Drive, first: u64, data: &[u8]) -> Option<()> {
+    range(drive, first, data.len())?;
+    let _turn = TURN.lock();
+    cache::write_through(drive.index() as u32, first, data, || write_to_drive(drive, first, data))
 }
 
 impl Disk for Drive {

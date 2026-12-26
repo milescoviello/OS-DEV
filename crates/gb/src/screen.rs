@@ -196,15 +196,12 @@ impl Screen {
 
     fn draw_map(&self, numbers: &mut [u8], has_second_map: bool, x: u8, y: u8) {
         let map = if has_second_map { 0x1C00 } else { 0x1800 } + usize::from(y / 8) * 32;
-        let mut x = x;
-        let mut pattern = self.pattern(self.memory[map + usize::from(x / 8)], y % 8);
-        for number in numbers {
-            *number = number_at(pattern, x % 8);
-            x = x.wrapping_add(1);
-            if x.is_multiple_of(8) {
-                pattern = self.pattern(self.memory[map + usize::from(x / 8)], y % 8);
-            }
+        let mut line = [0; WIDTH + 8];
+        for (column, tile) in line.as_chunks_mut().0.iter_mut().enumerate() {
+            let number = self.memory[map + (usize::from(x / 8) + column) % 32];
+            *tile = numbers_of(self.pattern(number, y % 8));
         }
+        numbers.copy_from_slice(&line[usize::from(x % 8)..][..numbers.len()]);
     }
 
     fn draw_line(&mut self) {
@@ -217,7 +214,7 @@ impl Screen {
         let shades =
             |colors: u8| core::array::from_fn::<_, 4, _>(|number| COLORS[usize::from(colors >> (2 * number) & 3)]);
         let shown = shades(self.colors[0]);
-        let mut pixels = numbers.map(|number| shown[usize::from(number)]);
+        let mut pixels = numbers.map(|number| shown[usize::from(number & 3)]);
         if self.control & HAS_SPRITES != 0 {
             let shown = [shades(self.colors[1]), shades(self.colors[2])];
             self.draw_sprites(&numbers, &mut pixels, &shown);
@@ -254,19 +251,35 @@ impl Screen {
             let tile = if height == 16 { tile & 0xFE } else { tile };
             let pattern = self.pattern_at(usize::from(tile) * 16 + usize::from(row) * 2);
             let shown = &shown[usize::from(flags & SECOND_COLORS != 0)];
-            for column in 0..8 {
-                let Some(at) = (usize::from(x) + usize::from(column)).checked_sub(8).filter(|&at| at < WIDTH) else {
-                    continue;
-                };
-                let number = number_at(pattern, if flags & FLIPPED_ACROSS != 0 { 7 - column } else { column });
-                if number != 0 && (flags & BEHIND == 0 || background[at] == 0) {
-                    pixels[at] = shown[usize::from(number)];
+            let mut numbers = numbers_of(pattern);
+            if flags & FLIPPED_ACROSS != 0 {
+                numbers.reverse();
+            }
+            for (at, number) in (usize::from(x)..).zip(numbers).filter(|(_, number)| *number != 0) {
+                let Some(at) = at.checked_sub(8).filter(|&at| at < WIDTH) else { continue };
+                if flags & BEHIND == 0 || background[at] == 0 {
+                    pixels[at] = shown[usize::from(number & 3)];
                 }
             }
         }
     }
 }
 
-fn number_at([low, high]: [u8; 2], column: u8) -> u8 {
-    (high << column >> 7) << 1 | low << column >> 7
+/// One byte for each bit, the highest bit first.
+const SPREAD: [u64; 256] = {
+    let mut table = [0; 256];
+    let mut byte = 0;
+    while byte < 256 {
+        let mut bit = 0;
+        while bit < 8 {
+            table[byte] |= (byte as u64 >> (7 - bit) & 1) << (8 * bit);
+            bit += 1;
+        }
+        byte += 1;
+    }
+    table
+};
+
+fn numbers_of([low, high]: [u8; 2]) -> [u8; 8] {
+    (SPREAD[usize::from(low)] | SPREAD[usize::from(high)] << 1).to_le_bytes()
 }

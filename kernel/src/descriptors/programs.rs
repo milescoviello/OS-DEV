@@ -19,6 +19,7 @@ use abi::epoll_event;
 const O_WRONLY: c_int = 1;
 /// Programs of this system open every file to read, too, so their calls have no flag for this.
 pub const NOT_TO_READ: c_int = 1 << 30;
+pub const FLUSHED: c_int = 1 << 29;
 const O_APPEND: c_int = 2;
 const O_TRUNC: c_int = 4;
 const O_CREAT: c_int = 8;
@@ -54,7 +55,8 @@ fn open_file(path: &[u8], flags: c_int) -> Option<RegularFile> {
             0
         }
     };
-    let access = Access { may_read: flags & NOT_TO_READ == 0, may_write, appends };
+    let is_flushed = flags & FLUSHED != 0;
+    let access = Access { may_read: flags & NOT_TO_READ == 0, may_write, appends, is_flushed };
     Some(RegularFile::new(Path::new(&[path]).ok()?, if appends { size } else { 0 }, access))
 }
 
@@ -257,10 +259,11 @@ pub fn terminal_number(number: c_int) -> Option<c_int> {
 }
 
 pub fn access(number: c_int) -> Option<Access> {
+    let both = Access { may_read: true, may_write: true, appends: false, is_flushed: false };
     Some(match &own(number)?.kind {
         Kind::File(file) => file.access(),
-        Kind::Pipe(pipe) => Access { may_read: !pipe.is_write_end(), may_write: pipe.is_write_end(), appends: false },
-        _ => Access { may_read: true, may_write: true, appends: false },
+        Kind::Pipe(pipe) => Access { may_read: !pipe.is_write_end(), may_write: pipe.is_write_end(), ..both },
+        _ => both,
     })
 }
 

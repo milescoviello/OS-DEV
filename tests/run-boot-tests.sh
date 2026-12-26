@@ -110,7 +110,7 @@ require_either "boot network self-test finished" \
                "'[net] boot network self-test finished' (printed on EVERY path)" \
                "the boot network self-test RETURNED (it did not hang mid-handshake)"
 require "mounted FAT32 volume"               "FAT32 mount"
-    require "ATA read cache: fill+hit+write-invalidate coherent"  "ATA single-sector read cache (fill/hit/write-invalidate coherence, M1855)"
+    require "ATA read cache: fill, hit and write are coherent"  "ATA single-sector read cache (fill/hit/write coherence, M1855)"
     require "I/O APIC at 0x"  "I/O APIC detected + mapped + routing primitives verified (M1856)"
     require "routed via the I/O APIC"          "ISA IRQs (PIT/keyboard/serial) moved onto the I/O APIC + LAPIC-EOI (live delivery, M1857/M1890)"
     require "polarity/trigger from the ACPI MADT"  "redirection entries honour the MADT override flags, not assumed edge/active-high (M1890)"

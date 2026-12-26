@@ -282,7 +282,10 @@ pub fn receive_file(number: c_int) -> Option<Arc<Open>> {
 }
 
 pub fn receive_read_file(number: c_int) -> Option<Arc<Open>> {
-    let passed = with(number, None, |own, _| if own.has_read_file() { own.files.pop_front() } else { None });
+    let passed = with(number, None, |own, peer| {
+        peer.writers.wake();
+        if own.has_read_file() { own.files.pop_front() } else { None }
+    });
     passed.map(|passed| passed.file)
 }
 
@@ -294,8 +297,22 @@ pub fn has_read_file(number: c_int) -> bool {
     with(number, false, |own, _| own.has_read_file())
 }
 
-pub fn room_for_files() -> usize {
-    ALL.lock().room_for_files()
+/// The files of a message go before its bytes, so both must fit before the first of them goes. Only the reader of this
+/// connection wakes the writer: when other connections hold all the places, waiting could take forever.
+pub fn wait_for_room(number: c_int, len: usize, files: usize, wait: Wait) -> Step {
+    let mut all = ALL.lock();
+    let has_places = all.room_for_files() >= files;
+    let Some((own, peer)) = End::from_number(number).and_then(|end| all.sides(end)) else { return FAILED };
+    own.writers.leave();
+    let is_over = peer.is_closed || own.has_stopped_writing;
+    if is_over || has_places && peer.incoming.room() >= len.min(ROOM) {
+        return Step::Done(Ok(0));
+    }
+    if !has_places && peer.files.is_empty() {
+        return Step::Done(Err(Refusal::TryAgain));
+    }
+    own.writers.join_if(wait);
+    Step::Blocked { moved: 0 }
 }
 
 pub fn stop_writing(number: c_int) -> Option<()> {

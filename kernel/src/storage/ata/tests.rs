@@ -140,7 +140,7 @@ pub fn use_cache() {
     drive.write(last, &saved);
     let (hits, misses) = cache::hits_and_misses();
     if is_coherent && hits > before {
-        log!("[ ok ] ATA read cache: fill+hit+write-invalidate coherent ({hits} hits, {misses} misses).\n");
+        log!("[ ok ] ATA read cache: fill, hit and write are coherent ({hits} hits, {misses} misses).\n");
     } else {
         log!("[ata-cache] FAIL: coherent={is_coherent} hits+{}\n", hits - before);
     }

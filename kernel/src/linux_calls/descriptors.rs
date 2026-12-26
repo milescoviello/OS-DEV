@@ -8,7 +8,7 @@ use crate::descriptors::programs::{self as open_files, Sort, State, set_ends_at_
 use crate::descriptors::{Refusal, transfer};
 use crate::ipc::file_lock::{self, Range};
 use crate::lock::with_interrupts;
-use crate::user;
+use crate::{storage, user};
 use abi::{EFD_CLOEXEC, EFD_NONBLOCK, EFD_SEMAPHORE, flock};
 
 const DUPLICATE: c_int = 0;
@@ -34,11 +34,11 @@ pub fn write(a: &Arguments, number: c_int, data: &[u8]) -> Result<usize, Errno> 
         handles::print(a.process()?, data);
         return Ok(data.len());
     }
-    write_some(number, data)
+    write_some(number, data, true)
 }
 
-pub fn write_some(number: c_int, data: &[u8]) -> Result<usize, Errno> {
-    let len = transfer::write(number, data)?;
+pub fn write_some(number: c_int, data: &[u8], waits: bool) -> Result<usize, Errno> {
+    let len = transfer::write_part(number, data, waits)?;
     let is_local = || matches!(sort(number), Some(Sort::Socket(State::Local { .. })));
     if len == 0 && !data.is_empty() && is_local() { Err(EAGAIN) } else { Ok(len) }
 }
@@ -277,6 +277,11 @@ fn new_watches(a: &Arguments) -> Result<c_int, Errno> {
     Ok(number)
 }
 
+fn flush(a: &Arguments) -> Result<(), Errno> {
+    sort(a.int(0)).ok_or(EBADF)?;
+    storage::flush_all().then_some(()).ok_or(EIO)
+}
+
 calls! {
     read 0 |a| => read_all(a)?;
     write 1 |a| => user::take_in_parts(a.word(1), length(a, 2)?, |data, _| write(a, a.int(0), data))?;
@@ -292,9 +297,11 @@ calls! {
     sendfile 40 |a| => send_file(a)?;
     fcntl 72 |a| => control(a)?;
     flock 73 |a| => lock_file(a)?;
-    fsync 74 |a| => { sort(a.int(0)).ok_or(EBADF)?; };
-    fdatasync 75 |a| => { sort(a.int(0)).ok_or(EBADF)?; };
+    fsync 74 |a| => flush(a)?;
+    fdatasync 75 |a| => flush(a)?;
     ftruncate 77 |a| => open_files::resize(a.int(0), a.signed(1)).ok_or(EINVAL)?;
+    sync 162 |_a| => { storage::flush_all(); };
+    syncfs 306 |a| => flush(a)?;
     readahead 187 |_a| => ();
     fadvise64 221 |_a| => ();
     inotify_add_watch 254 |a| => open_files::watch_path(a.int(0), a.path(1)?.bytes(), a.word(2) as u32).ok_or(ENOENT)?;

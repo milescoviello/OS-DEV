@@ -38,7 +38,7 @@ use tests::sleep_until_woken;
 
 const LARGEST_RECEIVED: usize = 1600;
 const FRAMES_AT_ONCE: usize = 64;
-const MOST_LOOPING: usize = 64;
+const MOST_LOOPING: usize = 256;
 const MOST_ECHOES: usize = 16;
 const MOST_REQUESTS: usize = 64;
 const MOST_CONNECTIONS: usize = 256;
@@ -69,6 +69,13 @@ struct Entry {
     connection: Connection,
     ends_at: Option<u64>,
     is_closed: bool,
+    is_accepted: bool,
+}
+
+impl Entry {
+    fn waits_on(&self, port: u16) -> bool {
+        !self.is_accepted && self.own_port == port && !self.connection.is_answering()
+    }
 }
 
 struct Request {
@@ -90,6 +97,7 @@ struct Network {
     wire: Wire,
     datagrams: VecDeque<Datagram>,
     echoes: VecDeque<(Address, u16)>,
+    listeners: Vec<u16>,
     requests: VecDeque<Request>,
     connections: Vec<Entry>,
     last_id: u32,
@@ -112,6 +120,7 @@ static NETWORK: TaskLock<Network> = TaskLock::new(Network {
     },
     datagrams: VecDeque::new(),
     echoes: VecDeque::new(),
+    listeners: Vec::new(),
     requests: VecDeque::new(),
     connections: Vec::new(),
     last_id: 0,
@@ -223,15 +232,18 @@ impl Network {
     }
 
     fn receive_segment(&mut self, packet: &Packet, segment: &Segment, now: u64) {
-        let Self { wire, connections, requests, .. } = self;
+        let Self { wire, listeners, connections, requests, .. } = self;
         let ends = (packet.from, segment.from_port, segment.to_port);
         if let Some(entry) = connections.iter_mut().find(|entry| (entry.route.to, entry.port, entry.own_port) == ends) {
             let Entry { route, connection, .. } = entry;
             connection.receive(segment, now, &mut |segment| wire.send_segment(route, segment));
         } else if segment.flags.asks_for_a_connection() {
+            let route = Route { own: packet.to, ..wire.route_with(packet.from, packet.from_mac) };
+            if listeners.contains(&segment.to_port) {
+                return self.answer_for_listener(route, segment, now);
+            }
             let is_known = |request: &Request| (request.route.to, request.port, request.own_port) == ends;
             requests.retain(|request| !is_known(request) && now - request.at < REQUEST_MS);
-            let route = Route { own: packet.to, ..wire.route_with(packet.from, packet.from_mac) };
             let (own_port, port, sequence) = (segment.to_port, segment.from_port, segment.sequence);
             let request = Request { route, own_port, port, sequence, window: segment.window, at: now };
             push_newest(requests, MOST_REQUESTS, request);
@@ -256,10 +268,23 @@ impl Network {
             connection.tick(now, &mut |segment| wire.send_segment(route, segment));
         }
         connections.retain(|entry| {
-            let is_done = entry.is_closed && entry.connection.is_over();
+            let is_done = (entry.is_closed || !entry.is_accepted) && entry.connection.is_over();
             !is_done && entry.ends_at.is_none_or(|at| now < at)
         });
         has_news
+    }
+
+    /// What this machine sends to itself is there at once. Waiting for the next look at the network took a tick per round.
+    fn deliver_inside(&mut self, now: u64) -> bool {
+        const MOST_FRAMES: usize = 1024;
+        let mut count = 0;
+        while count < MOST_FRAMES
+            && let Some(frame) = self.wire.looping.pop_front()
+        {
+            self.receive(&frame, now);
+            count += 1;
+        }
+        count > 0
     }
 
     fn add_connection(
@@ -269,14 +294,15 @@ impl Network {
         port: u16,
         ends_at: Option<u64>,
         start: impl FnOnce(&mut dyn FnMut(&Segment)) -> Connection,
-    ) -> Option<u32> {
+    ) -> Option<&mut Entry> {
         if self.connections.len() >= MOST_CONNECTIONS || self.connections.try_reserve(1).is_err() {
             return None;
         }
         let connection = start(&mut |segment| self.wire.send_segment(&route, segment));
         self.last_id = self.last_id.wrapping_add(1).max(1);
-        self.connections.push(Entry { id: self.last_id, route, own_port, port, connection, ends_at, is_closed: false });
-        Some(self.last_id)
+        let (id, is_closed, is_accepted) = (self.last_id, false, true);
+        self.connections.push(Entry { id, route, own_port, port, connection, ends_at, is_closed, is_accepted });
+        self.connections.last_mut()
     }
 
     fn ask_for_connection(&mut self, route: Route, port: u16, now: u64) -> Option<u32> {
@@ -287,9 +313,31 @@ impl Network {
         let own_port = (0..PORTS).map(|step| FIRST_PORT + (start + step) % PORTS).find(|port| !is_used(port))?;
         let first = Sequence(random_number());
         // `Stream::keep` takes its end back. A task that is stopped before that never closes it.
-        self.add_connection(route, own_port, port, Some(now + ABANDONED_MS), |mut send| {
+        let entry = self.add_connection(route, own_port, port, Some(now + ABANDONED_MS), |mut send| {
             Connection::ask(own_port, port, first, now, &mut send)
-        })
+        });
+        entry.map(|entry| entry.id)
+    }
+
+    /// A program can connect to its own server before it accepts, so the connection must not wait for that.
+    fn answer_for_listener(&mut self, route: Route, asked: &Segment, now: u64) {
+        let (own_port, first) = (asked.to_port, Sequence(random_number()));
+        let waiting = self.connections.iter().filter(|entry| !entry.is_accepted && entry.own_port == own_port);
+        if waiting.count() >= MOST_REQUESTS {
+            return;
+        }
+        let answer = |mut send: &mut dyn FnMut(&Segment)| Connection::answer(asked, first, now, &mut send);
+        if let Some(entry) = self.add_connection(route, own_port, asked.from_port, None, answer) {
+            entry.is_accepted = false;
+        }
+    }
+
+    fn accept(&mut self, port: u16, now: u64) -> Option<u32> {
+        let Some(entry) = self.connections.iter_mut().find(|entry| entry.waits_on(port)) else {
+            return self.answer_request(port, now);
+        };
+        entry.is_accepted = true;
+        Some(entry.id)
     }
 
     fn answer_request(&mut self, own_port: u16, now: u64) -> Option<u32> {
@@ -298,7 +346,8 @@ impl Network {
         let (acknowledged, flags) = (Sequence(0), Flags(Flags::SYN));
         let asked = Segment { from_port: port, to_port: own_port, sequence, acknowledged, flags, window, data: &[] };
         let first = Sequence(random_number());
-        self.add_connection(route, own_port, port, None, |mut send| Connection::answer(&asked, first, now, &mut send))
+        let answer = |mut send: &mut dyn FnMut(&Segment)| Connection::answer(&asked, first, now, &mut send);
+        self.add_connection(route, own_port, port, None, answer).map(|entry| entry.id)
     }
 }
 
@@ -317,8 +366,9 @@ fn with<T>(run: impl FnOnce(&mut Network, u64) -> T) -> T {
     with_interrupts(|| {
         let mut network = NETWORK.lock();
         let now = timer::ms();
-        let has_news = network.work(now);
+        let mut has_news = network.work(now);
         let result = run(&mut network, now);
+        has_news |= network.deliver_inside(now);
         drop(network);
         if has_news {
             wake_waiting();

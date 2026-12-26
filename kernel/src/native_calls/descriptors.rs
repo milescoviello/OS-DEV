@@ -8,13 +8,18 @@ use crate::lock::with_interrupts;
 use crate::processes::end_if_killed;
 use crate::signals::{self, settings::change_mask};
 use crate::task;
-use crate::{timer, user, window};
+use crate::{storage, timer, user, window};
 use abi::{O_CLOEXEC, epoll_event, flock};
 
 const POLL_ENTRY: u64 = 8;
 const MOST_POLLED: c_int = 64;
 const TO_READ: u32 = 1;
 const TO_WRITE: u32 = 4;
+
+fn flush(number: c_int) -> Option<()> {
+    own::is_file(number)?;
+    storage::flush_all().then_some(())
+}
 
 fn write(a: &Arguments) -> Option<i64> {
     let (process, number) = (a.process?, a.int(0));
@@ -280,10 +285,10 @@ calls! {
     SYS_openat RPATH |a| => own::open(super::files::path_at(a, 0, 1)?.as_c(), a.int(2))?;
     SYS_lseek STDIO |a| => own::seek(a.int(0), a.signed(1), a.int(2));
     SYS_ftruncate NOTHING |a| => own::resize(a.int(0), a.signed(1));
-    SYS_fsync WPATH |a| => own::is_file(a.int(0));
-    SYS_fdatasync WPATH |a| => own::is_file(a.int(0));
-    SYS_sync_file_range WPATH |a| => own::is_file(a.int(0));
-    SYS_sync WPATH |_a| => ();
+    SYS_fsync WPATH |a| => flush(a.int(0));
+    SYS_fdatasync WPATH |a| => flush(a.int(0));
+    SYS_sync_file_range WPATH |a| => flush(a.int(0));
+    SYS_sync WPATH |_a| => { storage::flush_all(); };
     SYS_futimens WPATH |a| => own::set_times_of(a.int(0), a.signed(1), a.signed(2));
     SYS_sendfile NOTHING |a| => send_file(a)?;
     SYS_splice NOTHING |a| => own::move_between_pipes(a.int(0), a.int(1), a.word(2), true);

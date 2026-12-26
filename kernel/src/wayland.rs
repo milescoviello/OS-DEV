@@ -161,9 +161,13 @@ pub fn start() -> Option<()> {
     Some(())
 }
 
-pub fn is_page_shown(color: u32) -> bool {
-    const MOST_OF_IT: u32 = 50;
-    static IS_REPORTED: AtomicBool = AtomicBool::new(false);
+const MOST_OF_A_PAGE: u32 = 50;
+
+pub fn shows_page(color: u32) -> bool {
+    with_server(|server| server.page_with(color).is_some_and(|page| page.percent >= MOST_OF_A_PAGE))
+}
+
+pub fn report_page(color: u32) -> bool {
     with_server(|server| {
         let Some(page) = server.page_with(color) else {
             log!("[page] no client has a window");
@@ -172,10 +176,7 @@ pub fn is_page_shown(color: u32) -> bool {
         let [width, height] = page.size;
         let title = server.title(page.client).escape_ascii();
         log!("[page] client {} ('{title}') {width}x{height}, {} layer(s)", page.client, page.layers);
-        let is_shown = page.percent >= MOST_OF_IT;
-        if is_shown && !IS_REPORTED.swap(true, Relaxed) {
-            log!("[time] PAGE ON SCREEN at {} ms since boot", timer::ms());
-        }
+        let is_shown = page.percent >= MOST_OF_A_PAGE;
         let verdict = if is_shown { "the PAGE is on screen" } else { "only the CHROME" };
         log!("[page] VERDICT: {verdict} -- {}% of the content area is {color:06x}", page.percent);
         is_shown

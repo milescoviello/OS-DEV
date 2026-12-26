@@ -24,11 +24,19 @@ pub struct Receiver {
     too_early: Vec<Piece>,
     ends_at: Option<Sequence>,
     is_finished: bool,
+    is_stopped: bool,
 }
 
 impl Receiver {
     pub fn new(next: Sequence) -> Self {
-        Self { next, ready: VecDeque::new(), too_early: Vec::new(), ends_at: None, is_finished: false }
+        Self {
+            next,
+            ready: VecDeque::new(),
+            too_early: Vec::new(),
+            ends_at: None,
+            is_finished: false,
+            is_stopped: false,
+        }
     }
 
     pub fn next(&self) -> Sequence {
@@ -41,6 +49,14 @@ impl Receiver {
 
     pub fn is_finished(&self) -> bool {
         self.is_finished
+    }
+
+    pub fn stop(&mut self) {
+        self.is_stopped = true;
+    }
+
+    pub fn has_no_more(&self) -> bool {
+        self.is_finished || self.is_stopped
     }
 
     pub fn window(&self) -> u16 {

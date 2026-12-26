@@ -1,5 +1,3 @@
-use core::sync::atomic::{AtomicI64, Ordering::Relaxed};
-
 use super::descriptors::set_flags;
 use super::errors::*;
 use super::files::{CLOSE_AT_EXEC, DO_NOT_WAIT};
@@ -18,14 +16,8 @@ const US_PER_TICK: u64 = US_PER_SECOND as u64 / timer::HZ;
 
 pub type Time = [i64; 2];
 
-/// Reading the clock chip is slow, so it is asked once.
 pub fn now_seconds() -> i64 {
-    static STARTED: AtomicI64 = AtomicI64::new(0);
-    let running = (timer::ms() / 1000).cast_signed();
-    if STARTED.load(Relaxed) == 0 {
-        STARTED.store(i64::from(clock_chip::seconds()) - running, Relaxed);
-    }
-    STARTED.load(Relaxed) + running
+    clock_chip::seconds().into()
 }
 
 pub fn now_ms(is_real_time: bool) -> i64 {

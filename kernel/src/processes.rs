@@ -59,6 +59,7 @@ struct Place {
     stage: AtomicU8,
     is_killed: AtomicBool,
     is_linux: AtomicBool,
+    runs_program_of_parent: AtomicBool,
     holds_parent: AtomicBool,
     id: AtomicI32,
     parent: AtomicI32,
@@ -102,6 +103,7 @@ impl Place {
         stage: AtomicU8::new(Stage::Free as u8),
         is_killed: AtomicBool::new(false),
         is_linux: AtomicBool::new(false),
+        runs_program_of_parent: AtomicBool::new(false),
         holds_parent: AtomicBool::new(false),
         id: AtomicI32::new(0),
         parent: AtomicI32::new(0),
@@ -224,7 +226,9 @@ impl Process {
     }
 
     fn release_parent(self) {
-        self.0.holds_parent.store(false, Release);
+        if self.0.holds_parent.swap(false, AcqRel) {
+            wait::child_changed(self);
+        }
     }
 
     fn is_at(self, stage: Stage) -> bool {
@@ -308,6 +312,10 @@ impl Process {
 
     pub fn is_linux(self) -> bool {
         self.0.is_linux.load(Relaxed)
+    }
+
+    pub fn runs_program_of_parent(self) -> bool {
+        self.0.runs_program_of_parent.load(Relaxed)
     }
 
     pub fn shown_in(self) -> Option<Self> {

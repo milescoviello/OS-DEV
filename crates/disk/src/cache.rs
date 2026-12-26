@@ -4,6 +4,7 @@ use crate::{SECTOR, Sector};
 
 const NONE: u32 = u32::MAX;
 const PASSES: usize = 3;
+const SLOTS_PER_WAITING: usize = 4;
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub struct Key {
@@ -17,6 +18,13 @@ struct Slot {
     next: u32,
     was_read: bool,
     was_read_twice: bool,
+    place_in_waiting: u32,
+}
+
+impl Slot {
+    fn waits(&self) -> bool {
+        self.place_in_waiting != NONE
+    }
 }
 
 #[derive(Clone, Copy, Default)]
@@ -31,6 +39,7 @@ pub struct Cache {
     slots: Vec<Slot>,
     data: Vec<Sector>,
     first_of_hash: Vec<u32>,
+    waiting: Vec<u32>,
     hand: usize,
     counts: Counts,
 }
@@ -50,6 +59,7 @@ impl Cache {
             slots: Vec::new(),
             data: Vec::new(),
             first_of_hash: Vec::new(),
+            waiting: Vec::new(),
             hand: 0,
             counts: Counts { hits: 0, misses: 0, evicted: 0 },
         }
@@ -57,11 +67,14 @@ impl Cache {
 
     pub fn new(sectors: usize) -> Option<Self> {
         assert!(sectors.is_power_of_two() && sectors < NONE as usize);
-        let unused = Slot { key: None, next: NONE, was_read: false, was_read_twice: false };
+        let unused = Slot { key: None, next: NONE, was_read: false, was_read_twice: false, place_in_waiting: NONE };
+        let mut waiting = Vec::new();
+        waiting.try_reserve_exact(sectors / SLOTS_PER_WAITING).ok()?;
         Some(Self {
             slots: filled(unused, sectors)?,
             data: filled([0; SECTOR], sectors)?,
             first_of_hash: filled(NONE, sectors)?,
+            waiting,
             ..Self::empty()
         })
     }
@@ -102,7 +115,18 @@ impl Cache {
         self.chain(key).find(|&at| self.slots[at].key == Some(key))
     }
 
+    fn stop_waiting(&mut self, at: usize) {
+        let place = core::mem::replace(&mut self.slots[at].place_in_waiting, NONE);
+        if place != NONE {
+            self.waiting.swap_remove(place as usize);
+            if let Some(&moved) = self.waiting.get(place as usize) {
+                self.slots[moved as usize].place_in_waiting = place;
+            }
+        }
+    }
+
     fn remove(&mut self, at: usize) {
+        self.stop_waiting(at);
         let Some(key) = self.slots[at].key.take() else { return };
         let next = self.slots[at].next;
         let before = self.chain(key).take_while(|&other| other != at).last();
@@ -120,6 +144,9 @@ impl Cache {
             let at = self.hand;
             self.hand = (at + 1) % self.slots.len();
             let slot = &mut self.slots[at];
+            if slot.waits() {
+                continue;
+            }
             if slot.key.is_none() || !(core::mem::take(&mut slot.was_read) || core::mem::take(&mut slot.was_read_twice))
             {
                 return at;
@@ -140,11 +167,8 @@ impl Cache {
         Some(&self.data[at])
     }
 
-    pub fn put(&mut self, key: Key, data: &Sector) {
-        if self.slots.is_empty() {
-            return;
-        }
-        let at = self.find(key).unwrap_or_else(|| {
+    fn place_for(&mut self, key: Key) -> usize {
+        self.find(key).unwrap_or_else(|| {
             let at = self.free_slot();
             if self.slots[at].key.is_some() {
                 self.remove(at);
@@ -152,10 +176,59 @@ impl Cache {
             }
             let hash = self.hash(key);
             let next = core::mem::replace(&mut self.first_of_hash[hash], at as u32);
-            self.slots[at] = Slot { key: Some(key), next, was_read: false, was_read_twice: false };
+            self.slots[at] =
+                Slot { key: Some(key), next, was_read: false, was_read_twice: false, place_in_waiting: NONE };
             at
-        });
+        })
+    }
+
+    pub fn put(&mut self, key: Key, data: &Sector) {
+        if self.slots.is_empty() {
+            return;
+        }
+        let at = self.place_for(key);
+        let is_older = self.slots[at].waits();
+        if !is_older {
+            self.data[at] = *data;
+        }
+    }
+
+    pub fn put_waiting(&mut self, key: Key, data: &Sector) -> bool {
+        let is_waiting = self.waiting(key).is_some();
+        if !is_waiting && self.waiting.len() >= self.slots.len() / SLOTS_PER_WAITING {
+            return false;
+        }
+        let at = self.place_for(key);
+        if !is_waiting {
+            self.slots[at].place_in_waiting = self.waiting.len() as u32;
+            self.waiting.push(at as u32);
+        }
         self.data[at] = *data;
+        true
+    }
+
+    fn waiting_slot(&self, key: Key) -> Option<usize> {
+        self.find(key).filter(|&at| self.slots[at].waits())
+    }
+
+    pub fn waiting(&self, key: Key) -> Option<&Sector> {
+        self.waiting_slot(key).map(|at| &self.data[at])
+    }
+
+    pub fn take_waiting(&mut self, owner: u32, out: &mut [Sector]) -> Option<(u64, usize)> {
+        let of_owner = |&at: &u32| self.slots[at as usize].key.filter(|key| key.owner == owner);
+        let Key { sector: some, .. } = self.waiting.iter().rev().find_map(of_owner)?;
+        let slot = |cache: &Self, sector| cache.waiting_slot(Key { owner, sector });
+        let before = (0..some).rev().take(out.len() - 1).take_while(|&sector| slot(self, sector).is_some()).count();
+        let first = some - before as u64;
+        let mut count = 0;
+        for (sector, out) in (first..).zip(out) {
+            let Some(at) = slot(self, sector) else { break };
+            *out = self.data[at];
+            self.stop_waiting(at);
+            count += 1;
+        }
+        Some((first, count))
     }
 
     pub fn forget(&mut self, first: Key, count: u32) {
@@ -183,6 +256,7 @@ impl Cache {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use alloc::vec;
     use testkit::{Fold, Recording, Rng};
 
     #[test]
@@ -213,5 +287,44 @@ mod tests {
             recording.check_fold(&alloc::format!("round {round}"), &mut fold);
         }
         recording.finish();
+    }
+
+    #[test]
+    fn writes_wait_in_the_cache_and_leave_in_runs() {
+        let mut cache = Cache::new(256).unwrap();
+        let key = |sector| Key { owner: 1, sector };
+        for sector in [12, 10, 11, 40, 13] {
+            assert!(cache.put_waiting(key(sector), &[1; SECTOR]));
+        }
+        assert!(cache.put_waiting(key(11), &[2; SECTOR]));
+        assert!(cache.put_waiting(Key { owner: 2, sector: 14 }, &[3; SECTOR]));
+        cache.put(key(11), &[9; SECTOR]);
+        assert_eq!(cache.get(key(11)), Some(&[2; SECTOR]), "the disk has something older");
+        for sector in 1000..2000 {
+            cache.put(key(sector), &[0; SECTOR]);
+        }
+        let mut out = [[0; SECTOR]; 8];
+        let mut runs = Vec::new();
+        while let Some((first, count)) = cache.take_waiting(1, &mut out) {
+            runs.push((first, out[..count].iter().map(|sector| sector[0]).collect::<Vec<_>>()));
+        }
+        runs.sort_unstable();
+        assert_eq!(runs, [(10, vec![1, 2, 1, 1]), (40, vec![1])]);
+        assert_eq!(cache.waiting(key(11)), None);
+        assert_eq!(cache.waiting(Key { owner: 2, sector: 14 }), Some(&[3; SECTOR]));
+    }
+
+    #[test]
+    fn only_a_part_of_the_cache_can_wait() {
+        let mut cache = Cache::new(256).unwrap();
+        let key = |sector| Key { owner: 0, sector };
+        let kept = (0..200).take_while(|&sector| cache.put_waiting(key(sector * 2), &[7; SECTOR])).count();
+        assert_eq!(kept, 64);
+        assert!(cache.put_waiting(key(0), &[8; SECTOR]), "it waits already");
+        cache.forget(key(0), 3);
+        assert!(cache.put_waiting(key(1), &[9; SECTOR]));
+        assert!(cache.put_waiting(key(3), &[9; SECTOR]));
+        assert!(!cache.put_waiting(key(5), &[9; SECTOR]));
+        assert!(!Cache::empty().put_waiting(key(0), &[0; SECTOR]));
     }
 }

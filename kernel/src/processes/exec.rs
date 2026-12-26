@@ -3,9 +3,9 @@ use core::sync::atomic::Ordering::*;
 
 use super::load::{self, File, Loaded};
 use super::names::ROOM_FOR_ARGUMENT;
-use super::{MOST, Process, embedded, names, screen, threads};
+use super::{MOST, Process, embedded, names, screen, threads, wait};
 use crate::cpu::Registers;
-use crate::lock::{Lock, with_interrupts};
+use crate::lock::Lock;
 use crate::memory::space;
 use crate::{descriptors, signals, task, window};
 
@@ -27,11 +27,8 @@ pub fn forget(process: Process) {
 }
 
 fn end_others(process: Process) {
-    const LOOK_AGAIN_MS: u64 = 1;
     threads::stop_others(process);
-    while !threads::are_others_gone(process) {
-        with_interrupts(|| task::sleep_ms(LOOK_AGAIN_MS));
-    }
+    wait::wait_for_threads(process);
     threads::free_others(process);
     threads::become_main(process);
 }
@@ -77,6 +74,7 @@ pub fn linux(
     replace(process, loaded, caller)?;
     names(process).change(path, path, b"");
     process.0.is_linux.store(true, Relaxed);
+    process.0.runs_program_of_parent.store(false, Relaxed);
     Some(())
 }
 

@@ -165,20 +165,29 @@ fn message(parts: &mut [Part], files: Option<&mut Files>) -> Message {
     }
 }
 
-fn send_parts(socket: RawFd, parts: &mut [Part], files: Option<&mut Files>) -> Result<usize, i32> {
+fn send_parts(socket: RawFd, parts: &mut [Part], files: Option<&mut Files>, flags: c_int) -> Result<usize, i32> {
     // SAFETY: the kernel only reads, and refuses parts that are not there.
-    let len = unsafe { sendmsg(socket, &message(parts, files), 0) };
+    let len = unsafe { sendmsg(socket, &message(parts, files), flags) };
     usize::try_from(len).map_err(|_| last_error())
 }
 
 pub fn send(socket: &UnixStream, bytes: &[u8], file: Option<BorrowedFd>) -> Result<usize, i32> {
+    send_with(socket, bytes, file, 0)
+}
+
+fn send_with(socket: &UnixStream, bytes: &[u8], file: Option<BorrowedFd>, flags: c_int) -> Result<usize, i32> {
     const RIGHTS: c_int = 1;
     let mut files = Files { len: HEADER + 4, level: GENERAL, kind: RIGHTS, numbers: [0; MOST_FILES] };
     let files = file.map(|file| {
         files.numbers[0] = file.as_raw_fd();
         &mut files
     });
-    send_parts(socket.as_raw_fd(), &mut [Part { start: bytes.as_ptr().cast_mut().cast(), len: bytes.len() }], files)
+    send_parts(
+        socket.as_raw_fd(),
+        &mut [Part { start: bytes.as_ptr().cast_mut().cast(), len: bytes.len() }],
+        files,
+        flags,
+    )
 }
 
 pub fn receive(socket: &UnixStream, room: &mut [u8], flags: c_int) -> Result<(usize, Vec<OwnedFd>), i32> {
@@ -194,20 +203,28 @@ pub fn receive(socket: &UnixStream, room: &mut [u8], flags: c_int) -> Result<(us
 
 pub fn lxmsg(_: &[String]) -> i32 {
     const CLOSE_NEW_ON_EXEC: c_int = 0x4000_0000;
+    const DO_NOT_WAIT: c_int = 0x40;
     let mut report = Report::new("LXMSG");
     let (one, other) = UnixStream::pair().expect("a pair of sockets");
     let mut texts = [b"AAA".to_vec(), b"BBBB".to_vec(), b"CC".to_vec()];
     let mut parts = texts.each_mut().map(|text| Part { start: text.as_mut_ptr().cast(), len: text.len() });
-    let sent = send_parts(one.as_raw_fd(), &mut parts, None);
+    let sent = send_parts(one.as_raw_fd(), &mut parts, None, 0);
     let mut room = [0; 16];
     let taken = receive(&other, &mut room, 0).map(|(len, files)| (len, files.len()));
     report.check(
         sent == Ok(9) && taken == Ok((9, 0)) && room.starts_with(b"AAABBBBCC"),
         "three parts arrive as one text",
     );
+    let mut letters: Vec<u8> = (0..1000).map(|at| b'a' + (at % 26) as u8).collect();
+    let mut parts: Vec<Part> =
+        letters.iter_mut().map(|letter| Part { start: (&raw mut *letter).cast(), len: 1 }).collect();
+    let sent = send_parts(one.as_raw_fd(), &mut parts, None, 0);
+    let mut whole = [0; 1000];
+    let taken = receive(&other, &mut whole, 0).map(|(len, _)| len);
+    report.check(sent == Ok(1000) && taken == Ok(1000) && whole == letters[..], "so do a thousand");
     let nowhere = || Part { start: 0x10 as *mut c_void, len: 8 };
     report.check_eq(
-        send_parts(one.as_raw_fd(), &mut [nowhere()], None),
+        send_parts(one.as_raw_fd(), &mut [nowhere()], None, 0),
         Err(EFAULT),
         "a part outside the memory is EFAULT",
     );
@@ -218,6 +235,9 @@ pub fn lxmsg(_: &[String]) -> i32 {
     one.set_nonblocking(true).expect("F_SETFL");
     let refused = std::iter::repeat_with(|| send(&one, &[0; 4096], None)).take(4096).find_map(Result::err);
     report.check_eq(refused, Some(EAGAIN), "a full socket refuses more");
+    one.set_nonblocking(false).expect("F_SETFL");
+    let refused = [None, Some(one.as_fd())].map(|file| send_with(&one, &[0; 4096], file, DO_NOT_WAIT));
+    report.check_eq(refused, [Err(EAGAIN); 2], "MSG_DONTWAIT does not wait for room");
     let (alone, gone) = UnixStream::pair().expect("a pair of sockets");
     drop(gone);
     set_action(PIPE, IGNORE, 0, 0).expect("sigaction");

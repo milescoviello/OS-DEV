@@ -42,7 +42,7 @@ pub fn this() -> usize {
 
 #[cfg(not(test))]
 pub fn this() -> usize {
-    local_apic::id() % MOST_CPUS
+    segments::loaded_cpu().unwrap_or_else(|| local_apic::id() % MOST_CPUS)
 }
 
 #[cfg(test)]

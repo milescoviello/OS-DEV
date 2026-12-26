@@ -14,18 +14,19 @@ pub mod raid;
 pub mod readers;
 
 use core::ffi::{CStr, c_char};
-use core::sync::atomic::{AtomicU64, AtomicUsize, Ordering::*};
+use core::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering::*};
 
-use disk::{Disk, SECTOR};
+use disk::{Disk, SECTOR, Sector};
 
-use crate::lock::TaskLock;
+use crate::lock::{TaskLock, with_interrupts};
 use crate::log;
 use crate::once::Once;
+use crate::task;
 use driver::Driver;
 
 const MOST_DEVICES: usize = 8;
 /// As much as one DMA buffer of a driver holds.
-pub const MOST_AT_ONCE: usize = 128;
+pub const MOST_AT_ONCE: usize = 256;
 const FIRST_OWN_CACHE_OWNER: u32 = 16;
 const SMALLEST_UNSIZED: u64 = 2048;
 
@@ -45,6 +46,7 @@ struct Device {
     driver: Driver,
     index: usize,
     turn: TaskLock<()>,
+    has_lost_writes: AtomicBool,
 }
 
 // SAFETY: the name is a constant, and the rest is atomic or behind a lock.
@@ -82,6 +84,7 @@ fn register(name: &'static CStr, driver: Driver, sectors: u64) {
         driver,
         index,
         turn: TaskLock::new(()),
+        has_lost_writes: AtomicBool::new(false),
     });
     COUNT.store(index + 1, Release);
 }
@@ -129,7 +132,7 @@ impl Device {
         self.driver.read(first, out)
     }
 
-    fn read_in_batches(&self, first: u64, out: &mut [u8], mut done: impl FnMut(u64, &[u8])) -> Option<()> {
+    fn read_in_batches(&self, first: u64, out: &mut [u8], mut done: impl FnMut(u64, &mut [u8])) -> Option<()> {
         for (batch, first) in out.chunks_mut(MOST_AT_ONCE * SECTOR).zip((first..).step_by(MOST_AT_ONCE)) {
             self.read_batch(first, batch)?;
             done(first, batch);
@@ -145,7 +148,9 @@ impl Device {
             let owner = self.cache_owner();
             let known = cache::copy_known(owner, first, out);
             let rest = &mut out[known * SECTOR..];
-            self.read_in_batches(first + known as u64, rest, |first, batch| cache::keep(owner, first, batch))?;
+            self.read_in_batches(first + known as u64, rest, |first, batch| {
+                cache::keep_read(owner, first, batch);
+            })?;
         }
         self.shown.reads.fetch_add(1, Relaxed);
         self.shown.sectors_read.fetch_add((out.len() / SECTOR) as u64, Relaxed);
@@ -153,6 +158,7 @@ impl Device {
     }
 
     fn read_directly(&self, first: u64, out: &mut [u8]) -> Option<()> {
+        self.write_waiting();
         let count = (out.len() / SECTOR) as u64;
         cache::forget(self.cache_owner(), first, count as u32);
         self.has(first, count).then_some(())?;
@@ -169,14 +175,81 @@ impl Device {
             self.driver.write(first, data)?;
         } else {
             let _turn = self.turn.lock();
-            cache::forget(self.cache_owner(), first, count as u32);
-            data.chunks(MOST_AT_ONCE * SECTOR)
-                .zip((first..).step_by(MOST_AT_ONCE))
-                .try_for_each(|(batch, first)| self.driver.write(first, batch))?;
+            for (batch, first) in data.chunks(MOST_AT_ONCE * SECTOR).zip((first..).step_by(MOST_AT_ONCE)) {
+                cache::write_through(self.cache_owner(), first, batch, || self.driver.write(first, batch))?;
+            }
         }
-        self.shown.writes.fetch_add(1, Relaxed);
-        self.shown.sectors_written.fetch_add(count, Relaxed);
+        self.count_write(count);
         Some(())
+    }
+
+    fn count_write(&self, sectors: u64) {
+        self.shown.writes.fetch_add(1, Relaxed);
+        self.shown.sectors_written.fetch_add(sectors, Relaxed);
+    }
+
+    fn write_later(&self, first: u64, data: &[u8]) -> Option<()> {
+        let count = (data.len() / SECTOR) as u64;
+        self.has(first, count).then_some(())?;
+        let keep = || cache::keep_waiting(self.cache_owner(), first, data);
+        let is_kept = keep() || {
+            self.write_waiting();
+            keep()
+        };
+        if !is_kept {
+            return self.write(first, data);
+        }
+        self.count_write(count);
+        Some(())
+    }
+
+    fn write_taken<'a>(&self, take: impl FnOnce() -> Option<(u64, &'a [u8])>) -> Option<Option<()>> {
+        if let Driver::Ata(drive) = self.driver {
+            return ata::write_taken(drive, take);
+        }
+        let _turn = self.turn.lock();
+        take().map(|(first, data)| self.driver.write(first, data))
+    }
+
+    fn write_waiting(&self) {
+        static ROOM: TaskLock<[Sector; MOST_AT_ONCE]> = TaskLock::new([[0; SECTOR]; MOST_AT_ONCE]);
+        let mut room = ROOM.lock();
+        loop {
+            let mut taken = (0, 0);
+            let written = self.write_taken(|| {
+                taken = cache::take_waiting(self.cache_owner(), &mut *room)?;
+                Some((taken.0, room[..taken.1].as_flattened()))
+            });
+            match written {
+                None => return,
+                Some(Some(())) => {}
+                Some(None) => {
+                    let (first, count) = taken;
+                    log!("[storage] {}: {count} sectors at {first} could not be written and are lost", self.name());
+                    cache::forget(self.cache_owner(), first, count as u32);
+                    self.has_lost_writes.store(true, Relaxed);
+                }
+            }
+        }
+    }
+
+    /// Programs learn of a write that failed in the background from the next flush, as on Linux.
+    fn flush(&self) -> Option<()> {
+        self.write_waiting();
+        (!self.has_lost_writes.swap(false, Relaxed)).then_some(())
+    }
+}
+
+/// The caller holds no `Lock`.
+pub fn flush_all() -> bool {
+    with_interrupts(|| devices().filter(|device| device.flush().is_none()).count() == 0)
+}
+
+pub fn flush_regularly() {
+    const EVERY_MS: u64 = 1000;
+    loop {
+        task::sleep_ms(EVERY_MS);
+        devices().for_each(Device::write_waiting);
     }
 }
 
@@ -187,6 +260,14 @@ impl Disk for &'static Device {
 
     fn write(&self, first: u64, data: &[u8]) -> Option<()> {
         Device::write(self, first, data)
+    }
+
+    fn write_later(&self, first: u64, data: &[u8]) -> Option<()> {
+        Device::write_later(self, first, data)
+    }
+
+    fn flush(&self) -> Option<()> {
+        Device::flush(self)
     }
 
     fn read_again(&self, first: u64, out: &mut [u8]) -> Option<()> {
@@ -243,6 +324,7 @@ pub fn self_test() {
     let pattern = core::array::from_fn(|index| (index * 7 + 0x5A) as u8);
     let is_there = || device.sector(last) == Some(pattern);
     let mut works = device.write(last, &pattern).is_some() && is_there();
+    flush_all();
     cache::forget_all();
     works &= is_there();
     device.write(last, &saved);

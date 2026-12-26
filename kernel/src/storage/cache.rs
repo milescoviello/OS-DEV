@@ -10,6 +10,7 @@ use crate::memory::frames;
 const SMALLEST: usize = 128;
 const SHARE_OF_FREE_MEMORY: u64 = 32;
 const MOST_BYTES: u64 = 128 << 20;
+pub const MOST_AT_ONCE: usize = 256;
 
 static CACHE: Lock<Cache> = Lock::new(Cache::empty());
 
@@ -35,10 +36,41 @@ pub fn copy_known(owner: u32, first: u64, out: &mut [u8]) -> usize {
     (first..).zip(out.as_chunks_mut::<SECTOR>().0).map(is_known).take_while(|&is_known| is_known).count()
 }
 
-pub fn keep(owner: u32, first: u64, data: &[u8]) {
+/// `out` came from the disk, and what still waits for the disk is newer.
+pub fn keep_read(owner: u32, first: u64, out: &mut [u8]) {
+    for (sector, out) in (first..).zip(out.as_chunks_mut::<SECTOR>().0) {
+        let (key, mut cache) = (Key { owner, sector }, CACHE.lock());
+        match cache.waiting(key) {
+            Some(newer) => *out = *newer,
+            None => cache.put(key, out),
+        }
+    }
+}
+
+/// When there is no room for all of it, the part that was kept is still the newest content of its sectors.
+pub fn keep_waiting(owner: u32, first: u64, data: &[u8]) -> bool {
+    let mut sectors = (first..).zip(data.as_chunks::<SECTOR>().0);
+    sectors.all(|(sector, data)| CACHE.lock().put_waiting(Key { owner, sector }, data))
+}
+
+pub fn take_waiting(owner: u32, out: &mut [Sector]) -> Option<(u64, usize)> {
+    CACHE.lock().take_waiting(owner, out)
+}
+
+fn keep(owner: u32, first: u64, data: &[u8]) {
     for (sector, data) in (first..).zip(data.as_chunks::<SECTOR>().0) {
         CACHE.lock().put(Key { owner, sector }, data);
     }
+}
+
+/// A file system reads its tables again right after it wrote them. A write that failed can have changed any part.
+pub fn write_through(owner: u32, first: u64, data: &[u8], write: impl FnOnce() -> Option<()>) -> Option<()> {
+    forget(owner, first, (data.len() / SECTOR) as u32);
+    write()?;
+    if data.len() <= MOST_AT_ONCE * SECTOR {
+        keep(owner, first, data);
+    }
+    Some(())
 }
 
 pub fn forget(owner: u32, first: u64, count: u32) {

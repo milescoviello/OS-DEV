@@ -8,7 +8,7 @@ use crate::linux_calls::record::{self, Of};
 use crate::processes::{Process, report, start};
 use crate::storage::ata::STATISTICS;
 use crate::task::{self, new::Plan};
-use crate::{files, futex, log, wayland};
+use crate::{files, futex, log, timer, wayland};
 
 const FIREFOX: &str = "/disk2/usr/lib64/firefox/firefox";
 const NEW_BROWSER: [&[u8]; 2] = [b"--no-remote", b"--new-instance"];
@@ -122,14 +122,27 @@ fn log_waiting() {
     }
 }
 
+const EVERY_S: u64 = 15;
+
+fn wait_for_sample(is_seen: &mut bool) {
+    const STEP_MS: u64 = 250;
+    for _ in 0..EVERY_S * 1000 / STEP_MS {
+        task::sleep_ms(STEP_MS);
+        if !*is_seen && wayland::shows_page(PAGE_COLOUR) {
+            *is_seen = true;
+            log!("[time] PAGE ON SCREEN at {} ms since boot", timer::ms());
+        }
+    }
+}
+
 fn watch() {
     const SAMPLES: u64 = 80;
-    const EVERY_S: u64 = 15;
     const MOST_CALLS: usize = 6;
     let mut quiet_reports = 2;
+    let mut is_seen = false;
     let mut before = Work::so_far();
     for sample in 1..=SAMPLES {
-        task::sleep_ms(EVERY_S * 1000);
+        wait_for_sample(&mut is_seen);
         let now = Work::so_far();
         let Work { calls, faults, commands, sectors, hits } = now.since(before);
         before = now;
@@ -152,7 +165,7 @@ fn watch() {
         if width >= SMALLEST_BROWSER[0] && height >= SMALLEST_BROWSER[1] {
             record::log_largest(MOST_CALLS);
             log!("[diskrate] +{commands} command(s), +{sectors} sector(s), +{hits} cache hit(s) since the last sample");
-            if !wayland::is_page_shown(PAGE_COLOUR) {
+            if !wayland::report_page(PAGE_COLOUR) {
                 log_waiting();
             }
         }

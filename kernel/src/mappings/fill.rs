@@ -7,7 +7,6 @@ use crate::memory::frames::Frame;
 use crate::memory::{tables, window};
 use crate::storage::mount::ext2 as volume;
 
-const PAGES_AHEAD: u64 = 16;
 const TRIES: usize = 3;
 
 /// A file system can return less than it was asked for in the middle of a file.
@@ -69,38 +68,46 @@ impl Space {
     }
 }
 
-/// Reading what follows costs little more than one page does, and programs start faster with it.
-fn read_ahead(process: Process, mapping: &Mapping, first: u64) -> Option<()> {
+/// One command of a disk driver carries this much, and costs little more than a single page does.
+fn block_around(mapping: &Mapping, page: u64) -> Option<(u64, u64)> {
+    const PAGES: u64 = 16;
+    let Content::File { offset, .. } = &mapping.content else { return None };
+    let within = (offset + (page - mapping.start)) / PAGE % PAGES;
+    let start = page.saturating_sub(within * PAGE).max(mapping.start);
+    Some((start, mapping.end.min(page + (PAGES - within) * PAGE)))
+}
+
+fn read_block(process: Process, mapping: &Mapping, page: u64) -> Option<()> {
     let Content::File { path, offset, filled } = &mapping.content else { return None };
-    let is_missing = |page: &u64| tables::entry(*page) == 0;
-    let pages = (first..mapping.end).step_by(PAGE as usize).take(PAGES_AHEAD as usize).take_while(is_missing).count();
-    let at = first - mapping.start;
-    let len = filled_at(*filled, at, pages as u64 * PAGE) as usize;
+    let (start, end) = block_around(mapping, page)?;
+    let at = start - mapping.start;
+    let len = filled_at(*filled, at, end - start) as usize;
     let mut data = Vec::new();
     data.try_reserve_exact(len).ok()?;
     data.resize(len, 0);
     let len = with_interrupts(|| read_part(path, offset + at, &mut data)).ok()?;
-    for (page, part) in (first..).step_by(PAGE as usize).zip(data[..len].chunks(PAGE as usize)) {
+    for (page, part) in (start..).step_by(PAGE as usize).zip(data[..len].chunks(PAGE as usize)) {
+        if tables::entry(page) != 0 {
+            continue;
+        }
         let frame = Frame::zeroed()?;
         // SAFETY: nobody else knows the frame yet, and it has room for a page.
         unsafe { window::<u8>(frame.address()).copy_from_nonoverlapping(part.as_ptr(), part.len()) };
         space(process).put_page(page, (mapping, path), frame)?;
     }
-    Some(())
+    (tables::entry(page) != 0).then_some(())
 }
 
 pub fn from_file(process: Process, mapping: &Mapping, page: u64) -> Option<()> {
     let Content::File { path, offset, filled } = &mapping.content else { return None };
+    if !mapping.is_shared && read_block(process, mapping, page).is_some() {
+        return Some(());
+    }
     let frame = Frame::zeroed()?;
     let at = page - mapping.start;
     let len = filled_at(*filled, at, PAGE) as usize;
     // SAFETY: nobody else knows the frame yet, and it has room for a page.
     let out = unsafe { core::slice::from_raw_parts_mut(window::<u8>(frame.address()), len) };
     with_interrupts(|| read_page(mapping, path, offset + at, out))?;
-    space(process).put_page(page, (mapping, path), frame)?;
-    if !mapping.is_shared {
-        // The page that was asked for is there, so a failure here is only slower.
-        let _ = read_ahead(process, mapping, page + PAGE);
-    }
-    Some(())
+    space(process).put_page(page, (mapping, path), frame)
 }

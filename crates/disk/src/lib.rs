@@ -20,6 +20,15 @@ pub trait Disk {
     fn read(&self, first: u64, out: &mut [u8]) -> Option<()>;
     fn write(&self, first: u64, data: &[u8]) -> Option<()>;
 
+    /// The disk can get it at any time until `flush`, and in any order.
+    fn write_later(&self, first: u64, data: &[u8]) -> Option<()> {
+        self.write(first, data)
+    }
+
+    fn flush(&self) -> Option<()> {
+        Some(())
+    }
+
     /// Past every cache, for content that cannot be right.
     fn read_again(&self, first: u64, out: &mut [u8]) -> Option<()> {
         self.read(first, out)
@@ -39,6 +48,14 @@ impl<D: Disk> Disk for &D {
 
     fn write(&self, first: u64, data: &[u8]) -> Option<()> {
         (*self).write(first, data)
+    }
+
+    fn write_later(&self, first: u64, data: &[u8]) -> Option<()> {
+        (*self).write_later(first, data)
+    }
+
+    fn flush(&self) -> Option<()> {
+        (*self).flush()
     }
 
     fn read_again(&self, first: u64, out: &mut [u8]) -> Option<()> {

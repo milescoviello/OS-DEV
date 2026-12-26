@@ -6,7 +6,7 @@ use super::{
 };
 use crate::linux_calls;
 use crate::memory::{flush, stacks, tables, window};
-use crate::{acpi, log, parallel, task, timer};
+use crate::{acpi, log, parallel, serial, task, timer};
 
 const CODE_PAGE: u32 = 8;
 const CODE: u64 = CODE_PAGE as u64 * 4096;
@@ -119,7 +119,9 @@ pub fn sleep_until_interrupt() {
 
 pub fn idle() {
     local_apic::set_idle(true);
-    sleep_until_interrupt();
+    if !serial::fill_port() {
+        sleep_until_interrupt();
+    }
     local_apic::set_idle(false);
     local_apic::is_awake();
 }

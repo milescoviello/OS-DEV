@@ -1,4 +1,4 @@
-use core::sync::atomic::{AtomicBool, Ordering::Relaxed};
+use core::sync::atomic::{AtomicBool, AtomicU8, AtomicU32, Ordering::*};
 
 use crate::cpu::Registers;
 use crate::cpu::interrupt::irq_install_handler;
@@ -31,6 +31,19 @@ const STATUS: Port<u8> = register(5);
 
 static IS_STUCK: AtomicBool = AtomicBool::new(false);
 
+const MOST_WAITING: usize = 65536;
+const FIFO_SIZE: usize = 16;
+const NOTHING: u8 = 0;
+const ROOM_FOR_INTERRUPTS: usize = 64;
+
+/// A program must not wait for its line to leave: a line takes 7 ms to send, and in a virtual machine each byte costs an
+/// exit to the emulator. CPUs with nothing to do send what waits here, and each tick sends some when there are none.
+static WAITING: [AtomicU8; MOST_WAITING] = [const { AtomicU8::new(NOTHING) }; MOST_WAITING];
+static FILLED: AtomicU32 = AtomicU32::new(0);
+static SENT: AtomicU32 = AtomicU32::new(0);
+static IS_SENDING: AtomicBool = AtomicBool::new(false);
+static SENDS_LATER: AtomicBool = AtomicBool::new(false);
+
 pub fn start() {
     INTERRUPTS.write(0);
     LINE.write(DIVISOR_LATCH);
@@ -46,13 +59,74 @@ fn can_send() -> bool {
 }
 
 /// While the port is stuck each byte costs one poll, not the whole wait.
-pub fn put(byte: u8) {
+fn send(byte: u8) {
     let polls = if IS_STUCK.load(Relaxed) { 1 } else { MOST_POLLS };
     let is_sent = (0..polls).any(|_| can_send());
     if is_sent {
         DATA.write(byte);
     }
     IS_STUCK.store(!is_sent, Relaxed);
+}
+
+fn slot(index: u32) -> &'static AtomicU8 {
+    &WAITING[index as usize % MOST_WAITING]
+}
+
+fn next_waiting() -> Option<u8> {
+    let byte = slot(SENT.load(Relaxed)).swap(NOTHING, AcqRel);
+    (byte != NOTHING).then(|| {
+        SENT.fetch_add(1, Relaxed);
+        byte
+    })
+}
+
+fn has_room() -> bool {
+    let waiting = FILLED.load(Relaxed).wrapping_sub(SENT.load(Relaxed));
+    (waiting as usize) < MOST_WAITING - ROOM_FOR_INTERRUPTS
+}
+
+pub fn put(byte: u8) {
+    if !SENDS_LATER.load(Relaxed) {
+        return send(byte);
+    }
+    if byte == NOTHING {
+        return;
+    }
+    let polls = if IS_STUCK.load(Relaxed) { 1 } else { MOST_POLLS };
+    let is_kept = (0..polls).any(|_| {
+        has_room() || {
+            fill_port();
+            false
+        }
+    });
+    if is_kept {
+        slot(FILLED.fetch_add(1, Relaxed)).store(byte, Release);
+    }
+    IS_STUCK.store(!is_kept, Relaxed);
+}
+
+pub fn fill_port() -> bool {
+    if slot(SENT.load(Relaxed)).load(Relaxed) == NOTHING || IS_SENDING.swap(true, Acquire) {
+        return false;
+    }
+    let has_room = can_send();
+    if has_room {
+        (0..FIFO_SIZE).map_while(|_| next_waiting()).for_each(|byte| DATA.write(byte));
+    }
+    IS_SENDING.store(false, Release);
+    has_room
+}
+
+pub fn send_later() {
+    SENDS_LATER.store(true, Relaxed);
+}
+
+/// The machine is about to stop, and the CPU that was sending may stand still already.
+pub fn send_all_now() {
+    SENDS_LATER.store(false, Relaxed);
+    while let Some(byte) = next_waiting() {
+        send(byte);
+    }
 }
 
 unsafe extern "C" fn receive(_: *mut Registers) {
@@ -64,4 +138,18 @@ unsafe extern "C" fn receive(_: *mut Registers) {
 pub fn receive_by_interrupt() {
     INTERRUPTS.write(HAS_DATA);
     irq_install_handler(COM1_IRQ, Some(receive));
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_line_waits_whole_and_in_order() {
+        send_later();
+        b"[ ok ] a line\0\n".iter().copied().for_each(put);
+        let sent: Vec<u8> = core::iter::from_fn(next_waiting).collect();
+        assert_eq!(sent, b"[ ok ] a line\n");
+        assert_eq!(next_waiting(), None);
+    }
 }

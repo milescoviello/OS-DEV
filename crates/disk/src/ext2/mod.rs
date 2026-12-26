@@ -23,7 +23,7 @@ use crate::{Disk, SECTOR, Sector, u16_at, u32_at};
 const SUPERBLOCK: u64 = 2;
 const MAGIC: u16 = 0xEF53;
 const LARGEST_BLOCK: usize = 4096;
-const MOST_BLOCKS_AT_ONCE: usize = 16;
+const MOST_BLOCKS_AT_ONCE: usize = 32;
 const FIRST_INODE_BEFORE_REVISION_1: u32 = 11;
 
 type Block = [u8; LARGEST_BLOCK];
@@ -161,7 +161,7 @@ impl<D: Disk> Volume<D> {
         if !self.features.can_change {
             return Err(Error::Unsupported);
         }
-        self.disk.write(first, data).ok_or(Error::DiskFailed)
+        self.disk.write_later(first, data).ok_or(Error::DiskFailed)
     }
 
     fn read_sector(&self, at: u64) -> Result<Sector> {

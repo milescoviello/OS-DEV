@@ -8,18 +8,21 @@ import argparse, os, re, shutil, socket, statistics, subprocess, sys, tempfile, 
 
 DESKTOP = 'launching the desktop environment'
 BENCH_ENDS = 'BENCH end|lxport exit'
-PAGE = r'PAGE ON SCREEN at (\d+) ms'
+# The C kernel sends Firefox a key that opens a dialog, and behind that the page is darker.
+PAGE_COLOURS = [bytes([0x10, 0x18, 0x20]), bytes([0x08, 0x0C, 0x10])]
+FIREFOX_STARTS = 'spawning FIREFOX'
 NODE_STARTS, NODE_ENDS = 'running real Node.js', r'node --version -> 0'
 
 
 class Guest:
     def __init__(self, directory, options, memory, *arguments):
         self.log = tempfile.NamedTemporaryFile(suffix='.log')
+        self.scratch = tempfile.TemporaryDirectory()
         self.start = time.monotonic()
         self.process = subprocess.Popen(
-            ['qemu-system-x86_64', '-accel', 'kvm', '-cpu', 'host', '-smp', '4', '-m', memory, '-snapshot', '-no-reboot',
+            ['qemu-system-x86_64', '-machine', 'pc,mem-merge=off', '-accel', 'kvm', '-cpu', 'host', '-smp', '4', '-m', memory, '-snapshot', '-no-reboot',
              '-kernel', f'{directory}/build/kernel32.elf', '-append', options, '-display', 'none', '-serial',
-             f'file:{self.log.name}', '-drive', f'file={directory}/build/fat.img,format=raw,if=ide', *arguments],
+             f'file:{self.log.name}', '-monitor', f'unix:{self.scratch.name}/monitor,server,nowait', '-drive', f'file={directory}/build/fat.img,format=raw,if=ide', *arguments],
             stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
 
     def __enter__(self):
@@ -41,6 +44,32 @@ class Guest:
                 return found, time.monotonic() - self.start
             time.sleep(0.005)
         raise TimeoutError(f'"{pattern}" did not come:\n{self.text()[-1500:]}')
+
+    def wait_for_page(self, seconds):
+        with socket.socket(socket.AF_UNIX) as monitor:
+            monitor.connect(f'{self.scratch.name}/monitor')
+            end = time.monotonic() + seconds
+            while time.monotonic() < end and self.process.poll() is None:
+                monitor.sendall(f'screendump {self.scratch.name}/screen\n'.encode())
+                time.sleep(0.2)
+                if shows_page(f'{self.scratch.name}/screen'):
+                    return time.monotonic() - self.start
+        raise TimeoutError('no page')
+
+
+def shows_page(path):
+    """Looks where the window of the browser opens, below its bars."""
+    try:
+        with open(path, 'rb') as file:
+            kind, size, _, pixels = file.read().split(b'\n', 3)
+    except (FileNotFoundError, ValueError):
+        return False
+    width, height = map(int, size.split())
+    if kind != b'P6' or len(pixels) != width * height * 3:
+        return False
+    places = [(row * width + column) * 3 for row in range(height * 35 // 100, height * 75 // 100, 16)
+              for column in range(width * 12 // 100, width * 55 // 100, 16)]
+    return sum(pixels[at:at + 3] in PAGE_COLOURS for at in places) * 2 > len(places)
 
 
 def ask_console(port, command):
@@ -73,7 +102,10 @@ def linux_drive(image):
 
 def linux(directory, image):
     with Guest(directory, 'lxport lxout noprobes nonetdemo', '2G', *linux_drive(image)) as guest:
-        guest.wait_for(BENCH_ENDS, 300)
+        try:
+            guest.wait_for(BENCH_ENDS, 60)
+        except TimeoutError:
+            print(f'{directory}: the benchmark did not end in 60 s', file=sys.stderr)
         found = re.findall(r'BENCH (\w+) ([\d.]+) (\S+)', guest.text())
     return {f'{name.replace("_", " ")}, {unit}': float(value) for name, value, unit in found}
 
@@ -85,7 +117,8 @@ def programs(directory, image):
     results = {'node --version, s': end - start}
     with Guest(directory, 'ffshow nonetdemo', '3G', *linux_drive(image)) as guest:
         try:
-            results['Firefox shows a page, s'] = int(guest.wait_for(PAGE, 180)[0].group(1)) / 1000
+            guest.wait_for(FIREFOX_STARTS, 60)
+            results['boot until Firefox shows a page, s'] = guest.wait_for_page(180)
         except TimeoutError:
             print(f'{directory}: Firefox showed no page in 180 s', file=sys.stderr)
     return results
@@ -126,7 +159,7 @@ def main():
         image = options.linux and with_benchmark(options.linux, scratch)
         for run in range(options.runs):
             for name, directory in builds if run % 2 == 0 else builds[::-1]:
-                parts = [boot(directory)] + ([linux(directory, image), programs(directory, image)] if image else [])
+                parts = [boot(directory)] + ([linux(directory, image), programs(directory, options.linux)] if image else [])
                 for key, value in (item for part in parts for item in part.items()):
                     results[name].setdefault(key, []).append(value)
                 print(f'run {run + 1} of {options.runs}: {name}', file=sys.stderr)

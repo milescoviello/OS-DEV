@@ -8,6 +8,7 @@ use core::f32::consts::PI;
 
 use programs::scenery::{Glow, draw_sky};
 use programs::trig::{cos, sin, sqrt};
+use programs::whole::whole;
 use ulib::keys::{self, ESCAPE, poll_key};
 use ulib::{Canvas, canvas, console, sleep_ms};
 
@@ -310,7 +311,7 @@ impl Screen {
         if c.y < b.y {
             (b, c) = (c, b);
         }
-        let [top, bottom] = [a.y, c.y].map(|y| (y + 0.5) as i32);
+        let [top, bottom] = [a.y, c.y].map(|y| whole(y + 0.5));
         for y in top.max(0)..bottom.min(HEIGHT as i32) {
             let middle = y as f32 + 0.5;
             let mut left = a.towards(&c, middle);
@@ -318,8 +319,8 @@ impl Screen {
             if right.x < left.x {
                 (left, right) = (right, left);
             }
-            let start = ((left.x + 0.5) as i32).max(0) as usize;
-            let end = ((right.x + 0.5) as i32).clamp(0, WIDTH as i32) as usize;
+            let start = whole(left.x + 0.5).max(0) as usize;
+            let end = whole(right.x + 0.5).clamp(0, WIDTH as i32) as usize;
             if start < end {
                 self.line(y as usize * WIDTH, start..end, &left, &right, paint, tint);
             }
@@ -343,29 +344,45 @@ impl Screen {
             }
             return;
         }
-        let span = (right.x - left.x).max(0.001);
-        for ((x, pixel), depth) in columns.zip(pixels).zip(depths) {
-            let part = (x as f32 + 0.5 - left.x) / span;
-            let mix = |a: f32, b: f32| a + (b - a) * part;
-            let per_depth = mix(left.per_depth, right.per_depth);
-            if per_depth <= *depth {
-                continue;
-            }
-            *depth = per_depth;
-            let real_depth = 1.0 / per_depth;
-            let [across, down, light] =
-                core::array::from_fn(|index| mix(left.values[index], right.values[index]) * real_depth);
-            let color = match paint {
-                Paint::Textured(texture) => {
-                    let [x, y] = [across, down].map(|part| (part * TEXTURE as f32) as i32 as usize % TEXTURE);
+        match paint {
+            Paint::Textured(texture) => {
+                let texture: &[u32; TEXTURE * TEXTURE] = texture.first_chunk().expect("a whole texture");
+                fill(columns.start as i32, pixels, depths, [left, right], tint, |across, down| {
+                    let [x, y] = [across, down].map(|part| whole(part * TEXTURE as f32) as usize % TEXTURE);
                     texture[y * TEXTURE + x]
-                }
-                Paint::Flat(color) => *color,
-                Paint::Shadow => return,
-            };
-            let part = |shift: u32, tint: i32| ((((color >> shift & 255) as f32 * light) as i32 * tint) >> 8).min(255);
-            *pixel = rgb([part(16, tint[0]), part(8, tint[1]), part(0, tint[2])]);
+                });
+            }
+            Paint::Flat(color) => fill(columns.start as i32, pixels, depths, [left, right], tint, |_, _| *color),
+            Paint::Shadow => {}
         }
+    }
+}
+
+fn fill(
+    start: i32,
+    pixels: &mut [u32],
+    depths: &mut [f32],
+    [left, right]: [&Corner; 2],
+    tint: [i32; 3],
+    color_at: impl Fn(f32, f32) -> u32,
+) {
+    let all = |corner: &Corner| [corner.per_depth, corner.values[0], corner.values[1], corner.values[2]];
+    let (from, to) = (all(left), all(right));
+    let change: [f32; 4] = core::array::from_fn(|index| to[index] - from[index]);
+    let (edge, span) = (left.x, (right.x - left.x).max(0.001));
+    for (index, (pixel, depth)) in pixels.iter_mut().zip(depths).enumerate() {
+        let part = ((start + index as i32) as f32 + 0.5 - edge) / span;
+        let [per_depth, across, down, light]: [f32; 4] =
+            core::array::from_fn(|index| from[index] + change[index] * part);
+        if per_depth <= *depth {
+            continue;
+        }
+        *depth = per_depth;
+        let real_depth = 1.0 / per_depth;
+        let color = color_at(across * real_depth, down * real_depth);
+        let light = light * real_depth;
+        let part = |shift: u32, tint: i32| ((whole((color >> shift & 255) as i32 as f32 * light) * tint) >> 8).min(255);
+        *pixel = rgb([part(16, tint[0]), part(8, tint[1]), part(0, tint[2])]);
     }
 }
 

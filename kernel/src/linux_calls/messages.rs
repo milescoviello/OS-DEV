@@ -3,17 +3,16 @@ use core::ffi::c_int;
 
 use super::descriptors::write_some;
 use super::errors::*;
-use super::sockets::{INTERNET_SIZE, Place, internet_address, place, send_to};
+use super::sockets::{INTERNET_SIZE, JUST_TRIES, Place, internet_address, place, send_to};
 use super::{Arguments, calls};
 use crate::descriptors::programs::{Sort, State, set_ends_at_exec, sort};
 use crate::descriptors::{Refusal, socket_programs as own, transfer};
-use crate::ipc::socket;
 use crate::user;
 
 const HEADER: u64 = 56;
 const HEADER_AND_LENGTH: u64 = 64;
 const LARGEST: usize = 8192;
-const MOST_PARTS: u64 = 64;
+const MOST_PARTS: u64 = 1024;
 const MOST_FILES: usize = 64;
 const ADDRESS_LEAST: u32 = 8;
 const CONTROL_HEADER: u64 = 16;
@@ -94,7 +93,7 @@ fn gather(header: &Header, is_datagram: bool) -> Result<Vec<u8>, Errno> {
     Ok(data)
 }
 
-fn send_files(number: c_int, header: &Header, len: usize) -> Result<(), Errno> {
+fn send_files(number: c_int, header: &Header, len: usize, waits: bool) -> Result<(), Errno> {
     if header.control == 0 || header.control_len < CONTROL_HEADER {
         return Ok(());
     }
@@ -107,28 +106,24 @@ fn send_files(number: c_int, header: &Header, len: usize) -> Result<(), Errno> {
         return Ok(());
     }
     let count = ((control_len - CONTROL_HEADER) / size_of::<c_int>() as u64) as usize;
-    if socket::room_for_files() < count {
-        return Err(EAGAIN);
-    }
     if count > MOST_FILES {
         return Err(EINVAL);
     }
-    if own::room_to_write(number).is_some_and(|room| room < len) {
-        return Err(EAGAIN);
-    }
+    transfer::wait_for_room(number, len, count, waits)?;
     let mut files = [[0; 4]; MOST_FILES];
     user::read(header.control + CONTROL_HEADER, files[..count].as_flattened_mut()).then_some(()).ok_or(EFAULT)?;
     let is_sent = |file: &[u8; 4]| own::pass_file(number, c_int::from_le_bytes(*file)).is_some();
     if files[..count].iter().all(is_sent) { Ok(()) } else { Err(EBADF) }
 }
 
-fn send_one(number: c_int, header: &Header) -> Result<usize, Errno> {
+fn send_one(number: c_int, header: &Header, flags: u64) -> Result<usize, Errno> {
+    let waits = flags & JUST_TRIES == 0;
     let has_name = header.name != 0 && header.name_len >= ADDRESS_LEAST;
     let data = gather(header, has_name || has_datagrams(number))?;
-    send_files(number, header, data.len())?;
+    send_files(number, header, data.len(), waits)?;
     match header.receiver() {
         Some(to) => send_to(number, to, &data),
-        None => write_some(number, &data),
+        None => write_some(number, &data, waits),
     }
 }
 
@@ -199,7 +194,6 @@ fn receive_files(number: c_int, header: &Header, flags: u64) -> Result<bool, Err
 }
 
 fn receive_one(number: c_int, header: &Header, flags: u64) -> Result<usize, Errno> {
-    const DO_NOT_WAIT: u64 = 0x40;
     const FILES_WERE_CUT: u32 = 0x8;
     const DATA_WAS_CUT: u32 = 0x20;
     const NOWHERE: Place = (net::Address([0; 4]), 0);
@@ -210,7 +204,7 @@ fn receive_one(number: c_int, header: &Header, flags: u64) -> Result<usize, Errn
     if !has_room {
         return Err(EINVAL);
     }
-    let waits = flags & DO_NOT_WAIT == 0;
+    let waits = flags & JUST_TRIES == 0;
     let (len, from, is_cut) = if has_datagrams(number) {
         read_datagram(number, header, waits)?
     } else {
@@ -252,8 +246,8 @@ fn many(a: &Arguments, mut run: impl FnMut(c_int, &Header) -> Result<usize, Errn
 }
 
 calls! {
-    sendmsg 46 |a| => one(a, send_one)?;
+    sendmsg 46 |a| => one(a, |number, header| send_one(number, header, a.word(2)))?;
     recvmsg 47 |a| => one(a, |number, header| receive_one(number, header, a.word(2)))?;
     recvmmsg 299 |a| => many(a, |number, header| receive_one(number, header, a.word(3)))?;
-    sendmmsg 307 |a| => many(a, send_one)?;
+    sendmmsg 307 |a| => many(a, |number, header| send_one(number, header, a.word(3)))?;
 }
