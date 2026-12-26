@@ -31,6 +31,7 @@ use crate::files::directory;
 use crate::lock::{Lock, with_interrupts};
 use crate::signals;
 use crate::task::{self, Task};
+use crate::timer;
 use crate::user;
 
 pub use activity::{activity, count_linux_call, count_transfer};
@@ -78,6 +79,7 @@ struct Place {
     threads: [AtomicPtr<Task>; MOST_THREADS],
     root: AtomicU64,
     visitors: AtomicU32,
+    start_ms: AtomicU64,
     heap_end: AtomicU64,
     entry: AtomicU64,
     first_stack: AtomicU64,
@@ -143,6 +145,7 @@ impl Place {
         threads: [const { AtomicPtr::new(null_mut()) }; MOST_THREADS],
         root: AtomicU64::new(0),
         visitors: AtomicU32::new(0),
+        start_ms: AtomicU64::new(0),
         heap_end: AtomicU64::new(0),
         entry: AtomicU64::new(0),
         first_stack: AtomicU64::new(0),
@@ -211,6 +214,7 @@ impl Process {
         static NEXT_ID: AtomicI32 = AtomicI32::new(FIRST_ID);
         let process = Self::places().find(|process| process.advance(Stage::Free, Stage::New))?;
         process.0.reset(NEXT_ID.fetch_add(1, Relaxed));
+        process.0.start_ms.store(timer::ms(), Relaxed);
         Some(process)
     }
 
@@ -414,6 +418,10 @@ impl Process {
 
     pub fn threads(self) -> impl Iterator<Item = *mut Task> {
         self.0.threads.iter().map(|place| place.load(Acquire)).filter(|task| !task.is_null())
+    }
+
+    pub fn start_ms(self) -> u64 {
+        self.0.start_ms.load(Relaxed)
     }
 
     pub fn umask(self) -> u64 {

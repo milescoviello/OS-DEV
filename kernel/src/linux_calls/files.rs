@@ -9,8 +9,10 @@ use super::time::now_seconds;
 use super::{Arguments, calls};
 use crate::descriptors::programs::{self as open_files, Sort, set_ends_at_exec, set_waits};
 use crate::files::{self, Path, binds, directory};
+use crate::lock::with_interrupts;
 use crate::processes::{Process, enter_directory, names};
-use crate::{log, user};
+use crate::wait::is_interrupted;
+use crate::{log, task, user};
 
 const NO_FOLLOW: u64 = 0x100;
 const EMPTY_NAME: u64 = 0x1000;
@@ -26,6 +28,7 @@ pub const FLUSHED: u64 = 0o10000;
 pub const DO_NOT_WAIT: u64 = 0o4000;
 const DIRECTORY: u64 = 0o200_000;
 const REFUSE_LINKS: u64 = 0o400_000;
+const WITHOUT_NAME: u64 = 0o20_000_000;
 pub const CLOSE_AT_EXEC: u64 = 0o2_000_000;
 
 fn status(path: &Path, follows: bool) -> Result<Status, Errno> {
@@ -85,11 +88,19 @@ fn make_directory(process: Process, path: &Path, permissions: u64) -> Result<(),
 }
 
 fn add_name(old: &Path, new: &Path) -> Result<(), Errno> {
+    let shared = |path: &Path| path.bytes().strip_prefix(b"/dev/shm/").map(<[u8]>::to_vec);
+    if let Some((old, new)) = shared(old).zip(shared(new)) {
+        return Errno::from_linux(crate::memory_files::add_name(&old, &new)).map(|_| ());
+    }
     files::add_name(old.bytes(), new.bytes()).map_err(|_| EPERM)
 }
 
 fn make_link(a: &Arguments, link: &Path) -> Result<(), Errno> {
-    files::make_link(link.bytes(), &a.text(0)?).map_err(|_| EPERM)
+    files::make_link(link.bytes(), &a.text(0)?).map_err(|error| match error {
+        files::Error::Exists => EEXIST,
+        files::Error::Full => ENOSPC,
+        _ => EPERM,
+    })
 }
 
 fn new_time([seconds, ns]: [i64; 2], now: i64) -> Result<Option<u32>, Errno> {
@@ -184,14 +195,18 @@ fn write_status(a: &Arguments, status: impl FnOnce() -> Result<Stat, Errno>) -> 
 }
 
 fn target_in_proc(a: &Arguments, name: &[u8]) -> Result<Path, Errno> {
-    let process = a.process()?;
+    let own = a.process()?;
     let path = |bytes: &[u8]| Path::new(&[bytes]).map_err(|_| ENOENT);
-    match paths::in_own_proc(process.id(), name).ok_or(ENOENT)? {
+    let (process, file) = match paths::in_own_proc(own.id(), name) {
+        Some(file) => (own, file),
+        None => paths::in_proc(name).ok_or(ENOENT)?,
+    };
+    match file {
         b"exe" => path(&names(process).path.get()),
         b"cwd" => path(&names(process).directory.get()),
         b"root" => path(b"/"),
         _ => {
-            let number = paths::own_descriptor(process.id(), name).filter(|(_, rest)| rest.is_empty());
+            let number = paths::own_descriptor(own.id(), name).filter(|(_, rest)| rest.is_empty());
             number.and_then(|(number, _)| open_files::target_of(number)).ok_or(ENOENT)
         }
     }
@@ -202,8 +217,8 @@ fn read_link(a: &Arguments, directory: c_int, name_at: usize) -> Result<usize, E
     let is_in_sys = name.starts_with(b"/sys/");
     let mut target = Vec::new();
     let link;
-    let whole = if paths::in_own_proc(process.id(), &name).is_some() {
-        link = target_in_proc(a, &name)?;
+    let whole = if let Ok(target) = target_in_proc(a, &name) {
+        link = target;
         link.bytes()
     } else {
         let path = paths::translate_at(process, directory, &name)?;
@@ -225,15 +240,15 @@ fn open_again(a: &Arguments, name: &[u8], flags: u64) -> Option<Result<c_int, Er
     let process = a.process().ok()?;
     let (number, _) = paths::own_descriptor(process.id(), name).filter(|(_, rest)| rest.is_empty())?;
     match open_files::sort(number)? {
-        Sort::Memory => {
-            const DUPLICATE: c_int = 0;
-            Some(open_files::control(number, DUPLICATE, 0).ok_or(EMFILE))
-        }
+        Sort::Socket(_) => Some(Err(ENXIO)),
         Sort::File => {
             let kept = flags & (WRITE_ONLY | READ_AND_WRITE | TRUNCATE | APPEND | FLUSHED);
             Some(open_files::open(open_files::path_of(number)?.as_c(), own_flags(kept)).ok_or(ENOENT))
         }
-        _ => None,
+        _ => {
+            const DUPLICATE: c_int = 0;
+            Some(open_files::control(number, DUPLICATE, 0).ok_or(EMFILE))
+        }
     }
 }
 
@@ -268,6 +283,47 @@ fn open_path(path: &Path, flags: u64) -> Result<c_int, Errno> {
     })
 }
 
+/// The reader and the writer wait here for each other. The pipe itself exists while one of them has it open.
+fn open_pipe(path: &Path, flags: u64) -> Result<c_int, Errno> {
+    const LOOK_AGAIN_MS: u64 = 5;
+    let key =
+        alloc::format!("{}#{}", path.bytes()[..path.bytes().len().min(6)].escape_ascii(), status(path, true)?.inode());
+    let writes = match flags & (WRITE_ONLY | READ_AND_WRITE) {
+        0 => false,
+        WRITE_ONLY => true,
+        _ => return Err(EINVAL),
+    };
+    let end = open_files::new_end(key.as_bytes(), writes).ok_or(ENFILE)?;
+    // A task that is ended while it waits never drops the end that it opened, unless it seems to hold a lock.
+    task::count_lock(1);
+    while !end.has_met_other_end() && flags & DO_NOT_WAIT == 0 && !is_interrupted() {
+        with_interrupts(|| task::sleep_ms(LOOK_AGAIN_MS));
+    }
+    task::count_lock(-1);
+    match end.has_met_other_end() {
+        false if flags & DO_NOT_WAIT == 0 => Err(EINTR),
+        false if writes => Err(ENXIO),
+        _ => open_files::add_end(end).ok_or(EMFILE),
+    }
+}
+
+fn make_node(a: &Arguments, path: &Path, mode: u64) -> Result<(), Errno> {
+    const KIND: u64 = 0o170_000;
+    const USUAL: u64 = 0o644;
+    if status(path, false).is_ok() {
+        return Err(EEXIST);
+    }
+    let made = match mode & KIND {
+        0 | 0o100_000 => files::write(path.bytes(), &[]).map(|_| ()),
+        0o010_000 => files::make_pipe(path.bytes()),
+        0o140_000 => files::make_socket(path.bytes()),
+        _ => return Err(EPERM),
+    };
+    made.map_err(|error| if error == files::Error::Full { ENOSPC } else { ENOENT })?;
+    permit_new(a.process()?, path, mode, USUAL);
+    Ok(())
+}
+
 fn create(a: &Arguments) -> Result<c_int, Errno> {
     open_as(a, FROM_CURRENT_DIRECTORY, &a.text(0)?, CREATE | TRUNCATE | WRITE_ONLY, a.word(1))
 }
@@ -277,6 +333,9 @@ fn open(a: &Arguments, directory: i32, name_at: usize) -> Result<c_int, Errno> {
 }
 
 fn open_as(a: &Arguments, directory: i32, name: &[u8], flags: u64, permissions: u64) -> Result<c_int, Errno> {
+    if flags & WITHOUT_NAME != 0 {
+        return Err(EOPNOTSUPP);
+    }
     let number = if name == b"/dev/tty" {
         open_files::open_own_terminal().ok_or(ENODEV)?
     } else if let Some(name) = name.strip_prefix(b"/dev/shm/").filter(|name| !name.is_empty()) {
@@ -285,9 +344,14 @@ fn open_as(a: &Arguments, directory: i32, name: &[u8], flags: u64, permissions: 
         number?
     } else {
         const USUAL: u64 = 0o644;
+        let name = if name == b"/dev/fd" { b"/dev/fd/" } else { name };
         let path = paths::translate_at(a.process()?, directory, name)?;
         let is_new = flags & CREATE != 0 && status(&path, true).is_err();
-        let number = open_path(&path, flags)?;
+        let number = if status(&path, true).is_ok_and(|found| found.is_pipe()) {
+            open_pipe(&path, flags)?
+        } else {
+            open_path(&path, flags)?
+        };
         if let Some(terminal) = open_files::terminal_in_path(path.bytes()).filter(|_| flags & NOT_AS_OWN == 0) {
             a.process()?.adopt_terminal(terminal);
         }
@@ -352,6 +416,8 @@ calls! {
     mkdirat 258 |a| => make_directory(a.process()?, &a.path_at(0, 1)?, a.word(2))?;
     newfstatat 262 |a| => { a.can_write::<Stat>(2)?; a.write(2, status_at(a, 3)?.stat())? };
     unlinkat 263 |a| => unlink_at(a)?;
+    mknod 133 |a| => make_node(a, &a.path(0)?, a.word(1))?;
+    mknodat 259 |a| => make_node(a, &a.path_at(0, 1)?, a.word(2))?;
     renameat 264 |a| => rename(&a.path_at(0, 1)?, &a.path_at(2, 3)?, 0)?;
     linkat 265 |a| => add_name(&a.path_at(0, 1)?, &a.path_at(2, 3)?)?;
     symlinkat 266 |a| => make_link(a, &a.path_at(1, 2)?)?;

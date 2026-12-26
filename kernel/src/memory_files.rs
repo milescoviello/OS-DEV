@@ -3,7 +3,7 @@ pub mod self_test;
 
 use core::sync::atomic::{AtomicU64, Ordering::Relaxed};
 
-pub use programs::{open, remove, start};
+pub use programs::{add_name, open, remove, start};
 
 use crate::lock::{Lock, TaskLock, with_interrupts};
 use crate::log;
@@ -41,6 +41,7 @@ struct Entry {
     state: State,
     users: u32,
     name: Name,
+    second_name: Option<Name>,
     is_listed: bool,
     seals: u32,
     size: u64,
@@ -107,11 +108,20 @@ impl Name {
 }
 
 impl Entry {
-    const FREE: Self =
-        Self { state: State::Free, users: 0, name: Name::NONE, is_listed: false, seals: 0, size: 0, pages: 0 };
+    const FREE: Self = Self {
+        state: State::Free,
+        users: 0,
+        name: Name::NONE,
+        second_name: None,
+        is_listed: false,
+        seals: 0,
+        size: 0,
+        pages: 0,
+    };
 
     fn is_named(&self, name: &[u8]) -> bool {
-        self.state == State::Used && self.is_listed && self.name.as_bytes() == name
+        let mut names = [Some(&self.name), self.second_name.as_ref()].into_iter().flatten();
+        self.state == State::Used && self.is_listed && names.any(|own| own.as_bytes() == name)
     }
 }
 
@@ -213,11 +223,24 @@ impl File {
         Some(file)
     }
 
+    pub fn add_name(name: &[u8], new: &[u8]) -> bool {
+        let mut entries = ENTRIES.lock();
+        let found = entries.iter_mut().find(|entry| entry.is_named(name) && entry.second_name.is_none());
+        found.map(|entry| entry.second_name = Some(Name::new(new))).is_some()
+    }
+
     pub fn take_off_list(name: &[u8]) -> Option<()> {
         let file = {
             let mut entries = ENTRIES.lock();
             let index = entries.iter().position(|entry| entry.is_named(name))?;
-            entries[index].is_listed = false;
+            let entry = &mut entries[index];
+            if let Some(second) = entry.second_name.take() {
+                if entry.name.as_bytes() == name {
+                    entry.name = second;
+                }
+                return Some(());
+            }
+            entry.is_listed = false;
             Self(index)
         };
         file.release();

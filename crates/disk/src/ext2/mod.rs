@@ -9,12 +9,14 @@ mod map;
 mod names;
 #[cfg(test)]
 mod tests;
+mod unnamed;
 mod walk;
 
 use features::Features;
 pub use file::Run;
 pub use groups::Space;
 pub use inode::{Inode, InodeNumber, Node};
+pub use unnamed::{IsOpen, path_of};
 
 use core::num::NonZero;
 use core::sync::atomic::{AtomicU32, Ordering::*};
@@ -102,6 +104,8 @@ pub struct Volume<D> {
     features: Features,
     names_version: AtomicU32,
     name: [u8; LONGEST_NAME],
+    number: u32,
+    is_open: IsOpen,
 }
 
 impl<D: Disk> Volume<D> {
@@ -126,6 +130,8 @@ impl<D: Disk> Volume<D> {
             features,
             names_version: AtomicU32::new(0),
             name: core::array::from_fn(|index| superblock[NAME_AT + index]),
+            number: 0,
+            is_open: |_, _| false,
         };
         let bits_per_block = 1..=block_size as u32 * 8;
         let is_sane = block_size <= LARGEST_BLOCK

@@ -1,7 +1,7 @@
+use crate::files::open_path::OpenPath;
 use alloc::sync::Arc;
 
 use super::*;
-use crate::files::Path;
 use crate::ipc::shared_memory;
 use crate::memory::frames::Frame;
 use crate::memory::tables;
@@ -101,9 +101,8 @@ pub fn map_huge_zeros(process: Process, len: u64) -> Option<u64> {
     space(process).map(process, At::Anywhere { align: HUGE_PAGE }, len, Content::HugeZeros, |_| {})
 }
 
-pub fn map_file(process: Process, at: At, path: &[u8], len: u64, offset: u64, is_shared: bool) -> Option<u64> {
+pub fn map_file(process: Process, at: At, path: Arc<OpenPath>, len: u64, offset: u64, is_shared: bool) -> Option<u64> {
     let len = whole_pages(len).filter(|_| offset.is_multiple_of(PAGE))?;
-    let path = Arc::new(Path::new(&[path]).ok()?);
     let content = Content::File { path, offset, filled: None };
     space(process).map(process, at, len, content, |mapping| mapping.is_shared = is_shared)
 }

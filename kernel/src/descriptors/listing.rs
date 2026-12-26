@@ -23,6 +23,10 @@ pub fn print_all(process: Process, out: &mut impl Write) -> fmt::Result {
     if is_empty { writeln!(out, "(no open fds)") } else { Ok(()) }
 }
 
+pub fn numbers(process: Process) -> impl Iterator<Item = c_int> {
+    all_open(process, |_| true).map(|(number, _)| number)
+}
+
 pub fn report(process: Process, why: &str) {
     log!("[fd] descriptors of pid {} ({why}):", process.id());
     for (number, open) in all_open(process, |_| true) {

@@ -62,6 +62,7 @@ struct Cpu {
     root: AtomicU64,
     user_ms: AtomicU64,
     system_ms: AtomicU64,
+    idle_ms: AtomicU64,
     has_just_switched: AtomicBool,
 }
 
@@ -76,6 +77,7 @@ impl Cpu {
             root: AtomicU64::new(0),
             user_ms: AtomicU64::new(0),
             system_ms: AtomicU64::new(0),
+            idle_ms: AtomicU64::new(0),
             has_just_switched: AtomicBool::new(false),
         }
     }

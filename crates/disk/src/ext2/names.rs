@@ -1,5 +1,5 @@
-use super::directory::{DIRECTORY_ENTRY, FILE_ENTRY, Name, SOCKET_ENTRY, SYMLINK_ENTRY};
-use super::inode::{DIRECTORY, MAP_LEN, SOCKET, SYMLINK};
+use super::directory::{DIRECTORY_ENTRY, FILE_ENTRY, Name, PIPE_ENTRY, SOCKET_ENTRY, SYMLINK_ENTRY};
+use super::inode::{DIRECTORY, MAP_LEN, PIPE, SOCKET, SYMLINK};
 use super::walk::Place;
 use super::{Error, Inode, InodeNumber, LARGEST_BLOCK, Node, Result, Volume};
 use crate::Disk;
@@ -7,12 +7,14 @@ use crate::Disk;
 const NEW_DIRECTORY: u16 = DIRECTORY | 0o755;
 const NEW_SYMLINK: u16 = SYMLINK | 0o777;
 const NEW_SOCKET: u16 = SOCKET | 0o755;
+const NEW_PIPE: u16 = PIPE | 0o644;
 
 fn kind_of(node: &Node) -> u8 {
     match &node.inode {
         inode if inode.is_directory() => DIRECTORY_ENTRY,
         inode if inode.is_symlink() => SYMLINK_ENTRY,
         inode if inode.is_socket() => SOCKET_ENTRY,
+        inode if inode.is_pipe() => PIPE_ENTRY,
         _ => FILE_ENTRY,
     }
 }
@@ -82,6 +84,11 @@ impl<D: Disk> Volume<D> {
         self.create(&place, Inode::new(NEW_SOCKET, now), SOCKET_ENTRY, now, |_, _| Ok(())).map(|_| ())
     }
 
+    pub fn make_pipe(&self, path: &[u8], now: u32) -> Result<()> {
+        let place = self.place(path)?.require_free()?;
+        self.create(&place, Inode::new(NEW_PIPE, now), PIPE_ENTRY, now, |_, _| Ok(())).map(|_| ())
+    }
+
     pub fn link(&self, path: &[u8], new_path: &[u8], now: u32) -> Result<()> {
         let mut node = self.find(path)?;
         if node.inode.is_directory() {
@@ -96,8 +103,13 @@ impl<D: Disk> Volume<D> {
 
     fn drop_link(&self, node: Node, now: u32) -> Result<()> {
         let Node { number, mut inode, .. } = node;
-        if inode.links() <= 1 {
+        if inode.links() <= 1 && !(self.is_open)(self.number, number.get()) {
             return self.delete_inode(number, &mut inode, now);
+        }
+        if inode.links() <= 1 {
+            inode.set_links(0);
+            inode.stamp(now);
+            return self.keep_unnamed(number, &mut inode);
         }
         inode.set_links(inode.links() - 1);
         inode.stamp(now);

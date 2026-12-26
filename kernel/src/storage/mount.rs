@@ -12,6 +12,7 @@ use ext2::Files;
 use super::list::volume_starts;
 use super::memory::{Memory, loaded};
 use super::{Device, cache, devices, find_all_once};
+use crate::files::open_path::{self, Place};
 use crate::files::{Entry, Error, FileSystem, Kind, Path, Result, Run, Status};
 use crate::lock::TaskLock;
 use crate::log;
@@ -100,6 +101,10 @@ fn add(source: Source, start: u64) -> Option<&'static Mount> {
     let format = format_of(source, start)?;
     let _turn = ADDING.lock();
     let index = COUNT.load(Relaxed);
+    let format = match format {
+        Format::Ext2(volume) => Format::Ext2(volume.keep_open_files(index as u32, open_path::is_open)),
+        other => other,
+    };
     let mount = MOUNTS.get(index)?.get(|| Mount { index, source, start, format });
     COUNT.store(index + 1, Release);
     Some(mount)
@@ -131,16 +136,25 @@ fn mount_loaded(images: impl Iterator<Item = Memory>) {
     }
 }
 
+/// A disk without partitions can be one volume.
+fn possible_starts(device: &'static Device) -> impl Iterator<Item = u64> {
+    let is_first_missing = volume_starts(device).all(|start| start != 0);
+    volume_starts(device).chain(is_first_missing.then_some(0))
+}
+
 fn is_named(device: &'static Device, start: u64, name: &[u8]) -> bool {
     Volume::open(Source::Device(device), start).is_ok_and(|volume| volume.name() == name)
 }
 
 fn mount_root() {
     let Some(name) = ROOT_NAME.done() else { return };
-    let mut all = devices().flat_map(|device| volume_starts(device).map(move |start| (device, start)));
+    let mut all = devices().flat_map(|device| possible_starts(device).map(move |start| (device, start)));
     let found = all.find(|&(device, start)| is_named(device, start, name));
     match found.and_then(|(device, start)| add(Source::Device(device), start)) {
-        Some(mount) => log!("[mount] disk{} = the volume {}", mount.index + 1, name.escape_ascii()),
+        Some(mount) => {
+            log!("[mount] disk{} = the volume {}", mount.index + 1, name.escape_ascii());
+            mount.delete_all_unnamed();
+        }
         None => log!("[mount] no volume has the name {}", name.escape_ascii()),
     }
 }
@@ -153,8 +167,7 @@ impl Mount {
 
 fn mount_devices() {
     for device in devices() {
-        let is_first_missing = volume_starts(device).all(|start| start != 0);
-        for start in volume_starts(device).chain(is_first_missing.then_some(0)) {
+        for start in possible_starts(device) {
             if known().any(|mount| mount.is_at(device, start)) {
                 continue;
             }
@@ -218,6 +231,21 @@ impl Mount {
         }
     }
 
+    pub fn delete_unnamed(&self, inode: u32) -> Option<()> {
+        self.ext2().ok()?.delete_unnamed(inode).ok()
+    }
+
+    /// What was open when the machine stopped still takes room. Only a volume that programs use is changed for that.
+    fn delete_all_unnamed(&self) {
+        match self.ext2().map(ext2::Files::delete_all_unnamed) {
+            Ok(Ok(count)) if count > 0 => {
+                log!("[mount] disk{}: {count} files without a name are deleted", self.index + 1);
+            }
+            Ok(Err(_)) => log!("[mount] disk{}: files without a name could not be deleted", self.index + 1),
+            _ => {}
+        }
+    }
+
     pub fn forget_cached(&self) {
         if let Source::Device(device) = self.source {
             device.write_waiting();
@@ -229,6 +257,11 @@ impl Mount {
 impl FileSystem for Mount {
     fn keeps_files(&self) -> bool {
         true
+    }
+
+    fn place_of(&self, path: &Path) -> Option<Place> {
+        let inode = self.ext2().ok()?.regular_file(path)?;
+        Some(Place { mount: self.index, inode })
     }
 
     fn read(&self, path: &Path, offset: u64, out: &mut [u8]) -> Result<usize> {
@@ -295,6 +328,10 @@ impl FileSystem for Mount {
 
     fn make_socket(&self, path: &Path) -> Result<()> {
         self.ext2()?.make_socket(path)
+    }
+
+    fn make_pipe(&self, path: &Path) -> Result<()> {
+        self.ext2()?.make_pipe(path)
     }
 
     fn read_link(&self, path: &Path, out: &mut [u8]) -> Result<usize> {

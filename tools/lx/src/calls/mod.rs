@@ -1,5 +1,6 @@
 mod clocks;
 mod contested;
+mod everyday;
 mod interrupted;
 mod names;
 mod passed;
@@ -18,6 +19,7 @@ pub fn lxcalls(_: &[String]) -> i32 {
     names::check(&mut report);
     interrupted::check(&mut report);
     places::check(&mut report);
+    everyday::check(&mut report);
     contested::check(&mut report);
     passed::check(&mut report);
     clocks::check(&mut report);

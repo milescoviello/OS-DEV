@@ -223,6 +223,12 @@ impl Network {
 
     fn receive_packet(&mut self, packet: &Packet, now: u64) {
         match packet.content {
+            Content::EchoRequest { sent } => {
+                let route = Route { own: packet.to, ..self.wire.route_with(packet.from, packet.from_mac) };
+                if let Some(reply) = Frame::echo_reply(&route, sent) {
+                    self.wire.send(packet.from, &reply);
+                }
+            }
             Content::EchoReply { sequence, .. } => push_newest(&mut self.echoes, MOST_ECHOES, (packet.from, sequence)),
             Content::Udp { from_port, to_port, data } => {
                 self.keep_datagram(packet.from, from_port, to_port, data, now);

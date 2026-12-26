@@ -7,11 +7,13 @@ use super::file::{Access, MemoryFile, RegularFile, Seek, set_times};
 use super::handles::{Buffer, Console, Program};
 pub use super::kinds::NoCount;
 use super::kinds::{Kind, Outcome};
+use super::signal_file::Signals;
 pub use super::sockets::State;
 use super::sound::Sound;
 use super::*;
+use crate::files::open_path::OpenPath;
 use crate::files::{self, Path};
-use crate::ipc::{named_pipe, terminal};
+use crate::ipc::{named_pipe, pipe, terminal};
 use crate::render_node::{self, Node};
 use crate::signals::Signal;
 use crate::{memory_files, signals};
@@ -58,7 +60,7 @@ fn open_file(path: &[u8], flags: c_int) -> Option<RegularFile> {
     };
     let is_flushed = flags & FLUSHED != 0;
     let access = Access { may_read: flags & NOT_TO_READ == 0, may_write, appends, is_flushed };
-    Some(RegularFile::new(Path::new(&[path]).ok()?, if appends { size } else { 0 }, access))
+    Some(RegularFile::new(OpenPath::new(path)?, if appends { size } else { 0 }, access))
 }
 
 pub fn terminal_in_path(path: &[u8]) -> Option<c_int> {
@@ -326,7 +328,7 @@ pub fn ready(process: Process, number: c_int, wanted: u32) -> u32 {
 pub fn target_of(number: c_int) -> Option<Path> {
     let open = own(number)?;
     let kind = match &open.kind {
-        Kind::File(_) => return path_of(number),
+        Kind::File(file) => return Some(file.path().name()),
         Kind::Terminal(_) => {
             let digits = number_on_program_side(number).map(|terminal| alloc::format!("{terminal}"));
             return match digits {
@@ -342,8 +344,17 @@ pub fn target_of(number: c_int) -> Option<Path> {
     Path::new(&[alloc::format!("{kind}:[{}]", open.id).as_bytes()]).ok()
 }
 
+/// Leads to the file even when it has another name by now, or none.
 pub fn path_of(number: c_int) -> Option<Path> {
-    on_file(number, |file| Path::new(&[file.path().to_bytes()]).ok()).flatten()
+    on_file(number, |file| Path::clone(file.path()))
+}
+
+pub fn name_of(number: c_int) -> Option<Path> {
+    on_file(number, |file| file.path().name())
+}
+
+pub fn file_of(number: c_int) -> Option<Arc<OpenPath>> {
+    on_file(number, |file| file.path().clone())
 }
 
 pub fn read_at(number: c_int, out: &mut [u8], offset: c_long) -> Option<usize> {
@@ -351,9 +362,10 @@ pub fn read_at(number: c_int, out: &mut [u8], offset: c_long) -> Option<usize> {
     on_file(number, |file| file.read_at(offset, out)).flatten()
 }
 
-pub fn write_at(number: c_int, data: &[u8], offset: c_long) -> Option<usize> {
-    let (process, offset) = (Process::current()?, u64::try_from(offset).ok()?);
-    on_file(number, |file| file.write_at(process, offset, data)).flatten()
+pub fn write_at(number: c_int, data: &[u8], offset: c_long) -> Outcome {
+    let place = Process::current().zip(u64::try_from(offset).ok());
+    let (process, offset) = place.ok_or(Refusal::Failed)?;
+    on_file(number, |file| file.write_at(process, offset, data)).ok_or(Refusal::Failed)?
 }
 
 pub fn send_file(to: c_int, from: c_int, offset: Option<&mut u64>, most: usize) -> Option<c_long> {
@@ -364,6 +376,17 @@ pub fn send_file(to: c_int, from: c_int, offset: Option<&mut u64>, most: usize) 
 pub fn new_pipe(flags: c_int) -> Option<[c_int; 2]> {
     let ends = Pipe::pair()?.map(Kind::Pipe);
     add_pair(Process::current()?, ends, true, flags & O_CLOEXEC != 0)
+}
+
+pub fn new_end(key: &[u8], is_write_end: bool) -> Option<Pipe> {
+    named_pipe::make(key)?;
+    let index = named_pipe::find(key)?;
+    pipe::start_anew(index);
+    Some(Pipe::open(index, is_write_end))
+}
+
+pub fn add_end(end: Pipe) -> Option<c_int> {
+    add_own(Kind::Pipe(end), true, false)
 }
 
 pub fn open_named_pipe(path: &[u8], is_write_end: bool) -> Option<c_int> {
@@ -422,7 +445,7 @@ pub fn is_file(number: c_int) -> Option<()> {
 }
 
 pub fn set_times_of(number: c_int, read: c_long, modified: c_long) -> Option<()> {
-    on_file(number, |file| set_times(file.path().to_bytes(), read, modified)).flatten()
+    on_file(number, |file| set_times(file.path().bytes(), read, modified)).flatten()
 }
 
 pub fn close_own(number: c_int) -> Option<()> {
@@ -456,6 +479,14 @@ pub fn follow_the_clock(number: c_int, follows: bool) {
 
 pub fn follows_the_clock(number: c_int) -> bool {
     on_timer(number, Timer::follows_the_clock).unwrap_or(false)
+}
+
+pub fn read_signals(number: Option<c_int>, wanted: u64) -> Option<c_int> {
+    signals::want_by_descriptor(Process::current()?, wanted);
+    let Some(number) = number else { return add_own(Kind::Signals(Signals::new(wanted)), true, false) };
+    let Kind::Signals(file) = &own(number)?.kind else { return None };
+    file.change(wanted);
+    Some(number)
 }
 
 pub fn new_event(value: c_uint, flags: c_int) -> Option<c_int> {

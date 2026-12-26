@@ -19,7 +19,10 @@ pub use deliver::{
     wait_with_mask,
 };
 pub use groups::{foreground, send_to_group};
-pub use send::{Outcome, first_for_descriptor, raise_own, read_for_descriptor, send, send_or_end};
+pub use send::{
+    Outcome, first_for_descriptor, has_for_descriptor, raise_own, read_for_descriptor, send, send_or_end,
+    take_for_descriptor, want_by_descriptor,
+};
 pub use settings::{fork, has_action, start, start_task};
 
 const COUNT: usize = 65;

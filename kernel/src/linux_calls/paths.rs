@@ -29,12 +29,26 @@ fn without_slashes(path: &[u8]) -> Result<Path, Errno> {
 }
 
 pub fn in_own_proc(id: i32, name: &[u8]) -> Option<&[u8]> {
+    match name {
+        b"/dev/stdin" => return Some(b"fd/0"),
+        b"/dev/stdout" => return Some(b"fd/1"),
+        b"/dev/stderr" => return Some(b"fd/2"),
+        _ => {}
+    }
+    if let Some(name) = name.strip_prefix(b"/dev/").filter(|name| name.starts_with(b"fd/")) {
+        return Some(name);
+    }
     let name = name.strip_prefix(b"/proc/")?;
     if let Some(rest) = name.strip_prefix(b"self/") {
         return Some(rest);
     }
     let (number, rest) = split_number(name)?;
     (number == id).then(|| rest.strip_prefix(b"/"))?
+}
+
+pub fn in_proc(name: &[u8]) -> Option<(Process, &[u8])> {
+    let (id, rest) = split_number(name.strip_prefix(b"/proc/")?)?;
+    Some((Process::find(id)?, rest.strip_prefix(b"/")?))
 }
 
 fn split_number(text: &[u8]) -> Option<(i32, &[u8])> {
@@ -66,8 +80,12 @@ pub fn translate(process: Process, name: &[u8]) -> Result<Path, Errno> {
             let directory = directory.bytes();
             return join(&[directory.strip_suffix(b"/").unwrap_or(directory), rest]);
         }
-        if in_own_proc(process.id(), name) == Some(b"exe") {
+        let own = in_own_proc(process.id(), name).map(|file| (process, file));
+        if let Some((process, b"exe")) = own.or_else(|| in_proc(name)) {
             return join(&[&names(process).path.get()]);
+        }
+        if name == b"/dev/fd/" {
+            return join(&[b"/proc/self/fd"]);
         }
         if is_made_by_the_kernel(name) {
             return join(&[name]);

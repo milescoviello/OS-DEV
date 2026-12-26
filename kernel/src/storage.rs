@@ -250,6 +250,7 @@ pub fn flush_regularly() {
     const EVERY_MS: u64 = 1000;
     loop {
         task::sleep_ms(EVERY_MS);
+        crate::files::open_path::delete_unused();
         devices().for_each(Device::write_waiting);
     }
 }

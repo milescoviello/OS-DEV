@@ -163,6 +163,20 @@ pub fn first_for_descriptor(process: Process) -> Option<Signal> {
     })
 }
 
+pub fn want_by_descriptor(process: Process, wanted: Set) {
+    with(process, |signals| signals.for_descriptor |= wanted);
+}
+
+pub fn has_for_descriptor(process: Process, wanted: Set) -> bool {
+    pending(process).load(Acquire) & wanted != 0
+}
+
+pub fn take_for_descriptor(process: Process, wanted: Set) -> Option<Signal> {
+    let waiting = pending(process).load(Acquire) & wanted;
+    let signal = Signal::all().find(|signal| signal.is_in(waiting))?;
+    (pending(process).fetch_and(!signal.bit(), AcqRel) & signal.bit() != 0).then_some(signal)
+}
+
 pub fn read_for_descriptor(process: Process, out: &mut [u8]) -> Option<usize> {
     const SMALLEST: usize = 4;
     (out.len() >= SMALLEST).then_some(())?;

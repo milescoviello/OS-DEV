@@ -13,6 +13,7 @@ const HAS_INDEX: u32 = 0x1000;
 
 pub(super) const DIRECTORY: u16 = 0x4000;
 pub(super) const FILE: u16 = 0x8000;
+pub(super) const PIPE: u16 = 0x1000;
 pub(super) const SYMLINK: u16 = 0xA000;
 pub(super) const SOCKET: u16 = 0xC000;
 
@@ -78,6 +79,18 @@ impl Inode {
         self.mode() & KIND == SOCKET
     }
 
+    pub fn is_pipe(&self) -> bool {
+        self.mode() & KIND == PIPE
+    }
+
+    pub fn user(&self) -> u16 {
+        u16_at(&self.0, 2)
+    }
+
+    pub fn group(&self) -> u16 {
+        u16_at(&self.0, 24)
+    }
+
     pub fn set_user(&mut self, user: u16) {
         put_u16(&mut self.0, 2, user);
     }
@@ -116,6 +129,14 @@ impl Inode {
         self.put(12, now);
     }
 
+    pub(super) fn time_deleted(&self) -> u32 {
+        self.u32_at(20)
+    }
+
+    pub(super) fn set_time_deleted(&mut self, time: u32) {
+        self.put(20, time);
+    }
+
     pub fn links(&self) -> u16 {
         u16_at(&self.0, 26)
     }
@@ -124,7 +145,7 @@ impl Inode {
         put_u16(&mut self.0, 26, links);
     }
 
-    pub(super) fn sectors(&self) -> u32 {
+    pub fn sectors(&self) -> u32 {
         self.u32_at(28)
     }
 
@@ -171,7 +192,7 @@ impl Inode {
 
     fn mark_deleted(&mut self, now: u32) {
         self.set_links(0);
-        self.put(20, now);
+        self.set_time_deleted(now);
         self.put(28, 0);
         self.map_mut().fill(0);
     }

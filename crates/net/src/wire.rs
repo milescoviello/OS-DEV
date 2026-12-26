@@ -10,6 +10,7 @@ const IP: usize = 20;
 const TCP: usize = 20;
 pub const UDP: usize = 8;
 const ECHO: usize = 8;
+const ECHO_NUMBER: usize = 4;
 const ARP: usize = 28;
 
 const IS_IP: u16 = 0x0800;
@@ -97,6 +98,19 @@ impl Frame {
         frame
     }
 
+    pub fn echo_reply(route: &Route, sent: &[u8]) -> Option<Self> {
+        let len = ECHO_NUMBER + sent.len();
+        if LINK + IP + len > LARGEST_FRAME {
+            return None;
+        }
+        let mut frame = Self::ip(route, ICMP, 0, 0, len);
+        let message = &mut frame.content()[IP..];
+        put(message, ECHO_NUMBER, sent);
+        let sum = checksum(&[message]);
+        put(message, 2, &sum.to_be_bytes());
+        Some(frame)
+    }
+
     pub fn udp(route: &Route, number: u16, from_port: u16, to_port: u16, data: &[u8]) -> Option<Self> {
         let len = UDP + data.len();
         if LINK + IP + len > LARGEST_FRAME {
@@ -171,6 +185,7 @@ pub struct Arp {
 
 #[derive(Debug, PartialEq, Eq)]
 pub enum Content<'a> {
+    EchoRequest { sent: &'a [u8] },
     EchoReply { id: u16, sequence: u16 },
     Udp { from_port: u16, to_port: u16, data: &'a [u8] },
     Tcp(Segment<'a>),
@@ -230,9 +245,13 @@ fn parse_ip(from_mac: Mac, content: &[u8]) -> Option<Packet<'_>> {
 
 fn parse_echo(message: &[u8]) -> Option<Content<'_>> {
     const REPLY: u8 = 0;
+    const REQUEST: u8 = 8;
     let header = message.get(..ECHO).filter(|_| checksum(&[message]) == 0)?;
-    let reply = Content::EchoReply { id: u16_at(header, 4), sequence: u16_at(header, 6) };
-    Some(if header[0] == REPLY { reply } else { Content::Other })
+    Some(match header[0] {
+        REPLY => Content::EchoReply { id: u16_at(header, 4), sequence: u16_at(header, 6) },
+        REQUEST => Content::EchoRequest { sent: &message[ECHO_NUMBER..] },
+        _ => Content::Other,
+    })
 }
 
 fn parse_udp(from: Address, to: Address, message: &[u8]) -> Option<Content<'_>> {

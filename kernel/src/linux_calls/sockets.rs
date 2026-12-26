@@ -6,12 +6,14 @@ use super::descriptors::{length, set_flags, write_some};
 use super::errors::*;
 use super::files::{CLOSE_AT_EXEC, DO_NOT_WAIT};
 use super::{Arguments, calls, paths};
-use crate::descriptors::programs::{Sort, State, sort};
+use crate::descriptors::programs::{Sort, State, sort, waits};
 use crate::descriptors::socket_programs::NoPort;
-use crate::descriptors::{socket_programs as own, transfer};
+use crate::descriptors::{Refusal, socket_programs as own, transfer};
 use crate::files::{self, Path};
+use crate::lock::with_interrupts;
 use crate::net::{self as network, stream::Ends};
-use crate::{log, user};
+use crate::wait::is_interrupted;
+use crate::{log, task, user};
 use abi::{EALREADY, EINPROGRESS, SO_ERROR, SOL_SOCKET};
 
 const LOCAL: u16 = 1;
@@ -59,6 +61,7 @@ fn bind_local(a: &Arguments) -> Result<(), Errno> {
     files::make_socket(path.bytes()).map_err(|error| match error {
         files::Error::Exists => EADDRINUSE,
         files::Error::Unsupported => EPERM,
+        files::Error::Full => ENOSPC,
         files::Error::Failed => ENOENT,
     })?;
     own::bind_local(a.int(0), path.bytes()).ok_or(EINVAL)
@@ -96,7 +99,19 @@ fn listen(a: &Arguments) -> Result<(), Errno> {
 
 fn accept(a: &Arguments, flags: u64) -> Result<c_int, Errno> {
     let is_server = matches!(sort(a.int(0)), Some(Sort::Socket(State::Server { .. })));
-    let number = if is_server { own::accept(a.int(0)) } else { own::accept_local(a.int(0)) }?;
+    let number = loop {
+        const LOOK_AGAIN_MS: u64 = 5;
+        match if is_server { own::accept(a.int(0)) } else { own::accept_local(a.int(0)) } {
+            Err(Refusal::TryAgain) if waits(a.int(0)) => {}
+            answer => break answer?,
+        }
+        if is_interrupted() {
+            return Err(EINTR);
+        }
+        if !is_server {
+            with_interrupts(|| task::sleep_ms(LOOK_AGAIN_MS));
+        }
+    };
     set_flags(number, flags & (DO_NOT_WAIT | CLOSE_AT_EXEC));
     // A program that passes null does not want the address.
     if is_server {

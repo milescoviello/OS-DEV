@@ -43,6 +43,43 @@ fn check_protection(report: &mut Report) {
     report.check_eq((text(&map, 0), map.get::<u8>(PAGE)), (*b"new", 0), "...and leaves both pages alone");
 }
 
+/// Editors, compilers and package managers replace and delete files that are still in use.
+fn check_files_in_use(report: &mut Report) {
+    const NEW: &str = "/tmp/lxcalls/file.new";
+    std::fs::write(FILE, vec![b'a'; 3 * PAGE]).expect(FILE);
+    let mut file = File::options().read(true).write(true).open(FILE).expect(FILE);
+    let map = Map::at(0, 3 * PAGE, READ, PRIVATE, Some((file.as_fd(), 0))).expect("mmap");
+    let first: u8 = map.get(0);
+    std::fs::write(NEW, "the new file").and_then(|()| std::fs::rename(NEW, FILE)).expect("rename");
+    let mut bytes = [0; 3];
+    file.read_exact_at(&mut bytes, PAGE as u64).expect("pread");
+    report.check_eq((&bytes, first), (b"aaa", b'a'), "a file that another one replaced can still be read");
+    report.check_eq(map.get::<u8>(2 * PAGE), b'a', "...and its pages are still mapped");
+    report.check_eq(std::fs::read(FILE).expect(FILE), b"the new file", "...while its name leads to the new one");
+    file.write_all_at(b"xyz", 5).expect("pwrite");
+    file.read_exact_at(&mut bytes, 5).expect("pread");
+    let size = file.metadata().map(|status| status.len());
+    report.check_eq((&bytes, size.ok()), (b"xyz", Some(3 * PAGE as u64)), "...and it can be written to");
+
+    let mut temporary = File::options().read(true).write(true).create_new(true).open(NEW).expect(NEW);
+    std::fs::remove_file(NEW).expect("unlink");
+    temporary.write_all(b"without a name").expect("write");
+    let mut text = [0; 14];
+    temporary.read_exact_at(&mut text, 0).expect("pread");
+    report.check_eq(&text, b"without a name", "a file that was deleted while it is open can be used");
+    report.check(!std::path::Path::new(NEW).exists(), "...without coming back");
+    let links = std::os::unix::fs::MetadataExt::nlink(&temporary.metadata().expect("fstat"));
+    report.check_eq(links, 0, "...and has no links");
+
+    std::fs::write(NEW, "first").expect(NEW);
+    let mut moved = File::options().append(true).open(NEW).expect(NEW);
+    std::fs::rename(NEW, FILE).expect("rename");
+    moved.write_all(b" second").expect("write");
+    report.check_eq(std::fs::read(FILE).expect(FILE), b"first second", "a write goes to the file under its new name");
+    report.check(!std::path::Path::new(NEW).exists(), "...and not to the old one");
+    file.flush().expect("flush");
+}
+
 fn check_devices(report: &mut Report) {
     const LARGE: usize = 3 << 20;
     let mut bytes = vec![7; LARGE];
@@ -158,5 +195,6 @@ pub fn check(report: &mut Report) {
     check_permissions(report);
     check_protection(report);
     check_devices(report);
+    check_files_in_use(report);
     check_fixed(report);
 }

@@ -1,5 +1,6 @@
 mod hardware;
 mod kernel;
+mod linux;
 mod process;
 #[cfg(test)]
 mod tests;
@@ -18,6 +19,7 @@ use crate::start::{next, trial};
 use super::{Entry, Error, FileSystem, Kind, Path, Result, Status, binds};
 use crate::audio;
 use crate::cpu::{self, interrupt};
+use crate::descriptors;
 use crate::ipc::{board, file_lock, queue, shared_memory, socket, system_v};
 use crate::lock::Lock;
 use crate::memory::{frames, heap, swap};
@@ -29,6 +31,12 @@ use crate::{
     acpi, blobs, bpf, cards, console, log, measure, module, net, parallel, profile, random, storage, symbols, trace,
 };
 
+const LINKS: [(&[u8], &[u8]); 4] = [
+    (b"/dev/fd", b"/proc/self/fd"),
+    (b"/dev/stdin", b"/proc/self/fd/0"),
+    (b"/dev/stdout", b"/proc/self/fd/1"),
+    (b"/dev/stderr", b"/proc/self/fd/2"),
+];
 const DEVICES: [&[u8]; 8] = [b"null", b"zero", b"random", b"urandom", b"full", b"clipboard", b"kmsg", b"tty"];
 const VERSION: &str = "OS-DEV version 1.0 (x86_64) - a from-scratch kernel\n";
 
@@ -117,6 +125,12 @@ fn with_tasks(print: impl FnOnce(&[kernel::Task]) -> fmt::Result) -> fmt::Result
 }
 
 fn print_cpus(out: &mut Window) -> fmt::Result {
+    if process::is_asked_by_linux() {
+        return linux::processors(out, |leaf| {
+            let answer = core::arch::x86_64::__cpuid(leaf);
+            [answer.eax, answer.ebx, answer.ecx, answer.edx]
+        });
+    }
     kernel::cpus(out, cpu::count(), Some(parallel::test_result()), |leaf| {
         let answer = core::arch::x86_64::__cpuid(leaf);
         [answer.eax, answer.ebx, answer.ecx, answer.edx]
@@ -222,9 +236,15 @@ fn find(path: &[u8]) -> Option<Node<'_>> {
         if let Some((_, print)) = FILES.iter().find(|(known, _)| *known == name) {
             return Some(Node::Kernel(*print));
         }
+        if process::with_descriptors(name).is_some() {
+            return Some(Node::Directory);
+        }
         if let Some((id, file)) = process::split(name).filter(|(_, file)| process::has(file)) {
             return Some(Node::Process(id, file));
         }
+    }
+    if let Some((_, target)) = LINKS.iter().find(|(name, _)| *name == directory) {
+        return Some(Node::Link(target));
     }
     if let Some(name) = path.strip_prefix(b"/dev/") {
         let number = hardware::device_number(name);
@@ -312,7 +332,8 @@ fn write_kernel(name: &[u8], data: &[u8]) -> Option<()> {
 
 fn write_device(name: &[u8], data: &[u8]) -> Option<()> {
     match name {
-        b"null" | b"zero" => {}
+        b"null" | b"zero" | b"random" | b"urandom" => {}
+        b"full" if data.is_empty() => {}
         b"clipboard" => crate::window::write_clipboard(data),
         b"kmsg" => crate::log!("{}", String::from_utf8_lossy(data.trim_ascii_end())),
         _ => return None,
@@ -371,6 +392,11 @@ impl FileSystem for System {
             ids[..count].iter().all(|id| show(&Entry::new(id.to_string().as_bytes(), 0)));
             return Ok(());
         }
+        let below_proc = without_last_slash(path.bytes()).strip_prefix(b"/proc/").unwrap_or_default();
+        if let Some(process) = process::with_descriptors(below_proc) {
+            descriptors::numbers(process).all(|number| show(&Entry::new(number.to_string().as_bytes(), 0)));
+            return Ok(());
+        }
         if without_last_slash(path.bytes()) == b"/proc" && !list_processes(show) {
             return Ok(());
         }
@@ -400,6 +426,7 @@ impl FileSystem for System {
     fn write(&self, path: &Path, data: &[u8]) -> Result<usize> {
         let path = path.bytes();
         let done = match path.strip_prefix(b"/dev/") {
+            Some(b"full") if !data.is_empty() => return Err(Error::Full),
             Some(name) => write_device(name, data),
             None => path.strip_prefix(b"/proc/").and_then(|name| write_kernel(name, data)),
         };

@@ -45,8 +45,8 @@ fn map(a: &Arguments) -> Result<u64, Errno> {
             Some(Sort::Memory) if is_shared && a.flag(2, WRITE) && is_sealed(number) => return Err(EPERM),
             Some(Sort::Memory) => mappings::map_memory_file(number, at, len, offset, protection, is_shared),
             _ => {
-                let path = open_files::path_of(number).ok_or(ENODEV)?;
-                mappings::map_file_at(a.process()?, path.bytes(), at, len, offset, is_shared)
+                let path = open_files::file_of(number).ok_or(ENODEV)?;
+                mappings::map_file_at(a.process()?, path, at, len, offset, is_shared)
                     .inspect(|&start| _ = mappings::mprotect(start, len, protection))
             }
         }

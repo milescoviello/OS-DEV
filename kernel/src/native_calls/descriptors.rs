@@ -81,7 +81,7 @@ fn read_part(a: &Arguments, start: u64, len: usize, offset: Option<i64>, waits: 
 
 fn write_part(a: &Arguments, start: u64, len: usize, offset: Option<i64>) -> i64 {
     code(user::take_in_parts(start, len, |data, done| match offset {
-        Some(offset) => own::write_at(a.int(0), data, offset.saturating_add(done as i64)).ok_or(Refusal::Failed),
+        Some(offset) => own::write_at(a.int(0), data, offset.saturating_add(done as i64)),
         None => transfer::write(a.int(0), data),
     }))
 }

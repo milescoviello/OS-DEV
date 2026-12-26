@@ -3,7 +3,7 @@ use core::sync::atomic::{AtomicU64, Ordering::Relaxed};
 
 use super::errors::*;
 use super::{Arguments, calls, paths};
-use crate::descriptors::programs::path_of;
+use crate::descriptors::programs::name_of;
 use crate::files::{self, Path};
 use crate::processes::{Process, exec};
 use crate::{log, timer, user};
@@ -71,7 +71,7 @@ fn follow_scripts(
 fn execute_at(a: &mut Arguments) -> Result<(), Errno> {
     const EMPTY_PATH: u64 = 0x1000;
     let is_open = a.flag(4, EMPTY_PATH) && a.text(1)?.is_empty();
-    let path = if is_open { path_of(a.int(0)).ok_or(EBADF)? } else { a.path_at(0, 1)? };
+    let path = if is_open { name_of(a.int(0)).ok_or(EBADF)? } else { a.path_at(0, 1)? };
     execute(a, path, 2)
 }
 

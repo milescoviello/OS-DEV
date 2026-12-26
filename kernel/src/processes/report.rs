@@ -60,7 +60,7 @@ fn log_place(process: Process, instruction: u64, stack: u64) {
     const WORDS: u64 = 256;
     const MOST_CALLERS: usize = 4;
     match mappings::place_of(process, instruction) {
-        Some((path, offset)) => log!("[app]        at {} + {offset:x}", path.bytes().escape_ascii()),
+        Some((path, offset)) => log!("[app]        at {} + {offset:x}", path.name().bytes().escape_ascii()),
         None => log!("[app]        at {instruction:x} (no file)"),
     }
     let is_general = |path: &[u8]| {
@@ -70,9 +70,9 @@ fn log_place(process: Process, instruction: u64, stack: u64) {
     let visit = process.visit();
     let words = (stack & !7..).step_by(8).take(WORDS as usize).map_while(|address| word(visit.root()?, address));
     let callers =
-        words.filter_map(|word| mappings::place_of(process, word)).filter(|(path, _)| !is_general(path.bytes()));
+        words.filter_map(|word| mappings::place_of(process, word)).filter(|(path, _)| !is_general(path.name().bytes()));
     for (path, offset) in callers.take(MOST_CALLERS) {
-        log!("[app]        <- {} + {offset:x}", path.bytes().escape_ascii());
+        log!("[app]        <- {} + {offset:x}", path.name().bytes().escape_ascii());
     }
 }
 
