@@ -8,6 +8,7 @@ use super::status::{Stat, Status, Statx};
 use super::time::now_seconds;
 use super::{Arguments, calls};
 use crate::descriptors::programs::{self as open_files, Sort, set_ends_at_exec, set_waits};
+use crate::files::open_path::to_link_itself;
 use crate::files::{self, Path, binds, directory};
 use crate::lock::with_interrupts;
 use crate::processes::{Process, enter_directory, names};
@@ -124,6 +125,7 @@ fn change_times(a: &Arguments) -> Result<(), Errno> {
         return Err(ENOENT);
     }
     let path = match name.filter(|_| !is_empty) {
+        Some(_) if a.flag(3, NO_FOLLOW) => Some(to_link_itself(&a.path_at(0, 1)?)),
         Some(_) => Some(a.path_at(0, 1)?),
         None if a.int(0) == FROM_CURRENT_DIRECTORY => return Err(EFAULT),
         None => {

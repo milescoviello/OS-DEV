@@ -1,6 +1,7 @@
 use super::errors::*;
 use super::{Arguments, calls};
 use crate::descriptors::programs::{path_of, terminal_in_path};
+use crate::files::open_path::to_link_itself;
 use crate::files::{self, Path};
 use crate::processes::Process;
 
@@ -38,7 +39,12 @@ fn change_owner(path: &Path, user: u64, group: u64) -> Result<(), Errno> {
 
 fn open_or_named(a: &Arguments, flags_at: usize) -> Result<Path, Errno> {
     const EMPTY_PATH: u64 = 0x1000;
-    if a.flag(flags_at, EMPTY_PATH) && a.text(1)?.is_empty() { path_of(a.int(0)).ok_or(EBADF) } else { a.path_at(0, 1) }
+    const NO_FOLLOW: u64 = 0x100;
+    if a.flag(flags_at, EMPTY_PATH) && a.text(1)?.is_empty() {
+        return path_of(a.int(0)).ok_or(EBADF);
+    }
+    let path = a.path_at(0, 1)?;
+    Ok(if a.flag(flags_at, NO_FOLLOW) { to_link_itself(&path) } else { path })
 }
 
 pub fn change_permissions(path: &Path, permissions: u64) -> Result<(), Errno> {
@@ -76,7 +82,7 @@ calls! {
     fchmod 91 |a| => change_permissions(&path_of(a.int(0)).ok_or(EBADF)?, a.word(1))?;
     chown 92 |a| => change_owner(&a.path(0)?, a.word(1), a.word(2))?;
     fchown 93 |a| => change_owner(&path_of(a.int(0)).ok_or(EBADF)?, a.word(1), a.word(2))?;
-    lchown 94 |a| => change_owner(&a.path(0)?, a.word(1), a.word(2))?;
+    lchown 94 |a| => change_owner(&to_link_itself(&a.path(0)?), a.word(1), a.word(2))?;
     umask 95 |a| => a.process()?.change_umask(a.word(0) & 0o777);
     setuid 105 |a| => stay_root(a, 1)?;
     setgid 106 |a| => stay_root(a, 1)?;

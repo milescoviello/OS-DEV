@@ -38,7 +38,7 @@ unsafe extern "C" {
     fn madvise(at: *mut c_void, len: usize, advice: c_int) -> c_int;
     fn msync(at: *mut c_void, len: usize, flags: c_int) -> c_int;
     fn memfd_create(name: *const c_char, flags: u32) -> c_int;
-    fn fcntl(file: c_int, command: c_int, argument: usize) -> c_int;
+    pub fn fcntl(file: c_int, command: c_int, argument: usize) -> c_int;
     fn fork() -> c_int;
     fn waitpid(id: c_int, status: *mut c_int, options: c_int) -> c_int;
     fn _exit(code: c_int) -> !;

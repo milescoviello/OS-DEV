@@ -259,6 +259,11 @@ impl FileSystem for Mount {
         true
     }
 
+    fn place_of_link(&self, path: &Path) -> Option<Place> {
+        let inode = self.ext2().ok()?.link(path)?;
+        Some(Place { mount: self.index, inode })
+    }
+
     fn place_of(&self, path: &Path) -> Option<Place> {
         let inode = self.ext2().ok()?.regular_file(path)?;
         Some(Place { mount: self.index, inode })

@@ -208,7 +208,7 @@ calls! {
     SYS_linkat WPATH |a| => files::add_name(path_at(a, 0, 1)?.bytes(), path_at_for(a, 2, 3, WRITE)?.bytes());
     SYS_rename NOTHING |a| => files::rename(a.path(0)?.bytes(), a.path_to_write(1)?.bytes(), 0);
     SYS_renameat2 WPATH |a| => files::rename(a.path_to_write(0)?.bytes(), a.path_to_write(1)?.bytes(), a.int(2));
-    SYS_flock RPATH |a| => file_lock::lock_file(a.path(0)?.bytes(), a.process?.id(), a.int(1)).then_some(())?;
+    SYS_flock RPATH |a| => file_lock::lock_file(a.path(0)?.bytes(), a.process?.id().into(), a.int(1)).then_some(())?;
     SYS_copy_file_range WPATH |a| => copy_file(a)?;
     SYS_fallocate WPATH |a| => { (a.int(1) & 2 != 0).then_some(())?; files::punch(a.path(0)?.bytes(), a.word(2), a.word(3)) };
     SYS_fiemap RPATH |a| => print_runs(a)?;

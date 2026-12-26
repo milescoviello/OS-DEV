@@ -10,7 +10,7 @@ use crate::log;
 use crate::task::Task;
 use crate::wait::{Waiters, wait};
 
-const FILES: usize = 32;
+const FILES: usize = 256;
 const RANGES: usize = 256;
 
 const SHARED: c_int = 1;
@@ -21,9 +21,13 @@ const UNLOCK: c_int = 8;
 const WRITE_RANGE: c_int = 1;
 const UNLOCK_RANGE: c_int = 2;
 
+/// The number of a process for the programs of this system. For Linux programs the lock belongs to the opening of the file,
+/// so that a child that has it too can go without giving it up.
+pub type Owner = i64;
+
 struct FileLock {
     path: Path,
-    owner: c_int,
+    owner: Owner,
     kind: c_int,
 }
 
@@ -105,7 +109,11 @@ fn whole(path: &[u8]) -> Option<Path> {
     Path::new(&[path]).ok().filter(|path| !path.is_empty())
 }
 
-pub fn lock_file(path: &[u8], owner: c_int, operation: c_int) -> bool {
+pub fn owner_of_opening(id: u64) -> Owner {
+    -id.cast_signed()
+}
+
+pub fn lock_file(path: &[u8], owner: Owner, operation: c_int) -> bool {
     let (Some(path), kind) = (whole(path), operation & !DO_NOT_WAIT) else { return false };
     if kind == UNLOCK {
         let mut all = ALL.lock();
@@ -188,9 +196,24 @@ pub fn find_conflict(path: &[u8], owner: c_int, kind: c_int, range: Range) -> Op
     all.conflict(&path, owner, kind, range).map(|lock| (lock.owner, lock.kind, lock.range))
 }
 
+/// A process gives up its ranges with the first descriptor of a file that it closes, even if it has another one.
+pub fn end_ranges(path: &[u8], owner: c_int) {
+    let mut all = ALL.lock();
+    if all.ranges.remove(|lock| lock.owner == owner && lock.path.bytes() == path) {
+        all.waiting.wake();
+    }
+}
+
+pub fn end_opening(id: u64) {
+    let mut all = ALL.lock();
+    if all.files.remove(|lock| lock.owner == owner_of_opening(id)) {
+        all.waiting.wake();
+    }
+}
+
 pub fn flock_release_pid(owner: c_int) {
     let mut all = ALL.lock();
-    let had_file = all.files.remove(|lock| lock.owner == owner);
+    let had_file = all.files.remove(|lock| lock.owner == owner.into());
     let had_range = all.ranges.remove(|lock| lock.owner == owner);
     if had_file || had_range {
         all.waiting.wake();

@@ -220,7 +220,8 @@ fn control(a: &Arguments) -> Result<c_int, Errno> {
 
 fn lock_file(a: &Arguments) -> Result<(), Errno> {
     let path = open_files::path_of(a.int(0)).ok_or_else(|| missing(a.int(0), EINVAL))?;
-    if file_lock::lock_file(path.bytes(), a.process()?.id(), a.int(1)) { Ok(()) } else { Err(EAGAIN) }
+    let owner = open_files::lock_owner(a.int(0)).ok_or(EBADF)?;
+    if file_lock::lock_file(path.bytes(), owner, a.int(1)) { Ok(()) } else { Err(EAGAIN) }
 }
 
 fn send_file(a: &Arguments) -> Result<i64, Errno> {

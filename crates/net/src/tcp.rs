@@ -7,6 +7,8 @@ use receiver::{Answer, Receiver};
 use sender::{Acknowledged, Sender};
 
 pub const LARGEST_PART: usize = 1400;
+/// As much as fits into a frame. A peer with that much to send waits for this much room, not for what is sent from here.
+const LARGEST_PART_OF_PEER: usize = 1460;
 const HANDSHAKE_MS: u64 = 1200;
 const HANDSHAKES: u32 = 4;
 const LINGER_MS: u64 = 2000;
@@ -283,12 +285,13 @@ impl Connection {
     }
 
     pub fn read(&mut self, out: &mut [u8], send: &mut impl FnMut(&Segment)) -> Read {
-        let was_small = usize::from(self.receiver.window()) < LARGEST_PART;
+        let has_room = |receiver: &Receiver| usize::from(receiver.window()) >= LARGEST_PART_OF_PEER;
+        let had_room = has_room(&self.receiver);
         let len = self.receiver.read(out);
         if len == 0 {
             return if self.is_readable() { Read::End } else { Read::Nothing };
         }
-        if was_small && usize::from(self.receiver.window()) >= LARGEST_PART && self.is_open() {
+        if !had_room && has_room(&self.receiver) && self.is_open() {
             self.acknowledge(send);
         }
         Read::Data(len)
