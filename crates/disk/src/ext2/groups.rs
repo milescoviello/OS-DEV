@@ -1,5 +1,5 @@
 use core::num::NonZero;
-use core::ops::Range;
+use core::ops::{Range, RangeInclusive};
 
 use super::{BlockNumber, Error, InodeNumber, LARGEST_BLOCK, Result, SUPERBLOCK, Volume, read_checked};
 use crate::{Disk, SECTOR, Sector, put_u16, put_u32, u16_at, u32_at};
@@ -32,6 +32,10 @@ fn find_free(bitmap: &[u8], within: Range<u32>, count: u32) -> Option<u32> {
         }
     }
     None
+}
+
+fn free_from(bitmap: &[u8], first: u32, end: u32) -> u32 {
+    (first..end).take_while(|&bit| bitmap[bit as usize / 8] >> (bit % 8) & 1 == 0).count() as u32
 }
 
 fn mark(bitmap: &mut [u8], bits: Range<u32>, is_used: bool) {
@@ -91,22 +95,31 @@ impl<D: Disk> Volume<D> {
         self.write_sectors(at, &superblock)
     }
 
-    fn take(&self, pool: &Pool, group: u32, within: Range<u32>, count: u32) -> Result<Option<u32>> {
+    /// The first free place with room for the least that is wanted, and with it as much as follows up to the most.
+    fn take(
+        &self,
+        pool: &Pool,
+        group: u32,
+        within: Range<u32>,
+        wanted: RangeInclusive<u32>,
+    ) -> Result<Option<(u32, u32)>> {
         let (at, offset, mut descriptors) = self.read_descriptors(group)?;
         let free = u16_at(&descriptors, offset + pool.free_in_group);
-        if u32::from(free) < count {
+        if u32::from(free) < *wanted.start() {
             return Ok(None);
         }
         let map = self.block_at(u32_at(&descriptors, offset + pool.bitmap))?.ok_or(Error::Damaged)?;
         let mut bitmap = [0; LARGEST_BLOCK];
         self.read_block(map, &mut bitmap)?;
-        let Some(first) = find_free(&bitmap, within, count) else { return Ok(None) };
+        let end = within.end;
+        let Some(first) = find_free(&bitmap, within, *wanted.start()) else { return Ok(None) };
+        let count = free_from(&bitmap, first, end.min(first + wanted.end()));
         mark(&mut bitmap, first..first + count, true);
         self.write_block(map, &bitmap)?;
         put_u16(&mut descriptors, offset + pool.free_in_group, free - count as u16);
         self.write_sectors(at, &descriptors)?;
         self.change_free_in_all(pool, -(count as i32))?;
-        Ok(Some(first))
+        Ok(Some((first, count)))
     }
 
     fn give_back(&self, pool: &Pool, group: u32, bits: Range<u32>) -> Result<()> {
@@ -124,11 +137,16 @@ impl<D: Disk> Volume<D> {
     }
 
     pub(super) fn allocate_run(&self, count: u32) -> Result<BlockNumber> {
+        self.allocate_some(count, count).map(|(first, _)| first)
+    }
+
+    pub(super) fn allocate_some(&self, least: u32, most: u32) -> Result<(BlockNumber, u32)> {
         let all = self.blocks - self.first_block;
         for (group, before) in (0..self.groups()).zip((0..all).step_by(self.blocks_per_group as usize)) {
             let within = 0..self.blocks_per_group.min(all - before);
-            if let Some(index) = self.take(&BLOCKS, group, within, count)? {
-                return self.block_at(self.first_block + before + index)?.ok_or(Error::Damaged);
+            if let Some((index, count)) = self.take(&BLOCKS, group, within, least..=most)? {
+                let first = self.block_at(self.first_block + before + index)?.ok_or(Error::Damaged)?;
+                return Ok((first, count));
             }
         }
         Err(Error::Full)
@@ -154,7 +172,7 @@ impl<D: Disk> Volume<D> {
     pub(super) fn allocate_inode(&self) -> Result<InodeNumber> {
         for group in 0..self.groups() {
             let first = if group == 0 { self.first_inode.saturating_sub(1) } else { 0 };
-            if let Some(index) = self.take(&INODES, group, first..self.inodes_per_group, 1)? {
+            if let Some((index, _)) = self.take(&INODES, group, first..self.inodes_per_group, 1..=1)? {
                 let number = group.checked_mul(self.inodes_per_group).and_then(|before| before.checked_add(index + 1));
                 return number.and_then(NonZero::new).map(InodeNumber).ok_or(Error::Damaged);
             }

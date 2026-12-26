@@ -96,17 +96,53 @@ impl<D: Disk> Volume<D> {
     }
 
     fn set_pointer(&self, inode: &mut Inode, slot: Slot, block: Option<BlockNumber>) -> Result<()> {
-        let value = block.map_or(0, BlockNumber::get);
+        self.set_pointers(inode, slot, core::iter::once(block.map_or(0, BlockNumber::get)))
+    }
+
+    /// The slots lie in the inode or in one sector of a table, so all of them cost one write.
+    fn set_pointers(&self, inode: &mut Inode, slot: Slot, values: impl Iterator<Item = u32>) -> Result<()> {
         match slot {
-            Slot::Inode(index) => put_u32(inode.map_mut(), index * POINTER, value),
+            Slot::Inode(index) => {
+                (index..).zip(values).for_each(|(index, value)| put_u32(inode.map_mut(), index * POINTER, value));
+            }
             Slot::Table(table, index) => {
                 let at = self.sector_of(table) + u64::from(index / POINTERS_PER_SECTOR);
                 let mut sector = self.read_sector(at)?;
-                put_u32(&mut sector, (index % POINTERS_PER_SECTOR) as usize * POINTER, value);
+                for (index, value) in (index % POINTERS_PER_SECTOR..).zip(values) {
+                    put_u32(&mut sector, index as usize * POINTER, value);
+                }
                 self.write_sectors(at, &sector)?;
             }
         }
         Ok(())
+    }
+
+    fn count_empty(&self, inode: &Inode, slot: Slot, most: u32) -> Result<u32> {
+        let is_empty = |pointer: &[u8; POINTER]| *pointer == [0; POINTER];
+        let count = |pointers: &[u8], from: usize| {
+            let pointers = pointers.as_chunks().0.iter().skip(from).take(most as usize);
+            pointers.take_while(|pointer| is_empty(pointer)).count() as u32
+        };
+        Ok(match slot {
+            Slot::Inode(index) => count(&inode.map()[..DIRECT as usize * POINTER], index),
+            Slot::Table(table, index) => {
+                let sector = self.read_sector(self.sector_of(table) + u64::from(index / POINTERS_PER_SECTOR))?;
+                count(&sector, (index % POINTERS_PER_SECTOR) as usize)
+            }
+        })
+    }
+
+    /// Up to `most` blocks in a row for this part of the file. New ones are taken together: each time costs four writes.
+    pub(super) fn run_for(&self, inode: &mut Inode, index: u32, most: u32) -> Result<(BlockNumber, u32)> {
+        let slot = self.make_slot(inode, index)?;
+        if let Some(first) = self.pointer(inode, slot)? {
+            return Ok((first, self.count_in_a_row(inode, index, first, most)?));
+        }
+        let (first, count) = self.allocate_some(1, self.count_empty(inode, slot, most)?)?;
+        let numbers = (first.get()..).take(count as usize);
+        self.set_pointers(inode, slot, numbers).inspect_err(|_| _ = self.free_blocks(first, count))?;
+        inode.add_blocks(self, count);
+        Ok((first, count))
     }
 
     fn find_slot(&self, inode: &Inode, index: u32) -> Result<Option<Slot>> {

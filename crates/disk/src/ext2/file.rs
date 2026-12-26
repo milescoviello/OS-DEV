@@ -81,14 +81,7 @@ impl<D: Disk> Volume<D> {
 
     fn write_run(&self, inode: &mut Inode, index: u32, data: &[u8]) -> Result<usize> {
         let most = (data.len() / self.block_size).min(MOST_BLOCKS_AT_ONCE) as u32;
-        let first = self.block_for(inode, index)?.block;
-        let is_next = |inode: &mut Inode, count| {
-            self.block_for(inode, index + count).is_ok_and(|next| next.block.is_after(first, count))
-        };
-        let mut count = 1;
-        while count < most && is_next(inode, count) {
-            count += 1;
-        }
+        let (first, count) = self.run_for(inode, index, most)?;
         let len = count as usize * self.block_size;
         self.write_sectors(self.sector_of(first), &data[..len])?;
         Ok(len)
