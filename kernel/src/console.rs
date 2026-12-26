@@ -4,17 +4,18 @@ use core::sync::atomic::{AtomicBool, AtomicI32, AtomicU8, AtomicU32, Ordering::*
 
 pub mod selftest;
 
-use crate::{display, serial, task, text_screen};
+use crate::{display, serial, task, text_screen, timer};
 
 const LOG_SIZE: usize = 65536;
-const NOBODY: i32 = -1;
+const NOBODY: i32 = i32::MIN;
+/// The holder always goes on, so this ends the wait only when its CPU stands still. Then mixed lines are better than a
+/// lost fault report.
+const MOST_MS: u64 = 5000;
+/// Before the clock runs, only the number of tries ends the wait.
+const TRIES_WITHOUT_CLOCK: u32 = 40_000_000;
 
-/// A fault handler runs with interrupts off, so a lock holder it interrupted on its own core can never finish. After
-/// this many tries the text is printed anyway: mixed lines are better than a lost fault report.
-const MOST_TRIES: u32 = 40_000_000;
-
-static IS_HELD: AtomicBool = AtomicBool::new(false);
 static HOLDER: AtomicI32 = AtomicI32::new(NOBODY);
+static LOST_TURNS: AtomicU32 = AtomicU32::new(0);
 static IS_PANICKING: AtomicBool = AtomicBool::new(false);
 static PANIC_LOCK_TRIES: AtomicU32 = AtomicU32::new(0);
 
@@ -25,7 +26,8 @@ static LOG: [AtomicU8; LOG_SIZE] = [const { AtomicU8::new(0) }; LOG_SIZE];
 static LOGGED: AtomicU32 = AtomicU32::new(0);
 
 /// The holder is a task, not a core, so that interrupts can stay on: a line takes about 7 ms to send, and a handler
-/// that interrupts the holder counts as the holder.
+/// that interrupts the holder counts as the holder. It is not preempted, because every CPU can be busy with a task that
+/// waits for it with interrupts off.
 struct Turn {
     is_holder: bool,
 }
@@ -37,28 +39,38 @@ impl Turn {
             return Self { is_holder: false };
         }
         let task = task::id();
-        if HOLDER.load(Relaxed) == task && IS_HELD.load(Relaxed) {
-            return Self { is_holder: false };
-        }
-        let is_holder = (0..MOST_TRIES).any(|_| {
-            let is_free = !IS_HELD.swap(true, Acquire);
-            if !is_free {
-                spin_loop();
-            }
-            is_free
-        });
-        if is_holder {
-            HOLDER.store(task, Relaxed);
-        }
-        Self { is_holder }
+        Self { is_holder: !is_held_by(task) && (take_for(task) || wait_for_turn(task)) }
     }
+}
+
+fn take_for(task: i32) -> bool {
+    HOLDER.compare_exchange(NOBODY, task, Acquire, Relaxed).is_ok()
+}
+
+fn wait_for_turn(task: i32) -> bool {
+    let cycles_per_ms = timer::cycles_per_ms();
+    let is_over = timer::time_limit(MOST_MS, cycles_per_ms);
+    let mut tries = 0;
+    while !take_for(task) {
+        tries += 1;
+        let gives_up = if cycles_per_ms == 0 { tries == TRIES_WITHOUT_CLOCK } else { is_over() };
+        if gives_up {
+            LOST_TURNS.fetch_add(1, Relaxed);
+            return false;
+        }
+        spin_loop();
+    }
+    true
+}
+
+pub fn is_held_by(task: i32) -> bool {
+    HOLDER.load(Relaxed) == task
 }
 
 impl Drop for Turn {
     fn drop(&mut self) {
         if self.is_holder {
-            HOLDER.store(NOBODY, Relaxed);
-            IS_HELD.store(false, Release);
+            HOLDER.store(NOBODY, Release);
         }
     }
 }
@@ -145,6 +157,8 @@ pub fn use_framebuffer() {
 }
 
 pub fn write(text: &[u8]) {
-    let _turn = Turn::take();
-    text.iter().copied().for_each(put);
+    for line in text.split_inclusive(|&byte| byte == b'\n') {
+        let _turn = Turn::take();
+        line.iter().copied().for_each(put);
+    }
 }

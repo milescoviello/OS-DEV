@@ -95,18 +95,14 @@ if grep -aq "^\[tlbtest\] FAIL" "$LOG"; then
 fi
 require "a holder that can run only here goes on"  "a task that waits for a lock with interrupts off lets the holder run"
 require "concurrent config reads of 2 devices"  "PCI 0xCF8/0xCFC address/data pair is indivisible under concurrent readers (M1914)"
-cs_n=$(grep -c '^\[cs\]' "$LOG" 2>/dev/null || true)
-cs_bad=$(grep '^\[cs\]' "$LOG" 2>/dev/null | grep -c 'A.*B\|B.*A' || true)
-if [ "${cs_n:-0}" -gt 0 ] && [ "${cs_bad:-0}" -eq 0 ]; then
-    echo "  ok: concurrent kprintf lines are never spliced ($cs_n lines from 2 tasks, 0 mixed)"
-elif [ "${cs_n:-0}" -eq 0 ]; then
-    echo "  MISSING: console log-splicing check (no '[cs]' lines -- did console_selftest run?)"
-    fail=1
+cs_n=$(tr -d '\r' < "$LOG" | grep -cE '^\[cs\] (.)\1{359}$' || true)
+if [ "$cs_n" -eq 192 ]; then
+    echo "  ok: 192 lines of eight tasks came out whole"
 else
-    echo "  MISSING: $cs_bad of $cs_n concurrent kprintf lines were SPLICED -- the console lock is not serialising whole lines"
-    grep '^\[cs\]' "$LOG" | grep 'A.*B\|B.*A' | head -2 | cut -c1-100 | sed 's/^/           /'
+    echo "  MISSING: only $cs_n of 192 lines of eight tasks came out whole"
     fail=1
 fi
+require "[conlock] ok   7 tasks and this one printed" "no task gave up waiting for the console"
 require "Networking works!"                  "e1000 + ARP + ICMP echo (SLIRP gateway)"
 softrequire "200 OK"                         "TCP/HTTP GET to real example.com (needs internet)"
 softrequire "certificate and proof ok"                  "TLS 1.3 HTTPS to example.com: chain validated + certverify (needs internet)"

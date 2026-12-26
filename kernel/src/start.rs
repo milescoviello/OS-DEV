@@ -333,7 +333,7 @@ fn test_kernel(options: &Options) {
         clock_chip::test();
         pci::self_test();
         task::lock_test::test();
-        console::selftest::write_from_two_tasks();
+        console::selftest::write_from_many_tasks();
         flush::test();
         console::selftest::print_while_another_task_holds_the_console();
     }
