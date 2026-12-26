@@ -185,7 +185,30 @@ fn check_process_files(report: &mut Report) {
     report.check(processors >= count, "/proc/cpuinfo has every processor");
 }
 
+fn check_relative_paths(report: &mut Report) {
+    let before = std::env::current_dir().expect("a directory");
+    let own = format!("/proc/{}", std::process::id());
+    let has = |path: &str, wanted: &str| {
+        let entries = std::fs::read_dir(path).into_iter().flatten().flatten();
+        entries.into_iter().any(|entry| entry.file_name() == *wanted)
+    };
+    for (directory, path, wanted) in [
+        ("/proc", ".", "uptime"),
+        ("/proc", "..", "tmp"),
+        ("/dev", ".", "null"),
+        ("/", "proc", "uptime"),
+        ("/tmp", "../proc", "uptime"),
+        ("/", "/proc/../proc/", "uptime"),
+        (&own, ".", "stat"),
+    ] {
+        let is_there = std::env::set_current_dir(directory).is_ok();
+        report.check(is_there && has(path, wanted), format_args!("{path} from {directory} has {wanted}"));
+    }
+    std::env::set_current_dir(before).expect("the directory before");
+}
+
 pub fn check(report: &mut Report) {
+    check_relative_paths(report);
     check_descriptors(report);
     check_named_pipe(report);
     check_files(report);
