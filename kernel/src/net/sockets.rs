@@ -4,7 +4,7 @@ use net::Address;
 use net::tcp::Read;
 
 use super::own_address;
-use super::stream::{Failure, Stream};
+use super::stream::{Ends, Failure, Stream};
 use crate::descriptors::{Outcome, Refusal};
 use crate::lock::Lock;
 use crate::wait::Wait;
@@ -117,11 +117,22 @@ pub fn receive(index: c_int, out: &mut [u8], wait: Wait) -> Outcome {
     }
 }
 
-pub fn send(index: c_int, data: &[u8]) -> Outcome {
+pub fn send(index: c_int, data: &[u8], wait: Wait) -> Outcome {
     if finish(index) == Err(EALREADY) {
         return Err(Refusal::TryAgain);
     }
-    stream(index).and_then(|stream| stream.write(data)).map(|()| data.len()).ok_or(Refusal::PeerIsGone)
+    send_on(stream(index).ok_or(Refusal::PeerIsGone)?, data, wait)
+}
+
+pub fn send_on(stream: Stream, data: &[u8], wait: Wait) -> Outcome {
+    match stream.write_as(data, wait) {
+        Some(0) if !data.is_empty() => Err(Refusal::TryAgain),
+        written => written.ok_or(Refusal::PeerIsGone),
+    }
+}
+
+pub fn shut_down(index: c_int, ends: Ends) -> Option<()> {
+    stream(index).map(|stream| stream.shut_down(ends))
 }
 
 pub fn close(index: c_int) {

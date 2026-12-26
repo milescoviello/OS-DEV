@@ -11,7 +11,7 @@ use super::*;
 use crate::ipc::socket;
 use crate::memory_files;
 use crate::net::datagrams::Datagram;
-use crate::net::stream::Stream;
+use crate::net::stream::{Ends, Stream};
 use crate::net::{server, sockets};
 use abi::{EBADF, EISCONN, ENOBUFS, ENOTSOCK, EOPNOTSUPP};
 
@@ -196,6 +196,10 @@ pub fn listen(number: c_int) -> Option<()> {
 
 pub fn listen_local(number: c_int) -> Option<()> {
     on_socket(number, Socket::listen_local)?
+}
+
+pub fn shut_down(number: c_int, ends: Ends) -> Option<()> {
+    on_socket(number, |socket| socket.shut_down(ends))?
 }
 
 pub fn stop_local(number: c_int, how: c_int) -> bool {

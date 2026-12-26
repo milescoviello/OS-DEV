@@ -7,6 +7,8 @@ use testkit::Rng;
 
 use super::*;
 
+const FIRST_ASKED_MS: u64 = 1000;
+
 struct OnTheWay {
     segment: Segment<'static>,
     data: Vec<u8>,
@@ -135,6 +137,38 @@ fn three_equal_answers_bring_the_lost_part_at_once() {
     }
     assert_eq!(sent[0], (Sequence(100), Flags(Flags::PSH | Flags::ACK), LARGEST_PART));
     assert!(connection.sender.congestion().1 < 10 * LARGEST_PART);
+}
+
+#[test]
+fn a_closed_window_is_asked_with_one_byte() {
+    let ((mut connection, _), mut sent) = (open(), Vec::new());
+    let ack = |acknowledged, window| answer(acknowledged, Flags(Flags::ACK), window);
+    connection.receive(&ack(100, 0), 0, &mut |_| {});
+    let mut send = |segment: &Segment| sent.push((segment.sequence, segment.data.len()));
+    assert_eq!(connection.write(&[1; 5000], 0, &mut send), 5000);
+    connection.tick(FIRST_ASKED_MS - 1, &mut send);
+    connection.tick(FIRST_ASKED_MS, &mut send);
+    connection.receive(&ack(100, 0), FIRST_ASKED_MS + 1, &mut send);
+    connection.receive(&ack(101, 2000), FIRST_ASKED_MS + 2, &mut send);
+    assert_eq!(sent, [(Sequence(100), 1), (Sequence(101), LARGEST_PART), (Sequence(1501), 2000 - LARGEST_PART)]);
+}
+
+#[test]
+fn an_end_that_stops_writing_can_still_read() {
+    let (mut connection, mut sent) = open();
+    connection.write(&[1; 10], 0, &mut |_| {});
+    let mut send = |segment: &Segment| sent.push((segment.sequence, segment.flags, segment.data.len()));
+    connection.close_after_sending(0, &mut send);
+    assert_eq!(connection.write(&[1; 10], 0, &mut send), 0);
+    assert!(connection.is_open() && !connection.takes_data() && connection.room_to_write() == 0);
+    assert_eq!(sent, [(Sequence(110), Flags(Flags::FIN | Flags::ACK), 0)]);
+    let data = Segment { data: b"answer", ..answer(111, Flags(Flags::ACK), 4000) };
+    connection.receive(&data, 1, &mut |_| {});
+    let mut room = [0; 10];
+    assert_eq!(connection.read(&mut room, &mut |_| {}), Read::Data(6));
+    assert_eq!(connection.read(&mut room, &mut |_| {}), Read::Nothing);
+    connection.stop_reading();
+    assert_eq!(connection.read(&mut room, &mut |_| {}), Read::End);
 }
 
 #[test]

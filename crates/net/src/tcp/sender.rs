@@ -80,6 +80,10 @@ impl Sender {
         self.finish == Finish::Seen
     }
 
+    pub fn takes_more(&self) -> bool {
+        self.finish == Finish::No
+    }
+
     pub fn finish(&mut self) {
         if self.finish == Finish::No {
             self.finish = Finish::Wanted;
@@ -99,9 +103,13 @@ impl Sender {
         self.next.since(self.first).max(0) as usize
     }
 
-    /// A window that is closed still lets one part through. Its answer says when the window opens.
+    /// What does not fit is lost at the peer, and only a timeout would bring it again.
     fn may_be_on_the_way(&self) -> usize {
-        self.congestion.min(self.window).max(LARGEST_PART)
+        self.congestion.min(self.window)
+    }
+
+    fn waits_for_a_window(&self) -> bool {
+        self.window == 0 && self.on_the_way() == 0 && !self.from_first_on.is_empty()
     }
 
     fn part(&self, at: usize, most: usize) -> ([u8; LARGEST_PART], usize) {
@@ -113,6 +121,9 @@ impl Sender {
 
     pub fn push(&mut self, now: u64, send: Send) {
         let most = self.may_be_on_the_way();
+        if self.on_the_way() == 0 {
+            self.late_at = None;
+        }
         while self.on_the_way() < self.from_first_on.len().min(most) {
             let at = self.on_the_way();
             let (part, len) = self.part(at, most - at);
@@ -120,6 +131,9 @@ impl Sender {
             self.next = self.next.plus(len);
             self.measures.get_or_insert((self.next, now));
             self.late_at.get_or_insert(now + self.timeout_ms);
+        }
+        if self.waits_for_a_window() {
+            self.late_at = Some(now + self.timeout_ms);
         }
         if self.finish == Finish::Wanted && self.on_the_way() == self.from_first_on.len() {
             self.finish = Finish::Sent;
@@ -129,7 +143,16 @@ impl Sender {
         }
     }
 
+    /// To a window that is closed goes a single byte. Its answer says whether the window has opened, in case that the peer's
+    /// word of it was lost.
     pub fn repeat(&mut self, now: u64, send: Send) {
+        if self.waits_for_a_window() {
+            let (part, _) = self.part(0, 1);
+            send(self.next, Flags::PSH | Flags::ACK, &part[..1]);
+            self.next = self.next.plus(1);
+            self.late_at = Some(now + self.timeout_ms);
+            return;
+        }
         let end = self.on_the_way().min(self.from_first_on.len());
         for at in (0..end).step_by(LARGEST_PART) {
             let (part, len) = self.part(at, end - at);
@@ -152,8 +175,8 @@ impl Sender {
     }
 
     pub fn has_timed_out(&mut self, now: u64) -> bool {
-        let is_late = self.late_at.is_some_and(|late_at| now >= late_at) && self.on_the_way() > 0;
-        if is_late {
+        let is_late = self.late_at.is_some_and(|late_at| now >= late_at);
+        if is_late && self.on_the_way() > 0 {
             self.threshold = (self.on_the_way() / 2).max(2 * LARGEST_PART);
             self.congestion = LARGEST_PART;
             self.is_recovering = false;

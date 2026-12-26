@@ -1,10 +1,11 @@
 use std::collections::BTreeSet;
 use std::ffi::{CString, c_char, c_int};
+use std::io::ErrorKind::{BrokenPipe, WouldBlock};
 use std::io::{Read, Write};
-use std::net::{Ipv4Addr, SocketAddr, TcpStream, ToSocketAddrs, UdpSocket};
+use std::net::{Ipv4Addr, Shutdown, SocketAddr, TcpListener, TcpStream, ToSocketAddrs, UdpSocket};
 use std::os::fd::AsRawFd;
 use std::sync::{Barrier, Mutex};
-use std::thread::{scope, sleep};
+use std::thread::{scope, sleep, spawn};
 use std::time::{Duration, Instant};
 
 use crate::report::Report;
@@ -55,6 +56,41 @@ pub fn lxport(_: &[String]) -> i32 {
         }
     });
     report.check_eq(doubled.into_inner().ok(), Some(0), "sockets opened at the same moment never share a port");
+    report.finish()
+}
+
+/// Everything one end sends arrives before its end, and the other way stays open.
+pub fn lxtcp(_: &[String]) -> i32 {
+    const LEN: usize = 16 << 20;
+    let mut report = Report::new("LXTCP");
+    let server = TcpListener::bind("127.0.0.1:0").expect("a server");
+    let address = server.local_addr().expect("getsockname");
+    let start = Instant::now();
+    let served = spawn(move || {
+        let (mut stream, _) = server.accept()?;
+        let mut bytes = Vec::new();
+        stream.read_to_end(&mut bytes)?;
+        stream.write_all(b"thanks")?;
+        std::io::Result::Ok((bytes, server))
+    });
+    let mut client = TcpStream::connect(address).expect("connect");
+    let bytes: Vec<u8> = (0..LEN).map(|at| (at ^ at >> 8 ^ at >> 16) as u8).collect();
+    client.write_all(&bytes).and_then(|()| client.shutdown(Shutdown::Write)).expect("16 MiB");
+    let mut answer = Vec::new();
+    let is_answered = client.read_to_end(&mut answer).is_ok() && answer == b"thanks";
+    report.check(is_answered, "after shutdown(SHUT_WR) the other end reads to the end and still answers");
+    let (received, server) = served.join().expect("the server").expect("a request");
+    report.check(received == bytes, "16 MiB arrive as they were sent");
+    report.check(start.elapsed() < Duration::from_secs(2), format_args!("...in {:?}", start.elapsed()));
+    let error = client.write(b"more").map_err(|error| error.kind()).err();
+    report.check_eq(error, Some(BrokenPipe), "writing after the shutdown is EPIPE");
+    let mut client = TcpStream::connect(address).expect("connect");
+    let (_silent, _) = server.accept().expect("accept");
+    client.set_nonblocking(true).expect("F_SETFL");
+    let start = Instant::now();
+    let error = std::iter::repeat_with(|| client.write(&bytes)).find_map(Result::err).map(|error| error.kind());
+    let is_soon = start.elapsed() < Duration::from_secs(1);
+    report.check_eq((error, is_soon), (Some(WouldBlock), true), "a socket that does not wait says that nobody reads");
     report.finish()
 }
 

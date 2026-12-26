@@ -4,6 +4,7 @@ use net::tcp::{End, Read};
 use super::neighbours::route_to;
 use super::{ABANDONED_MS, Entry, Network, Wire, copy, server, wait, with, zeroed};
 use crate::descriptors::is_listened_on;
+use crate::wait::Wait;
 
 const CONNECT_MS: u64 = 6000;
 const NO_PROGRESS_MS: u64 = 20_000;
@@ -18,6 +19,13 @@ pub enum Failure {
     Refused,
     TimedOut,
     NoRoom,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Ends {
+    Read,
+    Write,
+    Both,
 }
 
 impl Network {
@@ -38,7 +46,7 @@ impl Network {
 
     fn write(&mut self, stream: Stream, data: &[u8], now: u64) -> Option<usize> {
         let (Entry { route, connection, .. }, wire) = self.entry(stream)?;
-        connection.is_open().then(|| connection.write(data, now, &mut |segment| wire.send_segment(route, segment)))
+        connection.takes_data().then(|| connection.write(data, now, &mut |segment| wire.send_segment(route, segment)))
     }
 
     fn is_readable(&mut self, stream: Stream) -> bool {
@@ -47,7 +55,7 @@ impl Network {
 
     fn room_to_write(&mut self, stream: Stream) -> Option<usize> {
         let connection = &self.entry(stream)?.0.connection;
-        connection.is_open().then(|| connection.room_to_write())
+        connection.takes_data().then(|| connection.room_to_write())
     }
 
     fn read(&mut self, stream: Stream, out: &mut [u8]) -> Read {
@@ -119,17 +127,41 @@ impl Stream {
         read
     }
 
-    pub fn write(self, mut data: &[u8]) -> Option<()> {
-        while !data.is_empty() {
-            let room = wait(NO_PROGRESS_MS, |network, _| match network.room_to_write(self) {
+    pub fn write(self, data: &[u8]) -> Option<()> {
+        (self.write_as(data, Wait::Join)? == data.len()).then_some(())
+    }
+
+    /// Without waiting only as much as there is room for, which can be nothing.
+    pub fn write_as(self, data: &[u8], how: Wait) -> Option<usize> {
+        let most_ms = if how == Wait::GiveUp { 0 } else { NO_PROGRESS_MS };
+        let mut done = 0;
+        while done < data.len() {
+            let room = wait(most_ms, |network, _| match network.room_to_write(self) {
                 Some(0) => None,
                 room => Some(room),
-            })??;
-            let part = copy(&data[..data.len().min(room).min(LARGEST_COPY)])?;
-            let written = with(|network, now| network.write(self, &part, now))?;
-            data = &data[written..];
+            });
+            let room = match room {
+                Some(room) => room?,
+                None if how == Wait::GiveUp => break,
+                None => return None,
+            };
+            let rest = &data[done..];
+            let part = copy(&rest[..rest.len().min(room).min(LARGEST_COPY)])?;
+            done += with(|network, now| network.write(self, &part, now))?;
         }
-        Some(())
+        Some(done)
+    }
+
+    pub fn shut_down(self, ends: Ends) {
+        with(|network, now| {
+            let Some((Entry { route, connection, .. }, wire)) = network.entry(self) else { return };
+            if ends != Ends::Write {
+                connection.stop_reading();
+            }
+            if ends != Ends::Read {
+                connection.close_after_sending(now, &mut |segment| wire.send_segment(route, segment));
+            }
+        });
     }
 
     pub fn close(self) {
@@ -157,7 +189,7 @@ impl Stream {
 
     pub fn is_writable(self) -> bool {
         self.ask(true, |Entry { connection, .. }| {
-            connection.room_to_write() > 0 || !connection.is_open() && !connection.is_asking()
+            connection.room_to_write() > 0 || !connection.takes_data() && !connection.is_asking()
         })
     }
 

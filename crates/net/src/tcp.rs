@@ -143,11 +143,19 @@ impl Connection {
     }
 
     pub fn is_readable(&self) -> bool {
-        self.unread() > 0 || self.receiver.is_finished() || self.end().is_some()
+        self.unread() > 0 || self.receiver.has_no_more() || self.end().is_some()
+    }
+
+    pub fn takes_data(&self) -> bool {
+        self.is_open() && self.sender.takes_more()
     }
 
     pub fn room_to_write(&self) -> usize {
-        if self.is_open() { self.sender.room() } else { 0 }
+        if self.takes_data() { self.sender.room() } else { 0 }
+    }
+
+    pub fn stop_reading(&mut self) {
+        self.receiver.stop();
     }
 
     fn segment<'a>(&self, sequence: Sequence, flags: u8, data: &'a [u8]) -> Segment<'a> {
@@ -262,7 +270,7 @@ impl Connection {
     }
 
     pub fn write(&mut self, data: &[u8], now: u64, send: &mut impl FnMut(&Segment)) -> usize {
-        if !self.is_open() {
+        if !self.takes_data() {
             return 0;
         }
         let len = self.sender.add(data);

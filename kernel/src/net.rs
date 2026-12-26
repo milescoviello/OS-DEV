@@ -38,7 +38,7 @@ use tests::sleep_until_woken;
 
 const LARGEST_RECEIVED: usize = 1600;
 const FRAMES_AT_ONCE: usize = 64;
-const MOST_LOOPING: usize = 64;
+const MOST_LOOPING: usize = 256;
 const MOST_ECHOES: usize = 16;
 const MOST_REQUESTS: usize = 64;
 const MOST_CONNECTIONS: usize = 256;
@@ -262,6 +262,19 @@ impl Network {
         has_news
     }
 
+    /// What this machine sends to itself is there at once. Waiting for the next look at the network took a tick per round.
+    fn deliver_inside(&mut self, now: u64) -> bool {
+        const MOST_FRAMES: usize = 1024;
+        let mut count = 0;
+        while count < MOST_FRAMES
+            && let Some(frame) = self.wire.looping.pop_front()
+        {
+            self.receive(&frame, now);
+            count += 1;
+        }
+        count > 0
+    }
+
     fn add_connection(
         &mut self,
         route: Route,
@@ -317,8 +330,9 @@ fn with<T>(run: impl FnOnce(&mut Network, u64) -> T) -> T {
     with_interrupts(|| {
         let mut network = NETWORK.lock();
         let now = timer::ms();
-        let has_news = network.work(now);
+        let mut has_news = network.work(now);
         let result = run(&mut network, now);
+        has_news |= network.deliver_inside(now);
         drop(network);
         if has_news {
             wake_waiting();

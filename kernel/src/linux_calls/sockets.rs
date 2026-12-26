@@ -10,6 +10,7 @@ use crate::descriptors::programs::{Sort, State, sort};
 use crate::descriptors::socket_programs::NoPort;
 use crate::descriptors::{socket_programs as own, transfer};
 use crate::files::{self, Path};
+use crate::net::stream::Ends;
 use crate::{log, user};
 use abi::{EALREADY, EINPROGRESS, SO_ERROR, SOL_SOCKET};
 
@@ -212,8 +213,18 @@ fn receive(a: &Arguments) -> Result<usize, Errno> {
 }
 
 fn shut_down(a: &Arguments) -> Result<(), Errno> {
-    let is_local = matches!(sort(a.int(0)), Some(Sort::Socket(State::Local { .. })));
-    if is_local && !own::stop_local(a.int(0), a.int(1)) { Err(ENOTCONN) } else { Ok(()) }
+    let ends = match a.int(1) {
+        0 => Ends::Read,
+        1 => Ends::Write,
+        2 => Ends::Both,
+        _ => return Err(EINVAL),
+    };
+    match sort(a.int(0)) {
+        Some(Sort::Socket(State::Local { .. })) => own::stop_local(a.int(0), a.int(1)).then_some(()).ok_or(ENOTCONN),
+        Some(Sort::Socket(_)) => own::shut_down(a.int(0), ends).ok_or(ENOTCONN),
+        Some(_) => Err(ENOTSOCK),
+        None => Err(EBADF),
+    }
 }
 
 calls! {

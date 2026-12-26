@@ -24,7 +24,7 @@ const PROBES: &[(&str, Probe)] = probes! {
     files: lxfileio lxcwd lxlongname lxnbpipe lxpollout lxnread lxpty lxsockopt lxmsg lxscm lxepoll;
     calls: lxcalls;
     hardware: lxisa lxfault lxrelo lxwlraw lxdrm lxnvdrm;
-    network: lxport lxinet lxgai lxdns;
+    network: lxtcp lxport lxinet lxgai lxdns;
 };
 
 fn main() {

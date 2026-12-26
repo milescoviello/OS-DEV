@@ -12,7 +12,7 @@ use super::transfer::Slow;
 use crate::files::Path;
 use crate::ipc::socket;
 use crate::lock::Lock;
-use crate::net::stream::{self, Stream};
+use crate::net::stream::{self, Ends, Stream};
 use crate::net::{datagrams, own_address, server, sockets};
 use crate::processes::Process;
 use crate::signals::{self, BROKEN_PIPE};
@@ -171,6 +171,17 @@ impl Socket {
         self.is_unconnected_local().then_some(())?;
         *self.local_path.lock() = Path::new(&[path]).ok()?;
         Some(())
+    }
+
+    pub fn shut_down(&self, ends: Ends) -> Option<()> {
+        match self.state() {
+            State::Stream { socket, .. } => sockets::shut_down(socket, ends),
+            State::Accepted { stream, .. } => {
+                stream.shut_down(ends);
+                Some(())
+            }
+            _ => None,
+        }
     }
 
     fn is_unconnected_local(&self) -> bool {
@@ -343,7 +354,8 @@ impl File for Socket {
 
     fn can_write(&self, _: Process) -> bool {
         match self.state() {
-            State::Datagrams { .. } | State::Accepted { .. } => true,
+            State::Datagrams { .. } => true,
+            State::Accepted { stream, .. } => stream.is_writable(),
             State::Stream { socket, .. } => sockets::can_write(socket),
             State::Local { end } => end.is_some_and(socket::can_write),
             State::Server { .. } | State::LocalServer { .. } => false,

@@ -48,12 +48,12 @@ impl Slow {
         }
     }
 
-    fn write(self, data: &[u8]) -> Outcome {
+    fn write(self, wait: Wait, data: &[u8]) -> Outcome {
         match self {
             Self::Datagrams { port, to: Some(to) } => send_to(port, to, data),
             Self::Datagrams { to: None, .. } => Err(Refusal::Failed),
-            Self::Stream(socket) => sockets::send(socket, data),
-            Self::Accepted(stream) => stream.write(data).map(|()| data.len()).ok_or(Refusal::PeerIsGone),
+            Self::Stream(socket) => sockets::send(socket, data, wait),
+            Self::Accepted(stream) => sockets::send_on(stream, data, wait),
         }
     }
 }
@@ -166,8 +166,12 @@ fn read_unless(number: c_int, out: &mut [u8], gives_up: bool) -> Outcome {
 }
 
 pub fn write(number: c_int, data: &[u8]) -> Outcome {
-    let outcome =
-        run(number, false, |open, by, done| open.kind.file().write(by, &data[done..]), |slow, _| slow.write(data));
+    let outcome = run(
+        number,
+        false,
+        |open, by, done| open.kind.file().write(by, &data[done..]),
+        |slow, wait| slow.write(wait, data),
+    );
     note(number, outcome, true)
 }
 

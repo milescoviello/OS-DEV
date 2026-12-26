@@ -6,6 +6,7 @@ use net::tcp::Read;
 
 use super::stream::Stream;
 use super::{timer, with};
+use crate::wait::Wait;
 
 struct Counting;
 
@@ -74,5 +75,24 @@ fn what_one_end_writes_the_other_reads_until_the_end() {
     assert_eq!(&room[..8], b"question");
     client.close();
     assert_eq!(server.read(&mut room, 100), Read::End);
+    server.close();
+}
+
+#[test]
+fn a_transfer_inside_the_machine_waits_for_nothing() {
+    let _alone = crate::cpu::TEST_TURN.lock();
+    let (client, server) = both_ends(9);
+    let data: Vec<u8> = (0..1 << 20).map(|at: u32| (at ^ at >> 9) as u8).collect();
+    let (start, mut sent, mut received, mut room) = (timer::ms(), 0, Vec::new(), [0; 65_536]);
+    while received.len() < data.len() {
+        let written = client.write_as(&data[sent..], Wait::GiveUp).unwrap();
+        sent += written;
+        let read = server.read(&mut room, 1000);
+        let Read::Data(len) = read else { panic!("{read:?} after {} of {sent} bytes", received.len()) };
+        received.extend_from_slice(&room[..len]);
+    }
+    assert!(received == data);
+    assert_eq!(timer::ms(), start);
+    client.close();
     server.close();
 }
