@@ -18,7 +18,12 @@ const REGISTERS: u64 = 0x20000;
 const FRAME_ENDS_MS: u64 = 10;
 
 const CONTROL: usize = 0x0000;
+const FINDS_SPEED: u32 = 1 << 5;
 const LINK_UP: u32 = 1 << 6;
+const LINK_RESET: u32 = 1 << 3;
+const FIXED_SPEED_AND_DUPLEX: u32 = 1 << 11 | 1 << 12;
+const RESET: u32 = 1 << 26;
+const RESET_ENDS_MS: u64 = 20;
 const EEPROM: usize = 0x0014;
 const EEPROM_START: u32 = 1 << 0;
 const EEPROM_DONE: u32 = 1 << 4;
@@ -198,6 +203,17 @@ fn turn_on_interrupts(card: &Shared, line: u8) {
     log!("[ ok ] e1000: interrupt-driven RX enabled (IRQ {line}, {controller})");
 }
 
+/// A card that a kernel used before this one still has some of its descriptors, and its rings can only be set after a
+/// reset. Right after that, reading a register can hang the machine.
+fn reset(card: &Shared) {
+    let control: u32 = card.read(CONTROL);
+    card.write(CONTROL, control | RESET);
+    sleep_ms(RESET_ENDS_MS);
+    card.write(INTERRUPTS_OFF, u32::MAX);
+    card.write(CONTROL, (control | FINDS_SPEED | LINK_UP) & !(LINK_RESET | FIXED_SPEED_AND_DUPLEX));
+    sleep_ms(RESET_ENDS_MS);
+}
+
 pub fn start() -> Option<Card> {
     let device = CARDS.into_iter().find_map(|id| pci::find(INTEL, id))?;
     device.enable_registers();
@@ -207,8 +223,8 @@ pub fn start() -> Option<Card> {
     card.write(INTERRUPTS_OFF, u32::MAX);
     [RECEIVE_CONTROL, SEND_CONTROL].into_iter().for_each(|control| card.write(control, 0u32));
     sleep_ms(FRAME_ENDS_MS);
-    card.write(CONTROL, card.read::<u32>(CONTROL) | LINK_UP);
     let address = own_address(card);
+    reset(card);
     let [a, b, c, d, e, f] = address;
     card.write(ADDRESS_LOW, u32::from_le_bytes([a, b, c, d]));
     card.write(ADDRESS_HIGH, u32::from_le_bytes([e, f, 0, 0]) | ADDRESS_IS_VALID);
