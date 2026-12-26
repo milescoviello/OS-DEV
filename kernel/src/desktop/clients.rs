@@ -1,11 +1,20 @@
 use desktop::Line;
 use desktop::system::{Change, Client, Clients, Wish};
 use draw::Surface;
+use web::entity;
 
 use super::Kernel;
 use crate::wayland::{pixels, with_server};
 
 const LINUX_LEFT_BUTTON: u32 = 0x110;
+
+fn in_letters_of_the_font(title: &[u8]) -> Line {
+    let mut line = Line::EMPTY;
+    for character in title.utf8_chunks().flat_map(|part| part.valid().chars()) {
+        line.add(&[entity::ascii(character.into())]);
+    }
+    line
+}
 
 impl Clients for Kernel {
     const MOST_CLIENTS: usize = wayland::MOST_CLIENTS;
@@ -18,7 +27,7 @@ impl Clients for Kernel {
     }
 
     fn client_title(&self, index: usize) -> Line {
-        with_server(|server| Line::new(server.title(index)))
+        with_server(|server| in_letters_of_the_font(server.title(index)))
     }
 
     fn draw_client(&self, index: usize, surface: &mut Surface, x: i32, y: i32) -> bool {
@@ -90,5 +99,17 @@ impl Clients for Kernel {
 
     fn press_key_in_client(&mut self, code: u8, is_pressed: bool) {
         with_server(|server| server.press_key(code.into(), is_pressed));
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_title_has_only_letters_that_can_be_drawn() {
+        let title = |text: &[u8]| in_letters_of_the_font(text).get().to_vec();
+        assert_eq!(title("Caf\u{e9} \u{2014} Mozilla Firefox".as_bytes()), b"Cafe - Mozilla Firefox");
+        assert_eq!(title(b"cut in a letter \xE2\x80"), b"cut in a letter ");
     }
 }
