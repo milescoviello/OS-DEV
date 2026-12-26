@@ -1,80 +1,28 @@
 #!/bin/sh
 set -e
-cd "$(dirname "$0")/.."
+. "$(dirname "$0")/guest.sh"
 
-QEMU=${QEMU:-qemu-system-x86_64}
-KERNEL=build/kernel32.elf
-DISK=build/fat.img
-LOG=$(mktemp /tmp/osdev_hda.XXXXXX.log)
-QPID=""
-cleanup() { rc=$?; [ -n "$QPID" ] && { pkill -KILL -P "$QPID" 2>/dev/null || true; kill -9 "$QPID" 2>/dev/null || true; wait "$QPID" 2>/dev/null || true; }; rm -f "$LOG"; exit "$rc"; }
-trap cleanup EXIT
+boot nonetdemo 300 "launching the desktop" -m 256M \
+    -device intel-hda -device hda-output,audiodev=out -audiodev none,id=out
+expect "HDA audio: BAR0=" "the controller is reset and the way to its output is set"
+expect "STATESTS=[0-9a-fA-F]+ codec=[0-9]+ vendor=" "it lists its codec"
+expect "audio output: hda" "the system plays through it"
+expect "DMA ADVANCING" "the card reads the sound"
+expect "launching the desktop environment" "the system goes on"
+expect_no "STALLED|PANIC|unhandled (interrupt|excep)" "nothing went wrong"
 
-if ! command -v "$QEMU" >/dev/null 2>&1; then
-    echo "SKIP: HDA test ($QEMU not found)"
-    exit 0
-fi
+[ -f "$EXT2" ] && "$QEMU" -cpu help | grep -q "^  max" \
+    || { echo "SKIP: sound of Linux programs (no $EXT2, or no -cpu max)"; finish "sound"; }
 
-echo "booting kernel headless under QEMU with intel-hda (COM1 capture)..."
-timeout -s KILL 300 "$QEMU" -snapshot -no-reboot -no-shutdown -m 256M -kernel "$KERNEL" \
-    -drive file="$DISK",format=raw,if=ide \
-    -netdev user,id=net0 -device e1000,netdev=net0 \
-    -device piix3-usb-uhci,id=uhci -device usb-tablet,bus=uhci.0 \
-    -device intel-hda -device hda-output,audiodev=snd0 -audiodev none,id=snd0 \
-    -display none -serial file:"$LOG" >/dev/null 2>&1 &
-QPID=$!
-i=0
-while [ $i -lt 580 ]; do
-    grep -q "launching the desktop" "$LOG" 2>/dev/null && break
-    kill -0 "$QPID" 2>/dev/null || break
-    sleep 0.5; i=$((i+1))
+RECORDING=$(mktemp /tmp/osdev_sound.XXXXXX.wav)
+trap 'code=$?; stop; rm -f "$LOG" "$RECORDING"; exit $code' EXIT
+for card in "intel-hda -device hda-output,audiodev=out" AC97,audiodev=out; do
+    boot "run=/lxprobes,lxsound lxout nonetdemo" 60 "^LXSOUND: (ALL PASSED|[0-9]+ FAILED)" -cpu max -m 1G -device $card \
+        -audiodev wav,id=out,path="$RECORDING",out.frequency=48000 -drive file="$EXT2",format=raw,if=ide
+    expect_probes LXSOUND
+    # QEMU completes the recording when it ends by itself.
+    kill "$guest" && wait "$guest" || true
+    guest=""
+    python3 tests/check_tone.py "$RECORDING" || failed=1
 done
-sleep 0.3
-pkill -KILL -P "$QPID" 2>/dev/null || true; kill -9 "$QPID" 2>/dev/null || true; wait "$QPID" 2>/dev/null || true; QPID=""
-
-fail=0
-require() {
-    if grep -qiF "$1" "$LOG"; then
-        echo "  ok: $2"
-    else
-        echo "  MISSING: $2  (expected substring: '$1')"
-        fail=1
-    fi
-}
-require "HDA audio: BAR0="                   "HDA controller reset + codec output path configured"
-require "audio output: hda"                  "audio dispatcher selected the HDA driver"
-require "DMA ADVANCING"                       "output stream LPIB advanced (stream is running)"
-require "launching the desktop environment"  "reached desktop launch (whole boot completed)"
-
-if grep -qiE "STATESTS=[0-9a-fA-F]+ codec=[0-9]+ vendor=" "$LOG"; then
-    echo "  ok: codec enumerated"
-    grep -iE "STATESTS=" "$LOG" | head -1 | sed 's/^/      /'
-else
-    echo "  MISSING: codec enumeration (STATESTS/vendor line)"
-    fail=1
-fi
-
-grep -iE "selftest:" "$LOG" | head -1 | sed 's/^/      /' || true
-
-forbid() {
-    if grep -qiE "$1" "$LOG"; then
-        echo "  CRASH MARKER: $2"
-        grep -inE "$1" "$LOG" | head -3 | sed 's/^/      /'
-        fail=1
-    fi
-}
-forbid "panic"                       "kernel panic"
-forbid "unhandled (interrupt|excep)" "unhandled exception"
-forbid "page fault"                  "page fault"
-forbid "general protection"          "#GP fault"
-forbid "STALLED"                     "HDA stream DMA did not advance"
-
-if [ "$fail" -eq 0 ]; then
-    echo "PASS: in-guest HDA audio (controller + codec + output verbs + DMA advancing, no crash)"
-    exit 0
-else
-    echo "FAIL: in-guest HDA audio test"
-    echo "----- captured COM1 log -----"
-    cat "$LOG"
-    exit 1
-fi
+finish "sound"

@@ -16,6 +16,8 @@ const MOST_WAITING: usize = FRAMES_PER_SECOND as usize - 1;
 const PAGE: usize = 4096;
 const PAGES: usize = 32;
 const PAGES_AHEAD: usize = 4;
+/// A card reads up to 50 ms before it plays, and what it has not played is lost when it stops.
+const PAGES_TO_THE_SPEAKER: usize = 3;
 const FRAMES_PER_PAGE: usize = PAGE / size_of::<Frame>();
 const FRAMES_AT_ONCE: usize = 256;
 const LOOK_AGAIN_MS: u64 = 10;
@@ -39,6 +41,7 @@ struct Player {
     has_sound: [bool; PAGES],
     next: usize,
     playing: usize,
+    silent_pages: usize,
     is_running: bool,
     waiting: VecDeque<Frame>,
     music: Option<Music>,
@@ -109,16 +112,24 @@ impl Player {
     }
 
     fn is_silent(&self) -> bool {
-        self.waiting.is_empty() && !self.has_sound.contains(&true)
+        let is_over = !self.is_running || self.silent_pages >= PAGES_TO_THE_SPEAKER;
+        self.waiting.is_empty() && !self.has_sound.contains(&true) && is_over
     }
 
     fn start(&mut self) {
         if !self.is_running && !self.waiting.is_empty() {
             (0..PAGES).for_each(|page| self.silence(page));
-            (self.playing, self.next) = (0, 1);
+            (self.playing, self.next, self.silent_pages) = (0, 1, 0);
             self.fill();
             self.device.start();
             self.is_running = true;
+        }
+    }
+
+    /// The next tick starts what is shorter than a page.
+    fn start_with_a_page(&mut self) {
+        if self.waiting.len() >= FRAMES_PER_PAGE {
+            self.start();
         }
     }
 
@@ -145,10 +156,11 @@ impl Player {
     fn work(&mut self) {
         self.feed_music();
         if !self.is_running {
-            return;
+            return self.start();
         }
         let playing = self.device.page_playing();
         while self.playing != playing {
+            self.silent_pages = if self.has_sound[self.playing] { 0 } else { self.silent_pages + 1 };
             self.silence(self.playing);
             self.playing = (self.playing + 1) % PAGES;
             if self.next == self.playing {
@@ -178,8 +190,18 @@ pub fn write(frames: &[Frame]) -> usize {
             break;
         }
     }
-    with(Player::start);
+    with(Player::start_with_a_page);
     written
+}
+
+/// All of them before the player goes on, so that it never sees a part.
+pub fn write_together(frames: &[Frame]) -> usize {
+    with(|player| {
+        let written = player.add(frames);
+        player.start_with_a_page();
+        written
+    })
+    .unwrap_or(0)
 }
 
 pub fn play(mut frames: &[Frame]) -> Option<()> {
@@ -261,6 +283,10 @@ pub fn waiting() -> usize {
     with(|player| player.waiting.len()).unwrap_or(0)
 }
 
+pub fn is_silent() -> bool {
+    with(|player| player.is_silent()).unwrap_or(true)
+}
+
 pub fn drop_waiting() {
     with(|player| player.waiting.clear());
 }
@@ -281,6 +307,7 @@ pub fn start() {
             has_sound: [false; PAGES],
             next: 0,
             playing: 0,
+            silent_pages: 0,
             is_running: false,
             waiting: VecDeque::new(),
             music: None,

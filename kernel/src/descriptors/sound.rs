@@ -1,3 +1,4 @@
+use alloc::vec::Vec;
 use core::fmt::{self, Write};
 use core::sync::atomic::{AtomicBool, AtomicUsize, Ordering::*};
 
@@ -53,7 +54,6 @@ fn frames(bytes: &[u8]) -> impl Iterator<Item = Frame> {
 
 impl File for Sound {
     fn write(&self, _: Caller, data: &[u8]) -> Step {
-        const AT_ONCE: usize = 256;
         if !data.len().is_multiple_of(FRAME_BYTES) {
             return FAILED;
         }
@@ -61,12 +61,12 @@ impl File for Sound {
         if part.is_empty() && !data.is_empty() {
             return Step::LookAgain { after_ms: LOOK_AGAIN_MS };
         }
-        let mut written = 0;
-        for bytes in part.chunks(AT_ONCE * FRAME_BYTES) {
-            let mut copy = [[0; 2]; AT_ONCE];
-            copy.iter_mut().zip(frames(bytes)).for_each(|(to, frame)| *to = frame);
-            written += audio::write(&copy[..bytes.len() / FRAME_BYTES]) * FRAME_BYTES;
+        let mut copy = Vec::new();
+        if copy.try_reserve_exact(part.len() / FRAME_BYTES).is_err() {
+            return FAILED;
         }
+        copy.extend(frames(part));
+        let written = audio::write_together(&copy) * FRAME_BYTES;
         Step::Done(Ok(written))
     }
 

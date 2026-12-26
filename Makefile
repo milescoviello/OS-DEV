@@ -512,7 +512,7 @@ usblatetest: $(KERNEL) $(DISK)
 run-hda: $(KERNEL) $(DISK)
 	$(QEMU) $(QEMUFLAGS) $(ACCEL) -kernel $(KERNEL) $(DISKFLAGS) $(NICFLAGS) $(USBFLAGS) $(HDAAUDIOFLAGS) -serial stdio
 
-hdatest: $(KERNEL) $(DISK)
+hdatest: $(KERNEL) $(DISK) $(EXT2IMG)
 	@tests/run-hda-tests.sh
 
 test: $(KERNEL) $(DISK)

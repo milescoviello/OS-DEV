@@ -3,7 +3,7 @@
 # OS-DEV
 
 A hobby x86-64 operating system in Rust, with its own kernel, desktop, TLS stack, web browser and JavaScript engine.
-It also runs unmodified Linux programs, including Firefox, Node.js and GCC.
+It also runs unmodified Linux programs, including Firefox, Node.js, GCC and Minecraft.
 
 [![host tests](https://github.com/milescoviello/OS-DEV/actions/workflows/ci.yml/badge.svg)](https://github.com/milescoviello/OS-DEV/actions/workflows/ci.yml)
 [![License: MIT](https://img.shields.io/badge/license-MIT-lightgrey)](LICENSE)

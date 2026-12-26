@@ -47,7 +47,7 @@ pub fn control(a: &Arguments, sound: &Sound, request: u64) -> Result<(), Errno> 
             Ok(())
         }
         FINISH => {
-            while audio::waiting() > 0 {
+            while !audio::is_silent() {
                 with_interrupts(|| task::sleep_ms(LOOK_AGAIN_MS));
             }
             Ok(())
