@@ -35,6 +35,7 @@ Commands (one per line, or ';'-separated with -c):
     sleep SECS           wait (float ok)
     shot FILE            screendump -> FILE (.png via PIL if available, else .ppm)
     wait-text STR        wait (up to boot-timeout) for STR to appear on COM1
+    settle               wait until the screen differs from the last settle and keeps still
 
 The desktop's WM keys: f1 help, f2 switch, f3 min, f4 max, f5/f6 snap, f8 close,
 f9 Apps menu, f12 screenshot-to-disk.
@@ -125,8 +126,42 @@ class Qmp:
             self._ev([{"type": "btn", "data": {"down": False, "button": btn}}])
             time.sleep(0.05)
 
+def look(mon, ppm_path):
+    """The screen as rows, read once the file of the dump is whole."""
+    if os.path.exists(ppm_path):
+        os.remove(ppm_path)
+    mon.cmd("screendump " + ppm_path)
+    size = None
+    while size is None or not os.path.exists(ppm_path) or os.path.getsize(ppm_path) < size:
+        time.sleep(0.05)
+        if os.path.exists(ppm_path):
+            with open(ppm_path, "rb") as file:
+                head = file.readline() + file.readline()
+            fields = head.split()
+            size = int(fields[1]) * int(fields[2]) * 3 if len(fields) == 3 else None
+    row = int(fields[1]) * 3
+    data = open(ppm_path, "rb").read()[-size:]
+    return [data[at:at + row] for at in range(0, size, row)]
+
+def changed_rows(before, after):
+    if before is None or len(before) != len(after):
+        return len(after)
+    return sum(a != b for a, b in zip(before, after))
+
+def settle(mon, ppm_path, last, timeout):
+    """A caret and a clock change a few rows all the time, which does not count."""
+    RESTLESS = 40
+    before, end = look(mon, ppm_path), time.time() + timeout
+    while time.time() < end:
+        time.sleep(0.3)
+        now = look(mon, ppm_path)
+        if changed_rows(last, now) > RESTLESS and changed_rows(before, now) <= RESTLESS:
+            return now
+        before = now
+    return None
+
 def save_shot(mon, ppm_path, out_path):
-    mon.cmd("screendump " + ppm_path); time.sleep(0.5)
+    look(mon, ppm_path)
     if out_path.endswith(".png"):
         try:
             from PIL import Image
@@ -184,7 +219,7 @@ def main():
         qcmd += ["-drive", "file=%s,format=raw,if=none,id=d3,cache=writethrough" % args.disk3,
                  "-device", "nvme,drive=d3,serial=osdev-d3"]
     qp = subprocess.Popen(qcmd, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
-    rc = 0
+    rc, last = 0, None
     try:
         deadline = time.time() + 10
         while (not os.path.exists(mon_sock) or not os.path.exists(qmp_sock)) and time.time() < deadline:
@@ -230,6 +265,10 @@ def main():
                 ok = wait_for(c[len("wait-text"):].strip(), args.boot_timeout)
                 print("  wait-text:", "found" if ok else "TIMEOUT")
                 rc = rc or int(not ok)
+            elif op == "settle":
+                now = settle(mon, ppm, last, args.boot_timeout)
+                print("  settle:", "still" if now else "TIMEOUT")
+                rc, last = rc or int(now is None), now or last
             elif op == "shot":
                 out = save_shot(mon, ppm, os.path.join(args.out, t[1]))
                 print("  shot ->", out)

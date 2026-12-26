@@ -66,6 +66,7 @@ every sleep, and the hash of a whole session must match `tests/recorded/programs
 
 - `make test` boots without a window and prints the serial log.
 - `tools/osdrive.py` sends keys and mouse input to a guest and takes screenshots:
-  `tools/osdrive.py --out /tmp -c 'key f9; key ret; sleep 2; shot browser.png'`
+  `tools/osdrive.py --out /tmp -c 'key f9; settle; key ret; settle; shot browser.png'`
+  `settle` waits until the screen has changed and keeps still, and `wait-text` waits for a line of the log.
 - With `gdbstub` on the kernel command line, GDB attaches over the serial port. `build/kernel.elf` has the symbols.
 - `tools/pve-run.sh` runs the current build in a Proxmox VM with KVM. The host comes from `PVE_HOST`.

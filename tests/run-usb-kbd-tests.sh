@@ -47,12 +47,10 @@ if [ "$got" -ne 1 ]; then
     echo "FAIL: USB keyboard never enumerated"; echo "----- COM1 -----"; cat "$LOG" 2>/dev/null; exit 1
 fi
 
-for round in 1 2 3 4; do
-    mon "sendkey h"
-    mon "sendkey i"
-    mon "sendkey k"
-    mon "sendkey ret"
-    sleep 0.25
+i=0
+until grep -q "usb-kbd up: HID boot keyboard" "$LOG" || [ $i -ge 580 ]; do
+    for key in h i k ret; do mon "sendkey $key"; done
+    sleep 0.25; i=$((i+1))
 done
 
 got=0; i=0
@@ -61,7 +59,6 @@ while [ $i -lt 580 ]; do
     kill -0 "$QPID" 2>/dev/null || break
     sleep 0.5; i=$((i+1))
 done
-sleep 0.3
 pkill -KILL -P "$QPID" 2>/dev/null || true; kill -9 "$QPID" 2>/dev/null || true; wait "$QPID" 2>/dev/null || true; QPID=""
 
 fail=0
