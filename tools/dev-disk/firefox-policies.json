@@ -1,0 +1,14 @@
+{
+  "policies": {
+    "DisableAppUpdate": true,
+    "DisableTelemetry": true,
+    "DisableFirefoxStudies": true,
+    "DontCheckDefaultBrowser": true,
+    "OverrideFirstRunPage": "",
+    "OverridePostUpdatePage": "",
+    "Preferences": {
+      "browser.cache.disk.enable": { "Value": false, "Status": "default" },
+      "browser.sessionstore.interval": { "Value": 120000, "Status": "default" }
+    }
+  }
+}

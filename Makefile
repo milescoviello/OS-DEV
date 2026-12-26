@@ -609,13 +609,15 @@ usb: $(KERNEL) $(DISK) $(LINUX_IMG)
 	printf '%s\n' 'set timeout=3' 'insmod all_video' 'search --no-floppy --file --set=root /osdev/boot.img' \
 	    $(if $(LINUX_IMG),'menuentry "OS-DEV with Linux programs" --id memory {' \
 	        'multiboot2 (memdisk)/boot/kernel32.elf lxdesktop $(USB_OPTIONS)' \
-	        'module2 /osdev/boot.img' 'module2 /osdev/linux.img' '}') \
+	        'module2 /osdev/boot.img' \
+	        'echo "Loading the Linux programs into memory. This takes some minutes and nothing moves until then."' \
+	        'module2 /osdev/linux.img' 'echo "Starting."' '}') \
 	    'menuentry "OS-DEV" {' 'multiboot2 (memdisk)/boot/kernel32.elf nodisk netcon' 'module2 /osdev/boot.img' '}' \
 	    'search --no-floppy --label --set=stick osdev-root' \
 	    'if [ -f ($$stick)/boot/boot.cfg ]; then source ($$stick)/boot/boot.cfg; fi' \
 	    > $(BUILD)/grub-usb.cfg
 	grub-mkstandalone -O x86_64-efi -o $(USB)/EFI/BOOT/BOOTX64.EFI \
-	    --modules="multiboot2 normal all_video efi_gop part_gpt part_msdos fat ext2 search search_fs_file search_label loadenv test" \
+	    --modules="multiboot2 normal all_video efi_gop part_gpt part_msdos fat ext2 search search_fs_file search_label loadenv test echo" \
 	    "boot/grub/grub.cfg=$(BUILD)/grub-usb.cfg" "boot/kernel32.elf=$(KERNEL)"
 	@echo "Built $(USB) — copy what is in it to a FAT-formatted USB stick"
 
