@@ -737,7 +737,7 @@ $(KERNEL64): $(KERNEL_RS) linker.ld tools/gen_ksyms.sh
 	$(LD) $(LDFLAGS) -o $@ $(SYMBOLS).o $(KERNEL_RS)
 
 $(KERNEL): $(KERNEL64)
-	$(OBJCOPY) -I elf64-x86-64 -O elf32-i386 $< $@
+	$(OBJCOPY) --strip-debug -I elf64-x86-64 -O elf32-i386 $< $@
 	@echo "Built $@ (64-bit kernel in a multiboot-loadable 32-bit container)"
 
 run: $(KERNEL) $(DISK) $(EXT2IMG)

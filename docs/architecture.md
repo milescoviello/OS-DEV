@@ -16,7 +16,7 @@ The browser program is `programs/src/bin/webview.rs`; the page renderer is `crat
 Rust code that does not depend on the kernel is in `crates/`: `acpi`, `browser`, `codec`, `crypto`, `desktop`, `disk`,
 `documents`, `draw`, `elf`, `font`, `formula`, `image`, `js`, `net`, `number`, `terminal`, `tls`, `usb`, `wayland` and
 `web`. `abi` has the numbers and structures of the native system calls, `mkfatfs` builds the disk image, and
-`testkit` replays what the C did.
+`testkit` compares a test with its recording.
 
 ## Boot
 
@@ -28,7 +28,8 @@ QEMU's own loader refuses 64-bit ELF files, so `kernel.elf` (for debugging) is c
 `kernel32.elf` (for booting). The code inside is the same.
 
 Words on the kernel command line turn features and tests on. The common ones: `netcon` (debug console over the
-network), `nodisk` (touch no disk), `nonetdemo` (skip the network self-test), `gdbstub` (wait for GDB).
+network), `nodisk` (touch no disk), `lxdesktop` (start Linux programs from the shell), `nonetdemo` (skip the network
+self-test), `gdbstub` (wait for GDB).
 
 ## Memory layout
 
