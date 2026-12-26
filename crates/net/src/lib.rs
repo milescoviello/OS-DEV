@@ -40,10 +40,6 @@ impl Address {
     pub fn is_in_the_net_of(self, other: Self, mask: Self) -> bool {
         self.0.iter().zip(other.0).zip(mask.0).all(|((a, b), mask)| a & mask == b & mask)
     }
-
-    pub fn everyone_in_its_net(self, mask: Self) -> Self {
-        Self(core::array::from_fn(|index| self.0[index] | !mask.0[index]))
-    }
 }
 
 impl fmt::Display for Address {

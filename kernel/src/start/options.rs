@@ -17,14 +17,11 @@ macro_rules! options {
 }
 
 options! {
-    bcachesmall diskbench fatjournaltest faultvaddr featuretest gdbstub glverbose journalguest kstackover netcon nodisk
-    nodma nodmawrite noflush nonetdemo noprobes nvexec polltrace probes readers selftest smeptest smpschedtest
-    smpthreadtest unixverbose ustackover watchdog wdhang wxtest
-    lxabitest lxask lxbash lxbuildtest lxcagetest lxclaudetest lxdesktop lxdns lxdrm lxedit lxfaulttest lxfulltest
-    lxgcctest lxgl lxgtk lxgtk3 lxhist lxinettest lxjava lxkeys lxmapcmp lxnettrace lxnodetest lxnogc lxnogen lxnojit
-    lxnvdrm lxout lxport lxsigctx lxstress lxtooltest
-    ffalone ffdata ffe10s ffgl ffgpu ffimlog ffimsimple ffin ffmozlog ffnav ffnavlog ffnet ffnowr ffshot ffshow fftest
-    ffurl ffwl gtksub wlmt wlraw wlspy wltest
+    fatjournaltest faultvaddr featuretest gdbstub glverbose journalguest kstackover netcon nodisk nodma nonetdemo
+    noprobes nvexec polltrace probes readers selftest smeptest smpschedtest smpthreadtest unixverbose ustackover
+    watchdog wxtest lxabitest lxask lxbash lxbuildtest lxclaudetest lxdesktop lxdns lxdrm lxedit lxfaulttest
+    lxfulltest lxgcctest lxgl lxgtk3 lxhist lxinettest lxjava lxmapcmp lxnettrace lxnodetest lxnvdrm lxout lxport
+    lxsigctx lxstress lxtooltest ffgpu ffshot ffshow fftest ffurl ffwl wlraw wltest
 }
 
 fn size(text: &[u8]) -> Option<[u16; 2]> {
@@ -45,11 +42,11 @@ impl Options {
     }
 
     pub fn starts_browser(&self) -> bool {
-        self.ffwl || self.ffshow || self.ffnet || self.ffurl || self.ffin || self.ffnav || self.gtksub
+        self.ffwl || self.ffshow || self.ffurl
     }
 
     pub fn starts_wayland(&self) -> bool {
-        (self.starts_browser() || self.fftest || self.wltest) && !self.ffalone
+        self.starts_browser() || self.fftest || self.wltest
     }
 
     pub fn asks_claude(&self) -> bool {
@@ -65,7 +62,6 @@ impl Options {
             || self.asks_claude()
             || self.lxabitest
             || self.lxbuildtest
-            || self.lxcagetest
             || self.lxclaudetest
             || self.lxdesktop
             || self.lxdns
@@ -92,9 +88,9 @@ mod tests {
 
     #[test]
     fn options_are_whole_words() {
-        let options = Options::parse(b"build/kernel32.elf nodmawrite  noprobes lxgtk3 fbres=1280x800");
-        assert!(options.nodmawrite && options.noprobes && options.lxgtk3);
-        assert!(!options.nodma && !options.probes && !options.lxgtk && !options.starts_linux());
+        let options = Options::parse(b"build/kernel32.elf nodma  noprobes lxgtk3 fbres=1280x800");
+        assert!(options.nodma && options.noprobes && options.lxgtk3);
+        assert!(!options.nodisk && !options.probes && !options.lxgl && !options.starts_linux());
         assert_eq!(options.screen, [1280, 800]);
     }
 

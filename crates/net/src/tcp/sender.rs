@@ -76,10 +76,6 @@ impl Sender {
         ROOM - self.from_first_on.len()
     }
 
-    pub fn is_done(&self) -> bool {
-        self.from_first_on.is_empty() && self.finish != Finish::Wanted && self.finish != Finish::Sent
-    }
-
     pub fn has_finished(&self) -> bool {
         self.finish == Finish::Seen
     }

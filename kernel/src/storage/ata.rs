@@ -12,7 +12,7 @@ use crate::lock::TaskLock;
 use crate::once::Once;
 use bus_master::{BusMaster, Direction};
 pub use drive::*;
-pub use tests::{compare_dma as test_dma, measure, use_cache as test_cache, write_past_128_gib as test_large_disk};
+pub use tests::{compare_dma as test_dma, use_cache as test_cache, write_past_128_gib as test_large_disk};
 
 const MOST_SECTORS: usize = 256;
 const MOST_CACHED_AT_ONCE: usize = 256;
@@ -23,8 +23,6 @@ const RETRIES: usize = 3;
 pub static TURN: TaskLock<()> = TaskLock::new(());
 
 pub static READS_BY_DMA: AtomicBool = AtomicBool::new(true);
-pub static WRITES_BY_DMA: AtomicBool = AtomicBool::new(true);
-pub static FLUSHES_WRITES: AtomicBool = AtomicBool::new(true);
 
 struct Commands {
     read: u8,
@@ -150,10 +148,8 @@ fn write_by_port(drive: Drive, first: u64, data: &[u8]) -> Result<(), Failure> {
 }
 
 fn flush(drive: Drive, command: u8) {
-    if FLUSHES_WRITES.load(Relaxed) {
-        drive.command(command);
-        drive.wait_while_busy();
-    }
+    drive.command(command);
+    drive.wait_while_busy();
 }
 
 fn by_dma(drive: Drive, first: u64, len: usize, direction: Direction) -> Option<&'static BusMaster> {
@@ -215,7 +211,7 @@ pub fn write(drive: Drive, first: u64, data: &[u8]) -> Option<()> {
     range(drive, first, data.len())?;
     let _turn = TURN.lock();
     cache::forget(drive.index() as u32, first, (data.len() / SECTOR) as u32);
-    if WRITES_BY_DMA.load(Relaxed) && write_by_dma(drive, first, data).is_some() {
+    if write_by_dma(drive, first, data).is_some() {
         STATISTICS.commands_by_dma.fetch_add(1, Relaxed);
         flush(drive, SHORT.flush);
         return Some(());

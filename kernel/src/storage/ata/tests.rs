@@ -145,24 +145,3 @@ pub fn use_cache() {
         log!("[ata-cache] FAIL: coherent={is_coherent} hits+{}\n", hits - before);
     }
 }
-
-pub fn measure() {
-    const SECTORS: usize = 64;
-    let drive = Drive::ALL[1];
-    let (Some(info), Some(mut out)) = (info(drive).filter(|info| info.sectors >= LEAST_SECTORS), buffer(SECTORS))
-    else {
-        return log!("[diskbench] drive 1 absent or tiny; skipped");
-    };
-    let first = info.sectors - 2048;
-    let mut cycles_per_sector = |count: usize, read: &dyn Fn(u64, &mut [u8]) -> Option<()>| {
-        let start = time_stamp();
-        let is_read =
-            out.chunks_mut(count * SECTOR).zip((first..).step_by(count)).all(|(part, at)| read(at, part).is_some());
-        if is_read { (time_stamp() - start) / SECTORS as u64 } else { 0 }
-    };
-    for count in [1, 8] {
-        let by_port = cycles_per_sector(count, &|at, out| read_directly(drive, at, out));
-        let by_dma = cycles_per_sector(count, &|at, out| ByDma(drive).read(at, out));
-        log!("[diskbench] {count}-sector reads, cycles per sector: PIO {by_port}, DMA {by_dma} (0 = failed)");
-    }
-}

@@ -81,11 +81,7 @@ unsafe extern "C" fn start_kernel(info: u32, magic: u32) -> ! {
 fn set_switches(options: &Options) {
     let switches = [
         (options.nodma, &ata::READS_BY_DMA, false),
-        (options.nodmawrite, &ata::WRITES_BY_DMA, false),
-        (options.noflush, &ata::FLUSHES_WRITES, false),
-        (options.bcachesmall, &cache::STAYS_SMALL, true),
-        (options.lxout || options.ffgl || options.lxask, &window::show::LOGS_OUTPUT, true),
-        (options.lxkeys, &window::console::LOGS_KEYS, true),
+        (options.lxout || options.lxask, &window::show::LOGS_OUTPUT, true),
         (options.lxnettrace, &descriptors::transfer::LOGS_NETWORK, true),
         (options.polltrace, &linux_calls::waiting::LOGS_POLLS, true),
         (options.unixverbose, &ipc::socket::LOGS_SOCKETS, true),
@@ -136,10 +132,6 @@ fn start_machine(report: &Report) {
 fn stop_for_debugging(options: &Options) {
     if options.watchdog {
         fault::restart_after_panic();
-    }
-    if options.wdhang {
-        log!("[wdhang] wedging the CPU to test the watchdog...");
-        cpu::halt();
     }
     if gdb::is_armed() {
         log!("[gdbstub] waiting for gdb on COM2 (target remote :PORT); 'continue' resumes boot");
@@ -272,10 +264,6 @@ fn start_disks(options: &Options) {
         ata::test_dma();
         ata::test_large_disk();
         ata::test_cache();
-        if options.diskbench {
-            cache::self_test();
-            ata::measure();
-        }
     }
     ahci::self_test();
     cd::self_test();

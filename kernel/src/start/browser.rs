@@ -24,8 +24,7 @@ fn start_client(options: &Options) {
         run("/disk2/lxwlraw", &[], 60);
     }
     log!("[wl] spawning a real libwayland client...");
-    let arguments: &[&[u8]] = if options.wlmt { &[b"--mtread"] } else { &[] };
-    start::linux(b"/disk2/lxwl", arguments);
+    start::linux(b"/disk2/lxwl", &[]);
     for step in 0..STEPS {
         task::sleep_ms(STEP_MS);
         if wayland::counts().commits > 0 && step > FIRST_STEPS {
@@ -43,8 +42,6 @@ fn addresses_in_file() -> Vec<Vec<u8>> {
 }
 
 fn pages(options: &Options) -> Vec<Vec<u8>> {
-    const DRAWN_PAGE: &[u8] = b"data:text/html,<body%20style%3D%22background%3A%23101820%22>\
-        <h1%20style%3D%22color%3A%234fd1c5%22>OS-DEV</h1>";
     if options.ffurl {
         let addresses = addresses_in_file();
         if let Some(first) = addresses.first() {
@@ -58,52 +55,17 @@ fn pages(options: &Options) -> Vec<Vec<u8>> {
              rebuild build/ext2.img"
         );
     }
-    let page: &[u8] = if options.ffnav {
-        b"file:///ffnav.html"
-    } else if options.ffin {
-        b"file:///ffinput.html"
-    } else if options.ffnet {
-        b"http://example.com/"
-    } else if options.ffdata {
-        DRAWN_PAGE
-    } else {
-        b"file:///ffpage.html"
-    };
-    Vec::from([page.to_vec()])
-}
-
-fn set_environment(options: &Options) {
-    let variables: [(bool, &[&str]); 9] = [
-        (options.ffmozlog, &["G_MESSAGES_DEBUG=all", "GIO_USE_VFS=local"]),
-        (options.ffgl, &["MOZ_LOG=timestamp,sync,DocumentChannel:5,GLContext:5,WebGL:5"]),
-        (options.ffnavlog, &["MOZ_LOG=timestamp,sync,DocumentChannel:5,Widget:5,nsWindow:5"]),
-        (options.wlspy, &["WAYLAND_DEBUG=1"]),
-        (options.ffimsimple, &["GTK_IM_MODULE=gtk-im-context-simple", "XMODIFIERS=@im=none"]),
-        (options.ffimlog, &["MOZ_LOG=timestamp,sync,IMEHandler:5,KeyboardHandler:5,Widget:5"]),
-        (!options.ffe10s, &["MOZ_FORCE_DISABLE_E10S=1"]),
-        (options.ffnowr, &["MOZ_WEBRENDER=0", "MOZ_ACCELERATED=0"]),
-        (true, &["MOZ_DISABLE_CONTENT_SANDBOX=1"]),
-    ];
-    let wanted = variables.into_iter().filter(|(is_set, _)| *is_set).flat_map(|(_, variables)| variables);
-    wanted.for_each(|variable| start::set_for_next(variable.as_bytes()));
+    Vec::from([b"file:///ffpage.html".to_vec()])
 }
 
 fn start_browser(options: &Options) -> Option<Process> {
-    if options.gtksub {
-        log!("[ff] spawning the GTK3 control WITH Gecko's empty-input-region subsurface in front of it");
-        return start::linux(b"/disk2/lxgtk3", &[b"--subsurface"]);
-    }
     if options.lxgtk3 {
         log!("[ff] spawning the GTK3 control instead of Firefox");
         return start::linux(b"/disk2/lxgtk3", &[]);
     }
-    if options.lxgtk {
-        log!("[ff] spawning ZENITY (GTK) instead of Firefox: the same toolkit, seconds instead of minutes");
-        return start::linux(b"/disk2/usr/bin/zenity", &[b"--info", b"--text=OSDEV-GTK-CLICK-ME"]);
-    }
     let pages = pages(options);
     let arguments: Vec<&[u8]> = NEW_BROWSER.into_iter().chain(pages.iter().map(Vec::as_slice)).collect();
-    log!("[ff] spawning FIREFOX against our compositor (content in the PARENT process: MOZ_FORCE_DISABLE_E10S)...");
+    log!("[ff] spawning FIREFOX against our compositor...");
     start::linux(FIREFOX.as_bytes(), &arguments)
 }
 
@@ -111,7 +73,6 @@ fn show_browser(options: &Options) {
     const STACK_SIZE: u64 = 64 * 1024;
     let code = run("/disk2/lxmapcmp", &["--small", "65536"], 60);
     log!("[ff] static-input check -> {code} (0 = ffpage.html and the prefs are byte-identical to the host's copies)");
-    set_environment(options);
     let id = start_browser(options).map_or(-1, Process::id);
     log!("[ff] firefox pid {id}");
     if options.lxdns {

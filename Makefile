@@ -222,16 +222,6 @@ $(LXROOT)/lxshcow: tools/lx/lxshcow.c
 	$(CC) -static-pie -O2 -o $@ $<
 	@echo "  HOSTCC  $@ (a fork must not copy-on-write a MAP_SHARED page)"
 
-$(LXROOT)/lxcage3: tools/lx/lxcage3.c
-	@mkdir -p $(LXROOT)
-	$(CC) -static-pie -O2 -o $@ $<
-	@echo "  HOSTCC  $@ (JSC's pointer cage, argument-for-argument from the trace)"
-
-$(LXROOT)/lxgcage: tools/lx/lxgcage.c
-	@mkdir -p $(LXROOT)
-	$(CC) -static-pie -O2 -o $@ $<
-	@echo "  HOSTCC  $@ (reserve 8 GiB, trim to alignment, commit pieces: JSC's pointer cage)"
-
 $(LXROOT)/lxwait: tools/lx/lxwait.c
 	@mkdir -p $(LXROOT)
 	$(CC) -static-pie -O2 -o $@ $< -lpthread
@@ -331,16 +321,6 @@ $(LXROOT)/lxcow: tools/lx/lxcow.c
 	@mkdir -p $(LXROOT)
 	$(CC) -static-pie -O2 -o $@ $< -lpthread
 	@echo "  HOSTCC  $@ (concurrent COW breaks after fork must not lose writes)"
-
-$(LXROOT)/gcstress.js: tools/lx/gcstress.js
-	@mkdir -p $(LXROOT)
-	@cp -f $< $@
-	@echo "  STAGE   $@ (JSC heap integrity: a verified object graph across 40 collections)"
-
-$(LXROOT)/gcstress2.js: tools/lx/gcstress2.js
-	@mkdir -p $(LXROOT)
-	@cp -f $< $@
-	@echo "  STAGE   $@ (...the same, plus fork+exec of a real subprocess each round)"
 
 $(LXROOT)/lxlongname: tools/lx/lxlongname.c
 	@mkdir -p $(LXROOT)
@@ -454,7 +434,7 @@ $(LXROOT)/lxdyn: tools/lx/lxdyn.c
 	 done
 	@echo "  HOSTCC  $@ (DYNAMICALLY linked, + its ld.so/libc staged)"
 
-LXBINS := $(LXROOT)/lxcalls $(LXROOT)/lxfault $(LXROOT)/lxthread $(LXROOT)/lxdyn $(LXROOT)/hellofree $(LXROOT)/hellolibc $(LXROOT)/lxfileio $(LXROOT)/lxbox $(LXROOT)/lxmmap $(LXROOT)/lxnone $(LXROOT)/lxsigctx $(LXROOT)/lxcowprot $(LXROOT)/lxfmap $(LXROOT)/lxvmagap $(LXROOT)/lxinet $(LXROOT)/lxnopie $(LXROOT)/lxnopiedyn $(LXROOT)/lxscm $(LXROOT)/lxmemfd $(LXROOT)/lxcwd $(LXROOT)/lxcage $(LXROOT)/lxanon $(LXROOT)/lxnbpipe $(LXROOT)/lxpollout $(LXROOT)/lxpty $(LXROOT)/lxshcow $(LXROOT)/lxwait $(LXROOT)/lxepoll $(LXROOT)/lxlongname $(LXROOT)/lxsig $(LXROOT)/lxfutex $(LXROOT)/lxzero $(LXROOT)/lxstack $(LXROOT)/lxtsig $(LXROOT)/lxtls $(LXROOT)/lxlock $(LXROOT)/lxblocked $(LXROOT)/lxnread $(LXROOT)/lxmadv $(LXROOT)/lxsockopt $(LXROOT)/lxtlsmany $(LXROOT)/lxmsg $(LXROOT)/lxcow $(LXROOT)/lxpriv $(LXROOT)/lxmapcmp $(LXROOT)/lxwrite $(LXROOT)/lxrelo $(LXROOT)/gcstress.js $(LXROOT)/gcstress2.js $(LXROOT)/lxgcage $(LXROOT)/lxcage3 $(LXROOT)/lxtime $(LXROOT)/lxisa $(LXROOT)/lxstress $(LXROOT)/lxwl $(LXROOT)/lxwlraw $(LXROOT)/lxgai $(LXROOT)/lxdns $(LXROOT)/lxport $(LXROOT)/lxdrm $(LXROOT)/lxnvdrm $(LXROOT)/lxgl $(LXROOT)/lxgtk3
+LXBINS := $(LXROOT)/lxcalls $(LXROOT)/lxfault $(LXROOT)/lxthread $(LXROOT)/lxdyn $(LXROOT)/hellofree $(LXROOT)/hellolibc $(LXROOT)/lxfileio $(LXROOT)/lxbox $(LXROOT)/lxmmap $(LXROOT)/lxnone $(LXROOT)/lxsigctx $(LXROOT)/lxcowprot $(LXROOT)/lxfmap $(LXROOT)/lxvmagap $(LXROOT)/lxinet $(LXROOT)/lxnopie $(LXROOT)/lxnopiedyn $(LXROOT)/lxscm $(LXROOT)/lxmemfd $(LXROOT)/lxcwd $(LXROOT)/lxcage $(LXROOT)/lxanon $(LXROOT)/lxnbpipe $(LXROOT)/lxpollout $(LXROOT)/lxpty $(LXROOT)/lxshcow $(LXROOT)/lxwait $(LXROOT)/lxepoll $(LXROOT)/lxlongname $(LXROOT)/lxsig $(LXROOT)/lxfutex $(LXROOT)/lxzero $(LXROOT)/lxstack $(LXROOT)/lxtsig $(LXROOT)/lxtls $(LXROOT)/lxlock $(LXROOT)/lxblocked $(LXROOT)/lxnread $(LXROOT)/lxmadv $(LXROOT)/lxsockopt $(LXROOT)/lxtlsmany $(LXROOT)/lxmsg $(LXROOT)/lxcow $(LXROOT)/lxpriv $(LXROOT)/lxmapcmp $(LXROOT)/lxwrite $(LXROOT)/lxrelo $(LXROOT)/lxtime $(LXROOT)/lxisa $(LXROOT)/lxstress $(LXROOT)/lxwl $(LXROOT)/lxwlraw $(LXROOT)/lxgai $(LXROOT)/lxdns $(LXROOT)/lxport $(LXROOT)/lxdrm $(LXROOT)/lxnvdrm $(LXROOT)/lxgl $(LXROOT)/lxgtk3
 
 LXTOOLS := as ld objcopy bash git grep sed awk find ps wc head tail cut sort uniq xargs tr env
 
@@ -506,19 +486,6 @@ $(LXROOT)/lxgtk3: tools/lx/lxgtk3.c
 	@if pkg-config --exists gtk+-3.0 wayland-client; then \
 	    $(CC) -O2 -o $@ $< $$(pkg-config --cflags --libs gtk+-3.0) -lwayland-client && echo "  HOSTCC  $@ (a GTK 3 client)"; \
 	 else echo "  SKIP    $@ (no GTK 3 headers)"; fi
-
-$(LXROOT)/ffinput.html: tools/lx/ffinput.html
-	@mkdir -p $(LXROOT)
-	@cp $< $@
-	@echo "  STAGE   $@ (the CSS-only input probe page)"
-
-$(LXROOT)/ffnav.html: tools/lx/ffnav.html
-	@mkdir -p $(LXROOT)
-	@cp -f $< $@ && echo "  STAGE   $@ (link-navigation start page)"
-
-$(LXROOT)/ffnav2.html: tools/lx/ffnav2.html
-	@mkdir -p $(LXROOT)
-	@cp -f $< $@ && echo "  STAGE   $@ (link-navigation destination)"
 
 $(LXROOT)/big.s: user/quake/menu.c
 	@mkdir -p $(LXROOT)
@@ -619,7 +586,7 @@ $(LXROOT)/.fw-staged: $(LXROOT)/.tools-staged
 	fi
 	@touch $@
 
-EXT2_DEPS := $(BUILD)/guest-options $(if $(CLAUDE_CREDS),$(GUEST_LOGIN)) $(FFURL_DST) $(LXBINS) $(LXROOT)/.tools-staged $(if $(MESA_SRC),$(LXROOT)/.mesa-staged) $(LXROOT)/hello.s $(LXROOT)/hello.c $(LXROOT)/Makefile.guest $(LXROOT)/big.s $(LXROOT)/doom/p_enemy.c $(LXROOT)/ffpage.html $(LXROOT)/ffinput.html $(LXROOT)/ffnav.html $(LXROOT)/ffnav2.html $(LXROOT)/.src-staged $(LXROOT)/.fw-staged $(LXROOT)/.jdk-staged $(LXROOT)/opt/lxjava/LxJava.class
+EXT2_DEPS := $(BUILD)/guest-options $(if $(CLAUDE_CREDS),$(GUEST_LOGIN)) $(FFURL_DST) $(LXBINS) $(LXROOT)/.tools-staged $(if $(MESA_SRC),$(LXROOT)/.mesa-staged) $(LXROOT)/hello.s $(LXROOT)/hello.c $(LXROOT)/Makefile.guest $(LXROOT)/big.s $(LXROOT)/doom/p_enemy.c $(LXROOT)/ffpage.html $(LXROOT)/.src-staged $(LXROOT)/.fw-staged $(LXROOT)/.jdk-staged $(LXROOT)/opt/lxjava/LxJava.class
 MKE2FS_FLAGS := -F -q -b 4096 -O ^resize_inode,^dir_index,^ext_attr,^has_journal,^extent
 
 .PHONY: lxroot-ready

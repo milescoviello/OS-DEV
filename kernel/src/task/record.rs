@@ -37,7 +37,6 @@ pub struct Task {
     pub rt_ticks: c_int,
     pub wake_at: u64,
     pub off_cpu: c_int,
-    pub fault_depth: c_int,
     pub wake_pending: c_int,
     pub uframe: *mut Registers,
     pub fs_base: u64,
