@@ -9,5 +9,8 @@ publish.workspace = true
 [dependencies]
 crypto = { path = "../crypto" }
 
+[dev-dependencies]
+testkit = { path = "../testkit" }
+
 [lints]
 workspace = true

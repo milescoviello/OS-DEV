@@ -91,8 +91,8 @@ contain it; the dev disk takes it from Debian. `dmesg` says when it is missing.
 `/etc/osdev/wifi.conf`, so the next start connects by itself. The cable is used whenever it is plugged in; after
 `echo prefer wifi > /proc/wifi` it is Wi-Fi.
 
-Open networks and WPA2 with a password work, WPA3 and logins with a name do not. Data goes with up to 54 Mbit/s, about
-2.5 MB/s, because the faster modes of 802.11n and 802.11ac are not there yet.
+Open networks and WPA2 with a password work, WPA3 and logins with a name do not. The driver uses 802.11ac and 802.11n
+where the network has them, with two streams and up to 80 MHz. A Latitude 3340 receives 29 MB/s and sends 15 MB/s.
 
 Without the tool, a program writes `join`, the name, and the password or its key in hexadecimal digits to `/proc/wifi`,
 on a line each and in one call. `scan` and `leave` are the other two requests.

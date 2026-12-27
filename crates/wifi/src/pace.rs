@@ -90,65 +90,84 @@ pub fn rates(channel: Channel, mode: &Mode, speed: usize) -> Vec<u8> {
     all.into_iter().fold(start.u16(LONGEST_US).u8(3).u8(0x3F).zeros(4), Bytes::u32).zeros(4).0
 }
 
-/// Finds the fastest speed at which most frames get through at once. After a try that failed it waits longer before
-/// the next one.
+fn relative_speed(mode: &Mode) -> Vec<u32> {
+    const MBIT: [u32; 8] = [6, 9, 12, 18, 24, 36, 48, 54];
+    const OF_STEPS: [u32; 10] = [3, 6, 9, 12, 18, 24, 27, 30, 36, 40];
+    if mode.kind == Kind::Old {
+        return MBIT.into();
+    }
+    speeds(mode).map(|(streams, step)| OF_STEPS[usize::from(step)] * u32::from(streams)).collect()
+}
+
+struct Known {
+    relative_speed: u32,
+    percent: u32,
+}
+
+/// Two streams with a simple step can get through where one stream with a high step does not, and the other way around.
+/// So every speed that could be better than the best one is tried now and then.
 pub struct Pace {
-    speed: usize,
-    fastest: usize,
+    all: Vec<Known>,
+    best: usize,
+    now: usize,
+    last_tried: usize,
+    rounds: u32,
     sent: u32,
     late: u32,
-    good_rounds: u32,
-    patience: u32,
-    is_trying: bool,
 }
 
 impl Pace {
     pub fn new(mode: &Mode) -> Self {
-        let count = if mode.kind == Kind::Old { MBIT_6_TO_54.len() } else { speeds(mode).count() };
-        Self { speed: count / 2, fastest: count - 1, sent: 0, late: 0, good_rounds: 0, patience: 1, is_trying: false }
+        let known = |relative_speed| Known { relative_speed, percent: 0 };
+        let mut all: Vec<_> = relative_speed(mode).into_iter().map(known).collect();
+        let best = all.len() / 3;
+        all[best].percent = 100;
+        Self { all, best, now: best, last_tried: best, rounds: 0, sent: 0, late: 0 }
     }
 
     pub fn speed(&self) -> usize {
-        self.speed
+        self.now
     }
 
-    fn slow_down(&mut self) -> bool {
-        const MOST_PATIENCE: u32 = 128;
-        self.patience = if self.is_trying { (self.patience * 2).min(MOST_PATIENCE) } else { 1 };
-        (self.is_trying, self.good_rounds) = (false, 0);
-        let is_slowest = self.speed == 0;
-        self.speed = self.speed.saturating_sub(1);
-        !is_slowest
+    fn worth(&self, speed: usize) -> u32 {
+        self.all[speed].relative_speed * self.all[speed].percent
     }
 
-    fn speed_up(&mut self) -> bool {
-        self.good_rounds += 1;
-        if self.is_trying {
-            (self.is_trying, self.patience) = (false, 1);
+    fn next_to_try(&self) -> Option<usize> {
+        let count = self.all.len();
+        let could_be_better = |&speed: &usize| self.all[speed].relative_speed * 100 > self.worth(self.best);
+        (1..=count)
+            .map(|step| (self.last_tried + step) % count)
+            .filter(|&speed| speed != self.best)
+            .find(could_be_better)
+    }
+
+    fn end_round(&mut self) {
+        const TRIES_EVERY: u32 = 16;
+        let percent = 100 * self.sent.saturating_sub(self.late) / self.sent.max(1);
+        (self.sent, self.late) = (0, 0);
+        let known = &mut self.all[self.now];
+        known.percent = if self.now == self.best { (known.percent * 3 + percent) / 4 } else { percent };
+        self.best = (0..self.all.len()).max_by_key(|&speed| self.worth(speed)).unwrap_or(0);
+        self.now = self.best;
+        self.rounds += 1;
+        if self.rounds.is_multiple_of(TRIES_EVERY)
+            && let Some(speed) = self.next_to_try()
+        {
+            (self.now, self.last_tried) = (speed, speed);
         }
-        if self.good_rounds < self.patience || self.speed == self.fastest {
-            return false;
-        }
-        (self.is_trying, self.good_rounds) = (true, 0);
-        self.speed += 1;
-        true
     }
 
     pub fn note(&mut self, sent: u32, late: u32) -> bool {
         const ROUND: u32 = 32;
-        const TOO_MANY: u32 = ROUND / 3;
         self.sent += sent;
-        self.late += late;
-        if self.late > TOO_MANY.max(self.sent / 3) {
-            (self.sent, self.late) = (0, 0);
-            return self.slow_down();
-        }
-        if self.sent < ROUND {
+        self.late += late.min(sent);
+        if self.sent < ROUND && self.late < ROUND / 2 {
             return false;
         }
-        let is_good = self.late <= self.sent / 8;
-        (self.sent, self.late) = (0, 0);
-        is_good && self.speed_up()
+        let before = self.now;
+        self.end_round();
+        self.now != before
     }
 }
 
@@ -156,6 +175,7 @@ impl Pace {
 pub struct Sent {
     pub count: u8,
     pub is_late: bool,
+    pub is_lost: bool,
     pub next: u16,
 }
 
@@ -163,9 +183,9 @@ pub fn sent(data: &[u8]) -> Option<Sent> {
     const STATES: usize = 36;
     const DONE: [u8; 2] = [1, 2];
     let &[count, _, _, more_tries, ..] = data else { return None };
-    let is_late = more_tries > 0 || !DONE.contains(data.get(STATES)?);
+    let is_lost = !DONE.contains(data.get(STATES)?);
     let next = half(data.get(STATES + usize::from(count) * 4..)?)? & 0xFFF;
-    Some(Sent { count, is_late, next })
+    Some(Sent { count, is_late: is_lost || more_tries > 0, is_lost, next })
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -183,6 +203,8 @@ pub fn confirmed(data: &[u8]) -> Option<Confirmed> {
 
 #[cfg(test)]
 mod tests {
+    use testkit::Rng;
+
     use super::*;
 
     const CHANNEL: Channel = Channel { number: 36, is_quiet: false, widest: Width::Mhz80 };
@@ -216,24 +238,30 @@ mod tests {
     }
 
     #[test]
-    fn the_pace_settles_where_frames_get_through() {
-        for limit in 0..14 {
-            let mut pace = Pace::new(&mode(Kind::VeryHigh, Width::Mhz80, 2));
-            let (mut at_limit, mut above) = (0, 0);
+    fn the_pace_finds_what_delivers_the_most() {
+        let fast = mode(Kind::VeryHigh, Width::Mhz80, 2);
+        let speeds = relative_speed(&fast);
+        let one_is_better = |speed: usize| if speed < 8 { 95_u32 } else { 10 };
+        let two_are_better = |speed: usize| [95_u32, 95, 95, 95, 90, 70, 30, 10, 95, 85, 40, 10, 0, 0][speed];
+        let all_is_well = |_: usize| 95_u32;
+        let all_is_bad = |speed: usize| if speed == 0 { 60_u32 } else { 0 };
+        for percent in [&one_is_better as &dyn Fn(usize) -> u32, &two_are_better, &all_is_well, &all_is_bad] {
+            let (mut rng, mut pace, mut delivered) = (Rng::new(7), Pace::new(&fast), 0);
             for _ in 0..20_000 {
                 let speed = pace.speed();
-                at_limit += u32::from(speed == limit);
-                above += u32::from(speed > limit);
-                pace.note(1, u32::from(speed > limit));
+                let has_arrived = (rng.below(100) as u32) < percent(speed);
+                delivered += speeds[speed] * u32::from(has_arrived);
+                pace.note(1, u32::from(!has_arrived));
             }
-            assert!(at_limit > 18_500 && above < 1000, "{limit}: {at_limit} at it and {above} above");
+            let best = (0..speeds.len()).map(|speed| speeds[speed] * percent(speed)).max().unwrap() * 200;
+            assert!(delivered > best / 10 * 8, "{delivered} of {best}");
         }
     }
 
     #[test]
     fn the_answer_to_a_frame_says_how_often_it_was_sent() {
         let answer = [&[1, 0, 0, 2][..], &[0; 32], &[1, 0, 9, 10, 0x23, 0xF1, 0, 0]].concat();
-        assert_eq!(sent(&answer), Some(Sent { count: 1, is_late: true, next: 0x123 }));
+        assert_eq!(sent(&answer), Some(Sent { count: 1, is_late: true, is_lost: false, next: 0x123 }));
         assert_eq!(sent(&answer[..41]), None);
         let answer = [&[0; 20][..], &[10, 0, 0x23, 1, 30, 28, 0, 0]].concat();
         assert_eq!(confirmed(&answer), Some(Confirmed { queue: 10, next: 0x123, sent: 30, arrived: 28 }));

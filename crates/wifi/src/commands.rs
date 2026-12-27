@@ -4,6 +4,7 @@ use crate::Address;
 use crate::bytes::Bytes;
 use crate::channels::Channel;
 use crate::firmware::{Firmware, Image};
+use crate::groups::REMINDER;
 use crate::handshake::{GroupKey, Key};
 use crate::modes::Mode;
 use crate::pace::{FIRST_SENDER, slowest};
@@ -272,17 +273,24 @@ pub fn send(sending: &Sending) -> Vec<u8> {
     const TRIES_ASKING: u8 = 60;
     const IS_DATA: u8 = 0x08;
     const HAS_PRIORITY: u8 = 0x80;
+    const REMINDS: u32 = 1 << 6;
     const HAS_FILLED_HEAD: u32 = 1 << 20;
     const FILLS_HEAD: u16 = 1 << 13;
     const TO_ALL: u8 = 1 << 0;
     let &Sending { queue, index, address, head, body_len, key, channel } = sending;
     let (is_data, has_priority) = (head[0] & 0xF == IS_DATA, head[0] & HAS_PRIORITY != 0);
     let is_to_all = head[4] & TO_ALL != 0;
-    let flags = WITHOUT_BLUETOOTH | if is_data && has_priority { 0 } else { NUMBERS_FRAMES };
+    let is_reminder = head[0] == REMINDER;
+    let flags = WITHOUT_BLUETOOTH | if is_reminder { REMINDS } else { 0 };
+    let flags = flags | if is_data && has_priority { 0 } else { NUMBERS_FRAMES };
     let filled = head.len().next_multiple_of(4) - head.len();
     let (flags, fills) = if filled > 0 { (flags | HAS_FILLED_HEAD, FILLS_HEAD) } else { (flags, 0) };
     let flags = flags | if is_to_all { 0 } else { WANTS_ANSWER } | if is_data { USES_RATES } else { 0 };
-    let (tries, traffic, stays_awake) = if is_data { (15, DATA_TRAFFIC, 0) } else { (3, ALL_TRAFFIC, 3) };
+    let (tries, traffic, stays_awake) = match () {
+        () if is_data => (15, DATA_TRAFFIC, 0),
+        () if is_reminder => (60, DATA_TRAFFIC, 0),
+        () => (3, ALL_TRAFFIC, 3),
+    };
     let notes = address + NOTES;
     let start = Bytes::default().u8(SEND).u8(0).u8(index).u8(queue);
     let start = start.u16((head.len() + body_len) as u16).u16(fills).u32(flags).u32(0).u32(slowest(channel)).u8(0);
@@ -368,6 +376,8 @@ mod tests {
         assert_eq!((&command[4..6], command[21], &command[24..40]), (&[124, 0][..], 2, &key[..]));
         assert_eq!((&command[48..52], command[52]), (&[0x0C, 0x10, 0, 0][..], 3), "where the card notes its tries");
         assert_eq!(&command[60..], head);
+        let reminder = send(&Sending { head: &[&[REMINDER][..], &[0; 15]].concat(), key: None, ..sending });
+        assert_eq!((reminder.len(), reminder[8], reminder[54]), (4 + 56 + 16, 0x48, 60));
         let with_priority = [&[0x88][..], &[0; 25]].concat();
         let command = send(&Sending { head: &with_priority, ..sending });
         assert_eq!((command.len(), command[60 + 26..].iter().sum::<u8>()), (4 + 56 + 28, 0));

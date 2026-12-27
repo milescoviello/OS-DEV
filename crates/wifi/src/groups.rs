@@ -1,11 +1,13 @@
 use alloc::vec::Vec;
 
+use crate::bytes::Bytes;
 use crate::frames::HEAD;
 use crate::reordering::WINDOW;
 use crate::{Address, half};
 
 const ACTION: u8 = 0xD0;
-const REMINDER: u8 = 0x84;
+pub const REMINDER: u8 = 0x84;
+pub const HEAD_OF_REMINDER: usize = 16;
 const ABOUT_GROUPS: u8 = 3;
 const ASKS: u8 = 0;
 const ANSWERS: u8 = 1;
@@ -59,6 +61,13 @@ pub fn ask(own: Address, other: Address, token: u8, traffic: u8, first: u16) -> 
     head.u8(ABOUT_GROUPS).u8(ASKS).u8(token).u16(how).u16(0).u16(first << 4).0
 }
 
+/// Without this the other side waits for what will never come.
+pub fn move_on(own: Address, other: Address, traffic: u8, first: u16) -> Vec<u8> {
+    const IS_SHORT: u16 = 1 << 2;
+    let start = Bytes::default().u8(REMINDER).zeros(3).all(&other).all(&own);
+    start.u16(IS_SHORT | u16::from(traffic) << 12).u16(first << 4).0
+}
+
 pub fn accept(own: Address, other: Address, token: u8, traffic: u8) -> Vec<u8> {
     const YES: u16 = 0;
     let how = IS_CONFIRMED_AT_ONCE | u16::from(traffic) << 2 | WINDOW << 6;
@@ -102,6 +111,7 @@ mod tests {
         );
         let answer = |state: u8| read(&from_other(ACTION, &[3, 1, 3, state, 0, 2, 0x10, 0, 0]), OWN, OTHER);
         assert_eq!((answer(0), answer(37)), (Some(Step::Accepted { token: 3 }), Some(Step::Refused { token: 3 })));
+        assert_eq!(read(&move_on(OTHER, OWN, 5, 0x125), OWN, OTHER), Some(Step::MovedOn { traffic: 5, first: 0x125 }));
         assert_eq!([0, 1, 63, 64, 0xFC0].map(possible_first), [1, 1, 63, 65, 0xFC1]);
     }
 }
