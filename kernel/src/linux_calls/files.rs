@@ -124,7 +124,7 @@ fn change_times(a: &Arguments) -> Result<(), Errno> {
     }
     let path = match name.filter(|_| !is_empty) {
         Some(_) if a.flag(3, NO_FOLLOW) => Some(to_link_itself(&a.path_at(0, 1)?)),
-        Some(_) => Some(a.path_at(0, 1)?),
+        Some(_) => Some(paths::behind_descriptor(a.path_at(0, 1)?)),
         None if a.int(0) == FROM_CURRENT_DIRECTORY => return Err(EFAULT),
         None => {
             open_files::sort(a.int(0)).ok_or(EBADF)?;
@@ -227,7 +227,7 @@ fn read_link(a: &Arguments, directory: c_int, name_at: usize) -> Result<usize, E
         link.bytes()
     } else {
         let path = paths::translate_at(process, directory, &name)?;
-        let missing = |_| if is_in_sys || status(&path, false).is_ok() { EINVAL } else { ENOENT };
+        let missing = |_| if status(&path, false).is_ok() { EINVAL } else { ENOENT };
         target.try_reserve_exact(Path::MOST).map_err(|_| ENOMEM)?;
         target.resize(Path::MOST, 0);
         let len = files::read_link(path.bytes(), &mut target).map_err(missing)?;
@@ -378,11 +378,14 @@ fn list(a: &Arguments) -> Result<usize, Errno> {
 fn volume_status(a: &Arguments, path: &Path) -> Result<(), Errno> {
     const EXT2: u64 = 0xEF53;
     const MADE_BY_THE_KERNEL: u64 = 0x9FA0;
+    const ABOUT_DEVICES: u64 = 0x6265_6572;
     const LONGEST_NAME: u64 = 255;
     const PAGE: u64 = 4096;
     status(path, true)?;
     let Some(space) = files::space(path.bytes()) else {
-        return a.write(1, [MADE_BY_THE_KERNEL, PAGE, 0, 0, 0, 0, 0, 0, LONGEST_NAME, PAGE, 0, 0, 0, 0, 0u64]);
+        let is_about_devices = path.bytes() == b"/sys" || path.bytes().starts_with(b"/sys/");
+        let kind = if is_about_devices { ABOUT_DEVICES } else { MADE_BY_THE_KERNEL };
+        return a.write(1, [kind, PAGE, 0, 0, 0, 0, 0, 0, LONGEST_NAME, PAGE, 0, 0, 0, 0, 0u64]);
     };
     let [blocks, free, inodes, free_inodes] =
         [space.blocks, space.free_blocks, space.inodes, space.free_inodes].map(u64::from);

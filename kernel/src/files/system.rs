@@ -1,11 +1,17 @@
+mod class;
+mod disks;
 mod hardware;
 mod kernel;
 mod linux;
+mod networks;
 mod process;
+mod processors;
 #[cfg(test)]
 mod tests;
+mod tree;
 pub mod window;
 
+use alloc::borrow::Cow;
 use alloc::format;
 use alloc::string::{String, ToString};
 use core::fmt::{self, Write};
@@ -17,6 +23,7 @@ use crate::processes::{self, memory_use, names};
 use crate::signals;
 use crate::start::{next, trial};
 
+use super::records::{DEVICE, FILE, LINK};
 use super::{Entry, Error, FileSystem, Kind, Path, Result, Status, binds};
 use crate::audio;
 use crate::cpu::{self, interrupt};
@@ -64,7 +71,7 @@ const FILES: [(&[u8], Print); 45] = [
     (b"diskstats", |out| kernel::disks(out, storage::uses())),
     (b"modules", |out| module::print(out)),
     (b"filesystems", |out| out.write_str("nodev\tprocfs\nnodev\tdevfs\n      \tfat32\n")),
-    (b"mounts", |out| out.write_str(process::MOUNTS)),
+    (b"mounts", |out| process::print_mounts(out, process::MOUNTS)),
     (b"interrupts", |out| kernel::interrupts(out, interrupt::count_of_line)),
     (b"kmsg", print_log),
     (b"sched", print_schedule),
@@ -85,7 +92,7 @@ const FILES: [(&[u8], Print); 45] = [
     (b"cas", |out| blobs::print(out)),
     (b"fw", |out| net::filter::print(out)),
     (b"notify", |out| board::print_flags(out)),
-    (b"swaps", |out| swap::print(out)),
+    (b"swaps", print_swaps),
     (b"shm", |out| shared_memory::print(out)),
     (b"events", |out| board::print_counters(out)),
     (b"bpf", |out| bpf::print(out)),
@@ -99,10 +106,11 @@ pub static SYSTEM: System = System;
 
 enum Node<'a> {
     Directory,
-    Link(&'static [u8]),
+    Link(Cow<'static, [u8]>),
     Device { number: u64 },
     Kernel(Print),
     Hardware(&'a [u8]),
+    Tree { path: &'a [u8], is_setting: bool },
     Process(i32, &'a [u8]),
 }
 
@@ -139,6 +147,13 @@ fn print_cpus(out: &mut Window) -> fmt::Result {
         let answer = core::arch::x86_64::__cpuid(leaf);
         [answer.eax, answer.ebx, answer.ecx, answer.edx]
     })
+}
+
+fn print_swaps(out: &mut Window) -> fmt::Result {
+    if process::is_asked_by_linux() {
+        return writeln!(out, "Filename\t\t\t\tType\t\tSize\t\tUsed\t\tPriority");
+    }
+    swap::print(out)
 }
 
 fn print_statistics(out: &mut Window) -> fmt::Result {
@@ -248,16 +263,24 @@ fn find(path: &[u8]) -> Option<Node<'_>> {
         }
     }
     if let Some((_, target)) = LINKS.iter().find(|(name, _)| *name == directory) {
-        return Some(Node::Link(target));
+        return Some(Node::Link(Cow::Borrowed(*target)));
     }
     if let Some(name) = path.strip_prefix(b"/dev/") {
         let number = hardware::device_number(name);
         return (number.is_some() || DEVICES.contains(&name)).then(|| Node::Device { number: number.unwrap_or(0) });
     }
     if let Some(target) = hardware::link(path) {
-        return Some(Node::Link(target));
+        return Some(Node::Link(Cow::Borrowed(target)));
     }
-    hardware::has(path).then_some(Node::Hardware(path))
+    if hardware::has(path) {
+        return Some(Node::Hardware(path));
+    }
+    tree::find(path).map(|kind| match kind {
+        tree::Kind::Directory => Node::Directory,
+        tree::Kind::File => Node::Tree { path, is_setting: false },
+        tree::Kind::Setting => Node::Tree { path, is_setting: true },
+        tree::Kind::Link(target) => Node::Link(Cow::Owned(target.into_bytes())),
+    })
 }
 
 fn print_clipboard(out: &mut Window) -> fmt::Result {
@@ -377,6 +400,7 @@ impl FileSystem for System {
         let len = match find(path.bytes()).ok_or(Error::Failed)? {
             Node::Kernel(print) => Some(Window::fill(offset, out, print)),
             Node::Hardware(path) => Some(Window::fill(offset, out, |out| hardware::print(path, out))),
+            Node::Tree { path, .. } => Some(Window::fill(offset, out, |out| tree::print(path, out))),
             Node::Device { .. } => read_device(&path.bytes()[b"/dev/".len()..], offset, out),
             Node::Process(id, file) => Process::find(id).and_then(|process| match file {
                 b"sigfd" => read_signals(&process, out),
@@ -393,18 +417,23 @@ impl FileSystem for System {
         if is_log { Ok(read_newest_log(out)) } else { self.read(path, 0, out) }
     }
 
-    fn status(&self, path: &Path, _: bool) -> Result<Status> {
-        Ok(match find(path.bytes()).ok_or(Error::Failed)? {
+    fn status(&self, path: &Path, follows: bool) -> Result<Status> {
+        let behind = if follows { tree::behind_link(path.bytes()) } else { None };
+        let path = behind.as_ref().map_or(path.bytes(), |behind| behind.as_bytes());
+        Ok(match find(path).ok_or(Error::Failed)? {
             Node::Directory => Status::new(Kind::Directory, 0o755),
             Node::Link(target) => Status { size: target.len() as u64, ..Status::new(Kind::Link, 0o777) },
             Node::Device { number } => Status { device: number, ..Status::new(Kind::Device, 0o666) },
-            Node::Kernel(_) | Node::Hardware(_) | Node::Process(..) => Status::new(Kind::File, 0o444),
+            Node::Tree { is_setting: true, .. } => Status::new(Kind::File, 0o644),
+            Node::Kernel(_) | Node::Hardware(_) | Node::Tree { .. } | Node::Process(..) => {
+                Status::new(Kind::File, 0o444)
+            }
         })
     }
 
     fn read_link(&self, path: &Path, out: &mut [u8]) -> Result<usize> {
         let Some(Node::Link(target)) = find(path.bytes()) else { return Err(Error::Failed) };
-        Ok(super::memory::part_of(target, 0, out))
+        Ok(super::memory::part_of(&target, 0, out))
     }
 
     fn list(&self, path: &Path, show: &mut dyn FnMut(&Entry) -> bool) -> Result<()> {
@@ -424,7 +453,15 @@ impl FileSystem for System {
         }
         if is_process(without_last_slash(path.bytes())) {
             let threads = Entry { is_directory: true, ..Entry::new(b"task", 0) };
-            _ = process::FILES.iter().all(|name| show(&Entry::new(name, 0))) && show(&threads);
+            _ = process::FILES.iter().all(|name| show(&Entry { kind: FILE, ..Entry::new(name, 0) })) && show(&threads);
+            return Ok(());
+        }
+        if let Some(items) = tree::list(path.bytes()) {
+            items.iter().all(|item| {
+                let is_directory = item.kind == tree::Kind::Directory;
+                let kind = if matches!(item.kind, tree::Kind::Link(_)) { LINK } else { FILE };
+                show(&Entry { is_directory, kind, ..Entry::new(item.name.as_bytes(), 0) })
+            });
             return Ok(());
         }
         let mut names = [None; FILES.len()];
@@ -441,7 +478,11 @@ impl FileSystem for System {
             b"/dev/dri" => add(&mut hardware::has_graphics().then_some(hardware::GRAPHICS_NODE).into_iter()),
             _ => {}
         }
-        names.iter().map_while(|name| *name).all(|name| show(&Entry::new(name, 0)));
+        let kind = if path.bytes().starts_with(b"/dev") { DEVICE } else { FILE };
+        names.iter().map_while(|name| *name).all(|name| {
+            let is_directory = name == b"dri";
+            show(&Entry { kind, is_directory, ..Entry::new(name, 0) })
+        });
         Ok(())
     }
 
@@ -450,6 +491,7 @@ impl FileSystem for System {
         let done = match path.strip_prefix(b"/dev/") {
             Some(b"full") if !data.is_empty() => return Err(Error::Full),
             Some(name) => write_device(name, data),
+            None if path.starts_with(b"/sys/") => tree::write(path, data),
             None => path.strip_prefix(b"/proc/").and_then(|name| write_kernel(name, data)),
         };
         done.map(|()| data.len()).ok_or(Error::Failed)

@@ -194,10 +194,16 @@ impl Task {
         self.in_since_cycle = now;
     }
 
-    pub fn cycles_used(&self) -> u64 {
+    fn cycles_used(&self) -> u64 {
         let since = if self.state == RUNNING { cpu::time_stamp().saturating_sub(self.in_since_cycle) } else { 0 };
         self.run_cycles + since
     }
+}
+
+/// For a task that another CPU may be starting or stopping right now, which changes its state and its times together.
+pub fn cycles_used_by(task: &Task) -> u64 {
+    let _queue = queue::QUEUE.lock();
+    task.cycles_used()
 }
 
 pub fn cycles_used() -> u64 {

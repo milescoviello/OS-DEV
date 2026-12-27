@@ -79,6 +79,14 @@ pub fn keep(report: &Report) {
     }
 }
 
+pub fn is_usable_memory(range: &Range<u64>) -> bool {
+    KEPT.done().is_none_or(|kept| kept.memory.iter().any(|own| overlap(own, range)))
+}
+
+pub fn is_firmware_memory(address: u64) -> bool {
+    KEPT.done().is_some_and(|kept| kept.firmware_memory.contains(&address))
+}
+
 fn release(run: &Range<u64>) {
     if !ROOM.lock().give_back(run) {
         frames::release_run(run.start, (run.end - run.start) / PAGE);

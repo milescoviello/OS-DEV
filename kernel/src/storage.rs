@@ -9,6 +9,7 @@ pub mod floppy;
 pub mod list;
 pub mod memory;
 pub mod mount;
+pub mod names;
 pub mod nvme;
 pub mod paths;
 pub mod raid;

@@ -217,6 +217,7 @@ fn start_devices(options: &Options) {
     if nvidia::start(options.nvexec).is_none() {
         log!("[nv] no NVIDIA card to drive");
     }
+    acpi::laptop::start();
     audio::start();
     log!("[ ok ] audio output: {}", audio::name());
     audio::self_test();

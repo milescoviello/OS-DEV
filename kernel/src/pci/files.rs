@@ -127,6 +127,7 @@ mod tests {
                 class_id: i,
                 subclass: i + 1,
                 prog_if: i + 2,
+                memory_size_bits: [0; 6],
             })
             .collect();
         let mut out = String::new();

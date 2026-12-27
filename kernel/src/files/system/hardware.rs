@@ -46,9 +46,11 @@ pub struct Card {
     pub subsystem: u32,
     pub class: u32,
     pub place: (u32, u32, u32),
+    pub driver: Option<&'static str>,
 }
 
-pub const VIRTIO: Card = Card { is_virtio: true, ids: 0x1050_1AF4, subsystem: 0x1100_1AF4, class: 0, place: (0, 0, 0) };
+pub const VIRTIO: Card =
+    Card { is_virtio: true, ids: 0x1050_1AF4, subsystem: 0x1100_1AF4, class: 0, place: (0, 0, 0), driver: None };
 
 fn card() -> Option<Card> {
     if virtio_gpu::has_3d() {
@@ -56,7 +58,7 @@ fn card() -> Option<Card> {
     }
     let &nvidia::Started { device, ids, .. } = nvidia::started()?;
     let [class, subsystem] = [0x08, 0x2C].map(|register| device.read(register));
-    Some(Card { is_virtio: false, ids, subsystem, class, place: device.place() })
+    Some(Card { is_virtio: false, ids, subsystem, class, place: device.place(), driver: Some("nouveau") })
 }
 
 pub fn has_graphics() -> bool {
@@ -97,12 +99,13 @@ pub fn has(path: &[u8]) -> bool {
 }
 
 pub fn card_file(out: &mut impl Write, card: Card, file: &[u8]) -> fmt::Result {
-    let Card { is_virtio, ids, subsystem, class, place: (bus, slot, function) } = card;
+    let Card { is_virtio, ids, subsystem, class, place: (bus, slot, function), driver } = card;
     let [(vendor, device), (own_vendor, own_device)] = [ids, subsystem].map(|ids| (ids as u16, ids >> 16));
     match file {
         b"uevent" if is_virtio => out.write_str(VIRTIO_EVENT),
         b"uevent" => {
-            writeln!(out, "DRIVER=nouveau\nPCI_CLASS={:05X}\nPCI_ID={vendor:04X}:{device:04X}", class >> 8 & 0xF_FFFF)?;
+            driver.map_or(Ok(()), |driver| writeln!(out, "DRIVER={driver}"))?;
+            writeln!(out, "PCI_CLASS={:05X}\nPCI_ID={vendor:04X}:{device:04X}", class >> 8 & 0xF_FFFF)?;
             writeln!(out, "PCI_SUBSYS_ID={own_vendor:04X}:{own_device:04X}")?;
             writeln!(out, "PCI_SLOT_NAME=0000:{bus:02x}:{slot:02x}.{function:x}")
         }

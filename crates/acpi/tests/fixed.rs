@@ -1,6 +1,7 @@
-use acpi::{
-    ApicRecord, Fixed, Kind, Machine, Method, Namespace, Reset, Root, apic_records, sleep_values, table_addresses,
-};
+mod common;
+
+use acpi::{ApicRecord, Fixed, Kind, Namespace, Reset, Root, State, apic_records, sleep_values, table_addresses};
+use common::Nothing;
 
 fn definitions(code: &[u8]) -> Vec<u8> {
     [&[0; 36], code].concat()
@@ -8,10 +9,10 @@ fn definitions(code: &[u8]) -> Vec<u8> {
 
 #[test]
 fn a_method_that_calls_itself_forever_ends_with_an_error() {
-    let namespace = Namespace::parse(&[]);
     for code in [&b"\xA4LOOP"[..], &[0x92; 5000], b"\xA2\x02\x01"] {
-        let methods = [Method { name: *b"LOOP", arguments: 0, code }];
-        assert_eq!(Machine::new(&namespace, &methods).call(*b"LOOP", &[]), None);
+        let mut state = State::new();
+        state.add_method(*b"LOOP", 0, code).unwrap();
+        assert!(state.call("\\LOOP", &[], &mut Nothing).is_err());
     }
 }
 
@@ -55,12 +56,25 @@ fn the_fixed_table_says_how_to_reset_and_where_the_definitions_are() {
     let mut table = [0; 148];
     table[40..44].copy_from_slice(&0x1000u32.to_le_bytes());
     table[64..66].copy_from_slice(&0x604u16.to_le_bytes());
+    table[48..50].copy_from_slice(&0xB2u16.to_le_bytes());
+    table[52] = 0xF1;
+    table[56..58].copy_from_slice(&0x600u16.to_le_bytes());
+    table[88] = 4;
     table[112..116].copy_from_slice(&(1u32 << 10).to_le_bytes());
     table[116] = 1;
     table[120..128].copy_from_slice(&0xCF9u64.to_le_bytes());
     table[128] = 6;
     let reset = Some(Reset { is_port: true, address: 0xCF9, value: 6 });
-    assert_eq!(Fixed::parse(&table), Some(Fixed { power_controls: [0x604, 0], reset, definitions: 0x1000 }));
+    let fixed = Fixed {
+        power_controls: [0x604, 0],
+        events: 0x600,
+        events_len: 4,
+        command: 0xB2,
+        turn_on: 0xF1,
+        reset,
+        definitions: 0x1000,
+    };
+    assert_eq!(Fixed::parse(&table), Some(fixed));
     table[140..148].copy_from_slice(&0x2000u64.to_le_bytes());
     assert_eq!(Fixed::parse(&table).map(|fixed| fixed.definitions), Some(0x2000));
     assert_eq!(Fixed::parse(&table[..116]).map(|fixed| fixed.reset), Some(None));

@@ -97,8 +97,30 @@ fn check_children(report: &mut Report) {
     report.check(ticks > 3 * HALF && ticks < 3 * LONG, format_args!("...and in ticks: {ticks:?}"));
 }
 
+/// A thread that starts while another one asks must not count from the start of the machine.
+fn check_new_threads(report: &mut Report) {
+    const LONG: Duration = Duration::from_millis(1000);
+    let start = Instant::now();
+    let threads = std::thread::available_parallelism().map_or(1, usize::from) as u32;
+    let mut most = Duration::ZERO;
+    scope(|scope| {
+        scope.spawn(|| {
+            while start.elapsed() < LONG {
+                drop(std::thread::spawn(|| ()).join());
+            }
+        });
+        let before = read(OF_PROCESS).expect("the clock");
+        while start.elapsed() < LONG {
+            let used = read(OF_PROCESS).expect("the clock").saturating_sub(before);
+            most = most.max(used.saturating_sub(start.elapsed() * threads));
+        }
+    });
+    report.check(most < Duration::from_millis(100), format_args!("new threads begin to count at 0: {most:?} too much"));
+}
+
 pub fn check(report: &mut Report) {
     check_time_of_day(report);
+    check_new_threads(report);
     check_children(report);
     const LONG: Duration = Duration::from_millis(60);
     const HALF: Duration = Duration::from_millis(30);

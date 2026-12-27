@@ -54,6 +54,10 @@ pub struct Reset {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Fixed {
     pub power_controls: [u16; 2],
+    pub events: u16,
+    pub events_len: u8,
+    pub command: u16,
+    pub turn_on: u8,
     pub reset: Option<Reset>,
     pub definitions: u64,
 }
@@ -69,6 +73,10 @@ impl Fixed {
         let long = u64_at(table, 140).filter(|address| (1..1 << 32).contains(address));
         Some(Self {
             power_controls: [u16_at(table, 64)?, u16_at(table, 68)?],
+            events: u16_at(table, 56)?,
+            events_len: *table.get(88)?,
+            command: u16_at(table, 48)?,
+            turn_on: *table.get(52)?,
             reset: reset(),
             definitions: long.unwrap_or(u32_at(table, 40)?.into()),
         })

@@ -27,6 +27,20 @@ itself, as below.
 Its programs have to run on the machine's processor: those that `make` copies are built for the one it runs on.
 `USB_OPTIONS` replaces the words on the kernel's command line.
 
+## Laptops
+
+The kernel runs the firmware's ACPI methods. What they tell is where Linux programs look for it:
+
+| Path | Content |
+|---|---|
+| `/sys/class/power_supply` | The charger and the batteries |
+| `/sys/class/thermal`, `/sys/class/hwmon` | Temperatures, from the sensor of the processor if it has one |
+| `/sys/class/backlight` | The brightness of the screen, which can be written |
+| `/sys/firmware/acpi/tables` | The firmware's tables |
+
+The power button turns the machine off, after what programs wrote is on the disks. The keys for brightness work, and the
+screen is dark while the lid is closed. The machine goes on then: there is no sleep.
+
 ## Network console
 
 The stick takes an address by DHCP and listens on TCP port 2323, so a machine with a dark screen can still be
@@ -66,17 +80,12 @@ The image also works as the second partition of the stick, and then work on it s
 
 From then on the menu starts the root on the stick. The first volume with the name `osdev-root` is the root
 (`root=NAME` on the command line). A start counts as good when a login over the network is possible. After two that were
-not, or with a damaged kernel, the menu starts a system in memory. A system that ran and then stops answering restarts
-after ten minutes: `osboot --watch` moves the end of a limit in `/proc/trial` while a login is possible.
-
-The system in memory is the small one in `/boot/rescue.img` with the kernel `/boot/rescue.elf`, or the one on the FAT
-partition when these files are not there or cannot be read. `tools/dev-disk/build.sh SMALL PUBLIC_KEY small 1G` makes
-it, with a login and tools for repairs, and `tools/pack-image.py SMALL rescue.img` packs it. To be reached without a
-cable it needs its own `/etc/osdev/wifi.conf`. `osboot --rescue` starts it once, to see that it works. It restarts the
-machine when a login is not possible for five minutes.
+not, or with a damaged kernel, the menu starts the copy in memory, which has the same login. A system that ran and then
+stops answering restarts after ten minutes: `osboot --watch` moves the end of a limit in `/proc/trial` while a login is
+possible.
 
 `osboot --install KERNEL` replaces the kernel on the stick. `nousb` leaves the USB controllers as the firmware left them,
-which is what a system in memory should have: it has to work when the USB driver does not.
+which is what the copy in memory should have: it has to work when the USB driver does not.
 
 ## Hardware
 

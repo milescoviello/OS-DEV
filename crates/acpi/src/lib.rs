@@ -4,10 +4,10 @@
 extern crate alloc;
 
 mod code;
-mod evaluate;
+mod machine;
 mod namespace;
 mod tables;
 
-pub use evaluate::{Machine, Method};
+pub use machine::{Data, Error, Host, Result, Space, State};
 pub use namespace::{Kind, Name, Namespace, Object};
 pub use tables::{ApicRecord, Fixed, Reset, Root, apic_records, hpet_address, sleep_values, table_addresses};

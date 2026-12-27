@@ -8,7 +8,9 @@ use crate::user;
 const HEADER: usize = 19;
 const ALIGN: usize = 8;
 const DIRECTORY: u8 = 4;
-const FILE: u8 = 8;
+pub const FILE: u8 = 8;
+pub const DEVICE: u8 = 2;
+pub const LINK: u8 = 10;
 
 fn add_record(records: &mut Vec<u8>, [inode, next]: [u64; 2], kind: u8, name: &[u8], room: usize) -> Option<()> {
     let len = (HEADER + name.len() + 1).next_multiple_of(ALIGN);
@@ -33,12 +35,12 @@ fn add(records: &mut Vec<u8>, number: u64, entry: &Entry, room: usize) -> Option
 }
 
 pub fn all_for_linux(name: &[u8]) -> Result<Vec<u8>> {
-    const UNKNOWN: u8 = 0;
     let mut records = Vec::new();
     let mut number = 0;
     list(name, &mut |entry| {
         number += 1;
-        add_record(&mut records, [number + 1, number], UNKNOWN, entry.name, usize::MAX).is_some()
+        let kind = if entry.is_directory { DIRECTORY } else { entry.kind };
+        add_record(&mut records, [number + 1, number], kind, entry.name, usize::MAX).is_some()
     })?;
     Ok(records)
 }

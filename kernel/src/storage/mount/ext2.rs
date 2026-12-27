@@ -104,7 +104,8 @@ impl Files<'_> {
         Ok(self.volume.list(&directory, |name, node| {
             let is_directory = node.inode.is_directory();
             let size = if is_directory { 0 } else { node.inode.size() };
-            show(&Entry { is_directory, ..Entry::new(name, size) })
+            let kind = (node.inode.mode() >> 12) as u8;
+            show(&Entry { is_directory, kind, ..Entry::new(name, size) })
         })?)
     }
 

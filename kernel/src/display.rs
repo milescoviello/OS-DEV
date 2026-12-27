@@ -1,3 +1,4 @@
+pub mod backlight;
 mod bochs;
 pub mod console;
 mod pictures;
