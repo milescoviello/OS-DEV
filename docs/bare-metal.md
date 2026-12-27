@@ -59,14 +59,18 @@ has the private half of the key can log in as root. `osboot` on it starts anothe
 
 The image also works as the second partition of the stick, and then work on it survives a restart:
 
-1. Two partitions: FAT with what is in `build/usb`, made with `LINUX_IMG=IMAGE`, and one with the image. `resize2fs`
-   makes the image as large as the partition.
+1. Two partitions: FAT with what is in `build/usb`, and one with the image. `resize2fs` makes the image as large as the
+   partition. For the first one, `tools/dev-disk/build.sh SMALL PUBLIC_KEY small 1G` makes a small image with only a
+   login and tools for repairs, and `make usb LINUX_IMG=SMALL` puts it into `build/usb`. With
+   `USB_OPTIONS="nousb nodisk netcon trial=300 unattended run=/bin/sh,/etc/osdev/start.sh"` it starts its login, and
+   restarts the machine when that is not possible for five minutes.
 2. Put a kernel in `/boot/kernel32.elf` of the image, and the options in `/boot/options.cfg`.
 3. Start the entry with the root on the stick once, and run `osboot --keep`.
 
 From then on the menu starts the root on the stick. The first volume with the name `osdev-root` is the root
 (`root=NAME` on the command line). A start counts as good when a login over the network is possible. After two that were
-not, or with a damaged kernel, the menu starts the copy in memory, which has the same login. A system that ran and then
+not, or with a damaged kernel, the menu starts the small system in memory. `osboot --rescue` starts it once, to see
+that it works. To be reached without a cable it needs its own `/etc/osdev/wifi.conf`. A system that ran and then
 stops answering restarts after ten minutes: `osboot --watch` moves the end of a limit in `/proc/trial` while a login is
 possible.
 

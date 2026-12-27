@@ -43,6 +43,6 @@ COPY firefox-prefs.js /usr/lib64/firefox/browser/defaults/preferences/osdev-pref
 COPY firefox-policies.json /usr/lib64/firefox/distribution/policies.json
 COPY firefox-on-screen /usr/local/bin/
 RUN mkdir -p /src /etc/openal \
-    && python3 -c "open('/boot/grubenv', 'wb').write(b'# GRUB Environment Block\\ntries=0\\n'.ljust(1024, b'#'))" \
+    && python3 -c "open('/boot/grubenv', 'wb').write(b'# GRUB Environment Block\\ntries=0\\nrescue=0\\n'.ljust(1024, b'#'))" \
     && echo 'APT::Sandbox::User "root";' > /etc/apt/apt.conf.d/90osdev \
     && printf '[general]\ndrivers = oss\n' > /etc/openal/alsoft.conf
