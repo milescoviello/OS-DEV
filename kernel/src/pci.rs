@@ -20,6 +20,8 @@ pub struct Found {
     pub class_id: u8,
     pub subclass: u8,
     pub prog_if: u8,
+    /// As powers of two, because the list of all devices is made on a stack.
+    pub memory_size_bits: [u8; BAR_COUNT],
 }
 
 const ENABLE: u32 = 1 << 31;
@@ -34,6 +36,7 @@ const STATUS: u8 = 0x06;
 const CLASS: u8 = 0x08;
 const HEADER: u8 = 0x0C;
 const BARS: u8 = 0x10;
+const BAR_COUNT: usize = 6;
 const CAPABILITIES: u8 = 0x34;
 const INTERRUPT_LINE: u8 = 0x3C;
 
@@ -44,8 +47,17 @@ const HAS_CAPABILITIES: u16 = 1 << 4;
 const MANY_FUNCTIONS: u32 = 1 << 23;
 const MAX_CAPABILITIES: usize = 48;
 
-const ABSENT: Found =
-    Found { bus: 0, slot: 0, func: 0, vendor_id: 0, device_id: 0, class_id: 0, subclass: 0, prog_if: 0 };
+const ABSENT: Found = Found {
+    bus: 0,
+    slot: 0,
+    func: 0,
+    vendor_id: 0,
+    device_id: 0,
+    class_id: 0,
+    subclass: 0,
+    prog_if: 0,
+    memory_size_bits: [0; BAR_COUNT],
+};
 
 struct Config {
     address: Port<u32>,
@@ -133,6 +145,26 @@ impl Device {
         let answer = self.read(register) & !0xF;
         self.write(register, before);
         (answer != 0).then_some(u64::from(!answer) + 1)
+    }
+
+    /// Asking for the size moves the registers for a moment, so this is only done before a driver uses them.
+    fn memory_size_bits(self) -> [u8; BAR_COUNT] {
+        const KIND: u32 = 0x7F_0000;
+        const IS_64_BIT: u32 = 2 << 1;
+        let mut sizes = [0; BAR_COUNT];
+        if self.read(HEADER) & KIND != 0 {
+            return sizes;
+        }
+        let before = self.read(COMMAND) & 0xFFFF;
+        self.write(COMMAND, before & !(PORTS | MEMORY));
+        let mut bar = 0;
+        while bar < BAR_COUNT as u8 {
+            sizes[usize::from(bar)] = self.memory_size(bar).map_or(0, |size| size.ilog2() as u8);
+            let is_long = self.read(BARS + bar * 4) & 7 == IS_64_BIT;
+            bar += if is_long { 2 } else { 1 };
+        }
+        self.write(COMMAND, before);
+        sizes
     }
 
     pub fn interrupt_line(self) -> u8 {
@@ -224,6 +256,7 @@ impl All {
                 class_id,
                 subclass,
                 prog_if,
+                memory_size_bits: device.memory_size_bits(),
             };
             self.count += 1;
         }
@@ -243,6 +276,10 @@ pub fn find_class(class: [u8; 3]) -> Option<Device> {
 
 pub fn find(vendor: u16, id: u16) -> Option<Device> {
     found().iter().find(|found| (found.vendor_id, found.device_id) == (vendor, id)).map(of)
+}
+
+pub fn at(bus: u8, slot: u8, function: u8) -> Device {
+    Device::new(bus, slot, function)
 }
 
 pub fn of(device: &Found) -> Device {

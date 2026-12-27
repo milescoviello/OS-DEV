@@ -160,6 +160,11 @@ fn mount_root() {
     }
 }
 
+pub fn place_of(index: usize) -> Option<(usize, u64)> {
+    let mount = nth(index)?;
+    if let Source::Device(device) = mount.source { Some((device.index, mount.start)) } else { None }
+}
+
 impl Mount {
     fn is_at(&self, device: &Device, start: u64) -> bool {
         self.start == start && matches!(self.source, Source::Device(own) if own.index == device.index)

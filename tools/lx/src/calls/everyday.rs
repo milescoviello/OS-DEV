@@ -1,7 +1,7 @@
-use std::fs::{File, OpenOptions};
+use std::fs::{File, OpenOptions, Permissions};
 use std::io::{ErrorKind, Read, Write, pipe};
 use std::os::fd::AsRawFd;
-use std::os::unix::fs::{FileTypeExt, MetadataExt};
+use std::os::unix::fs::{FileTypeExt, MetadataExt, PermissionsExt};
 use std::time::Duration;
 
 use super::FOLDER;
@@ -149,6 +149,48 @@ fn check_locks(report: &mut Report) {
     std::fs::remove_file(&path).expect("unlink");
 }
 
+fn check_changes_through_descriptors(report: &mut Report) {
+    let path = std::path::Path::new(FOLDER).join("behind-descriptor");
+    let file = File::create(&path).expect("a file");
+    let link = format!("/proc/self/fd/{}", file.as_raw_fd());
+    let is_changed = std::fs::set_permissions(&link, Permissions::from_mode(0o640)).is_ok();
+    let mode = std::fs::metadata(&path).map(|status| status.permissions().mode() & 0o777);
+    report.check_eq((is_changed, mode.ok()), (true, Some(0o640)), "permissions change through /proc/self/fd");
+    report.check(std::os::unix::fs::chown(&link, None, None).is_ok(), "...and so does the owner");
+    std::fs::remove_file(path).expect("the file");
+    let error = std::fs::read_link("/sys/class/nothing").err().map(|error| error.kind());
+    report.check_eq(error, Some(ErrorKind::NotFound), "a link that is not there is missed in /sys, too");
+}
+
+/// The kinds in a listing spare a program a look at each file. The library asks for them only when they are missing.
+fn check_kinds(report: &mut Report) {
+    let directory = format!("{FOLDER}/kinds");
+    std::fs::create_dir_all(format!("{directory}/a")).expect("a directory");
+    std::fs::write(format!("{directory}/b"), "b").expect("a file");
+    std::os::unix::fs::symlink("b", format!("{directory}/c")).expect("a link");
+    let kinds = |path: &str| {
+        let directory = File::open(path).expect("a directory");
+        let mut records = vec![0u8; 1 << 17];
+        // SAFETY: the kernel writes at most as much as there is room for.
+        let len = unsafe { syscall(217, directory.as_raw_fd(), records.as_mut_ptr(), records.len()) };
+        let mut found = Vec::new();
+        let mut at = 0;
+        while at < len.max(0) as usize {
+            let size = usize::from(u16::from_ne_bytes([records[at + 16], records[at + 17]]));
+            let name = records[at + 19..at + size].split(|&byte| byte == 0).next().unwrap_or_default();
+            found.push((String::from_utf8_lossy(name).into_owned(), records[at + 18]));
+            at += size;
+        }
+        found.retain(|(name, _)| !name.starts_with('.'));
+        found.sort();
+        found
+    };
+    let wanted = [("a", 4), ("b", 8), ("c", 10)].map(|(name, kind)| (name.to_string(), kind));
+    report.check_eq(kinds(&directory), wanted.to_vec(), "a listing has the kind of each file");
+    report.check(kinds("/dev").contains(&("null".into(), 2)), "...and of devices");
+    std::fs::remove_dir_all(directory).expect("the directory");
+}
+
 fn check_devices(report: &mut Report) {
     let full = OpenOptions::new().write(true).open("/dev/full").and_then(|mut full| full.write(b"x"));
     report.check_eq(full.map_err(|error| error.kind()), Err(ErrorKind::StorageFull), "/dev/full has no room");
@@ -242,6 +284,8 @@ pub fn check(report: &mut Report) {
     check_files(report);
     check_link_itself(report);
     check_locks(report);
+    check_changes_through_descriptors(report);
+    check_kinds(report);
     check_devices(report);
     check_background(report);
     check_signals(report);

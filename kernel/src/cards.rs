@@ -147,8 +147,12 @@ pub fn receive(out: &mut [u8]) -> Option<usize> {
     }
 }
 
+pub fn traffic() -> ([u64; 2], [u64; 2]) {
+    (RECEIVED.counts(), SENT.counts())
+}
+
 pub fn print_traffic(out: &mut impl Write) -> fmt::Result {
-    let ([received, frames], [sent, frames_sent]) = (RECEIVED.counts(), SENT.counts());
+    let ([received, frames], [sent, frames_sent]) = traffic();
     writeln!(out, "Inter-|   Receive                                                |  Transmit")?;
     writeln!(
         out,

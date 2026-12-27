@@ -197,6 +197,12 @@ pub fn translate_at(process: Process, directory: i32, name: &[u8]) -> Result<Pat
     }
 }
 
+/// `/proc/self/fd/5` is a link to what is open there, and tools change a file through it when they have no name for it.
+pub fn behind_descriptor(path: Path) -> Path {
+    let number = Process::current().and_then(|process| own_descriptor(process.id(), as_seen(path.bytes())));
+    number.filter(|(_, rest)| rest.is_empty()).and_then(|(number, _)| path_of(number)).unwrap_or(path)
+}
+
 pub fn as_seen(path: &[u8]) -> &[u8] {
     match path.strip_prefix(ROOT) {
         Some(b"") => b"/",

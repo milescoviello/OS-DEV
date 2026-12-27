@@ -73,38 +73,70 @@ fn text(words: impl Iterator<Item = u32>, out: &mut dyn Write) -> fmt::Result {
     bytes.skip_while(|&byte| byte == b' ').try_for_each(|byte| out.write_char(byte.into()))
 }
 
+const BASIC: u32 = 1;
+const MORE: u32 = 7;
+const LARGEST: u32 = 0x8000_0000;
+const LONG: u32 = 0x8000_0001;
+const SIZES: u32 = 0x8000_0008;
+const EBX: usize = 1;
+const ECX: usize = 2;
+const EDX: usize = 3;
+const FLAGS: [(u32, usize, u32, &str); 40] = [
+    (BASIC, EDX, 0, "fpu"),
+    (BASIC, EDX, 4, "tsc"),
+    (BASIC, EDX, 5, "msr"),
+    (BASIC, EDX, 6, "pae"),
+    (BASIC, EDX, 8, "cx8"),
+    (BASIC, EDX, 9, "apic"),
+    (BASIC, EDX, 15, "cmov"),
+    (BASIC, EDX, 19, "clflush"),
+    (BASIC, EDX, 23, "mmx"),
+    (BASIC, EDX, 24, "fxsr"),
+    (BASIC, EDX, 25, "sse"),
+    (BASIC, EDX, 26, "sse2"),
+    (LONG, EDX, 11, "syscall"),
+    (LONG, EDX, 20, "nx"),
+    (LONG, EDX, 26, "pdpe1gb"),
+    (LONG, EDX, 27, "rdtscp"),
+    (LONG, EDX, 29, "lm"),
+    (BASIC, ECX, 0, "pni"),
+    (BASIC, ECX, 1, "pclmulqdq"),
+    (BASIC, ECX, 9, "ssse3"),
+    (BASIC, ECX, 12, "fma"),
+    (BASIC, ECX, 13, "cx16"),
+    (BASIC, ECX, 19, "sse4_1"),
+    (BASIC, ECX, 20, "sse4_2"),
+    (BASIC, ECX, 22, "movbe"),
+    (BASIC, ECX, 23, "popcnt"),
+    (BASIC, ECX, 25, "aes"),
+    (BASIC, ECX, 26, "xsave"),
+    (BASIC, ECX, 28, "avx"),
+    (BASIC, ECX, 29, "f16c"),
+    (BASIC, ECX, 30, "rdrand"),
+    (LONG, ECX, 0, "lahf_lm"),
+    (LONG, ECX, 5, "abm"),
+    (MORE, EBX, 3, "bmi1"),
+    (MORE, EBX, 5, "avx2"),
+    (MORE, EBX, 8, "bmi2"),
+    (MORE, EBX, 9, "erms"),
+    (MORE, EBX, 18, "rdseed"),
+    (MORE, EBX, 19, "adx"),
+    (MORE, EBX, 29, "sha_ni"),
+];
+
 pub fn processors(out: &mut impl Write, cpuid: impl Fn(u32) -> [u32; 4]) -> fmt::Result {
     const BRAND: core::ops::RangeInclusive<u32> = 0x8000_0002..=0x8000_0004;
-    const FLAGS: [(usize, u32, &str); 22] = [
-        (3, 0, "fpu"),
-        (3, 4, "tsc"),
-        (3, 5, "msr"),
-        (3, 6, "pae"),
-        (3, 8, "cx8"),
-        (3, 9, "apic"),
-        (3, 15, "cmov"),
-        (3, 23, "mmx"),
-        (3, 24, "fxsr"),
-        (3, 25, "sse"),
-        (3, 26, "sse2"),
-        (2, 0, "pni"),
-        (2, 9, "ssse3"),
-        (2, 12, "fma"),
-        (2, 13, "cx16"),
-        (2, 19, "sse4_1"),
-        (2, 20, "sse4_2"),
-        (2, 22, "movbe"),
-        (2, 23, "popcnt"),
-        (2, 25, "aes"),
-        (2, 28, "avx"),
-        (2, 30, "rdrand"),
-    ];
-    let [_, b, c, d] = cpuid(0);
-    let features = cpuid(1);
-    let version = features[0];
+    let [last, b, c, d] = cpuid(0);
+    let last_large = cpuid(LARGEST)[0];
+    let ask = |leaf: u32| if leaf <= if leaf < LARGEST { last } else { last_large } { cpuid(leaf) } else { [0; 4] };
+    let version = cpuid(BASIC)[0];
     let (family, model) = (version >> 8 & 15, version >> 4 & 15);
     let model = if family == 6 || family == 15 { model | version >> 12 & 0xF0 } else { model };
     let family = if family == 15 { family + (version >> 20 & 0xFF) } else { family };
+    let [physical, linear, ..] = ask(SIZES)[0].to_le_bytes();
+    let known = [BASIC, MORE, LONG].map(|leaf| (leaf, ask(leaf)));
+    let has =
+        |leaf: u32, word: usize, bit: u32| known.iter().any(|(own, words)| *own == leaf && words[word] >> bit & 1 != 0);
     for index in 0..cpu::count() {
         write!(out, "processor\t: {index}\nvendor_id\t: ")?;
         text([b, d, c].into_iter(), out)?;
@@ -114,10 +146,11 @@ pub fn processors(out: &mut impl Write, cpuid: impl Fn(u32) -> [u32; 4]) -> fmt:
         writeln!(out, "\nstepping\t: {}\ncpu MHz\t\t: {mhz}.000", version & 15)?;
         writeln!(out, "physical id\t: 0\nsiblings\t: {}\ncore id\t\t: {index}", cpu::count())?;
         write!(out, "cpu cores\t: {}\napicid\t\t: {index}\nflags\t\t:", cpu::count())?;
-        for (_, _, name) in FLAGS.iter().filter(|(word, bit, _)| features[*word] >> bit & 1 != 0) {
+        for (_, _, _, name) in FLAGS.iter().filter(|(leaf, word, bit, _)| has(*leaf, *word, *bit)) {
             write!(out, " {name}")?;
         }
-        writeln!(out, "\nbogomips\t: {}.00\naddress sizes\t: 48 bits physical, 48 bits virtual\n", mhz * 2)?;
+        writeln!(out, "\nbogomips\t: {}.00", mhz * 2)?;
+        writeln!(out, "address sizes\t: {physical} bits physical, {linear} bits virtual\n")?;
     }
     Ok(())
 }

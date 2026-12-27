@@ -20,7 +20,7 @@ pub struct Sum {
 
 impl Used {
     pub fn by(task: &Task) -> Self {
-        Self { cycles: task.cycles_used(), user_ms: task.utime_ms, system_ms: task.stime_ms }
+        Self { cycles: task::cycles_used_by(task), user_ms: task.utime_ms, system_ms: task.stime_ms }
     }
 
     pub fn by_this_task() -> Self {

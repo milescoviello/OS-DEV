@@ -1,8 +1,13 @@
+mod controller;
+mod host;
+pub mod laptop;
+
+use alloc::format;
+use alloc::string::String;
+use alloc::vec::Vec;
 use core::ffi::{c_int, c_long};
 
-use acpi::{
-    ApicRecord, Fixed, Kind, Machine, Method, Namespace, Reset, Root, apic_records, hpet_address, table_addresses,
-};
+use acpi::{ApicRecord, Data, Fixed, Kind, Namespace, Reset, Root, State, apic_records, hpet_address, table_addresses};
 use core::fmt::{self, Write};
 
 use crate::cpu::halt;
@@ -67,6 +72,30 @@ fn find(root: Root, signature: [u8; 4]) -> Option<&'static [u8]> {
     })
 }
 
+/// By the names that Linux gives them: the later ones of a kind get a number.
+pub fn tables() -> impl Iterator<Item = (String, &'static [u8])> {
+    let mut seen: Vec<[u8; 4]> = Vec::new();
+    all_tables().map(move |table| {
+        let signature = table[..4].first_chunk().copied().unwrap_or_default();
+        let before = seen.iter().filter(|&&other| other == signature).count();
+        seen.push(signature);
+        let name = String::from_utf8_lossy(&signature);
+        (if before == 0 && &signature != b"SSDT" { name.into() } else { format!("{name}{}", before + 1) }, table)
+    })
+}
+
+/// The one with the definitions is only named in another, and not in the list.
+fn all_tables() -> impl Iterator<Item = &'static [u8]> {
+    let definitions = firmware().map(|firmware| firmware.fixed.definitions).and_then(table);
+    let list = root().and_then(|root| {
+        let short = Some(u64::from(root.short)).filter(|&address| address != 0);
+        [(root.long, b"XSDT"), (short, b"RSDT")]
+            .into_iter()
+            .find_map(|(address, kind)| table(address?).filter(|list| list.starts_with(kind)))
+    });
+    definitions.into_iter().chain(list.into_iter().flat_map(table_addresses).filter_map(table))
+}
+
 fn apics() -> impl Iterator<Item = ApicRecord> {
     apic_records(root().and_then(|root| find(root, *b"APIC")).unwrap_or_default())
 }
@@ -90,7 +119,7 @@ fn read_firmware() -> Option<Firmware> {
             namespace.of_kind(Kind::Device).count(),
             namespace.of_kind(Kind::Method).count()
         );
-        test_methods(namespace);
+        test_methods();
     }
     let sleep = definitions.and_then(acpi::sleep_values);
     match sleep {
@@ -104,21 +133,14 @@ fn read_firmware() -> Option<Firmware> {
     Some(Firmware { fixed, sleep, namespace })
 }
 
-fn test_methods(namespace: &Namespace) {
-    let methods = [
-        Method {
-            name: *b"FACT",
-            arguments: 1,
-            code: b"\xA0\x07\x95\x68\x0A\x02\xA4\x01\xA4\x77\x68FACT\x74\x68\x01\x00\x00",
-        },
-        Method {
-            name: *b"SUMN",
-            arguments: 1,
-            code: b"\x70\x00\x60\x70\x68\x61\xA2\x0A\x94\x61\x00\x72\x60\x61\x60\x76\x61\xA4\x60",
-        },
-    ];
-    let [factorial, sum] = [*b"FACT", *b"SUMN"].map(|name| Machine::new(namespace, &methods).call(name, &[5]));
-    if (factorial, sum) == (Some(120), Some(15)) {
+fn test_methods() {
+    const FACTORIAL: &[u8] = b"\xA0\x07\x95\x68\x0A\x02\xA4\x01\xA4\x77\x68FACT\x74\x68\x01\x00\x00";
+    const SUM: &[u8] = b"\x70\x00\x60\x70\x68\x61\xA2\x0A\x94\x61\x00\x72\x60\x61\x60\x76\x61\xA4\x60";
+    let mut state = State::new();
+    let added = state.add_method(*b"FACT", 1, FACTORIAL).and_then(|()| state.add_method(*b"SUMN", 1, SUM));
+    let mut call = |name| state.call(name, &[Data::Integer(5)], &mut host::Hardware::default());
+    let (factorial, sum) = (call("\\FACT"), call("\\SUMN"));
+    if added.is_ok() && factorial == Ok(Data::Integer(120)) && sum == Ok(Data::Integer(15)) {
         log!(
             "[ ok ] ACPI AML eval: FACT(5)=120 (recursion/If) + SUMN(5)=15 (While/Store/Add) -- AML method evaluation \
              OK"

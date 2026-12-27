@@ -1,4 +1,5 @@
 use super::errors::*;
+use super::paths::behind_descriptor;
 use super::{Arguments, calls};
 use crate::descriptors::programs::{path_of, terminal_in_path};
 use crate::files::open_path::to_link_itself;
@@ -44,7 +45,7 @@ fn open_or_named(a: &Arguments, flags_at: usize) -> Result<Path, Errno> {
         return path_of(a.int(0)).ok_or(EBADF);
     }
     let path = a.path_at(0, 1)?;
-    Ok(if a.flag(flags_at, NO_FOLLOW) { to_link_itself(&path) } else { path })
+    Ok(if a.flag(flags_at, NO_FOLLOW) { to_link_itself(&path) } else { behind_descriptor(path) })
 }
 
 pub fn change_permissions(path: &Path, permissions: u64) -> Result<(), Errno> {
@@ -78,9 +79,9 @@ calls! {
     listxattr 194 |_a| => no_attributes()?;
     llistxattr 195 |_a| => no_attributes()?;
     flistxattr 196 |_a| => no_attributes()?;
-    chmod 90 |a| => change_permissions(&a.path(0)?, a.word(1))?;
+    chmod 90 |a| => change_permissions(&behind_descriptor(a.path(0)?), a.word(1))?;
     fchmod 91 |a| => change_permissions(&path_of(a.int(0)).ok_or(EBADF)?, a.word(1))?;
-    chown 92 |a| => change_owner(&a.path(0)?, a.word(1), a.word(2))?;
+    chown 92 |a| => change_owner(&behind_descriptor(a.path(0)?), a.word(1), a.word(2))?;
     fchown 93 |a| => change_owner(&path_of(a.int(0)).ok_or(EBADF)?, a.word(1), a.word(2))?;
     lchown 94 |a| => change_owner(&to_link_itself(&a.path(0)?), a.word(1), a.word(2))?;
     umask 95 |a| => a.process()?.change_umask(a.word(0) & 0o777);
@@ -95,6 +96,6 @@ calls! {
     setfsuid 122 |_a| => ();
     setfsgid 123 |_a| => ();
     fchownat 260 |a| => change_owner(&open_or_named(a, 4)?, a.word(2), a.word(3))?;
-    fchmodat 268 |a| => change_permissions(&a.path_at(0, 1)?, a.word(2))?;
+    fchmodat 268 |a| => change_permissions(&behind_descriptor(a.path_at(0, 1)?), a.word(2))?;
     fchmodat2 452 |a| => change_permissions(&open_or_named(a, 3)?, a.word(2))?;
 }

@@ -6,7 +6,7 @@ use crate::descriptors::programs as open_files;
 use crate::processes::Process;
 use crate::processes::usage::Used;
 use crate::signals::timers;
-use crate::task::{self, Task};
+use crate::task;
 use crate::timer::{self, clock_chip};
 use crate::wait::is_interrupted;
 
@@ -65,7 +65,7 @@ fn cycles_of(process: Process, clock: i32) -> Option<u64> {
         OF_PROCESS => Process::find(id).map(|process| process.used().cycles),
         OF_THREAD if id == 0 => Some(task::cycles_used()),
         OF_THREAD => {
-            process.with_tasks(|mut tasks| Iterator::find(&mut tasks, |task| task.id == id).map(Task::cycles_used))
+            process.with_tasks(|mut tasks| Iterator::find(&mut tasks, |task| task.id == id).map(task::cycles_used_by))
         }
         _ => None,
     }

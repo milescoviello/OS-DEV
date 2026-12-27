@@ -19,7 +19,7 @@ pub const EXTENDED: u8 = 0x5B;
 pub const ONES: u8 = 0xFF;
 
 /// A position in firmware bytecode. Every read is checked, because the lengths in it come from the firmware.
-#[derive(Clone, Copy)]
+#[derive(Clone, Copy, Debug)]
 pub struct Code<'a> {
     pub bytes: &'a [u8],
     pub at: usize,

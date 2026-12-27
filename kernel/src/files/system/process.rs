@@ -1,10 +1,11 @@
-use super::linux::short_name;
+use alloc::format;
 use core::ffi::c_int;
 use core::fmt::{self, Write};
 use core::ops::Range;
 use core::sync::atomic::Ordering::Relaxed;
 
 use super::kernel::{Text, WaitsIn};
+use super::linux::short_name;
 use super::window::Window;
 use crate::cpu::Registers;
 use crate::mappings::STACK;
@@ -13,7 +14,7 @@ use crate::memory::space::WorkingSet;
 use crate::processes::{self, activity, limits, memory_use, names, rights, trace as tracing};
 use crate::signals::{self, CONTINUE, STOP};
 use crate::task::{self, Task, account};
-use crate::{descriptors, mappings, trace};
+use crate::{descriptors, mappings, storage, trace};
 
 const PAGE: u64 = 4096;
 const STATES: [&str; 5] = ["ready", "running", "blocked", "dead", "stopped"];
@@ -60,6 +61,13 @@ pub const MOUNTS_WITH_NUMBERS: &str = "15 1 8:1 / / rw,relatime - ext2 /dev/sda2
     17 15 0:16 / /dev rw,nosuid - devtmpfs devtmpfs rw,mode=755\n\
     18 17 0:17 / /dev/shm rw,nosuid,nodev - tmpfs tmpfs rw\n\
     19 15 0:18 / /tmp rw,nosuid,nodev - tmpfs tmpfs rw\n";
+
+pub fn print_mounts(out: &mut impl Write, mounts: &str) -> fmt::Result {
+    const ROOT: usize = 1;
+    let Some((name, (major, minor))) = storage::names::of_volume(ROOT) else { return out.write_str(mounts) };
+    let mounts = mounts.replace("/dev/sda2", &format!("/dev/{name}"));
+    out.write_str(&mounts.replace(" 8:1 ", &format!(" {major}:{minor} ")))
+}
 
 pub fn has(file: &[u8]) -> bool {
     FILES.contains(&file) || file.starts_with(b"mem/")
@@ -334,8 +342,8 @@ impl Process {
             b"cwd" => writeln!(out, "{}", Text(&names(process).directory.get())),
             b"exe" => writeln!(out, "{}", Text(&names(process).path.get())),
             b"root" => writeln!(out, "/"),
-            b"mountinfo" => out.write_str(MOUNTS_WITH_NUMBERS),
-            b"mounts" => out.write_str(MOUNTS),
+            b"mountinfo" => print_mounts(out, MOUNTS_WITH_NUMBERS),
+            b"mounts" => print_mounts(out, MOUNTS),
             b"cgroup" => writeln!(out, "0::/"),
             b"wss" => working_set(out, self.id, &self.pages()),
             b"oom_score" => writeln!(out, "{}", memory_use::score(process).unwrap_or(0).max(0)),

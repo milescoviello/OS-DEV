@@ -116,6 +116,7 @@ fn print_card(fold: &mut Fold, values: &[u64; 64]) {
             subsystem: values[0x2C / 4] as u32,
             class: values[2] as u32,
             place: ((values[61] % 256) as u32, (values[60] % 32) as u32, (values[59] % 8) as u32),
+            driver: Some("nouveau"),
         }),
         _ => None,
     };
