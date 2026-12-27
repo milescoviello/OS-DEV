@@ -231,7 +231,10 @@ fn wait_with_a_deadline(report: &mut Report, what: &str, wait: impl Fn(Duration)
     let answer = wait(WAIT);
     let spent = start.elapsed();
     let is_right = (WAIT..WAIT * 4).contains(&spent);
-    report.check(is_right && matches!(answer, Ok(()) | Err(ETIMEDOUT)), format_args!("{what} ends at its deadline"));
+    report.check(
+        is_right && matches!(answer, Ok(()) | Err(ETIMEDOUT)),
+        format_args!("{what} ends at its deadline: {answer:?} after {spent:?}"),
+    );
 }
 
 pub fn lxtime(_: &[String]) -> i32 {

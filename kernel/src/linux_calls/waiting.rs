@@ -7,8 +7,9 @@ use super::signals::with_mask;
 use super::time::{Time, ms_of, ms_rounded_up, now_ms};
 use super::{Arguments, calls};
 use crate::descriptors::{listing, programs as open_files};
+use crate::futex::{self, Ended};
 use crate::wait::is_interrupted;
-use crate::{futex, log, task, timer, user};
+use crate::{log, task, timer, user};
 use abi::epoll_event;
 
 pub const FOREVER: i64 = -1;
@@ -174,16 +175,19 @@ fn use_futex(a: &Arguments) -> Result<i64, Errno> {
             }
             let most_ms = if a.has(3) {
                 let ms = ms_rounded_up(a.read::<Time>(3)?);
-                (if operation == WAIT_UNTIL { ms.saturating_sub(now_ms(a.flag(1, REAL_TIME))) } else { ms }).max(0)
+                let ms = if operation == WAIT_UNTIL { ms.saturating_sub(now_ms(a.flag(1, REAL_TIME))) } else { ms };
+                Some(ms.max(0) as u64)
             } else {
-                FOREVER
+                None
             };
-            let is_woken = futex::futex(address, WAIT, value, most_ms) == 0;
-            match most_ms {
-                _ if is_woken => Ok(0),
-                0.. if !is_interrupted() => Err(ETIMEDOUT),
-                0.. => Err(EINTR),
-                _ => Err(EAGAIN),
+            if !address.is_multiple_of(4) {
+                return Err(EINVAL);
+            }
+            match futex::wait(a.process()?, address, value, most_ms) {
+                Ended::Woken => Ok(0),
+                Ended::WasDifferent => Err(EAGAIN),
+                Ended::TimeIsOver => Err(ETIMEDOUT),
+                Ended::Interrupted => Err(EINTR),
             }
         }
         WAKE | WAKE_SOME => Ok(futex::futex(address, WAKE, value, FOREVER).max(0)),

@@ -7,6 +7,8 @@ use crate::memory::tables;
 use crate::memory::window;
 use crate::processes::Process;
 use crate::task::{self, Task};
+use crate::timer::{self, NS_PER_MS};
+use crate::wait::is_interrupted;
 use crate::{log, mappings, user};
 
 /// Two processes can wait for the same word through different addresses, so shared memory goes by its frame.
@@ -22,6 +24,14 @@ struct Waiting {
     task: *mut Task,
     address: u64,
     expected: i32,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Ended {
+    Woken,
+    WasDifferent,
+    TimeIsOver,
+    Interrupted,
 }
 
 struct Table(Vec<Option<Waiting>>);
@@ -49,6 +59,10 @@ fn word_at(process: Process, address: u64) -> Option<Word> {
 }
 
 impl Table {
+    fn has(&self, task: *mut Task) -> bool {
+        self.0.iter().flatten().any(|waiting| waiting.task == task)
+    }
+
     fn forget(&mut self, task: *mut Task) -> bool {
         let is_its = |place: &&mut Option<Waiting>| place.is_some_and(|waiting| waiting.task == task);
         self.0.iter_mut().filter(is_its).map(|place| *place = None).count() > 0
@@ -92,15 +106,26 @@ fn start_waiting(word: Word, address: u64, expected: i32) -> Option<()> {
     is_added
 }
 
-/// Any wake-up ends it, or a signal could not reach the thread.
-fn wait(process: Process, address: u64, expected: i32, most_ms: Option<u64>) -> Option<()> {
-    start_waiting(word_at(process, address)?, address, expected)?;
-    match most_ms {
-        Some(most_ms) => task::sleep_until_woken(most_ms),
-        None => task::block(),
+/// A wake-up that was meant for an earlier wait can arrive during this one.
+pub fn wait(process: Process, address: u64, expected: i32, most_ms: Option<u64>) -> Ended {
+    let end = most_ms.map(|ms| timer::ns().saturating_add(ms.saturating_mul(NS_PER_MS)));
+    if word_at(process, address).and_then(|word| start_waiting(word, address, expected)).is_none() {
+        return Ended::WasDifferent;
     }
-    let is_still_waiting = WAITING.lock().forget(task::current());
-    (most_ms.is_none() || !is_still_waiting).then_some(())
+    let reason = loop {
+        if !WAITING.lock().has(task::current()) {
+            return Ended::Woken;
+        }
+        if is_interrupted() {
+            break Ended::Interrupted;
+        }
+        match end.map(|end| end.saturating_sub(timer::ns())) {
+            Some(0) => break Ended::TimeIsOver,
+            Some(left) => task::sleep_until_woken(left.div_ceil(NS_PER_MS)),
+            None => task::block(),
+        }
+    };
+    if WAITING.lock().forget(task::current()) { reason } else { Ended::Woken }
 }
 
 pub fn wake(process: Process, address: u64, most: usize) -> Option<usize> {
@@ -123,7 +148,7 @@ pub fn futex(address: u64, operation: c_int, value: c_int, most_ms: c_long) -> c
     let process = Process::current().filter(|_| address.is_multiple_of(4) && user::is_range_ready(address, 4));
     let Some(process) = process else { return -1 };
     match operation {
-        WAIT => wait(process, address, value, u64::try_from(most_ms).ok()).map_or(-1, |()| 0),
+        WAIT if wait(process, address, value, u64::try_from(most_ms).ok()) == Ended::Woken => 0,
         WAKE => wake(process, address, value.max(0) as usize).map_or(-1, |count| count as c_long),
         _ => -1,
     }
