@@ -3,10 +3,12 @@ use core::mem::take;
 use draw::Surface;
 
 use super::controller::{CONTROLLER, Source};
+use super::touchpad::{self, Action, Hand, Packets, Wire};
 use crate::cpu;
 use crate::cpu::Registers;
 use crate::display;
 use crate::lock::Lock;
+use crate::{log, timer};
 
 const LINE: u8 = 12;
 const SECOND_PIC: u8 = 2;
@@ -22,6 +24,10 @@ const USE_DEFAULTS: u8 = 0xF6;
 const SET_RATE: u8 = 0xF3;
 const IDENTIFY: u8 = 0xF2;
 const SCALE_1_TO_1: u8 = 0xE6;
+const SCALE_2_TO_1: u8 = 0xE7;
+const READ_STATE: u8 = 0xE9;
+const STREAM: u8 = 0xEA;
+const END_ECHO: u8 = 0xEC;
 const SET_RESOLUTION: u8 = 0xE8;
 const REPORT: u8 = 0xF4;
 const EIGHT_COUNTS_PER_MM: u8 = 0x02;
@@ -157,6 +163,42 @@ fn has_wheel() -> bool {
     CONTROLLER.lock().answer() == Some(WITH_WHEEL)
 }
 
+/// Touchpads that pose as a mouse say what they are after the same command three times.
+fn report_after(command: u8) -> [u8; 3] {
+    tell_mouse(&[SET_RESOLUTION, 0, command, command, command]);
+    Port.state()
+}
+
+struct Port;
+
+impl Wire for Port {
+    fn tell(&mut self, bytes: &[u8]) {
+        tell_mouse(bytes);
+    }
+
+    fn state(&mut self) -> [u8; 3] {
+        tell_mouse(&[READ_STATE]);
+        [(); 3].map(|()| CONTROLLER.lock().answer().unwrap_or(0))
+    }
+
+    fn identify(&mut self) {
+        tell_mouse(&[IDENTIFY]);
+        CONTROLLER.lock().answer();
+    }
+}
+
+fn start_touchpad() -> bool {
+    let [model, firmware] = [SCALE_2_TO_1, END_ECHO].map(report_after);
+    tell_mouse(&[STREAM, USE_DEFAULTS]);
+    let is_touchpad = touchpad::start(&mut Port, model, firmware);
+    let kind = if is_touchpad { "a touchpad that reports places" } else { "a mouse" };
+    log!("[mouse] {model:02x?} {firmware:02x?}: {kind}");
+    if is_touchpad {
+        *TOUCHPAD.lock() = Some(Touchpad::default());
+    }
+    is_touchpad
+}
+
 fn turn_on() {
     let mut controller = CONTROLLER.lock();
     controller.drop_waiting();
@@ -169,8 +211,12 @@ fn turn_on() {
 pub fn start() {
     turn_on();
     tell_mouse(&[USE_DEFAULTS]);
-    let has_wheel = has_wheel();
-    tell_mouse(&[SCALE_1_TO_1, SET_RESOLUTION, EIGHT_COUNTS_PER_MM, SET_RATE, 60, REPORT]);
+    let is_touchpad = start_touchpad();
+    let has_wheel = !is_touchpad && has_wheel();
+    if !is_touchpad {
+        tell_mouse(&[SCALE_1_TO_1, SET_RESOLUTION, EIGHT_COUNTS_PER_MM, SET_RATE, 60]);
+    }
+    tell_mouse(&[REPORT]);
     let (width, height) = screen();
     *MOUSE.lock() = Mouse { x: width / 2, y: height / 2, has_wheel, ..Mouse::new() };
     cpu::unmask_line(SECOND_PIC);
@@ -178,9 +224,46 @@ pub fn start() {
     cpu::move_isa_line_to_io_apic(LINE);
 }
 
+#[derive(Default)]
+struct Touchpad {
+    packets: Packets,
+    hand: Hand,
+    buttons: i32,
+}
+
+static TOUCHPAD: Lock<Option<Touchpad>> = Lock::new(None);
+
+impl Touchpad {
+    fn act(&mut self, action: Action) {
+        turn_wheel(action.turned_up);
+        if (action.right, action.down, action.turned_up) != (0, 0, 0) || action.buttons != self.buttons {
+            self.buttons = action.buttons;
+            move_by(action.right, action.down, Some(action.buttons));
+        }
+    }
+}
+
+pub fn tick() {
+    if let Some(touchpad) = &mut *TOUCHPAD.lock()
+        && touchpad.hand.is_tap_over(timer::ms())
+    {
+        touchpad.act(Action::default());
+    }
+}
+
 unsafe extern "C" fn receive(_: *mut Registers) {
-    let byte = CONTROLLER.lock().byte_from(Source::Mouse);
-    if byte.is_some_and(|byte| MOUSE.lock().receive(byte, screen())) {
+    let Some(byte) = CONTROLLER.lock().byte_from(Source::Mouse) else { return };
+    if let Some(touchpad) = &mut *TOUCHPAD.lock() {
+        if let Some(touch) = touchpad.packets.receive(byte) {
+            let action = touchpad.hand.feel(&touch, timer::ms());
+            touchpad.act(action);
+        }
+        if !touchpad.packets.are_of_a_mouse() {
+            return;
+        }
+    }
+    *TOUCHPAD.lock() = None;
+    if MOUSE.lock().receive(byte, screen()) {
         crate::desktop::wake();
     }
 }

@@ -3,14 +3,16 @@ mod files;
 mod programs;
 pub mod wallpaper;
 
-use core::fmt;
+use core::fmt::{self, Write};
 use core::ptr::null_mut;
 use core::sync::atomic::{AtomicPtr, Ordering::*};
 
-use desktop::Desktop;
 use desktop::system::{Date, Disk, Key, Machine, Pointer, System};
+use desktop::{Desktop, Line};
 use draw::{Rect, Surface};
 
+use crate::acpi::laptop;
+use crate::audio::{self, volume};
 use crate::input::{self, mouse};
 use crate::memory::frames;
 use crate::processes::report;
@@ -18,7 +20,7 @@ use crate::storage::boot_volume;
 use crate::task::Task;
 use crate::task::new::Plan;
 use crate::timer::clock_chip;
-use crate::{acpi, console, cpu, display, log, net, speaker, task, timer, usb};
+use crate::{acpi, console, cpu, display, log, net, speaker, task, timer, usb, wifi};
 
 const NICEST: i32 = -20;
 
@@ -38,6 +40,28 @@ impl System for Kernel {
     fn date(&self) -> Date {
         let [year, month, day, hour, minute, second] = clock_chip::date_and_time();
         Date { year, month, day, hour, minute, second }
+    }
+
+    fn status(&self) -> Line {
+        let mut status = Line::EMPTY;
+        let mut add = |part: fmt::Arguments| {
+            let gap = if status.is_empty() { "" } else { "  " };
+            _ = write!(status, "{gap}{part}");
+        };
+        if wifi::is_there() {
+            add(format_args!("{}", if wifi::is_joined() { "wifi" } else { "no wifi" }));
+        }
+        if audio::is_there() {
+            if volume::is_muted() { add(format_args!("muted")) } else { add(format_args!("vol {}%", volume::get())) }
+        }
+        if let Some((percent, is_charging)) = laptop::charge() {
+            add(format_args!("bat {percent}%{}", if is_charging { "+" } else { "" }));
+        }
+        status
+    }
+
+    fn status_changes(&self) -> u32 {
+        volume::changes()
     }
 
     fn machine(&self) -> Machine {

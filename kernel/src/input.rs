@@ -2,6 +2,7 @@ mod controller;
 pub mod key;
 pub mod keyboard;
 pub mod mouse;
+mod touchpad;
 
 use core::sync::atomic::{AtomicU64, Ordering::Relaxed};
 
