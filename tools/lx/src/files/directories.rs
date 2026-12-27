@@ -1,14 +1,14 @@
 use std::collections::BTreeSet;
 use std::ffi::{CString, c_char, c_int, c_uint};
 use std::fs;
-use std::io::Write;
+use std::io::{Read, Write};
 use std::os::fd::{AsRawFd, FromRawFd};
 use std::os::unix::fs::{MetadataExt, OpenOptionsExt, symlink};
 use std::path::Path;
 use std::time::{Duration, SystemTime};
 
 use crate::linux::Ending::Exit;
-use crate::linux::{in_child, result};
+use crate::linux::{EBADF, ENOENT, in_child, result};
 use crate::report::Report;
 
 pub fn lxfileio(_: &[String]) -> i32 {
@@ -56,6 +56,7 @@ fn delete_while_reading(report: &mut Report) {
 unsafe extern "C" {
     fn statx(folder: c_int, path: *const c_char, flags: c_int, mask: c_uint, out: *mut [u32; 64]) -> c_int;
     fn openat(folder: c_int, path: *const c_char, flags: c_int) -> c_int;
+    fn readlinkat(folder: c_int, path: *const c_char, target: *mut c_char, room: usize) -> isize;
     #[link_name = "gnu_dev_makedev"]
     fn makedev(major: c_uint, minor: c_uint) -> u64;
 }
@@ -132,6 +133,45 @@ fn above(folder: &fs::File) -> Option<fs::File> {
     Some(unsafe { fs::File::from_raw_fd(number) })
 }
 
+fn place(path: &CString, flags: c_int) -> Result<fs::File, i32> {
+    const ONLY_THE_PLACE: c_int = 0o10_000_000;
+    // SAFETY: the path ends with a zero.
+    let number = result(unsafe { openat(HERE, path.as_ptr(), ONLY_THE_PLACE | flags) })?;
+    // SAFETY: the descriptor is new and only used here.
+    Ok(unsafe { fs::File::from_raw_fd(number) })
+}
+
+fn target(link: &fs::File) -> Vec<u8> {
+    let mut target = [0u8; 64];
+    // SAFETY: the name ends with a zero, and the kernel writes at most 64 bytes.
+    let len = unsafe { readlinkat(link.as_raw_fd(), c"".as_ptr(), target.as_mut_ptr().cast(), target.len()) };
+    target[..usize::try_from(len).unwrap_or(0)].to_vec()
+}
+
+/// Programs that must not be led astray by a link open each part of a path like this.
+fn check_places(report: &mut Report) {
+    const NO_LINKS: c_int = 0o400_000;
+    let folder = Path::new("/tmp/lxcwd-places");
+    fs::create_dir_all(folder).expect("mkdir");
+    symlink("nowhere", folder.join("link")).expect("symlink");
+    fs::write(folder.join("file"), "text").expect("a file");
+    for (path, leads_to) in [("/tmp/lxcwd-places/link", &b"nowhere"[..]), ("/proc/self/exe", b"/")] {
+        let path = CString::new(path).expect("a path");
+        let link = place(&path, NO_LINKS);
+        let is_link = link.as_ref().is_ok_and(|link| link.metadata().is_ok_and(|data| data.is_symlink()));
+        report.check(is_link, format_args!("{path:?} opens as the link that it is"));
+        report.check(link.is_ok_and(|link| target(&link).starts_with(leads_to)), "...and says where it leads");
+    }
+    let link = CString::new("/tmp/lxcwd-places/link").expect("a path");
+    report.check_eq(place(&link, 0).err(), Some(ENOENT), "without O_NOFOLLOW it leads to nothing");
+    let file = CString::new("/tmp/lxcwd-places/file").expect("a path");
+    let mut file = place(&file, 0).expect("O_PATH");
+    report.check_eq(file.metadata().map(|data| data.len()).ok(), Some(4), "the place of a file has a size");
+    let error = file.read(&mut [0; 4]).err().and_then(|error| error.raw_os_error());
+    report.check_eq(error, Some(EBADF), "...but nothing can be read through it");
+    fs::remove_dir_all(folder).expect("rm -r");
+}
+
 /// `rm -r` goes back up like this in a tree with more than four levels.
 fn check_way_up(report: &mut Report) {
     let top = Path::new("/tmp/lxcwd-up");
@@ -167,6 +207,7 @@ pub fn lxcwd(_: &[String]) -> i32 {
     report.check(fs::remove_dir_all("/tmp/lxcwd").is_ok() && !Path::new("/tmp/lxcwd").exists(), "...goes with them");
     check_links(&mut report);
     check_way_up(&mut report);
+    check_places(&mut report);
     report.finish()
 }
 

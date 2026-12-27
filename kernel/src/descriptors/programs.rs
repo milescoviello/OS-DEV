@@ -61,7 +61,7 @@ fn open_file(path: &[u8], flags: c_int) -> Option<RegularFile> {
         }
     };
     let is_flushed = flags & FLUSHED != 0;
-    let access = Access { may_read: flags & NOT_TO_READ == 0, may_write, appends, is_flushed };
+    let access = Access { may_read: flags & NOT_TO_READ == 0, may_write, appends, is_flushed, is_link_itself: false };
     Some(RegularFile::new(OpenPath::new(path)?, if appends { size } else { 0 }, access))
 }
 
@@ -72,6 +72,12 @@ pub fn terminal_in_path(path: &[u8]) -> Option<c_int> {
 
 fn open_terminal(terminal: usize) -> Option<Kind> {
     Some(Kind::Terminal(Terminal::open_program_side(terminal)?))
+}
+
+pub fn open_place(path: &Path, is_link_itself: bool) -> Option<c_int> {
+    let access = Access { may_read: false, may_write: false, appends: false, is_flushed: false, is_link_itself };
+    let place = if is_link_itself { OpenPath::without_inode(path.bytes()) } else { OpenPath::new(path.bytes()) };
+    add_own(Kind::File(RegularFile::new(place?, 0, access)), true, false)
 }
 
 /// What `/dev/tty` means: the terminal of the session, or the window in which the program was started.
@@ -289,7 +295,7 @@ pub fn terminal_number(number: c_int) -> Option<c_int> {
 }
 
 pub fn access(number: c_int) -> Option<Access> {
-    let both = Access { may_read: true, may_write: true, appends: false, is_flushed: false };
+    let both = Access { may_read: true, may_write: true, appends: false, is_flushed: false, is_link_itself: false };
     Some(match &own(number)?.kind {
         Kind::File(file) => file.access(),
         Kind::Pipe(pipe) => Access { may_read: !pipe.is_write_end(), may_write: pipe.is_write_end(), ..both },
@@ -349,6 +355,10 @@ pub fn target_of(number: c_int) -> Option<Path> {
 /// Leads to the file even when it has another name by now, or none.
 pub fn path_of(number: c_int) -> Option<Path> {
     on_file(number, |file| Path::clone(file.path()))
+}
+
+pub fn is_link_itself(number: c_int) -> bool {
+    on_file(number, |file| file.access().is_link_itself).unwrap_or(false)
 }
 
 pub fn lock_owner(number: c_int) -> Option<file_lock::Owner> {

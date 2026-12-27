@@ -132,7 +132,7 @@ impl Status {
         Ok(match open_files::sort(number).ok_or(EBADF)? {
             Sort::File => {
                 let path = open_files::path_of(number).ok_or(EBADF)?;
-                return Self::of_path(path.bytes(), true).map_err(|_| EBADF);
+                return Self::of_path(path.bytes(), !open_files::is_link_itself(number)).map_err(|_| EBADF);
             }
             Sort::Memory => {
                 let size = open_files::memory_size(number).ok_or(EBADF)?;

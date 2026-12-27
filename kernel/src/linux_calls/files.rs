@@ -27,6 +27,7 @@ pub const FLUSHED: u64 = 0o10000;
 pub const DO_NOT_WAIT: u64 = 0o4000;
 const DIRECTORY: u64 = 0o200_000;
 const REFUSE_LINKS: u64 = 0o400_000;
+const ONLY_THE_PLACE: u64 = 0o10_000_000;
 const WITHOUT_NAME: u64 = 0o20_000_000;
 pub const CLOSE_AT_EXEC: u64 = 0o2_000_000;
 
@@ -177,10 +178,26 @@ fn status_at(a: &Arguments, flags_at: usize) -> Result<Status, Errno> {
     if !a.flag(flags_at, EMPTY_NAME) {
         return Err(ENOENT);
     }
+    if let Some(target) = target_of_open_link(a, a.int(0)) {
+        return Ok(Status::of_link(target.bytes()));
+    }
     if a.int(0) == FROM_CURRENT_DIRECTORY {
         return status(&paths::translate(a.process()?, b".")?, follows);
     }
     Status::of_open(a.int(0))
+}
+
+fn status_of_open(a: &Arguments) -> Result<Stat, Errno> {
+    match target_of_open_link(a, a.int(0)) {
+        Some(target) => Ok(Status::of_link(target.bytes()).stat()),
+        None => Ok(Status::of_open(a.int(0))?.stat()),
+    }
+}
+
+/// The links of a process are made when somebody asks, so no file system knows them.
+fn target_of_open_link(a: &Arguments, number: c_int) -> Option<Path> {
+    let link = open_files::path_of(number).filter(|_| open_files::is_link_itself(number))?;
+    target_in_proc(a, link.bytes()).ok()
 }
 
 fn status_of(a: &Arguments, follows: bool) -> Result<Stat, Errno> {
@@ -222,7 +239,8 @@ fn read_link(a: &Arguments, directory: c_int, name_at: usize) -> Result<usize, E
     let is_in_sys = name.starts_with(b"/sys/");
     let mut target = Vec::new();
     let link;
-    let whole = if let Ok(target) = target_in_proc(a, &name) {
+    let of_open = if name.is_empty() { target_of_open_link(a, directory) } else { None };
+    let whole = if let Some(target) = of_open.or_else(|| target_in_proc(a, &name).ok()) {
         link = target;
         link.bytes()
     } else {
@@ -275,11 +293,16 @@ fn open_path(path: &Path, flags: u64) -> Result<c_int, Errno> {
     if found.is_some() && flags & (CREATE | ONLY_NEW) == CREATE | ONLY_NEW {
         return Err(EEXIST);
     }
-    if found.is_some_and(|found| found.is_link()) && flags & REFUSE_LINKS != 0 {
+    let is_link_itself = found.is_some_and(|found| found.is_link()) && flags & REFUSE_LINKS != 0;
+    if is_link_itself && flags & ONLY_THE_PLACE == 0 {
         return Err(ELOOP);
     }
-    if flags & DIRECTORY != 0 && !status(path, true)?.is_directory() {
+    if flags & DIRECTORY != 0 && !status(path, !is_link_itself)?.is_directory() {
         return Err(ENOTDIR);
+    }
+    if flags & ONLY_THE_PLACE != 0 {
+        status(path, !is_link_itself)?;
+        return open_files::open_place(path, is_link_itself).ok_or(EMFILE);
     }
     open_files::open(path.as_c(), own_flags(flags)).ok_or_else(|| match status(path, true) {
         Ok(_) if path.bytes() == b"/dev/dsp" => EBUSY,
@@ -339,14 +362,18 @@ fn open_as(a: &Arguments, directory: i32, name: &[u8], flags: u64, permissions: 
         open_files::open_own_terminal().ok_or(ENODEV)?
     } else if let Some(name) = name.strip_prefix(b"/dev/shm/").filter(|name| !name.is_empty()) {
         Errno::from_linux(open_files::open_shared(name, flags & CREATE != 0, flags & ONLY_NEW != 0))?
+    } else if flags & (ONLY_THE_PLACE | REFUSE_LINKS) == ONLY_THE_PLACE | REFUSE_LINKS
+        && target_in_proc(a, name).is_ok()
+    {
+        open_files::open_place(&Path::new(&[name]).map_err(|_| ENAMETOOLONG)?, true).ok_or(EMFILE)?
     } else if let Some(number) = open_again(a, name, flags) {
         number?
     } else {
         const USUAL: u64 = 0o644;
         let name = if name == b"/dev/fd" { b"/dev/fd/" } else { name };
         let path = paths::without_ups(paths::translate_at(a.process()?, directory, name)?)?;
-        let is_new = flags & CREATE != 0 && status(&path, true).is_err();
-        let number = if status(&path, true).is_ok_and(|found| found.is_pipe()) {
+        let is_new = flags & (CREATE | ONLY_THE_PLACE) == CREATE && status(&path, true).is_err();
+        let number = if flags & ONLY_THE_PLACE == 0 && status(&path, true).is_ok_and(|found| found.is_pipe()) {
             open_pipe(&path, flags)?
         } else {
             open_path(&path, flags)?
@@ -396,7 +423,7 @@ fn volume_status(a: &Arguments, path: &Path) -> Result<(), Errno> {
 calls! {
     open 2 |a| => open(a, FROM_CURRENT_DIRECTORY, 0)?;
     stat 4 |a| => write_status(a, || status_of(a, true))?;
-    fstat 5 |a| => write_status(a, || Ok(Status::of_open(a.int(0))?.stat()))?;
+    fstat 5 |a| => write_status(a, || status_of_open(a))?;
     lstat 6 |a| => write_status(a, || status_of(a, false))?;
     access 21 |a| => { status(&a.path(0)?, true)?; };
     getcwd 79 |a| => print_directory(a)?;

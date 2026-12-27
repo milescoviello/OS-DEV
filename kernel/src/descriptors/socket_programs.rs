@@ -43,6 +43,10 @@ pub fn open(family: c_int, kind: c_int, protocol: c_int) -> c_int {
     const ECHOES: c_int = 1;
     const TCP: c_int = 6;
     const UDP: c_int = 17;
+    const NETLINK: c_int = 16;
+    const SEQUENCED: c_int = 5;
+    const ROUTES: c_int = 0;
+    const EVENTS: c_int = 15;
     let state = match (family, kind & 0xF) {
         (LOCAL, STREAM | DATAGRAMS) => State::Local { end: None },
         (INTERNET, STREAM) if matches!(protocol, ANY | TCP) => match sockets::open() {
@@ -53,6 +57,10 @@ pub fn open(family: c_int, kind: c_int, protocol: c_int) -> c_int {
             State::Datagrams { port: 0, peer: None, is_echo: protocol == ECHOES }
         }
         (INTERNET, STREAM | DATAGRAMS) => return -5,
+        (NETLINK, STREAM..=SEQUENCED) if matches!(protocol, ROUTES | EVENTS) => {
+            State::Netlink { number: Process::current().map_or(0, |process| process.id().cast_unsigned()) }
+        }
+        (NETLINK, STREAM..=SEQUENCED) => return -5,
         (LOCAL | INTERNET, _) => return -2,
         _ => return -1,
     };
@@ -132,6 +140,10 @@ pub fn send_memory_file(end: c_int, name: &[u8], data: &[u8]) -> Option<()> {
     let file = MemoryFile::new(memory_files::File::new(name)?);
     file.file().write(0, data)?;
     socket::send_file(end, Open::new(Kind::Memory(file), true))
+}
+
+pub fn next_answer(number: c_int, stays: bool) -> Option<Vec<u8>> {
+    on_socket(number, |socket| socket.next_answer(stays))?
 }
 
 pub fn receive_from(number: c_int, out: &mut [u8], waits: bool) -> Option<Result<(usize, Place), Refusal>> {

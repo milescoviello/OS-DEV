@@ -1,12 +1,14 @@
+use alloc::collections::VecDeque;
 use alloc::sync::Arc;
+use alloc::vec::Vec;
 use core::ffi::c_int;
 use core::fmt::{self, Write};
 
-use net::Address;
+use net::{Address, netlink};
 
 use super::Open;
 use super::epoll;
-use super::kinds::{Caller, FAILED, File, Kind, NoCount, Refusal, Step};
+use super::kinds::{Caller, FAILED, File, Kind, NoCount, Outcome, Refusal, Step};
 use super::options::Options;
 use super::transfer::Slow;
 use crate::files::Path;
@@ -21,6 +23,8 @@ use crate::signals::{self, BROKEN_PIPE};
 const PORTS_TO_SEND_FROM: core::ops::RangeInclusive<u16> = 49_152..=65_472;
 const PORTS_TO_LISTEN_ON: core::ops::RangeInclusive<u16> = 45_000..=60_000;
 
+const LOOK_AGAIN_MS: u64 = 50;
+
 pub type Place = (Address, u16);
 
 #[derive(Clone, Copy)]
@@ -31,12 +35,14 @@ pub enum State {
     Accepted { stream: Stream, port: u16 },
     Local { end: Option<c_int> },
     LocalServer { listener: usize },
+    Netlink { number: u32 },
 }
 
 pub struct Socket {
     state: Lock<State>,
     local_path: Lock<Path>,
     pub options: Lock<Options>,
+    answers: Lock<VecDeque<Vec<u8>>>,
 }
 
 #[derive(Debug, PartialEq, Eq)]
@@ -94,7 +100,12 @@ fn choose_port(
 
 impl Socket {
     pub fn new(state: State) -> Self {
-        Self { state: Lock::new(state), local_path: Lock::new(Path::EMPTY), options: Lock::new(Options::default()) }
+        Self {
+            state: Lock::new(state),
+            local_path: Lock::new(Path::EMPTY),
+            options: Lock::new(Options::default()),
+            answers: Lock::new(VecDeque::new()),
+        }
     }
 
     pub fn state(&self) -> State {
@@ -109,6 +120,7 @@ impl Socket {
             State::LocalServer { .. } => 13,
             State::Server { .. } => 15,
             State::Accepted { .. } => 16,
+            State::Netlink { .. } => 17,
         }
     }
 
@@ -123,16 +135,29 @@ impl Socket {
         }
     }
 
+    pub fn is_netlink(&self) -> bool {
+        matches!(self.state(), State::Netlink { .. })
+    }
+
     pub fn is_for_datagrams(&self) -> bool {
         matches!(self.state(), State::Datagrams { .. })
     }
 
     pub fn type_number(&self) -> c_int {
-        if self.is_for_datagrams() { 2 } else { 1 }
+        const RAW: c_int = 3;
+        match self.state() {
+            State::Datagrams { .. } => 2,
+            State::Netlink { .. } => RAW,
+            _ => 1,
+        }
     }
 
     pub fn family_number(&self) -> c_int {
-        if matches!(self.state(), State::Local { .. } | State::LocalServer { .. }) { 1 } else { 2 }
+        match self.state() {
+            State::Local { .. } | State::LocalServer { .. } => 1,
+            State::Netlink { .. } => netlink::FAMILY.into(),
+            _ => 2,
+        }
     }
 
     pub fn room(&self) -> usize {
@@ -141,6 +166,7 @@ impl Socket {
             State::Datagrams { .. } => DATAGRAM_ROOM,
             State::Stream { .. } | State::Server { .. } | State::Accepted { .. } => sockets::ROOM_TO_RECEIVE,
             State::Local { .. } | State::LocalServer { .. } => socket::ROOM,
+            State::Netlink { .. } => netlink::LARGEST_ANSWER,
         }
     }
 
@@ -164,8 +190,29 @@ impl Socket {
             | State::Stream { port, .. }
             | State::Server { port }
             | State::Accepted { port, .. } => port,
-            State::Local { .. } | State::LocalServer { .. } => 0,
+            State::Local { .. } | State::LocalServer { .. } | State::Netlink { .. } => 0,
         }
+    }
+
+    fn ask_kernel(&self, number: u32, data: &[u8]) -> Outcome {
+        const MOST_ANSWERS: usize = 64;
+        const LARGEST: usize = 64 * 1024;
+        if data.len() > LARGEST {
+            return Err(Refusal::IsFull);
+        }
+        let room = MOST_ANSWERS.saturating_sub(self.answers.lock().len());
+        if room == 0 {
+            return Err(Refusal::TryAgain);
+        }
+        let links = crate::net::links();
+        let facts = netlink::Facts { links: &links, gateway: crate::net::gateway() };
+        self.answers.lock().extend(netlink::answers(data, &facts, number).take(room));
+        Ok(data.len())
+    }
+
+    pub fn next_answer(&self, stays: bool) -> Option<Vec<u8>> {
+        let mut answers = self.answers.lock();
+        if stays { answers.front().cloned() } else { answers.pop_front() }
     }
 
     pub fn program_of_peer(&self) -> Option<c_int> {
@@ -311,7 +358,7 @@ impl State {
                 socket::stop_listening(listener);
             }
             Self::Server { port } => stream::stop_listening(port),
-            Self::Datagrams { .. } | Self::Local { end: None } => {}
+            Self::Datagrams { .. } | Self::Local { end: None } | Self::Netlink { .. } => {}
         }
     }
 }
@@ -335,6 +382,14 @@ impl File for Socket {
             State::Stream { socket, .. } => Step::Slow(Slow::Stream(socket)),
             State::Accepted { stream, .. } => Step::Slow(Slow::Accepted(stream)),
             State::Local { end: Some(end) } => socket::receive(end, out, by.wait),
+            State::Netlink { .. } => match self.next_answer(false) {
+                Some(answer) => {
+                    let len = answer.len().min(out.len());
+                    out[..len].copy_from_slice(&answer[..len]);
+                    Step::Done(Ok(len))
+                }
+                None => Step::LookAgain { after_ms: LOOK_AGAIN_MS },
+            },
             _ => FAILED,
         }
     }
@@ -355,6 +410,7 @@ impl File for Socket {
                 }
                 step
             }
+            State::Netlink { number } => Step::Done(self.ask_kernel(number, data)),
             _ => FAILED,
         }
     }
@@ -370,12 +426,13 @@ impl File for Socket {
             State::Accepted { stream, .. } => stream.is_readable(),
             State::Local { end } => end.is_some_and(socket::can_read),
             State::LocalServer { listener } => socket::has_pending(listener),
+            State::Netlink { .. } => !self.answers.lock().is_empty(),
         }
     }
 
     fn can_write(&self, _: Process) -> bool {
         match self.state() {
-            State::Datagrams { .. } => true,
+            State::Datagrams { .. } | State::Netlink { .. } => true,
             State::Accepted { stream, .. } => stream.is_writable(),
             State::Stream { socket, .. } => sockets::can_write(socket),
             State::Local { end } => end.is_some_and(socket::can_write),
@@ -389,6 +446,7 @@ impl File for Socket {
             State::Stream { socket, .. } => sockets::unread(socket).ok_or(NoCount::NotConnected),
             State::Accepted { stream, .. } => Ok(stream.unread()),
             State::Local { end } => end.and_then(socket::unread).ok_or(NoCount::NotConnected),
+            State::Netlink { .. } => Ok(self.answers.lock().front().map_or(0, Vec::len)),
             State::Server { .. } | State::LocalServer { .. } => Err(NoCount::NotConnected),
         }
     }
@@ -407,6 +465,7 @@ impl File for Socket {
                 write!(out, "local socket end={end} unread={unread:?} room_to_write={room:?}")
             }
             State::LocalServer { listener } => write!(out, "local listener {listener}"),
+            State::Netlink { number } => write!(out, "netlink socket {number}"),
         }
     }
 }

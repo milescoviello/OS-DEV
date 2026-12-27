@@ -90,9 +90,9 @@ fn a_new_descriptor_gets_the_lowest_free_number() {
 fn copies_share_the_file_and_its_place() {
     let machine = Machine::new();
     let file = RegularFile::new(
-        OpenPath::without_inode(b"/a"),
+        OpenPath::without_inode(b"/a").unwrap(),
         0,
-        Access { may_read: true, may_write: true, appends: false, is_flushed: false },
+        Access { may_read: true, may_write: true, appends: false, is_flushed: false, is_link_itself: false },
     );
     let number = machine.add(Kind::File(file));
     let copy = duplicate(machine.first, number, 9, false).unwrap();

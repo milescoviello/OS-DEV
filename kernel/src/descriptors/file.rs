@@ -28,6 +28,7 @@ pub struct Access {
     pub may_write: bool,
     pub appends: bool,
     pub is_flushed: bool,
+    pub is_link_itself: bool,
 }
 
 pub struct RegularFile {
@@ -153,7 +154,7 @@ impl RegularFile {
     }
 
     fn read_here(&self, out: &mut [u8]) -> Result<usize, Refusal> {
-        let at = self.at.at().ok_or(Refusal::Failed)?;
+        let at = self.at.at().filter(|_| self.access.may_read).ok_or(Refusal::Failed)?;
         if self.status().is_some_and(|status| status.is_directory()) {
             return Err(Refusal::IsDirectory);
         }

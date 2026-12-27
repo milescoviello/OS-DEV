@@ -29,6 +29,7 @@ pub fn inside(directory: &[&str]) -> Option<Vec<Item>> {
         [LOOP | CARD] => {
             let mut inside = items(&Kind::File, FILES);
             inside.extend(items(&Kind::Directory, ["statistics"]));
+            inside.push(Item { name: "subsystem".into(), kind: Kind::Link("../../net".into()) });
             inside
         }
         [LOOP | CARD, "statistics"] => items(&Kind::File, COUNTS),
