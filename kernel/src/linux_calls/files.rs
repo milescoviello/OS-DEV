@@ -10,10 +10,8 @@ use super::{Arguments, calls};
 use crate::descriptors::programs::{self as open_files, Sort, set_ends_at_exec, set_waits};
 use crate::files::open_path::to_link_itself;
 use crate::files::{self, Path, binds, directory};
-use crate::lock::with_interrupts;
 use crate::processes::{Process, enter_directory, names};
-use crate::wait::is_interrupted;
-use crate::{log, task, user};
+use crate::{log, user};
 
 const NO_FOLLOW: u64 = 0x100;
 const EMPTY_NAME: u64 = 0x1000;
@@ -292,7 +290,6 @@ fn open_path(path: &Path, flags: u64) -> Result<c_int, Errno> {
 
 /// The reader and the writer wait here for each other. The pipe itself exists while one of them has it open.
 fn open_pipe(path: &Path, flags: u64) -> Result<c_int, Errno> {
-    const LOOK_AGAIN_MS: u64 = 5;
     let key =
         alloc::format!("{}#{}", path.bytes()[..path.bytes().len().min(6)].escape_ascii(), status(path, true)?.inode());
     let writes = match flags & (WRITE_ONLY | READ_AND_WRITE) {
@@ -301,13 +298,8 @@ fn open_pipe(path: &Path, flags: u64) -> Result<c_int, Errno> {
         _ => return Err(EINVAL),
     };
     let end = open_files::new_end(key.as_bytes(), writes).ok_or(ENFILE)?;
-    // A task that is ended while it waits never drops the end that it opened, unless it seems to hold a lock.
-    task::count_lock(1);
-    while !end.has_met_other_end() && flags & DO_NOT_WAIT == 0 && !is_interrupted() {
-        with_interrupts(|| task::sleep_ms(LOOK_AGAIN_MS));
-    }
-    task::count_lock(-1);
-    match end.has_met_other_end() {
+    let has_met = if flags & DO_NOT_WAIT == 0 { open_files::meets_other_end(&end) } else { end.has_met_other_end() };
+    match has_met {
         false if flags & DO_NOT_WAIT == 0 => Err(EINTR),
         false if writes => Err(ENXIO),
         _ => open_files::add_end(end).ok_or(EMFILE),

@@ -14,9 +14,11 @@ use super::*;
 use crate::files::open_path::OpenPath;
 use crate::files::{self, Path};
 use crate::ipc::{file_lock, named_pipe, pipe, terminal};
+use crate::lock::with_interrupts;
 use crate::render_node::{self, Node};
 use crate::signals::Signal;
-use crate::{memory_files, signals};
+use crate::wait::is_interrupted;
+use crate::{memory_files, signals, task};
 use abi::epoll_event;
 
 const O_WRONLY: c_int = 1;
@@ -393,8 +395,21 @@ pub fn add_end(end: Pipe) -> Option<c_int> {
     add_own(Kind::Pipe(end), true, false)
 }
 
+pub fn meets_other_end(end: &Pipe) -> bool {
+    const LOOK_AGAIN_MS: u64 = 5;
+    // A task that is ended while it waits never drops the end that it opened, unless it seems to hold a lock.
+    task::count_lock(1);
+    while !end.has_met_other_end() && !is_interrupted() {
+        with_interrupts(|| task::sleep_ms(LOOK_AGAIN_MS));
+    }
+    task::count_lock(-1);
+    end.has_met_other_end()
+}
+
+/// Reading from a pipe waits for its first writer, but writing to one without a reader fails, so the writer waits here.
 pub fn open_named_pipe(path: &[u8], is_write_end: bool) -> Option<c_int> {
-    add_own(Kind::Pipe(Pipe::open(named_pipe::find(path)?, is_write_end)), true, false)
+    let end = Pipe::open(named_pipe::find(path)?, is_write_end);
+    (!is_write_end || meets_other_end(&end)).then(|| add_end(end))?
 }
 
 pub fn new_memory_file(name: &[u8]) -> Option<c_int> {
