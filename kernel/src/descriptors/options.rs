@@ -3,6 +3,7 @@ use core::sync::atomic::{AtomicU32, Ordering::Relaxed};
 
 use super::sockets::Socket;
 use crate::log;
+use crate::processes::{Process, identity};
 
 const ERR_FAULT: c_int = -14;
 const ERR_INVALID: c_int = -22;
@@ -25,6 +26,23 @@ const FLAGS_WITHOUT_EFFECT: [(c_int, c_int); 11] = [
     (IP, 11),
     (IP, 15),
 ];
+
+const KEPT: [(c_int, c_int); 6] = [
+    (TCP, TIME_UNTIL_CHECK),
+    (TCP, TIME_BETWEEN_CHECKS),
+    (TCP, MOST_CHECKS),
+    (TCP, WAITS_FOR_DATA),
+    (TCP, ANSWERS_AT_ONCE),
+    (TCP, LONGEST_WITHOUT_ANSWER),
+];
+const USUALLY_KEPT: [c_int; KEPT.len()] = [7200, 75, 9, 0, 1, 0];
+
+const TIME_UNTIL_CHECK: c_int = 4;
+const TIME_BETWEEN_CHECKS: c_int = 5;
+const MOST_CHECKS: c_int = 6;
+const WAITS_FOR_DATA: c_int = 9;
+const ANSWERS_AT_ONCE: c_int = 12;
+const LONGEST_WITHOUT_ANSWER: c_int = 18;
 
 const TYPE: c_int = 3;
 const ERROR: c_int = 4;
@@ -50,11 +68,22 @@ const USUAL_TIME_TO_LIVE: c_int = 64;
 
 const SMALLEST_BUFFER: c_int = 2048;
 
-#[derive(Clone, Copy, Default)]
+#[derive(Clone, Copy)]
 pub struct Options {
+    kept: [c_int; KEPT.len()],
     flags: u32,
     send_buffer: Option<c_int>,
     receive_buffer: Option<c_int>,
+}
+
+impl Default for Options {
+    fn default() -> Self {
+        Self { kept: USUALLY_KEPT, flags: 0, send_buffer: None, receive_buffer: None }
+    }
+}
+
+fn place_of_kept(level: c_int, option: c_int) -> Option<usize> {
+    KEPT.iter().position(|&kept| kept == (level, option))
 }
 
 fn flag(level: c_int, option: c_int) -> Option<u32> {
@@ -94,12 +123,18 @@ impl Socket {
             (SOCKET, IS_LISTENING) => self.is_listening().into(),
             (SOCKET, FAMILY) => self.family_number(),
             (IP, TIME_TO_LIVE) => USUAL_TIME_TO_LIVE,
-            _ => match flag(level, option) {
-                Some(flag) => (options.flags & flag != 0).into(),
-                None => return Err(refuse(level, option)),
+            _ => match (flag(level, option), place_of_kept(level, option)) {
+                (Some(flag), _) => (options.flags & flag != 0).into(),
+                (None, Some(place)) => options.kept[place],
+                (None, None) => return Err(refuse(level, option)),
             },
         };
-        Ok([one, 0, 0, 0])
+        let peer = (level, option) == (SOCKET, PEER);
+        let who = peer.then(|| Process::find(one)).flatten().map(identity::of);
+        Ok(match who {
+            Some(who) => [one, who.user.effective as c_int, who.group.effective as c_int, 0],
+            None => [one, 0, 0, 0],
+        })
     }
 
     pub fn get_option(&self, level: c_int, option: c_int, out: &mut [u8]) -> Result<usize, c_int> {
@@ -134,6 +169,9 @@ impl Socket {
             // Nothing comes to a netlink socket that its program did not ask for, so there is nothing to filter.
             (SOCKET, FILTER | NO_FILTER) if self.is_netlink() => {}
             (IP, TYPE_OF_SERVICE | TIME_TO_LIVE | PATH_MTU) => {}
+            _ if let Some(place) = place_of_kept(level, option) => {
+                self.options.lock().kept[place] = value.filter(|&value| value >= 0).ok_or(ERR_INVALID)?;
+            }
             _ => {
                 let flag = flag(level, option).ok_or_else(|| refuse(level, option))?;
                 self.options.lock().set_flag(flag, value.unwrap_or(0) != 0);

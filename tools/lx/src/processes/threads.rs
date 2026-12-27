@@ -8,7 +8,7 @@ use std::thread::{scope, sleep, yield_now};
 use std::time::Duration;
 
 use crate::linux::Ending::Exit;
-use crate::linux::{EPERM, in_child, result};
+use crate::linux::{EPERM, in_child, leave, result};
 use crate::report::Report;
 use crate::waits::syscall;
 
@@ -42,7 +42,30 @@ pub fn lxthread(_: &[String]) -> i32 {
     report.check_eq(sum.into_inner().ok(), Some(THREADS * TIMES), "a lock keeps every step of four threads");
     let wanted: Vec<_> = (100..100 + THREADS).map(Some).collect();
     report.check_eq(ends, wanted, "threads wait for each other, keep their own storage and return a value");
+    check_end_of_first(&mut report);
     report.finish()
+}
+
+fn check_end_of_first(report: &mut Report) {
+    const EXIT: i64 = 60;
+    const LATER: Duration = Duration::from_millis(100);
+    // SAFETY: only this thread ends, and it uses nothing that the other one borrows.
+    let end_first = |code: i32| unsafe { syscall(EXIT, code) };
+    let child = in_child(|| {
+        std::thread::spawn(|| {
+            sleep(LATER);
+            leave(7)
+        });
+        end_first(3);
+        1
+    });
+    report.check_eq(child.wait(), Exit(7), "the first thread can end, and another one goes on and ends the program");
+    let child = in_child(|| {
+        std::thread::spawn(|| sleep(LATER));
+        end_first(3);
+        1
+    });
+    report.check_eq(child.wait(), Exit(0), "after the last thread the program ends with the code of that one");
 }
 
 fn storage(report: &mut Report, threads: usize, rounds: usize, pause: impl Fn(usize) + Sync) {

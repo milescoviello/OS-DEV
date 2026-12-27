@@ -135,12 +135,26 @@ pub fn count_lock(change: c_int) {
     with_current((), |task| task.locks += change);
 }
 
+impl Task {
+    pub fn set_nice(&mut self, nice: c_int) {
+        self.nice = nice.clamp(*NICE.start(), *NICE.end());
+        self.weight = WEIGHTS[(self.nice - NICE.start()) as usize];
+    }
+}
+
 pub fn set_nice(nice: c_int) -> c_int {
     with_current(0, |task| {
-        task.nice = nice.clamp(*NICE.start(), *NICE.end());
-        task.weight = WEIGHTS[(task.nice - NICE.start()) as usize];
+        task.set_nice(nice);
         task.nice
     })
+}
+
+/// # Safety
+/// `task` is allocated and stays that way.
+pub unsafe fn set_nice_of(task: *mut Task, nice: c_int) {
+    let _queue = queue::QUEUE.lock();
+    // SAFETY: passed on to the caller, and others look at these fields under the same lock.
+    unsafe { (*task).set_nice(nice) };
 }
 
 pub fn set_policy(policy: c_int, priority: c_int) -> c_int {

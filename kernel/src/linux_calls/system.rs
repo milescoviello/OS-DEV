@@ -1,10 +1,13 @@
 use alloc::vec::Vec;
 
 use super::errors::*;
+use super::permissions::check_root;
 use super::{Arguments, calls};
 use crate::memory::frames;
+use crate::processes::limits::{self, NotSet};
+use crate::processes::{Process, identity};
 use crate::task::thread_pointer;
-use crate::{cpu, descriptors, mappings, processes, random, task, timer, user};
+use crate::{cpu, random, task, timer, user};
 
 fn describe_system(a: &Arguments) -> Result<(), Errno> {
     const FIELD: usize = 65;
@@ -26,15 +29,28 @@ fn describe_memory(a: &Arguments) -> Result<(), Errno> {
     a.write(0, words)
 }
 
-fn limit(a: &Arguments) -> Result<(), Errno> {
-    const NO_LIMIT: u64 = u64::MAX;
-    let limit = match a.int(1) {
-        3 => mappings::STACK.end - mappings::STACK.start,
-        6 => processes::MOST as u64,
-        7 => descriptors::MOST as u64,
-        _ => NO_LIMIT,
-    };
-    a.write_if_wanted(3, [limit; 2])
+fn change_limit(process: Process, number: i32, limit: [u64; 2]) -> Result<(), Errno> {
+    limits::set_both(process, number, limit).map_err(|reason| match reason {
+        NotSet::Wrong => EINVAL,
+        NotSet::TooHigh => EPERM,
+    })
+}
+
+fn exchange_limit(a: &Arguments) -> Result<(), Errno> {
+    let process = Process::find_or_current(a.int(0)).ok_or(ESRCH)?;
+    let who = identity::of(a.process()?);
+    if !who.may_look_into(&identity::of(process)) {
+        return Err(EPERM);
+    }
+    let new = if a.has(2) { Some(a.read::<[u64; 2]>(2)?) } else { None };
+    let before = limits::both(process, a.int(1)).ok_or(EINVAL)?;
+    if let Some(new) = new {
+        if new[1] > before[1] && !who.is_root() {
+            return Err(EPERM);
+        }
+        change_limit(process, a.int(1), new)?;
+    }
+    a.write_if_wanted(3, before)
 }
 
 fn random_bytes(a: &Arguments) -> Result<usize, Errno> {
@@ -78,20 +94,6 @@ fn use_thread_register(a: &Arguments) -> Result<(), Errno> {
         GET_FS => a.write(1, thread_pointer::saved()),
         GET_GS => a.write(1, thread_pointer::saved_second()),
         _ => Err(EINVAL),
-    }
-}
-
-fn change_process(a: &Arguments) {
-    const SET_NAME: i32 = 15;
-    if let (SET_NAME, Ok(name)) = (a.int(0), a.text(1)) {
-        task::rename(&name);
-    }
-}
-
-fn no_ids(a: &Arguments) {
-    for at in 0..3 {
-        // The ones that the program does not want are null.
-        _ = a.write_if_wanted(at, 0i32);
     }
 }
 
@@ -139,29 +141,24 @@ fn change_personality(a: &Arguments) -> Result<u64, Errno> {
 calls! {
     uname 63 |a| => describe_system(a)?;
     sysinfo 99 |a| => describe_memory(a)?;
-    getuid 102 |_a| => ();
-    getgid 104 |_a| => ();
-    geteuid 107 |_a| => ();
-    getegid 108 |_a| => ();
-    getresuid 118 |a| => no_ids(a);
-    getresgid 120 |a| => no_ids(a);
     capget 125 |a| => print_capabilities(a)?;
     capset 126 |a| => set_capabilities(a)?;
     personality 135 |a| => change_personality(a)?;
-    getpriority 140 |_a| => 20;
-    setpriority 141 |_a| => ();
-    sched_setparam 142 |_a| => ();
-    sched_getparam 143 |a| => a.write_if_wanted(1, 0i32)?;
-    sched_setscheduler 144 |_a| => ();
-    sched_getscheduler 145 |_a| => ();
-    prctl 157 |a| => change_process(a);
     arch_prctl 158 |a| => use_thread_register(a)?;
     sched_setaffinity 203 |a| => choose_cpus(a)?;
     sched_getaffinity 204 |a| => cpus(a)?;
     ioprio_set 251 |_a| => ();
     ioprio_get 252 |_a| => 2 << 13 | 4;
     set_robust_list 273 |_a| => ();
-    prlimit64 302 |a| => limit(a)?;
+    getrlimit 97 |a| => a.write(1, limits::both(a.process()?, a.int(0)).ok_or(EINVAL)?)?;
+    setrlimit 160 |a| => {
+        let (process, new) = (a.process()?, a.read::<[u64; 2]>(1)?);
+        if new[1] > limits::both(process, a.int(0)).ok_or(EINVAL)?[1] {
+            check_root(process)?;
+        }
+        change_limit(process, a.int(0), new)?;
+    };
+    prlimit64 302 |a| => exchange_limit(a)?;
     getcpu 309 |a| => { a.write_if_wanted(0, cpu::this() as i32)?; a.write_if_wanted(1, 0i32)? };
     getrandom 318 |a| => random_bytes(a)?;
 }

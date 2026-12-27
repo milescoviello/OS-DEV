@@ -46,7 +46,8 @@ self-test), `gdbstub` (wait for GDB).
 | `0xFFFF904000000000` | Kernel stacks, with guard pages |
 | `0xFFFFFFFF80000000` | Kernel image |
 
-Fixed-address Linux programs load where they ask to, below 1 GiB.
+Fixed-address Linux programs load where they ask to, below 1 GiB. `mmap` with a fixed address reaches everything below
+2 GiB that is not in this table.
 
 ## Tasks and system calls
 
@@ -56,6 +57,10 @@ tasks go first. Each task has its own kernel stack, 16 KiB unless it asks for mo
 Programs written for this system use `int 0x80` (`kernel/src/native_calls.rs`). Linux programs use the `syscall`
 instruction (`kernel/src/linux_calls.rs`), so the two number spaces never mix. Both end up in the same process, file and
 memory code.
+
+A program starts as root, like everything that runs in the kernel. A Linux program can become another user, by itself or
+through a set-user-ID program such as `sudo`. From then on `kernel/src/linux_calls/permissions.rs` checks its files, its
+signals, whom it traces and the first 1024 ports. Shared memory in `/dev/shm` has no owner yet.
 
 ## Desktop
 

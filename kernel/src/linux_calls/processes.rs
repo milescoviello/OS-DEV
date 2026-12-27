@@ -4,12 +4,13 @@ use super::errors::*;
 use super::record::{self, Of};
 use super::time::shown_usage;
 use super::{Arguments, backtrace, calls};
+use crate::descriptors::programs::open_process;
 use crate::processes::threads::{self, NewThread};
 use crate::processes::usage::Used;
 use crate::processes::wait::{NoOutcome, Wanted, Who};
-use crate::processes::{Process, fork, tracees, wait};
-use crate::signals::{Outcome, Signal, groups, send};
-use crate::{log, task};
+use crate::processes::{Process, end_if_killed, fork, identity, tracees, wait};
+use crate::signals::{CONTINUE, Outcome, Signal, groups, send};
+use crate::{log, task, user};
 
 const SHARE_MEMORY: u64 = 0x100;
 const PARENT_WAITS: u64 = 0x4000;
@@ -20,32 +21,39 @@ fn start(a: &Arguments, new: NewThread) -> Result<i64, Errno> {
     let process = a.process()?;
     tracees::expect_child(new.flags);
     let shares_memory = new.flags & SHARE_MEMORY != 0;
-    if new.stack == 0 {
-        return if shares_memory { Err(ENOSYS) } else { fork::fork_here(process, a.registers).ok_or(EAGAIN) };
-    }
     if new.flags & THREAD != 0 {
+        if new.stack == 0 {
+            return Err(EINVAL);
+        }
         let id = threads::start_linux(process, a.registers, &new).ok_or(EAGAIN)?;
         tracees::show_child(id);
         return Ok(id.into());
     }
-    fork::fork_at(process, a.registers, new.stack, shares_memory).ok_or(EAGAIN)
+    let id = fork::fork_linux(process, a.registers, &new, shares_memory).ok_or(EAGAIN)?;
+    if let Some(place) = new.place_for_descriptor() {
+        let number = open_process(id as c_int).ok_or(EMFILE)?;
+        user::write(place, &number.to_ne_bytes()).then_some(()).ok_or(EFAULT)?;
+    }
+    Ok(id)
 }
 
 fn fork(a: &Arguments, flags: u64) -> Result<i64, Errno> {
-    start(a, NewThread { flags, stack: 0, id_for_parent: 0, id_for_child: 0, thread_pointer: 0 })
+    let (stack, id_for_parent, id_for_child, thread_pointer, descriptor_for_parent) = Default::default();
+    start(a, NewThread { flags, stack, id_for_parent, id_for_child, thread_pointer, descriptor_for_parent })
 }
 
 fn clone(a: &Arguments) -> Result<i64, Errno> {
     let [flags, stack, id_for_parent, id_for_child, thread_pointer] = [0, 1, 2, 3, 4].map(|at| a.word(at));
-    start(a, NewThread { flags, stack, id_for_parent, id_for_child, thread_pointer })
+    let descriptor_for_parent = id_for_parent;
+    start(a, NewThread { flags, stack, id_for_parent, id_for_child, thread_pointer, descriptor_for_parent })
 }
 
 fn clone_with_structure(a: &Arguments) -> Result<i64, Errno> {
     const SIZE: usize = 64;
     let words = if a.signed(1) < SIZE as i64 { Err(EINVAL) } else { a.read::<[u64; SIZE / 8]>(0).map_err(|_| EINVAL) };
-    let [flags, _, id_for_child, id_for_parent, _, stack, size, thread_pointer] = words?;
+    let [flags, descriptor_for_parent, id_for_child, id_for_parent, _, stack, size, thread_pointer] = words?;
     let stack = if stack == 0 { 0 } else { stack.wrapping_add(size) };
-    start(a, NewThread { flags, stack, id_for_parent, id_for_child, thread_pointer })
+    start(a, NewThread { flags, stack, id_for_parent, id_for_child, thread_pointer, descriptor_for_parent })
 }
 
 fn known(id: c_int) -> Result<c_int, Errno> {
@@ -110,25 +118,27 @@ fn wait_for_details(a: &Arguments) -> Result<(), Errno> {
 }
 
 fn end_thread(a: &Arguments) -> Result<(), Errno> {
-    if a.process()?.main_task() == task::current() {
-        return end(a);
+    let process = a.process()?;
+    if process.main_task() == task::current() {
+        let code = threads::end_first(process, a.int(0));
+        end_if_killed();
+        return end(process, code);
     }
     let status = (a.int(0) & 0xFF) << 8;
     tracees::show_end(status);
     tracees::thread_ends(status);
-    threads::exit()
+    threads::exit_with(a.int(0))
 }
 
-fn end(a: &Arguments) -> Result<(), Errno> {
-    let process = a.process()?;
-    if a.has(0) || !process.runs_program_of_parent() {
-        log!("[linux] guest exited with status {}", a.signed(0));
+fn end(process: Process, code: c_int) -> Result<(), Errno> {
+    if code != 0 || !process.runs_program_of_parent() {
+        log!("[linux] guest exited with status {code}");
     }
-    if a.has(0) {
+    if code != 0 {
         record::print_recent("a non-zero exit", Of::Everyone, 20);
     }
-    tracees::show_end((a.int(0) & 0xFF) << 8);
-    process.exit(a.int(0))
+    tracees::show_end((code & 0xFF) << 8);
+    process.exit(code)
 }
 
 fn end_by_own_signal(a: &Arguments, process: Process, signal: c_int) -> ! {
@@ -146,7 +156,40 @@ fn send_signal(a: &Arguments, signal: c_int, raise: impl FnOnce(Signal) -> Optio
     }
 }
 
+fn check_signal(a: &Arguments, to: Process, signal: Option<Signal>) -> Result<(), Errno> {
+    let own = a.process()?;
+    let goes_on = signal == Some(CONTINUE) && own.session() == to.session();
+    if goes_on || identity::of(own).may_signal(&identity::of(to)) { Ok(()) } else { Err(EPERM) }
+}
+
+fn send_to_some(a: &Arguments, id: c_int, signal: c_int) -> Result<(), Errno> {
+    let (own, signal) = (a.process()?, Signal::new(signal));
+    let group = if id == 0 { own.group() } else { id.wrapping_neg() };
+    let mut result = Err(ESRCH);
+    for to in Process::alive().filter(|to| if id == -1 { *to != own } else { to.group() == group }) {
+        match check_signal(a, to, signal) {
+            Ok(()) => {
+                result = Ok(());
+                if let Some(signal) = signal {
+                    send_signal(a, signal.number(), |signal| Some(send::raise(to, signal)))?;
+                }
+            }
+            Err(error) => result = result.or(Err(error)),
+        }
+    }
+    result
+}
+
 fn send_to(a: &Arguments, id: c_int, signal: c_int) -> Result<(), Errno> {
+    if signal != 0 {
+        Signal::new(signal).ok_or(EINVAL)?;
+    }
+    if id <= 0 && !identity::is_root(a.process()?) {
+        return send_to_some(a, id, signal);
+    }
+    if id > 0 {
+        check_signal(a, Process::find(id).ok_or(ESRCH)?, Signal::new(signal))?;
+    }
     if signal == 0 {
         return send::is_anyone(id).then_some(()).ok_or(ESRCH);
     }
@@ -154,6 +197,7 @@ fn send_to(a: &Arguments, id: c_int, signal: c_int) -> Result<(), Errno> {
 }
 
 fn send_to_thread(a: &Arguments, process: c_int, thread: c_int, signal: c_int) -> Result<(), Errno> {
+    check_signal(a, Process::find_or_current(process.max(0)).ok_or(ESRCH)?, Signal::new(signal))?;
     if signal == 0 {
         return send::is_thread(process, thread).then_some(()).ok_or(ESRCH);
     }
@@ -191,12 +235,12 @@ calls! {
     getpid 39 |a| => a.process()?.id();
     clone 56 |a| => clone(a)?;
     fork 57 |a| => fork(a, SIGNAL_WHEN_IT_ENDS)?;
-    vfork 58 |a| => fork(a, SIGNAL_WHEN_IT_ENDS | PARENT_WAITS)?;
+    vfork 58 |a| => fork(a, SIGNAL_WHEN_IT_ENDS | PARENT_WAITS | SHARE_MEMORY)?;
     exit 60 |a| => end_thread(a)?;
     wait4 61 |a| => wait_for_child(a)?;
     kill 62 |a| => send_to(a, a.int(0), a.int(1))?;
     setpgid 109 |a| => known(groups::setpgid(a.int(0), a.int(1)))?;
-    getppid 110 |a| => a.process()?.parent();
+    getppid 110 |a| => a.process()?.living_parent();
     getpgrp 111 |a| => a.process()?.group();
     setsid 112 |_a| => groups::setsid();
     getpgid 121 |a| => known(groups::getpgid(a.int(0)))?;
@@ -207,7 +251,7 @@ calls! {
         send_to_thread(a, process.id(), a.int(0), a.int(1))?;
     };
     set_tid_address 218 |a| => threads::set_tid_address(a.word(0));
-    exit_group 231 |a| => end(a)?;
+    exit_group 231 |a| => end(a.process()?, a.int(0))?;
     tgkill 234 |a| => send_to_thread(a, a.int(0), a.int(1), a.int(2))?;
     waitid 247 |a| => wait_for_details(a)?;
     kcmp 312 |a| => compare(a)?;

@@ -19,7 +19,7 @@ pub mod transfer;
 use alloc::sync::Arc;
 use alloc::vec::Vec;
 use core::ffi::c_int;
-use core::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, Ordering::Relaxed};
+use core::sync::atomic::{AtomicBool, AtomicI32, AtomicU32, AtomicU64, Ordering::Relaxed};
 
 use crate::ipc::file_lock;
 use crate::lock::Lock;
@@ -51,6 +51,8 @@ pub struct Open {
     waits: AtomicBool,
     /// Moves when there is something new to report to those that ask only for changes.
     changes: AtomicU32,
+    owner: AtomicI32,
+    signals_changes: AtomicBool,
 }
 
 #[derive(Clone)]
@@ -71,6 +73,8 @@ impl Open {
             kind,
             waits: AtomicBool::new(waits),
             changes: AtomicU32::new(0),
+            owner: AtomicI32::new(0),
+            signals_changes: AtomicBool::new(false),
         })
     }
 
@@ -84,6 +88,18 @@ impl Open {
 
     fn note_change(&self) {
         self.changes.fetch_add(1, Relaxed);
+    }
+
+    fn can_signal(&self) -> bool {
+        match &self.kind {
+            Kind::Pipe(_) | Kind::Terminal(_) => true,
+            Kind::Socket(socket) => socket.local_end().is_some(),
+            _ => false,
+        }
+    }
+
+    fn owner_to_signal(&self) -> Option<c_int> {
+        self.signals_changes.load(Relaxed).then(|| self.owner.load(Relaxed)).filter(|&owner| owner != 0)
     }
 
     fn ready(&self, process: Process, wanted: u32) -> u32 {

@@ -13,6 +13,7 @@ use crate::descriptors::{FAILED, Refusal, Step};
 use crate::linux_calls::execute::CLAUDE_STARTED_MS;
 use crate::lock::Lock;
 use crate::processes::Process;
+use crate::processes::identity;
 #[cfg(not(test))]
 use crate::signals::send_to_group;
 use crate::signals::{CONTINUE, HANG_UP, SIZE_CHANGED, Signal, send_or_end};
@@ -58,14 +59,32 @@ struct Terminal {
     writers: Waiters,
     window_readers: Waiters,
     window_writers: Waiters,
+    belongs_to: Owner,
 }
 
 static ALL: Lock<[Option<Terminal>; TERMINALS]> = Lock::new([const { None }; TERMINALS]);
 
+#[derive(Clone, Copy)]
+pub struct Owner {
+    pub user: u16,
+    pub group: u16,
+    pub permissions: u16,
+}
+
+impl Owner {
+    /// Debian's number for the group `tty`, whose programs write messages to the terminals of others.
+    const TERMINALS: u16 = 5;
+
+    const fn new(user: u16) -> Self {
+        Self { user, group: Self::TERMINALS, permissions: 0o620 }
+    }
+}
+
 impl Terminal {
-    fn new(owner: c_int) -> Self {
+    fn new(owner: c_int, belongs_to: Owner) -> Self {
         Self {
             owner,
+            belongs_to,
             window_ends: 1,
             is_window_open: true,
             program_ends: 1,
@@ -194,11 +213,23 @@ pub fn forget(task: *mut Task) {
 }
 
 pub fn open() -> Option<c_int> {
-    let owner = Process::current().map_or(0, Process::id);
+    let (owner, user) =
+        Process::current().map_or((0, 0), |process| (process.id(), identity::of(process).user.effective as u16));
     let mut all = ALL.lock();
     let slot = all.iter().position(Option::is_none)?;
-    all[slot] = Some(Terminal::new(owner));
+    all[slot] = Some(Terminal::new(owner, Owner::new(user)));
     Some(slot as c_int * 2)
+}
+
+pub fn owner_of(index: usize) -> Owner {
+    let all = ALL.lock();
+    all.get(index).and_then(Option::as_ref).map_or(Owner::new(0), |terminal| terminal.belongs_to)
+}
+
+pub fn change_owner(index: usize, change: impl FnOnce(&mut Owner)) {
+    if let Some(terminal) = ALL.lock().get_mut(index).and_then(Option::as_mut) {
+        change(&mut terminal.belongs_to);
+    }
 }
 
 pub fn open_as_linux() -> Option<c_int> {

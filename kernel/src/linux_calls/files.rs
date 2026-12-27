@@ -4,12 +4,14 @@ use core::ffi::c_int;
 use super::errors::*;
 use super::owners::permit_new;
 use super::paths::{self, FROM_CURRENT_DIRECTORY};
+use super::permissions::{check, check_new, check_owner, check_path, check_removal, own_new};
 use super::status::{Stat, Status, Statx};
 use super::time::now_seconds;
 use super::{Arguments, calls};
 use crate::descriptors::programs::{self as open_files, Sort, set_ends_at_exec, set_waits};
 use crate::files::open_path::to_link_itself;
 use crate::files::{self, Path, binds, directory};
+use crate::processes::identity::{self, READ, RUN, WRITE};
 use crate::processes::{Process, enter_directory, names};
 use crate::{log, user};
 
@@ -25,6 +27,7 @@ const TRUNCATE: u64 = 0o1000;
 pub const APPEND: u64 = 0o2000;
 pub const FLUSHED: u64 = 0o10000;
 pub const DO_NOT_WAIT: u64 = 0o4000;
+pub const SIGNALS_CHANGES: u64 = 0x2000;
 const DIRECTORY: u64 = 0o200_000;
 const REFUSE_LINKS: u64 = 0o400_000;
 const ONLY_THE_PLACE: u64 = 0o10_000_000;
@@ -35,7 +38,8 @@ fn status(path: &Path, follows: bool) -> Result<Status, Errno> {
     Status::of_path(path.bytes(), follows)
 }
 
-fn remove(path: &Path, wants_directory: bool) -> Result<(), Errno> {
+fn remove(process: Process, path: &Path, wants_directory: bool) -> Result<(), Errno> {
+    check_removal(process, path)?;
     let is_directory = status(path, false)?.is_directory();
     match (is_directory, wants_directory) {
         (true, false) => Err(EISDIR),
@@ -48,17 +52,23 @@ fn unlink(a: &Arguments) -> Result<(), Errno> {
     let name = a.text(0)?;
     match name.strip_prefix(b"/dev/shm/").filter(|name| !name.is_empty()) {
         Some(name) => Errno::from_linux(crate::memory_files::remove(name)).map(|_| ()),
-        None => remove(&a.path(0)?, false),
+        None => remove(a.process()?, &a.path(0)?, false),
     }
 }
 
 fn unlink_at(a: &Arguments) -> Result<(), Errno> {
     const REMOVE_DIRECTORY: u64 = 0x200;
-    remove(&a.path_at(0, 1)?, a.flag(2, REMOVE_DIRECTORY))
+    remove(a.process()?, &a.path_at(0, 1)?, a.flag(2, REMOVE_DIRECTORY))
 }
 
-fn rename(path: &Path, new: &Path, flags: u64) -> Result<(), Errno> {
+fn rename(process: Process, path: &Path, new: &Path, flags: u64) -> Result<(), Errno> {
     const KEEPS_EXISTING: u64 = 1;
+    check_removal(process, path)?;
+    if status(new, false).is_ok() {
+        check_removal(process, new)?
+    } else {
+        check_new(process, new)?
+    }
     if flags & !KEEPS_EXISTING != 0 {
         return Err(EINVAL);
     }
@@ -70,6 +80,9 @@ fn rename(path: &Path, new: &Path, flags: u64) -> Result<(), Errno> {
 
 fn make_directory(process: Process, path: &Path, permissions: u64) -> Result<(), Errno> {
     const USUAL: u64 = 0o755;
+    if status(path, true).is_err() {
+        check_new(process, path)?;
+    }
     let Err(error) = files::make_directory(path.bytes()) else {
         permit_new(process, path, permissions, USUAL);
         return Ok(());
@@ -87,20 +100,45 @@ fn make_directory(process: Process, path: &Path, permissions: u64) -> Result<(),
     Err(if has_parent { EIO } else { ENOENT })
 }
 
-fn add_name(old: &Path, new: &Path) -> Result<(), Errno> {
+fn add_name(process: Process, old: &Path, new: &Path) -> Result<(), Errno> {
     let shared = |path: &Path| path.bytes().strip_prefix(b"/dev/shm/").map(<[u8]>::to_vec);
     if let Some((old, new)) = shared(old).zip(shared(new)) {
         return Errno::from_linux(crate::memory_files::add_name(&old, &new)).map(|_| ());
     }
-    files::add_name(old.bytes(), new.bytes()).map_err(|_| EPERM)
+    status(old, false)?;
+    check_new(process, new)?;
+    files::add_name(old.bytes(), new.bytes()).map_err(|error| why_not_made(new, error))
+}
+
+fn why_not_made(path: &Path, error: files::Error) -> Errno {
+    let parent = path.bytes().iter().rposition(|&byte| byte == b'/').map_or(0, |slash| slash.max(1));
+    match error {
+        files::Error::Exists => EEXIST,
+        files::Error::Full => ENOSPC,
+        _ => match files::status(&path.bytes()[..parent], true) {
+            Err(_) => ENOENT,
+            Ok((parent, _)) if !parent.is_directory() => ENOTDIR,
+            Ok(_) => EPERM,
+        },
+    }
 }
 
 fn make_link(a: &Arguments, link: &Path) -> Result<(), Errno> {
-    files::make_link(link.bytes(), &a.text(0)?).map_err(|error| match error {
-        files::Error::Exists => EEXIST,
-        files::Error::Full => ENOSPC,
-        _ => EPERM,
-    })
+    let process = a.process()?;
+    check_new(process, link)?;
+    files::make_link(link.bytes(), &a.text(0)?).map_err(|error| why_not_made(link, error))?;
+    own_new(process, link)
+}
+
+/// This asks for whoever started the program, unless it is told to ask for whom the program acts.
+fn check_access(a: &Arguments, status: &Status, wanted: u64, flags: u64) -> Result<(), Errno> {
+    const ALL: u64 = 7;
+    const AS_IT_ACTS: u64 = 0x200;
+    if wanted & !ALL != 0 {
+        return Err(EINVAL);
+    }
+    let who = identity::of(a.process()?);
+    check(&if flags & AS_IT_ACTS != 0 { who } else { who.as_real() }, status, wanted as u32)
 }
 
 fn new_time([seconds, ns]: [i64; 2], now: i64) -> Result<Option<u32>, Errno> {
@@ -140,11 +178,17 @@ fn change_times(a: &Arguments) -> Result<(), Errno> {
         [u32::try_from(now).ok(); 2]
     };
     let Some(path) = path else { return Ok(()) };
+    if a.has(2) || check_path(a.process()?, &path, WRITE).is_err() {
+        check_owner(a.process()?, &path)?;
+    }
     files::set_times(path.bytes(), read, modified).map_err(|_| ENOENT)
 }
 
 fn enter(a: &Arguments, path: &Path, error: Errno) -> Result<(), Errno> {
     let resolved = binds::resolve(path.bytes()).map_err(|_| error)?;
+    if status(path, true).is_ok_and(|status| status.is_directory()) {
+        check_path(a.process()?, path, RUN)?;
+    }
     if paths::is_made_by_the_kernel(&resolved) {
         let (status, _) = files::status(&resolved, true).map_err(|_| error)?;
         status.is_directory().then_some(()).ok_or(ENOTDIR)?;
@@ -265,6 +309,9 @@ fn open_again(a: &Arguments, name: &[u8], flags: u64) -> Option<Result<c_int, Er
     match open_files::sort(number)? {
         Sort::Socket(_) => Some(Err(ENXIO)),
         Sort::File => {
+            if let Err(error) = check_open(process, &open_files::path_of(number)?, flags) {
+                return Some(Err(error));
+            }
             let kept = flags & (WRITE_ONLY | READ_AND_WRITE | TRUNCATE | APPEND | FLUSHED);
             Some(open_files::open(open_files::path_of(number)?.as_c(), own_flags(kept)).ok_or(ENOENT))
         }
@@ -286,6 +333,18 @@ fn own_flags(flags: u64) -> c_int {
     ];
     let own = pairs.iter().filter(|(linux, _)| flags & linux != 0).fold(0, |all, (_, own)| all | own);
     if flags & (WRITE_ONLY | READ_AND_WRITE) == WRITE_ONLY { own | open_files::NOT_TO_READ } else { own }
+}
+
+fn check_open(process: Process, path: &Path, flags: u64) -> Result<(), Errno> {
+    if flags & ONLY_THE_PLACE != 0 || identity::is_root(process) {
+        return Ok(());
+    }
+    if status(path, true).is_err() {
+        return if flags & CREATE != 0 { check_new(process, path) } else { Err(ENOENT) };
+    }
+    let reads = if flags & (WRITE_ONLY | READ_AND_WRITE) == WRITE_ONLY { 0 } else { READ };
+    let writes = if flags & (WRITE_ONLY | READ_AND_WRITE | TRUNCATE) == 0 { 0 } else { WRITE };
+    check_path(process, path, reads | writes)
 }
 
 fn open_path(path: &Path, flags: u64) -> Result<c_int, Errno> {
@@ -335,13 +394,14 @@ fn make_node(a: &Arguments, path: &Path, mode: u64) -> Result<(), Errno> {
     if status(path, false).is_ok() {
         return Err(EEXIST);
     }
+    check_new(a.process()?, path)?;
     let made = match mode & KIND {
         0 | 0o100_000 => files::write(path.bytes(), &[]).map(|_| ()),
         0o010_000 => files::make_pipe(path.bytes()),
         0o140_000 => files::make_socket(path.bytes()),
         _ => return Err(EPERM),
     };
-    made.map_err(|error| if error == files::Error::Full { ENOSPC } else { ENOENT })?;
+    made.map_err(|error| why_not_made(path, error))?;
     permit_new(a.process()?, path, mode, USUAL);
     Ok(())
 }
@@ -358,6 +418,9 @@ fn open_as(a: &Arguments, directory: i32, name: &[u8], flags: u64, permissions: 
     if flags & WITHOUT_NAME != 0 {
         return Err(EOPNOTSUPP);
     }
+    if name.is_empty() {
+        return Err(ENOENT);
+    }
     let number = if name == b"/dev/tty" {
         open_files::open_own_terminal().ok_or(ENODEV)?
     } else if let Some(name) = name.strip_prefix(b"/dev/shm/").filter(|name| !name.is_empty()) {
@@ -372,6 +435,7 @@ fn open_as(a: &Arguments, directory: i32, name: &[u8], flags: u64, permissions: 
         const USUAL: u64 = 0o644;
         let name = if name == b"/dev/fd" { b"/dev/fd/" } else { name };
         let path = paths::without_ups(paths::translate_at(a.process()?, directory, name)?)?;
+        check_open(a.process()?, &path, flags)?;
         let is_new = flags & (CREATE | ONLY_THE_PLACE) == CREATE && status(&path, true).is_err();
         let number = if flags & ONLY_THE_PLACE == 0 && status(&path, true).is_ok_and(|found| found.is_pipe()) {
             open_pipe(&path, flags)?
@@ -425,18 +489,22 @@ calls! {
     stat 4 |a| => write_status(a, || status_of(a, true))?;
     fstat 5 |a| => write_status(a, || status_of_open(a))?;
     lstat 6 |a| => write_status(a, || status_of(a, false))?;
-    access 21 |a| => { status(&a.path(0)?, true)?; };
+    access 21 |a| => check_access(a, &status(&a.path(0)?, true)?, a.word(1), 0)?;
     getcwd 79 |a| => print_directory(a)?;
     chdir 80 |a| => enter(a, &paths::without_ups(a.path(0)?)?, ENOENT)?;
     fchdir 81 |a| => enter(a, &open_files::path_of(a.int(0)).ok_or(EBADF)?, ENOTDIR)?;
-    rename 82 |a| => rename(&a.path(0)?, &a.path(1)?, 0)?;
+    rename 82 |a| => rename(a.process()?, &a.path(0)?, &a.path(1)?, 0)?;
     mkdir 83 |a| => make_directory(a.process()?, &a.path(0)?, a.word(1))?;
-    rmdir 84 |a| => remove(&a.path(0)?, true)?;
-    link 86 |a| => add_name(&a.path(0)?, &a.path(1)?)?;
+    rmdir 84 |a| => remove(a.process()?, &a.path(0)?, true)?;
+    link 86 |a| => add_name(a.process()?, &a.path(0)?, &a.path(1)?)?;
     unlink 87 |a| => unlink(a)?;
     symlink 88 |a| => make_link(a, &a.path(1)?)?;
     readlink 89 |a| => read_link(a, FROM_CURRENT_DIRECTORY, 0)?;
-    truncate 76 |a| => files::resize(a.path(0)?.bytes(), a.word(1)).map_err(|_| ENOENT)?;
+    truncate 76 |a| => {
+        let path = a.path(0)?;
+        check_path(a.process()?, &path, WRITE)?;
+        files::resize(path.bytes(), a.word(1)).map_err(|_| ENOENT)?;
+    };
     creat 85 |a| => create(a)?;
     statfs 137 |a| => volume_status(a, &a.path(0)?)?;
     fstatfs 138 |a| => volume_status(a, &open_files::path_of(a.int(0)).ok_or(EBADF)?)?;
@@ -447,13 +515,17 @@ calls! {
     unlinkat 263 |a| => unlink_at(a)?;
     mknod 133 |a| => make_node(a, &a.path(0)?, a.word(1))?;
     mknodat 259 |a| => make_node(a, &a.path_at(0, 1)?, a.word(2))?;
-    renameat 264 |a| => rename(&a.path_at(0, 1)?, &a.path_at(2, 3)?, 0)?;
-    linkat 265 |a| => add_name(&a.path_at(0, 1)?, &a.path_at(2, 3)?)?;
+    renameat 264 |a| => rename(a.process()?, &a.path_at(0, 1)?, &a.path_at(2, 3)?, 0)?;
+    linkat 265 |a| => {
+        let is_open = a.flag(4, EMPTY_NAME) && a.text(1)?.is_empty();
+        let old = if is_open { open_files::path_of(a.int(0)).ok_or(EBADF)? } else { a.path_at(0, 1)? };
+        add_name(a.process()?, &old, &a.path_at(2, 3)?)?;
+    };
     symlinkat 266 |a| => make_link(a, &a.path_at(1, 2)?)?;
     readlinkat 267 |a| => read_link(a, a.int(0), 1)?;
-    faccessat 269 |a| => { status(&a.path_at(0, 1)?, true)?; };
-    faccessat2 439 |a| => { status(&a.path_at(0, 1)?, !a.flag(3, NO_FOLLOW))?; };
+    faccessat 269 |a| => check_access(a, &status(&a.path_at(0, 1)?, true)?, a.word(2), 0)?;
+    faccessat2 439 |a| => check_access(a, &status_at(a, 3)?, a.word(2), a.word(3))?;
     utimensat 280 |a| => change_times(a)?;
-    renameat2 316 |a| => rename(&a.path_at(0, 1)?, &a.path_at(2, 3)?, a.word(4))?;
+    renameat2 316 |a| => rename(a.process()?, &a.path_at(0, 1)?, &a.path_at(2, 3)?, a.word(4))?;
     statx 332 |a| => { a.can_write::<Statx>(4)?; a.write(4, status_at(a, 2)?.statx())? };
 }

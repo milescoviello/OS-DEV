@@ -4,6 +4,7 @@ use alloc::vec::Vec;
 
 use elf::{Image, LINKER_BASE, Segment};
 
+use super::identity::Identity;
 use super::stack::{self, Facts};
 use crate::files::{self, Path};
 use crate::mappings::image::{Fresh, Source};
@@ -147,7 +148,7 @@ fn find_linker(program: &[u8], linker: &[u8]) -> Option<File> {
     found
 }
 
-pub fn linux(file: &File, arguments: &[&[u8]], variables: &[&[u8]]) -> Option<Loaded> {
+pub fn linux(file: &File, who: &Identity, arguments: &[&[u8]], variables: &[&[u8]]) -> Option<Loaded> {
     let image = file.image()?;
     let own_base = image.usual_base();
     let own_entry = image.entry(own_base);
@@ -173,6 +174,7 @@ pub fn linux(file: &File, arguments: &[&[u8]], variables: &[&[u8]]) -> Option<Lo
         base,
         entry: own_entry,
         random,
+        who,
     };
     let stack = add_stack(&mut memory, &stack::build(STACK.end, arguments, variables, &facts)?)?;
     memory.add_time_page()?;

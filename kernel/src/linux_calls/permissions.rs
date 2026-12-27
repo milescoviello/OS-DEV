@@ -1,0 +1,94 @@
+use super::errors::*;
+use super::paths;
+use super::status::Status;
+use crate::files::open_path::to_link_itself;
+use crate::files::{self, Path};
+use crate::processes::Process;
+use crate::processes::identity::{self, Identity, RUN, WRITE};
+
+fn parent_of(path: &[u8]) -> Option<&[u8]> {
+    path.iter().rposition(|&byte| byte == b'/').filter(|&slash| slash > 0).map(|slash| &path[..slash])
+}
+
+fn is_ours(path: &[u8]) -> bool {
+    paths::is_made_by_the_kernel(path)
+}
+
+pub fn check(who: &Identity, status: &Status, wanted: u32) -> Result<(), Errno> {
+    if status.allows(who, wanted) { Ok(()) } else { Err(EACCES) }
+}
+
+pub fn check_path(process: Process, path: &Path, wanted: u32) -> Result<(), Errno> {
+    let who = identity::of(process);
+    if who.is_root() {
+        return Ok(());
+    }
+    let status = Status::of_path(path.bytes(), true)?;
+    if !is_ours(path.bytes()) {
+        check_way(process, &paths::without_links(path.clone())?)?;
+    }
+    check(&who, &status, wanted)
+}
+
+pub fn check_way(process: Process, path: &Path) -> Result<(), Errno> {
+    let who = identity::of(process);
+    if who.is_root() || is_ours(path.bytes()) {
+        return Ok(());
+    }
+    let Some(parent) = parent_of(path.bytes()) else { return Ok(()) };
+    let may_pass = |directory: &[u8]| match Status::of_path(directory, false) {
+        Ok(status) if status.is_directory() => check(&who, &status, RUN),
+        _ => Ok(()),
+    };
+    match paths::resolve(Path::new(&[parent]).map_err(|_| ENAMETOOLONG)?, true, &may_pass) {
+        Ok(parent) => may_pass(parent.bytes()),
+        Err(EACCES) => Err(EACCES),
+        Err(_) => Ok(()),
+    }
+}
+
+pub fn check_new(process: Process, path: &Path) -> Result<(), Errno> {
+    let who = identity::of(process);
+    match parent_of(path.bytes()).filter(|_| !who.is_root()) {
+        Some(parent) => match Status::of_path(parent, true) {
+            Ok(status) => check(&who, &status, WRITE | RUN),
+            Err(_) => Ok(()),
+        },
+        None => Ok(()),
+    }
+}
+
+pub fn check_removal(process: Process, path: &Path) -> Result<(), Errno> {
+    check_new(process, path)?;
+    let who = identity::of(process);
+    let Some(parent) = parent_of(path.bytes()).filter(|_| !who.is_root()) else { return Ok(()) };
+    let parent = Status::of_path(parent, true)?;
+    let owns = |status: &Status| status.owners()[0] == who.user.effective;
+    if parent.keeps_files() && !owns(&parent) && !owns(&Status::of_path(path.bytes(), false)?) {
+        return Err(EPERM);
+    }
+    Ok(())
+}
+
+pub fn check_owner(process: Process, path: &Path) -> Result<(), Errno> {
+    let who = identity::of(process);
+    if who.is_root() || Status::of_path(path.bytes(), true)?.owners()[0] == who.user.effective {
+        Ok(())
+    } else {
+        Err(EPERM)
+    }
+}
+
+pub fn check_root(process: Process) -> Result<(), Errno> {
+    if identity::is_root(process) { Ok(()) } else { Err(EPERM) }
+}
+
+pub fn own_new(process: Process, path: &Path) -> Result<(), Errno> {
+    let who = identity::of(process);
+    let of_parent = parent_of(path.bytes()).and_then(|parent| Status::of_path(parent, true).ok()?.group_for_new());
+    let (user, group) = (who.user.effective, of_parent.unwrap_or(who.group.effective));
+    if [user, group] == [identity::ROOT; 2] || is_ours(path.bytes()) {
+        return Ok(());
+    }
+    files::set_owner(to_link_itself(path).bytes(), user.into(), group.into()).map_err(|_| EPERM)
+}

@@ -327,6 +327,25 @@ pub fn set_waits(number: c_int, waits: bool) -> Option<()> {
     own(number).map(|open| open.waits.store(waits, Relaxed))
 }
 
+pub fn signals_changes(number: c_int) -> bool {
+    own(number).is_some_and(|open| open.signals_changes.load(Relaxed))
+}
+
+pub fn set_signals_changes(number: c_int, signals: bool) -> Option<()> {
+    let open = own(number).filter(|open| !signals || open.can_signal())?;
+    epoll::ANY_SIGNALS.fetch_or(signals, Relaxed);
+    open.signals_changes.store(signals, Relaxed);
+    Some(())
+}
+
+pub fn owner(number: c_int) -> Option<c_int> {
+    own(number).map(|open| open.owner.load(Relaxed))
+}
+
+pub fn set_owner(number: c_int, owner: c_int) -> Option<()> {
+    own(number).map(|open| open.owner.store(owner, Relaxed))
+}
+
 pub fn set_ends_at_exec(number: c_int, ends_at_exec: bool) -> Option<()> {
     change(Process::current()?, number, |descriptor| descriptor.ends_at_exec = ends_at_exec)
 }
@@ -573,8 +592,8 @@ pub fn change_epoll(epoll: c_int, operation: c_int, number: c_int, events: c_uin
 }
 
 pub fn open_process(id: c_int) -> Option<c_int> {
-    Process::find(id).filter(|process| !process.has_ended())?;
-    add_own(Kind::Program(Program(id)), true, false)
+    Process::find(id)?;
+    add_own(Kind::Program(Program(id)), true, true)
 }
 
 pub fn add_graphics_buffer(buffer: Arc<render_node::Buffer>) -> Option<c_int> {

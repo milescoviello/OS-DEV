@@ -1,17 +1,21 @@
 mod alsa;
 mod arguments;
 pub mod backtrace;
+mod controls;
 mod descriptors;
 mod entry;
 pub mod errors;
 pub mod execute;
 mod files;
+mod identities;
 mod interfaces;
 mod memory;
 mod messages;
 mod names;
 mod owners;
 mod paths;
+mod permissions;
+mod priorities;
 pub mod processes;
 pub mod record;
 mod restart;
@@ -74,12 +78,15 @@ fn answer<T: Answer>(run: impl FnOnce() -> Result<T, Errno>) -> u64 {
 
 static TABLE: [Option<Call>; MOST] = {
     let groups = [
+        controls::CALLS,
         descriptors::CALLS,
         execute::CALLS,
         files::CALLS,
+        identities::CALLS,
         memory::CALLS,
         messages::CALLS,
         owners::CALLS,
+        priorities::CALLS,
         processes::CALLS,
         restart::CALLS,
         select::CALLS,

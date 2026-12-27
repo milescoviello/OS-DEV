@@ -8,7 +8,6 @@ const SHARED: u64 = 0x1;
 const FIXED: u64 = 0x10;
 const ANONYMOUS: u64 = 0x20;
 const FIXED_IF_FREE: u64 = 0x10_0000;
-const NO_FILE: i32 = -1;
 
 fn place(a: &Arguments) -> At {
     match a.word(0) {
@@ -35,9 +34,6 @@ fn map(a: &Arguments) -> Result<u64, Errno> {
     let len = Some(a.word(1)).filter(|len| (1..=i64::MAX as u64).contains(len)).ok_or(EINVAL)?;
     let (at, protection, number, offset, is_shared) = (place(a), a.int(2), a.int(4), a.word(5), a.flag(3, SHARED));
     let found = if a.flag(3, ANONYMOUS) {
-        if number > NO_FILE {
-            return Err(EINVAL);
-        }
         map_zeros(a, len).inspect(|&start| _ = mappings::mprotect(start, len, protection))
     } else {
         match open_files::sort(number) {

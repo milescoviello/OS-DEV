@@ -1,14 +1,14 @@
 use std::collections::BTreeSet;
-use std::ffi::{CString, c_char, c_int, c_uint};
+use std::ffi::{CStr, CString, c_char, c_int, c_uint};
 use std::fs;
 use std::io::{Read, Write};
 use std::os::fd::{AsRawFd, FromRawFd};
-use std::os::unix::fs::{MetadataExt, OpenOptionsExt, symlink};
+use std::os::unix::fs::{MetadataExt, OpenOptionsExt, PermissionsExt, symlink};
 use std::path::Path;
 use std::time::{Duration, SystemTime};
 
 use crate::linux::Ending::Exit;
-use crate::linux::{EBADF, ENOENT, in_child, result};
+use crate::linux::{EACCES, EBADF, ENOENT, ENOTDIR, in_child, result};
 use crate::report::Report;
 
 pub fn lxfileio(_: &[String]) -> i32 {
@@ -56,6 +56,7 @@ fn delete_while_reading(report: &mut Report) {
 unsafe extern "C" {
     fn statx(folder: c_int, path: *const c_char, flags: c_int, mask: c_uint, out: *mut [u32; 64]) -> c_int;
     fn openat(folder: c_int, path: *const c_char, flags: c_int) -> c_int;
+    fn access(path: *const c_char, how: c_int) -> c_int;
     fn readlinkat(folder: c_int, path: *const c_char, target: *mut c_char, room: usize) -> isize;
     #[link_name = "gnu_dev_makedev"]
     fn makedev(major: c_uint, minor: c_uint) -> u64;
@@ -133,6 +134,30 @@ fn above(folder: &fs::File) -> Option<fs::File> {
     Some(unsafe { fs::File::from_raw_fd(number) })
 }
 
+fn check_refusals(report: &mut Report) {
+    const EXISTS: c_int = 0;
+    const RUNS: c_int = 1;
+    let folder = Path::new("/tmp/lxcwd-refusals");
+    fs::create_dir_all(folder).expect("mkdir");
+    let error_of = |result: std::io::Result<()>| result.err().and_then(|error| error.raw_os_error());
+    // SAFETY: the name ends with a zero.
+    let can = |name: &CStr, how| result(unsafe { access(name.as_ptr(), how) }).map(|_| ());
+    report.check_eq([can(c"", EXISTS), can(c"", RUNS)], [Err(ENOENT); 2], "an empty name is ENOENT");
+    report.check_eq(error_of(fs::File::open("").map(|_| ())), Some(ENOENT), "...also for open");
+    fs::write(folder.join("text"), "echo").expect("a file");
+    let text = c"/tmp/lxcwd-refusals/text";
+    report.check_eq([can(text, EXISTS), can(text, RUNS)], [Ok(()), Err(EACCES)], "a text is there, but does not run");
+    let error = error_of(std::process::Command::new(folder.join("text")).status().map(|_| ()));
+    report.check_eq(error, Some(EACCES), "...and execve says so, too");
+    fs::set_permissions(folder.join("text"), fs::Permissions::from_mode(0o755)).expect("chmod");
+    report.check_eq(can(text, RUNS), Ok(()), "with the permission it does");
+    let missing = folder.join("missing/new");
+    report.check_eq(error_of(symlink("a", &missing)), Some(ENOENT), "a link in a folder that is not there is ENOENT");
+    report.check_eq(error_of(fs::hard_link(folder.join("text"), &missing)), Some(ENOENT), "...and so is a second name");
+    report.check_eq(error_of(symlink("a", folder.join("text/new"))), Some(ENOTDIR), "a file has nothing in it");
+    fs::remove_dir_all(folder).expect("rm -r");
+}
+
 fn place(path: &CString, flags: c_int) -> Result<fs::File, i32> {
     const ONLY_THE_PLACE: c_int = 0o10_000_000;
     // SAFETY: the path ends with a zero.
@@ -208,6 +233,7 @@ pub fn lxcwd(_: &[String]) -> i32 {
     check_links(&mut report);
     check_way_up(&mut report);
     check_places(&mut report);
+    check_refusals(&mut report);
     report.finish()
 }
 

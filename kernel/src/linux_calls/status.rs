@@ -1,7 +1,9 @@
 use super::errors::{EBADF, ENOENT, Errno};
 use crate::descriptors::programs::{self as open_files, Sort};
 use crate::files;
+use crate::ipc::terminal;
 use crate::native_calls::Plain;
+use crate::processes::identity::Identity;
 
 const KIND: u32 = 0o170_000;
 const DIRECTORY: u32 = 0o040_000;
@@ -85,6 +87,28 @@ impl Status {
         Self { mode, links: 1, size: 0, inode, modified: 0, device: 0, block: BLOCK, owners: [0; 2], sectors: None }
     }
 
+    pub fn allows(&self, who: &Identity, wanted: u32) -> bool {
+        self.is_directory() && who.is_root() || who.may(self.owners, self.mode, wanted)
+    }
+
+    pub fn owners(&self) -> [u32; 2] {
+        self.owners
+    }
+
+    pub fn permissions(&self) -> u32 {
+        self.mode & PERMISSIONS
+    }
+
+    pub fn keeps_files(&self) -> bool {
+        const ONLY_OWNERS_REMOVE: u32 = 0o1000;
+        self.mode & ONLY_OWNERS_REMOVE != 0
+    }
+
+    pub fn group_for_new(&self) -> Option<u32> {
+        const HANDS_ON_GROUP: u32 = 0o2000;
+        (self.mode & HANDS_ON_GROUP != 0).then_some(self.owners[1])
+    }
+
     pub fn of_link(target: &[u8]) -> Self {
         Self { size: target.len() as u64, ..Self::made_up(LINK | 0o777, 0x4000) }
     }
@@ -115,8 +139,9 @@ impl Status {
         const PROGRAM_SIDE: u32 = 136;
         const INODE: u64 = 0x5000;
         let numbers = device_number([PROGRAM_SIDE, index]);
-        let made_up = Self::made_up(CHARACTERS | 0o620, INODE + u64::from(index));
-        Self { device: numbers, block: TERMINAL_BLOCK, ..made_up }
+        let owner = terminal::owner_of(index as usize);
+        let made_up = Self::made_up(CHARACTERS | u32::from(owner.permissions), INODE + u64::from(index));
+        Self { device: numbers, block: TERMINAL_BLOCK, owners: [owner.user, owner.group].map(u32::from), ..made_up }
     }
 
     pub fn of_open(number: i32) -> Result<Self, Errno> {

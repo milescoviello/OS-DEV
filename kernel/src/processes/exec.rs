@@ -1,6 +1,7 @@
 use alloc::vec::Vec;
 use core::sync::atomic::Ordering::*;
 
+use super::identity::{self, Identity};
 use super::load::{self, File, Loaded};
 use super::names::ROOM_FOR_ARGUMENT;
 use super::{MOST, Process, embedded, names, screen, threads, tracees, wait};
@@ -69,15 +70,18 @@ pub fn native(process: Process, name: &[u8], argument: &[u8], caller: &mut Regis
 /// The texts are freed before the wait for the other threads, because one of those can end this one meanwhile.
 pub fn linux(
     process: Process,
-    path: &[u8],
+    who: Identity,
+    [title, path]: [&[u8]; 2],
     arguments: Vec<Vec<u8>>,
     variables: Vec<Vec<u8>>,
     caller: &mut Registers,
 ) -> Option<()> {
-    let loaded = load::linux(&File::open(path)?, &slices(&arguments)?, &slices(&variables)?)?;
+    let loaded = load::linux(&File::open(path)?, &who, &slices(&arguments)?, &slices(&variables)?)?;
     drop((arguments, variables));
     replace(process, loaded, caller)?;
-    names(process).change(path, path, b"");
+    identity::set(process, who);
+    names(process).change(title, path, b"");
+    task::rename(b"");
     process.0.is_linux.store(true, Relaxed);
     process.0.runs_program_of_parent.store(false, Relaxed);
     Some(())

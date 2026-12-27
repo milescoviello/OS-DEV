@@ -241,6 +241,9 @@ impl Socket {
     }
 
     pub fn listen_local(&self) -> Option<()> {
+        if matches!(self.state(), State::LocalServer { .. }) {
+            return Some(());
+        }
         let path = self.local_path.lock().clone();
         if !self.is_unconnected_local() || path.bytes().is_empty() {
             return None;
@@ -314,6 +317,9 @@ impl Socket {
     }
 
     pub fn listen(&self) -> Option<()> {
+        if matches!(self.state(), State::Server { .. }) {
+            return Some(());
+        }
         self.stream()?;
         if self.port() == 0 {
             self.bind(0).ok()?;
@@ -333,6 +339,7 @@ impl Socket {
     pub fn peer(&self) -> Option<Place> {
         match self.state() {
             State::Datagrams { peer, .. } => peer,
+            State::Stream { socket, .. } => sockets::peer(socket),
             _ => None,
         }
     }

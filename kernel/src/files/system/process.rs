@@ -5,12 +5,12 @@ use core::ops::Range;
 use core::sync::atomic::Ordering::Relaxed;
 
 use super::kernel::{Text, WaitsIn};
-use super::linux::short_name;
 use super::window::Window;
 use crate::cpu::Registers;
 use crate::mappings::STACK;
 use crate::memory::space;
 use crate::memory::space::WorkingSet;
+use crate::processes::identity::{self, Identity};
 use crate::processes::{self, activity, limits, memory_use, names, rights, trace as tracing};
 use crate::signals::{self, CONTINUE, STOP};
 use crate::task::{self, Task, account};
@@ -88,6 +88,16 @@ pub fn of_directory(below_proc: &[u8]) -> Option<c_int> {
         return number(below_proc);
     }
     Some(processes::Process::current().map_or_else(task::id, processes::Process::id))
+}
+
+pub fn owner(id: c_int) -> Option<Identity> {
+    Process::find(id).map(|found| identity::of(found.process))
+}
+
+pub fn is_private(file: &[u8]) -> bool {
+    const PRIVATE: [&[u8]; 10] =
+        [b"auxv", b"environ", b"io", b"maps", b"mem", b"pagemap", b"regs", b"smaps", b"sstrace", b"strace"];
+    PRIVATE.contains(&file) || file.starts_with(b"mem/")
 }
 
 /// The programs of this system read a list there instead.
@@ -348,7 +358,7 @@ impl Process {
         match file {
             b"status" if is_asked_by_linux() => self.linux_status(&self.usage(), out),
             b"stat" if is_asked_by_linux() => self.linux_statistics(&self.usage(), out),
-            b"comm" if is_asked_by_linux() => writeln!(out, "{}", Text(&short_name(process))),
+            b"comm" if is_asked_by_linux() => writeln!(out, "{}", Text(&self.linux_name())),
             b"status" => self.status(out),
             b"stat" => self.statistics(out),
             b"io" => self.transfers(out),

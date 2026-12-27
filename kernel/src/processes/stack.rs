@@ -1,15 +1,18 @@
 use alloc::vec::Vec;
 
+use super::identity::Identity;
+
 const WORD: u64 = 8;
 const ALIGN: u64 = 16;
 
-pub struct Facts {
+pub struct Facts<'a> {
     pub headers: u64,
     pub header_size: u16,
     pub header_count: u16,
     pub base: u64,
     pub entry: u64,
     pub random: [u8; 16],
+    pub who: &'a Identity,
 }
 
 /// What a Linux program finds at the end of its stack: the words that say where everything is, and then the texts.
@@ -45,7 +48,7 @@ pub fn build(end: u64, arguments: &[&[u8]], variables: &[&[u8]], facts: &Facts) 
     Some(stack)
 }
 
-impl Facts {
+impl Facts<'_> {
     fn words(&self, random: u64, name: u64) -> [u64; 34] {
         const TICKS_PER_SECOND: u64 = 100;
         let facts = [
@@ -58,11 +61,11 @@ impl Facts {
             (25, random),
             (16, 0),
             (17, TICKS_PER_SECOND),
-            (11, 0),
-            (12, 0),
-            (13, 0),
-            (14, 0),
-            (23, 0),
+            (11, self.who.user.real.into()),
+            (12, self.who.user.effective.into()),
+            (13, self.who.group.real.into()),
+            (14, self.who.group.effective.into()),
+            (23, self.who.has_gained().into()),
             (8, 0),
             (31, name),
             (0, 0),

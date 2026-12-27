@@ -1,7 +1,7 @@
 use core::ffi::{c_int, c_long};
 use core::sync::atomic::{AtomicBool, Ordering::Relaxed};
 
-use super::{MOST, Process, tracees};
+use super::{MOST, Process, identity, tracees};
 use crate::cpu::Registers;
 use crate::lock::Lock;
 use crate::memory::PAGE;
@@ -172,9 +172,19 @@ pub fn write_memory(process: Process, address: u64, data: &[u8], is_forced: bool
     len
 }
 
+pub fn may_look_into(own: Process, other: Process) -> bool {
+    own == other || identity::of(own).may_look_into(&identity::of(other))
+}
+
 fn exchange_with_close(id: c_int, address: u64, own: u64, len: u64, is_write: bool) -> Option<u64> {
     let current = Process::current()?;
-    exchange(Process::find(id).filter(|other| other.is_close_to(current))?, address, own, len, is_write)
+    exchange(
+        Process::find(id).filter(|other| other.is_close_to(current) && may_look_into(current, *other))?,
+        address,
+        own,
+        len,
+        is_write,
+    )
 }
 
 /// The caller's own memory is only touched while neither space is locked, so everything goes through a page here.

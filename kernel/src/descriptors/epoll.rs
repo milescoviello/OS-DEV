@@ -1,14 +1,17 @@
 use alloc::sync::{Arc, Weak};
 use alloc::vec::Vec;
+use core::cell::Cell;
 use core::ffi::{c_int, c_ulong};
 use core::fmt::{self, Write};
-use core::sync::atomic::Ordering::Relaxed;
+use core::sync::atomic::{AtomicBool, Ordering::Relaxed};
 
 use super::kinds::{File, Kind};
 use super::{Open, count};
 use crate::linux_calls::waiting;
 use crate::lock::TaskLock;
 use crate::processes::Process;
+use crate::signals::CHANGE;
+use crate::signals::send::raise_for;
 use crate::task::BLOCKED;
 use crate::task::{self, Task};
 use abi::{EPOLL_CTL_ADD, EPOLL_CTL_DEL, EPOLL_CTL_MOD, epoll_event};
@@ -22,6 +25,8 @@ const NOT_WATCHED: c_int = -2;
 const ALREADY_WATCHED: c_int = -17;
 const WRONG_ARGUMENT: c_int = -22;
 const NO_ROOM: c_int = -28;
+
+pub static ANY_SIGNALS: AtomicBool = AtomicBool::new(false);
 
 struct Item {
     number: c_int,
@@ -136,19 +141,24 @@ pub fn wake_pollers(process: Process) {
 }
 
 pub fn note_other_side_ready(is_it: impl Fn(&Kind) -> bool) {
-    if !waiting::is_anyone_napping() {
+    if !waiting::is_anyone_napping() && !ANY_SIGNALS.load(Relaxed) {
         return;
     }
+    let owner = Cell::new(None);
     for process in Process::alive() {
         let note = |open: &Arc<Open>| {
             let is_it = is_it(&open.kind);
             if is_it {
                 open.note_change();
+                owner.set(open.owner_to_signal().or(owner.get()));
             }
             is_it
         };
         if count(process, note) > 0 {
             wake_pollers(process);
         }
+    }
+    if let Some(owner) = owner.get() {
+        raise_for(owner, CHANGE);
     }
 }
