@@ -14,7 +14,7 @@ use crate::task::thread_pointer::{self, Facts};
 use crate::{acpi, console, log, mappings, signals, symbols, task, user};
 
 const DEBUG: usize = 1;
-const BREAKPOINT: usize = 3;
+pub const BREAKPOINT: usize = 3;
 const INVALID_OPCODE: usize = 6;
 const DOUBLE_FAULT: usize = 8;
 const PAGE_FAULT: usize = 14;
@@ -155,6 +155,9 @@ fn in_program(registers: &mut Registers) {
     {
         return;
     }
+    if signals::show_fault(registers, address) {
+        return;
+    }
     let (name, error, at) = (NAMES[vector], registers.err_code, registers.rip);
     // SAFETY: the structure is plain numbers.
     let before = unsafe { core::ptr::read(registers) };
@@ -239,13 +242,16 @@ pub fn in_kernel(registers: &Registers) -> ! {
 pub fn handle(registers: &mut Registers) {
     let is_from_program = is_from_ring_3(registers);
     match registers.int_no as usize {
-        BREAKPOINT if gdb::is_armed() => gdb::serve(registers),
-        BREAKPOINT => log!("[int] #BP breakpoint trap at rip={:#018x} (resuming)", registers.rip),
+        BREAKPOINT if !is_from_program && gdb::is_armed() => gdb::serve(registers),
+        BREAKPOINT if !is_from_program => {
+            log!("[int] #BP breakpoint trap at rip={:#018x} (resuming)", registers.rip)
+        }
         DEBUG if !is_from_program && gdb::is_armed() => {
             registers.rflags &= !SINGLE_STEP;
             gdb::serve(registers);
         }
         DEBUG if is_from_program => trace::step_was_taken(registers),
+        DEBUG if trace::is_hit_by_kernel() => {}
         _ if is_from_program => {
             task::enter_kernel();
             in_program(registers);

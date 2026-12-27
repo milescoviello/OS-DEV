@@ -1,11 +1,12 @@
 use core::ffi::{c_int, c_long};
 use core::sync::atomic::{AtomicBool, Ordering::Relaxed};
 
-use super::{MOST, Process};
+use super::{MOST, Process, tracees};
 use crate::cpu::Registers;
 use crate::lock::Lock;
 use crate::memory::PAGE;
-use crate::task::{self, Task};
+use crate::signals::{self, Signal};
+use crate::task::{self, Task, watchpoints};
 use crate::wait::{Waiters, wait_until_signal};
 use crate::{mappings, user};
 
@@ -145,7 +146,7 @@ fn ask_supervisor(process: Process, call: Call) -> Option<Answer> {
     answer
 }
 
-fn read_memory(process: Process, address: u64, out: &mut [u8]) -> usize {
+pub fn read_memory(process: Process, address: u64, out: &mut [u8]) -> usize {
     let mut len = 0;
     while len < out.len() {
         let at = address.wrapping_add(len as u64);
@@ -158,12 +159,12 @@ fn read_memory(process: Process, address: u64, out: &mut [u8]) -> usize {
     len
 }
 
-fn write_memory(process: Process, address: u64, data: &[u8]) -> usize {
+pub fn write_memory(process: Process, address: u64, data: &[u8], is_forced: bool) -> usize {
     let mut len = 0;
     while len < data.len() {
         let at = address.wrapping_add(len as u64);
         let part = ((PAGE - at % PAGE) as usize).min(data.len() - len);
-        if mappings::write_other(process, at, &data[len..][..part]).is_none() {
+        if mappings::write_other(process, at, &data[len..][..part], is_forced).is_none() {
             break;
         }
         len += part;
@@ -171,16 +172,19 @@ fn write_memory(process: Process, address: u64, data: &[u8]) -> usize {
     len
 }
 
-/// The caller's own memory is only touched while neither space is locked, so everything goes through a page here.
-fn exchange(id: c_int, address: u64, own: u64, len: u64, is_write: bool) -> Option<u64> {
+fn exchange_with_close(id: c_int, address: u64, own: u64, len: u64, is_write: bool) -> Option<u64> {
     let current = Process::current()?;
-    let other = Process::find(id).filter(|other| other.is_close_to(current))?;
+    exchange(Process::find(id).filter(|other| other.is_close_to(current))?, address, own, len, is_write)
+}
+
+/// The caller's own memory is only touched while neither space is locked, so everything goes through a page here.
+pub fn exchange(other: Process, address: u64, own: u64, len: u64, is_write: bool) -> Option<u64> {
     let mut done = 0;
     let mut page = [0; PAGE as usize];
     while done < len {
         let part = &mut page[..(len - done).min(PAGE) as usize];
         let moved = if is_write {
-            user::read(own + done, part).then(|| write_memory(other, address.wrapping_add(done), part))?
+            user::read(own + done, part).then(|| write_memory(other, address.wrapping_add(done), part, false))?
         } else {
             let read = read_memory(other, address.wrapping_add(done), part);
             user::write(own + done, &part[..read]).then_some(read)?
@@ -238,7 +242,7 @@ fn control(process: Process, request: c_long, address: u64, data: u64) -> Option
             let mut word = [0; 8];
             (read_memory(process, address, &mut word) == word.len()).then(|| c_long::from_ne_bytes(word))
         }
-        WRITE_WORD => (write_memory(process, address, &data.to_ne_bytes()) == size_of::<u64>()).then_some(0),
+        WRITE_WORD => (write_memory(process, address, &data.to_ne_bytes(), false) == size_of::<u64>()).then_some(0),
         GET_REGISTERS => get_registers(process, address).map(|()| 0),
         SET_REGISTERS => set_registers(process, address).map(|()| 0),
         GO_ON => {
@@ -277,10 +281,26 @@ fn on_step(process: Process, registers: &mut Registers) {
 }
 
 pub fn step_was_taken(registers: &mut Registers) {
+    let hit = watchpoints::take_hit();
+    if tracees::is_traced() {
+        return match hit {
+            Some(hit) => tracees::show_hit(registers, &hit),
+            None => tracees::show_step(registers),
+        };
+    }
     match Process::current() {
         Some(process) => on_step(process, registers),
         None => registers.rflags &= !STEP,
     }
+}
+
+/// The kernel reads and writes the memory of programs for them, and the CPU stops there, too.
+pub fn is_hit_by_kernel() -> bool {
+    let is_hit = watchpoints::take_hit().is_some();
+    if is_hit && let Some(trap) = Signal::new(TRAP) {
+        signals::send_to_own_thread(trap);
+    }
+    is_hit
 }
 
 pub fn steps(process: Process, out: &mut [u64]) -> usize {
@@ -340,11 +360,11 @@ pub fn ptrace(request: c_long, id: c_int, address: u64, data: u64) -> c_long {
 }
 
 pub fn process_vm_read(id: c_int, address: u64, own: u64, len: u64) -> c_long {
-    exchange(id, address, own, len, false).map_or(-1, |len| len as c_long)
+    exchange_with_close(id, address, own, len, false).map_or(-1, |len| len as c_long)
 }
 
 pub fn process_vm_write(id: c_int, address: u64, own: u64, len: u64) -> c_long {
-    exchange(id, address, own, len, true).map_or(-1, |len| len as c_long)
+    exchange_with_close(id, address, own, len, true).map_or(-1, |len| len as c_long)
 }
 
 pub fn watch_calls_of(call: c_int) -> c_long {

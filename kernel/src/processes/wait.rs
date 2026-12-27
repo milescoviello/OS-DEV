@@ -2,7 +2,7 @@ use core::ffi::c_int;
 use core::sync::atomic::Ordering::*;
 
 use super::usage::Used;
-use super::{MOST, Process, Stage, end, threads};
+use super::{MOST, Process, Stage, end, threads, tracees};
 use crate::descriptors;
 use crate::lock::{Lock, with_interrupts};
 use crate::signals::{self, CHILD, CONTINUE};
@@ -28,6 +28,7 @@ pub struct Wanted {
     pub sees_ends: bool,
     pub sees_stops: bool,
     pub sees_going_on: bool,
+    pub sees_traps: bool,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -35,6 +36,7 @@ pub enum Event {
     Ended { code: c_int, signal: c_int },
     Stopped(c_int),
     GoesOn,
+    Trapped(c_int),
 }
 
 pub struct Outcome {
@@ -59,8 +61,32 @@ impl Who {
 }
 
 impl Wanted {
-    pub const END_OF_ANY: Self =
-        Self { who: Who::Any, can_wait: true, stays: false, sees_ends: true, sees_stops: false, sees_going_on: false };
+    pub const END_OF_ANY: Self = Self {
+        who: Who::Any,
+        can_wait: true,
+        stays: false,
+        sees_ends: true,
+        sees_stops: false,
+        sees_going_on: false,
+        sees_traps: false,
+    };
+}
+
+impl Event {
+    pub fn of_status(status: c_int) -> Self {
+        Self::Ended { code: status >> 8 & 0xFF, signal: status & 0x7F }
+    }
+
+    pub fn status(self) -> c_int {
+        const STOPPED: c_int = 0x7F;
+        const GOES_ON: c_int = 0xFFFF;
+        match self {
+            Self::Ended { code, signal: 0 } => (code & 0xFF) << 8,
+            Self::Ended { signal, .. } => signal & 0x7F,
+            Self::Stopped(signal) | Self::Trapped(signal) => signal << 8 | STOPPED,
+            Self::GoesOn => GOES_ON,
+        }
+    }
 }
 
 enum Found {
@@ -82,6 +108,10 @@ pub fn child_changed(process: Process) {
     if let Some(parent) = parent_of(process) {
         WAITING.lock()[parent.slot()].wake();
     }
+}
+
+pub fn has_news(parent: Process) {
+    WAITING.lock()[parent.slot()].wake();
 }
 
 /// Until the child has replaced its program or ended.
@@ -120,7 +150,12 @@ pub fn wait_for_threads(process: Process) {
     }
 }
 
+fn event_of_end(process: Process) -> Event {
+    Event::Ended { code: process.0.exit_code.load(Relaxed), signal: process.end_signal() }
+}
+
 pub fn leave_result(process: Process) {
+    tracees::process_ends(process, event_of_end(process).status());
     let parent = parent_of(process);
     {
         let mut waiting = WAITING.lock();
@@ -137,15 +172,18 @@ pub fn leave_result(process: Process) {
 
 fn look(process: Process, wanted: &Wanted) -> Found {
     let mut waiting = WAITING.lock();
-    let mut found = Found::Nobody;
+    let mut found = match tracees::next_news(process, wanted) {
+        Some(Some((id, event))) => return Found::Outcome(Outcome { id, event, used: Used::default() }),
+        Some(None) => Found::Running,
+        None => Found::Nobody,
+    };
     for child in process.children().filter(|&child| wanted.who.is(child)) {
         if let Some(event) = child.take_news(wanted).filter(|_| !child.has_ended()) {
             return Found::Outcome(Outcome { id: child.id(), event, used: child.used() });
         }
         if child.is_zombie() && wanted.sees_ends {
-            let event = Event::Ended { code: child.0.exit_code.load(Relaxed), signal: child.end_signal() };
             let used = child.used().plus(child.used_by_children());
-            let result = Outcome { id: child.id(), event, used };
+            let result = Outcome { id: child.id(), event: event_of_end(child), used };
             if !wanted.stays {
                 process.0.used_by_children.add(used);
                 child.set_stage(Stage::Free);
@@ -212,6 +250,7 @@ pub fn wait_for_kind(process: Process, kind: c_int, id: c_int, options: c_int) -
         sees_ends: sees(ENDS),
         sees_stops: sees(STOPS),
         sees_going_on: sees(GOING_ON),
+        sees_traps: sees(STOPS),
     };
     wait(process, &wanted)
 }
@@ -219,6 +258,7 @@ pub fn wait_for_kind(process: Process, kind: c_int, id: c_int, options: c_int) -
 pub fn details(result: Option<&Outcome>) -> siginfo {
     const ENDED: c_int = 1;
     const KILLED: c_int = 2;
+    const TRAPPED: c_int = 4;
     const STOPPED: c_int = 5;
     const GOES_ON: c_int = 6;
     let none = siginfo { si_signo: CHILD.number(), si_errno: 0, si_code: 0, si_pid: 0, si_uid: 0, si_status: 0 };
@@ -227,6 +267,7 @@ pub fn details(result: Option<&Outcome>) -> siginfo {
         Event::Ended { code, signal: 0 } => (ENDED, code),
         Event::Ended { signal, .. } => (KILLED, signal),
         Event::Stopped(signal) => (STOPPED, signal),
+        Event::Trapped(status) => (TRAPPED, status),
         Event::GoesOn => (GOES_ON, CONTINUE.number()),
     };
     siginfo { si_code, si_pid: id, si_status, ..none }

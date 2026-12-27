@@ -22,6 +22,7 @@ mod status;
 mod system;
 mod terminals;
 mod time;
+mod tracing;
 pub mod waiting;
 
 use core::arch::x86_64::_rdtsc;
@@ -31,7 +32,8 @@ use crate::cpu::Registers;
 use crate::lock::with_interrupts;
 use crate::memory::flush;
 use crate::native_calls::Answer;
-use crate::processes::{Process, count_linux_call};
+use crate::processes::{Process, count_linux_call, tracees};
+use crate::task::Interrupted;
 use crate::{log, signals as deliver, task};
 use arguments::Arguments;
 pub use entry::{set_up_this_cpu, use_stack};
@@ -39,6 +41,7 @@ use errors::{EINTR, ENOSYS, Errno, START_AGAIN};
 pub use names::name;
 
 const MOST: usize = 512;
+const RETURN_FROM_HANDLER: usize = 15;
 
 #[derive(Clone, Copy)]
 pub struct Call {
@@ -84,6 +87,7 @@ static TABLE: [Option<Call>; MOST] = {
         system::CALLS,
         terminals::CALLS,
         time::CALLS,
+        tracing::CALLS,
         waiting::CALLS,
     ];
     let mut table = [None; MOST];
@@ -140,17 +144,30 @@ fn run(registers: &mut Registers) -> u64 {
 fn dispatch(registers: &mut Registers) {
     let Some(process) = Process::current() else { return };
     flush::pay();
-    count_linux_call(process, registers.rax as usize);
+    let is_made = !tracees::is_traced() || tracees::before_call(registers);
+    let call = registers.rax as usize;
+    if is_made {
+        deliver::no_handler_yet();
+        make_call(process, registers);
+    }
+    let has_own_result = is_made && call != RETURN_FROM_HANDLER;
+    let is_interrupted = has_own_result && [EINTR, START_AGAIN].map(Errno::word).contains(&registers.rax);
+    let goes_on_after_handler = registers.rax == START_AGAIN.word() || can_start_again(call, registers);
+    if tracees::is_traced() {
+        tracees::after_call(registers);
+    }
+    deliver::deliver_after_call(registers, is_interrupted.then_some(Interrupted { call, goes_on_after_handler }));
+}
+
+fn make_call(process: Process, registers: &mut Registers) {
     let number = registers.rax as usize;
+    count_linux_call(process, number);
     let order = record::start(process, registers);
     // SAFETY: reads a counter.
     let start = unsafe { _rdtsc() };
     registers.rax = run(registers);
     // SAFETY: as above.
     record::end(order, number, registers.rax, unsafe { _rdtsc() } - start);
-    let starts_again =
-        registers.rax == START_AGAIN.word() || registers.rax == EINTR.word() && can_start_again(number, registers);
-    deliver::deliver_after_call(registers, number, starts_again);
 }
 
 extern "C" fn handle(registers: &mut Registers) {

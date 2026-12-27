@@ -78,6 +78,7 @@ unsafe fn enter(next: &Task) {
     float_state::load(next);
     thread_pointer::load(next.fs_base);
     thread_pointer::load_second(next.gs_base);
+    watchpoints::load_for(next);
 }
 
 /// # Safety

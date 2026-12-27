@@ -6,24 +6,33 @@ use super::time::shown_usage;
 use super::{Arguments, backtrace, calls};
 use crate::processes::threads::{self, NewThread};
 use crate::processes::usage::Used;
-use crate::processes::wait::{Event, NoOutcome, Wanted, Who};
-use crate::processes::{Process, fork, wait};
+use crate::processes::wait::{NoOutcome, Wanted, Who};
+use crate::processes::{Process, fork, tracees, wait};
 use crate::signals::{Outcome, Signal, groups, send};
 use crate::{log, task};
 
 const SHARE_MEMORY: u64 = 0x100;
+const PARENT_WAITS: u64 = 0x4000;
 const THREAD: u64 = 0x1_0000;
+const SIGNAL_WHEN_IT_ENDS: u64 = 17;
 
 fn start(a: &Arguments, new: NewThread) -> Result<i64, Errno> {
     let process = a.process()?;
+    tracees::expect_child(new.flags);
     let shares_memory = new.flags & SHARE_MEMORY != 0;
     if new.stack == 0 {
         return if shares_memory { Err(ENOSYS) } else { fork::fork_here(process, a.registers).ok_or(EAGAIN) };
     }
     if new.flags & THREAD != 0 {
-        return threads::start_linux(process, a.registers, &new).map(i64::from).ok_or(EAGAIN);
+        let id = threads::start_linux(process, a.registers, &new).ok_or(EAGAIN)?;
+        tracees::show_child(id);
+        return Ok(id.into());
     }
     fork::fork_at(process, a.registers, new.stack, shares_memory).ok_or(EAGAIN)
+}
+
+fn fork(a: &Arguments, flags: u64) -> Result<i64, Errno> {
+    start(a, NewThread { flags, stack: 0, id_for_parent: 0, id_for_child: 0, thread_pointer: 0 })
 }
 
 fn clone(a: &Arguments) -> Result<i64, Errno> {
@@ -62,23 +71,13 @@ fn wait_for_child(a: &Arguments) -> Result<c_int, Errno> {
         can_wait: !a.flag(2, RETURNS),
         sees_stops: a.flag(2, STOPS),
         sees_going_on: a.flag(2, GOING_ON),
+        sees_traps: true,
         ..Wanted::END_OF_ANY
     };
     let Some(found) = wait::wait(process, &wanted)? else { return Ok(0) };
-    a.write_if_wanted(1, status_word(found.event))?;
+    a.write_if_wanted(1, found.event.status())?;
     a.write_if_wanted(3, shown_usage(&found.used))?;
     Ok(found.id)
-}
-
-fn status_word(event: Event) -> c_int {
-    const STOPPED: c_int = 0x7F;
-    const GOES_ON: c_int = 0xFFFF;
-    match event {
-        Event::Ended { code, signal: 0 } => (code & 0xFF) << 8,
-        Event::Ended { signal, .. } => signal & 0x7F,
-        Event::Stopped(signal) => signal << 8 | STOPPED,
-        Event::GoesOn => GOES_ON,
-    }
 }
 
 impl From<NoOutcome> for Errno {
@@ -111,7 +110,13 @@ fn wait_for_details(a: &Arguments) -> Result<(), Errno> {
 }
 
 fn end_thread(a: &Arguments) -> Result<(), Errno> {
-    if a.process()?.main_task() == task::current() { end(a) } else { threads::exit() }
+    if a.process()?.main_task() == task::current() {
+        return end(a);
+    }
+    let status = (a.int(0) & 0xFF) << 8;
+    tracees::show_end(status);
+    tracees::thread_ends(status);
+    threads::exit()
 }
 
 fn end(a: &Arguments) -> Result<(), Errno> {
@@ -122,6 +127,7 @@ fn end(a: &Arguments) -> Result<(), Errno> {
     if a.has(0) {
         record::print_recent("a non-zero exit", Of::Everyone, 20);
     }
+    tracees::show_end((a.int(0) & 0xFF) << 8);
     process.exit(a.int(0))
 }
 
@@ -184,8 +190,8 @@ fn compare(a: &Arguments) -> Result<c_int, Errno> {
 calls! {
     getpid 39 |a| => a.process()?.id();
     clone 56 |a| => clone(a)?;
-    fork 57 |a| => fork::fork_here(a.process()?, a.registers).ok_or(EAGAIN)?;
-    vfork 58 |a| => fork::fork_here(a.process()?, a.registers).ok_or(EAGAIN)?;
+    fork 57 |a| => fork(a, SIGNAL_WHEN_IT_ENDS)?;
+    vfork 58 |a| => fork(a, SIGNAL_WHEN_IT_ENDS | PARENT_WAITS)?;
     exit 60 |a| => end_thread(a)?;
     wait4 61 |a| => wait_for_child(a)?;
     kill 62 |a| => send_to(a, a.int(0), a.int(1))?;
@@ -196,7 +202,10 @@ calls! {
     getpgid 121 |a| => known(groups::getpgid(a.int(0)))?;
     getsid 124 |a| => known(groups::getsid(a.int(0)))?;
     gettid 186 |_a| => task::id();
-    tkill 200 |a| => send_to_thread(a, 0, a.int(0), a.int(1))?;
+    tkill 200 |a| => {
+        let process = Process::with_thread(a.int(0)).ok_or(ESRCH)?;
+        send_to_thread(a, process.id(), a.int(0), a.int(1))?;
+    };
     set_tid_address 218 |a| => threads::set_tid_address(a.word(0));
     exit_group 231 |a| => end(a)?;
     tgkill 234 |a| => send_to_thread(a, a.int(0), a.int(1), a.int(2))?;

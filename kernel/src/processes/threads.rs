@@ -4,13 +4,13 @@ use core::ptr::null_mut;
 use core::sync::atomic::Ordering::*;
 
 use super::usage::Used;
-use super::{Process, TASKS_STAY, next_id};
+use super::{Process, TASKS_STAY, next_id, tracees};
 use crate::cpu::Registers;
 use crate::lock::{TaskLock, with_interrupts};
 use crate::task::new::{Plan, create, free};
 use crate::task::thread_pointer;
 use crate::task::{self, Task};
-use crate::{futex, log, user};
+use crate::{futex, log, signals, user};
 
 const STACK_SIZE: u64 = 256 * 1024;
 const INTERRUPTS_ON: u64 = 1 << 9;
@@ -29,6 +29,9 @@ unsafe extern "C" {
 unsafe extern "C" fn enter_program(start: *mut c_void) {
     // SAFETY: `add_task` passes a box, and only to this task.
     let mut start = *unsafe { Box::from_raw(start.cast::<Registers>()) };
+    if tracees::is_traced() {
+        signals::deliver_pending(&mut start);
+    }
     // SAFETY: these are the registers of a program, which its system call checked.
     unsafe { iret_to_user(&raw mut start) }
 }
@@ -102,6 +105,7 @@ fn start(process: Process, start: Registers, prepare: impl FnOnce(&mut Task)) ->
     let id = next_id();
     new.id = id;
     prepare(new);
+    tracees::inherit(process, new);
     set_place(process, place, new);
     if !process.is_stopped() {
         task::resume(new);

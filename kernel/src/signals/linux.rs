@@ -8,8 +8,7 @@ use crate::cpu::fpu;
 use crate::cpu::segments::{USER_CODE, USER_DATA};
 use crate::log;
 use crate::processes::Process;
-use crate::task::Task;
-use crate::task::float_state;
+use crate::task::{Interrupted, Task, float_state};
 use crate::user;
 
 const RED_ZONE: u64 = 128;
@@ -72,7 +71,7 @@ fn start_again(now: &mut Registers, call: usize) {
 
 /// Without a handler the program must not notice that something interrupted its call.
 pub fn start_call_again(task: &mut Task, now: &mut Registers) {
-    if let Some(call) = task.interrupted_call.take() {
+    if let Some(Interrupted { call, .. }) = task.interrupted_call.take() {
         start_again(now, call);
     }
 }
@@ -98,8 +97,8 @@ pub fn enter(process: Process, task: &mut Task, now: &mut Registers, signal: Sig
     if !user::prepare_write(address, (float_state + room).wrapping_sub(address)) {
         return None;
     }
-    let interrupted = task.interrupted_call.take();
-    if let Some(call) = interrupted.filter(|_| action.flags & STARTS_CALLS_AGAIN != 0) {
+    let interrupted = task.interrupted_call.take().filter(|interrupted| interrupted.goes_on_after_handler);
+    if let Some(Interrupted { call, .. }) = interrupted.filter(|_| action.flags & STARTS_CALLS_AGAIN != 0) {
         start_again(now, call);
     }
     let (code, details) = match &fault {
@@ -132,7 +131,7 @@ pub fn enter(process: Process, task: &mut Task, now: &mut Registers, signal: Sig
     if action.flags & ACTS_ONCE != 0 {
         with(process, |signals| signals.action(signal).handler = DEFAULT.handler);
     }
-    task.sig_in = 0;
+    (task.sig_in, task.has_entered_handler) = (0, true);
     Some(())
 }
 

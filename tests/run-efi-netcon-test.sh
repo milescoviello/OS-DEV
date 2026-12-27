@@ -33,7 +33,7 @@ make usb USB="$TMP/usb" >/dev/null 2>&1 || { echo "FAIL: make usb"; exit 1; }
 cp "$VARS" "$TMP/vars.fd"
 
 echo "booting through GRUB (multiboot2) under OVMF, host->guest :$HPORT -> :2323..."
-timeout -s KILL 90 "$QEMU" -accel kvm -accel tcg -machine q35 -m 256M -snapshot -no-reboot -no-shutdown \
+timeout -s KILL 90 "$QEMU" -accel kvm -accel tcg -machine q35 -m 512M -snapshot -no-reboot -no-shutdown \
     -drive if=pflash,format=raw,readonly=on,file="$OVMF" \
     -drive if=pflash,format=raw,file="$TMP/vars.fd" \
     -drive file=fat:"$TMP/usb",format=raw \

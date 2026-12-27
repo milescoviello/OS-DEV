@@ -15,13 +15,13 @@ use crate::lock::Lock;
 use crate::processes::{MOST as MOST_PROCESSES, Process};
 use crate::task::Task;
 pub use deliver::{
-    deliver_after_call, deliver_for_fault, deliver_pending, deliver_then_mask, is_any_deliverable, leave_handler,
-    wait_for_one, wait_with_mask,
+    deliver_after_call, deliver_for_fault, deliver_pending, deliver_then_mask, give, is_any_deliverable, leave_handler,
+    no_handler_yet, show_fault, wait_for_one, wait_with_mask,
 };
 pub use groups::{foreground, send_to_group};
 pub use send::{
-    Outcome, first_for_descriptor, has_for_descriptor, raise_own, read_for_descriptor, refuse_behind, send,
-    send_or_end, take_for_descriptor, want_by_descriptor,
+    Outcome, first_for_descriptor, has_for_descriptor, mark_for, raise_own, read_for_descriptor, refuse_behind, send,
+    send_or_end, send_to_own_thread, take_for_descriptor, want_by_descriptor,
 };
 pub use settings::{fork, has_action, ignores_stops, start, start_task};
 
@@ -29,7 +29,7 @@ const COUNT: usize = 65;
 const IGNORE: u64 = 1;
 const MOST_QUEUED: usize = 32;
 
-const KILL: Signal = Signal(9);
+pub const KILL: Signal = Signal(9);
 pub const CONTINUE: Signal = Signal(18);
 pub const STOP: Signal = Signal(19);
 pub const STOP_FROM_TERMINAL: Signal = Signal(20);

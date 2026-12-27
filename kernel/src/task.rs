@@ -11,6 +11,7 @@ mod switch;
 mod tests;
 pub mod thread_pointer;
 pub mod threads;
+pub mod watchpoints;
 
 use core::ffi::{c_char, c_int};
 use core::ptr::null_mut;
@@ -19,11 +20,11 @@ use core::sync::atomic::{AtomicBool, AtomicI32, AtomicPtr, AtomicU64, Ordering::
 pub use account::{count_tick, sample_load, watch_stack};
 pub use float_state::use_whole as use_whole_float_state;
 pub use new::adopt_this_cpu;
-pub use record::Task;
+pub use record::{Interrupted, Task};
 #[cfg(test)]
 pub use sleep::WouldWait;
 pub use sleep::{forget_wake, sleep_ms, sleep_until_woken, wait as block, wait_only_shortly, wake, wake_sleepers};
-pub use stop::{enter_kernel, free_gone, is_gone, leave_kernel, pause, report, resume, stop};
+pub use stop::{enter_kernel, free_gone, is_gone, is_off_its_stack, leave_kernel, pause, report, resume, stop};
 pub use switch::{change_tables, exit, give_way, give_way_to_all, reschedule, tick};
 pub use thread_pointer::{REPAIRS, repair as repair_thread_pointer};
 

@@ -5,8 +5,8 @@ use super::errors::*;
 use super::{Arguments, calls, paths};
 use crate::descriptors::programs::name_of;
 use crate::files::{self, Path};
-use crate::processes::{Process, exec};
-use crate::{log, timer, user};
+use crate::processes::{Process, exec, tracees};
+use crate::{log, task, timer, user};
 
 pub static CLAUDE_STARTED_MS: AtomicU64 = AtomicU64::new(0);
 
@@ -84,10 +84,15 @@ fn execute(a: &mut Arguments, path: Path, arguments_at: usize) -> Result<(), Err
         CLAUDE_STARTED_MS.store(timer::ms(), Relaxed);
     }
     log!("[exec] pid {} -> {shown} ({} arguments)", process.id(), arguments.len());
+    let id = task::id();
     exec::linux(process, path.bytes(), arguments, variables, a.registers()).ok_or_else(|| {
         log!("[linux] pid {} could not run {shown}", process.id());
         ENOEXEC
-    })
+    })?;
+    if tracees::is_traced() {
+        tracees::show_program(id);
+    }
+    Ok(())
 }
 
 calls! {

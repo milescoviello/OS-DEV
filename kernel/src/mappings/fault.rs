@@ -205,25 +205,59 @@ pub fn handle(address: u64, error: u64) -> bool {
     true
 }
 
-/// Makes the byte present for an access by another process, and says where it is. A file is not read for that.
-fn find_for_other(process: Process, space: &Space, address: u64, access: u8) -> Option<u64> {
+/// The space is not locked while a file is read, so the byte can be gone again, and this tries more than once.
+fn prepare_for_other(process: Process, address: u64, access: u8) -> Option<()> {
+    const TRIES: usize = 3;
     let root = root_of(process);
-    let is_done = matches!(resolve(process, space, root, address, access), Step::Done);
-    is_done.then(|| tables::translate(root, address))?
+    (0..TRIES).find_map(|_| {
+        let step = resolve(process, &space(process), root, address, access);
+        match step {
+            Step::Done => Some(Some(())),
+            Step::ReadFile(mapping) => fill::one_page(process, &mapping, page_of(address)).is_none().then_some(None),
+            Step::Refused | Step::AskProgram => Some(None),
+        }
+    })?
+}
+
+/// A debugger changes code, which the program itself may not and other programs share.
+fn take_own_copy(process: Process, page: u64) -> Option<()> {
+    let _space = space(process);
+    let (_, entry) = tables::pages(root_of(process), page..page + PAGE).next()?;
+    let value = entry.load(Relaxed);
+    let old = value & ADDRESS;
+    if value & PRESENT == 0 || value & HUGE != 0 {
+        return None;
+    }
+    if frames::is_counted(old) && !frames::has_others(old) {
+        return Some(());
+    }
+    let new = Frame::new()?;
+    // SAFETY: both frames are mapped in the window, and nobody else knows the new one.
+    unsafe { window::<u8>(new.address()).copy_from_nonoverlapping(window(old), PAGE as usize) };
+    entry.store(new.into_address() | value & !ADDRESS, Release);
+    Leaving::new(process).add(old);
+    Some(())
 }
 
 /// The caller stays inside one page.
 pub fn read_other(process: Process, address: u64, out: &mut [u8]) -> Option<()> {
-    let space = space(process);
-    let from = find_for_other(process, &space, address, READ)?;
+    prepare_for_other(process, address, READ)?;
+    let _space = space(process);
+    let from = tables::translate(root_of(process), address)?;
     // SAFETY: the page stays while the space is locked, and the window maps it.
     unsafe { window::<u8>(from).copy_to_nonoverlapping(out.as_mut_ptr(), out.len()) };
     Some(())
 }
 
-pub fn write_other(process: Process, address: u64, data: &[u8]) -> Option<()> {
-    let space = space(process);
-    let to = find_for_other(process, &space, address, WRITE)?;
+pub fn write_other(process: Process, address: u64, data: &[u8], is_forced: bool) -> Option<()> {
+    if prepare_for_other(process, address, WRITE).is_none() {
+        let is_shared = space(process).ranges.find(address)?.is_shared;
+        (is_forced && !is_shared).then_some(())?;
+        prepare_for_other(process, address, READ)?;
+        take_own_copy(process, page_of(address))?;
+    }
+    let _space = space(process);
+    let to = tables::translate(root_of(process), address)?;
     // The process can run on another CPU, which still knows the page that was shared.
     flush::others_forget();
     // SAFETY: as in `read_other`.

@@ -2,7 +2,7 @@ use core::ffi::c_long;
 use core::sync::atomic::Ordering::*;
 
 use super::limits::{self, Limit};
-use super::{Process, Stage, end, names, rights, threads, wait, waiting_windows};
+use super::{Process, Stage, end, names, rights, threads, tracees, wait, waiting_windows};
 use crate::cpu::Registers;
 use crate::files::directory;
 use crate::task::{self, Task};
@@ -30,6 +30,7 @@ fn copy(child: Process, parent: Process) -> Option<()> {
         number.store(from.load(Relaxed), Relaxed);
     }
     own.umask.store(of.umask.load(Relaxed), Relaxed);
+    child.set_personality(parent.personality());
     for (number, from) in [(&own.heap_end, &of.heap_end), (&own.entry, &of.entry), (&own.first_stack, &of.first_stack)]
     {
         number.store(from.load(Relaxed), Relaxed);
@@ -64,9 +65,11 @@ fn fork(parent: Process, start: Registers, waits_at: Option<u64>) -> Option<c_lo
     child.0.holds_parent.store(waits_at.is_some(), Release);
     child.live(task);
     waiting_windows::add(child);
+    tracees::show_child(id);
     if waits_at.is_some() {
         wait::wait_for_release(parent, child);
         child.give_back_stack();
+        tracees::show_end_of_wait(id);
     }
     Some(id.into())
 }

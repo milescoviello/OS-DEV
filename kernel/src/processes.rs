@@ -19,6 +19,7 @@ pub mod stops;
 pub mod tests;
 pub mod threads;
 pub mod trace;
+pub mod tracees;
 pub mod usage;
 pub mod wait;
 pub mod waiting_windows;
@@ -71,6 +72,7 @@ struct Place {
     stage: AtomicU8,
     is_killed: AtomicBool,
     is_linux: AtomicBool,
+    is_traced: AtomicBool,
     runs_program_of_parent: AtomicBool,
     holds_parent: AtomicBool,
     id: AtomicI32,
@@ -97,6 +99,7 @@ struct Place {
     used_by_ended_threads: usage::Sum,
     used_by_children: usage::Sum,
     umask: AtomicU64,
+    personality: AtomicU32,
     left_there: Lock<Vec<u8>>,
 }
 
@@ -139,6 +142,7 @@ impl Place {
         stage: AtomicU8::new(Stage::Free as u8),
         is_killed: AtomicBool::new(false),
         is_linux: AtomicBool::new(false),
+        is_traced: AtomicBool::new(false),
         runs_program_of_parent: AtomicBool::new(false),
         holds_parent: AtomicBool::new(false),
         id: AtomicI32::new(0),
@@ -165,11 +169,12 @@ impl Place {
         used_by_ended_threads: usage::Sum::new(),
         used_by_children: usage::Sum::new(),
         umask: AtomicU64::new(USUAL_UMASK),
+        personality: AtomicU32::new(0),
         left_there: Lock::new(Vec::new()),
     };
 
     fn reset(&self, id: c_int) {
-        for flag in [&self.is_killed, &self.is_linux, &self.holds_parent] {
+        for flag in [&self.is_killed, &self.is_linux, &self.is_traced, &self.holds_parent] {
             flag.store(false, Relaxed);
         }
         for number in [
@@ -224,6 +229,10 @@ impl Process {
         Self::all().find(|process| process.id() == id)
     }
 
+    pub fn with_thread(id: c_int) -> Option<Self> {
+        Self::alive().find(|process| process.with_tasks(|tasks| tasks.filter(|task| task.id == id).count()) > 0)
+    }
+
     pub fn find_or_current(id: c_int) -> Option<Self> {
         if id == 0 { Self::current() } else { Self::find(id) }
     }
@@ -240,6 +249,7 @@ impl Process {
         self.0.used_by_ended_threads.start();
         self.0.used_by_children.start();
         self.0.umask.store(USUAL_UMASK, Relaxed);
+        self.0.personality.store(0, Relaxed);
         self.0.terminal.store(NO_TERMINAL, Relaxed);
         limits::start(self);
         rights::start(self);
@@ -253,6 +263,7 @@ impl Process {
 
     fn live(self, main: &mut Task) {
         main.id = self.id();
+        tracees::inherit(self, main);
         self.0.main.store(main, Release);
         self.set_stage(Stage::Alive);
         task::resume(main);
@@ -381,6 +392,10 @@ impl Process {
         Self::all().filter(move |process| process.parent() == id)
     }
 
+    pub fn is_traced(self) -> bool {
+        self.0.is_traced.load(Acquire)
+    }
+
     pub fn is_linux(self) -> bool {
         self.0.is_linux.load(Relaxed)
     }
@@ -452,6 +467,14 @@ impl Process {
 
     pub fn change_umask(self, umask: u64) -> u64 {
         self.0.umask.swap(umask, Relaxed)
+    }
+
+    pub fn personality(self) -> u32 {
+        self.0.personality.load(Relaxed)
+    }
+
+    pub fn set_personality(self, personality: u32) {
+        self.0.personality.store(personality, Relaxed);
     }
 
     fn tasks(self) -> impl Iterator<Item = *mut Task> {

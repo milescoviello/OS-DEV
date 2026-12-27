@@ -3,7 +3,7 @@ use core::sync::atomic::Ordering::*;
 
 use super::load::{self, File, Loaded};
 use super::names::ROOM_FOR_ARGUMENT;
-use super::{MOST, Process, embedded, names, screen, threads, wait};
+use super::{MOST, Process, embedded, names, screen, threads, tracees, wait};
 use crate::cpu::Registers;
 use crate::lock::Lock;
 use crate::memory::space;
@@ -27,10 +27,12 @@ pub fn forget(process: Process) {
 }
 
 fn end_others(process: Process) {
+    let id = task::id();
     threads::stop_others(process);
     wait::wait_for_threads(process);
     threads::free_others(process);
     threads::become_main(process);
+    tracees::threads_end(process, id);
 }
 
 /// The new program is complete, so nothing can fail once the old one is gone.
@@ -49,6 +51,7 @@ fn replace(process: Process, loaded: Loaded, caller: &mut Registers) -> Option<(
     process.release_parent();
     signals::start(process);
     signals::start_task();
+    task::watchpoints::forget_own();
     task::thread_pointer::change_second(0)?;
     screen::forget(process);
     descriptors::end_at_exec(process);
