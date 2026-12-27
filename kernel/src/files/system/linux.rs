@@ -3,7 +3,7 @@ use core::fmt::{self, Write};
 
 use super::process::{Process, Usage};
 use crate::memory::PAGE;
-use crate::processes::{self, activity, names};
+use crate::processes::{self, activity, names, tracees};
 use crate::task::Task;
 use crate::{cpu, mappings, timer};
 
@@ -22,21 +22,28 @@ pub fn short_name(process: processes::Process) -> Vec<u8> {
 }
 
 impl Process {
+    fn state_letter(&self) -> char {
+        if tracees::is_stopped(self.id()) { 't' } else { self.letter() }
+    }
+
     pub fn linux_status(&self, usage: &Usage, out: &mut impl Write) -> fmt::Result {
         const KIB: u64 = 1024;
         let process = self.process();
         let name = short_name(process);
         writeln!(out, "Name:\t{}\nUmask:\t{:04o}", name.escape_ascii(), process.umask())?;
-        let state = self.letter();
+        let state = self.state_letter();
         let long = match state {
+            't' => "tracing stop",
             'R' => "running",
             'T' => "stopped",
             'Z' => "zombie",
             _ => "sleeping",
         };
         let (id, threads) = (process.id(), process.with_tasks(|tasks| tasks.count()));
-        writeln!(out, "State:\t{state} ({long})\nTgid:\t{id}\nNgid:\t0\nPid:\t{id}\nPPid:\t{}", process.parent())?;
-        writeln!(out, "TracerPid:\t0\nUid:\t0\t0\t0\t0\nGid:\t0\t0\t0\t0\nFDSize:\t1024\nGroups:\t0")?;
+        let (thread, parent) = (self.id(), process.parent());
+        writeln!(out, "State:\t{state} ({long})\nTgid:\t{id}\nNgid:\t0\nPid:\t{thread}\nPPid:\t{parent}")?;
+        writeln!(out, "TracerPid:\t{}", tracees::tracer_of(thread))?;
+        writeln!(out, "Uid:\t0\t0\t0\t0\nGid:\t0\t0\t0\t0\nFDSize:\t1024\nGroups:\t0")?;
         writeln!(out, "VmSize:\t{:8} kB", mappings::bytes(process) / KIB)?;
         writeln!(out, "VmRSS:\t{:8} kB\nVmData:\t{:8} kB", usage.resident * PAGE / KIB, usage.heap_bytes / KIB)?;
         writeln!(out, "Threads:\t{threads}\nCpus_allowed_list:\t0-{}", cpu::count() - 1)
@@ -57,7 +64,7 @@ impl Process {
         });
         let start = process.start_ms() / timer::TICK_MS;
         let name = short_name(process);
-        write!(out, "{} ({}) {} ", process.id(), name.escape_ascii(), self.letter())?;
+        write!(out, "{} ({}) {} ", self.id(), name.escape_ascii(), self.state_letter())?;
         write!(out, "{} {} {} {terminal} -1 0 ", process.parent(), process.group(), process.session())?;
         write!(out, "{minor} 0 {major} 0 {} {} {} {} ", own[0], own[1], children[0], children[1])?;
         write!(out, "{} {nice} {threads} 0 {start} ", 20 + nice)?;

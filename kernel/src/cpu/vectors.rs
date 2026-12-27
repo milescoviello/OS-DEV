@@ -2,6 +2,7 @@ use core::arch::{asm, global_asm, naked_asm};
 use core::mem::offset_of;
 use core::sync::atomic::{AtomicU64, Ordering::Relaxed};
 
+use super::fault;
 use super::interrupt::{self, dispatch};
 use super::segments::{KERNEL_CODE, TablePointer, USER_DATA};
 use crate::cpu::Registers;
@@ -116,7 +117,8 @@ fn gate(handler: u64, kind: u64, stack: u64) -> [u64; 2] {
 pub fn fill() {
     for vector in interrupt::used_vectors() {
         let handler = (&raw const vector_stubs).addr() + vector * STUB_SIZE;
-        let kind = if vector == interrupt::SYSTEM_CALL { INTERRUPT_GATE | RING_3_MAY_CALL } else { INTERRUPT_GATE };
+        let is_for_programs = matches!(vector, interrupt::SYSTEM_CALL | fault::BREAKPOINT);
+        let kind = if is_for_programs { INTERRUPT_GATE | RING_3_MAY_CALL } else { INTERRUPT_GATE };
         let stack = match vector {
             DOUBLE_FAULT => DOUBLE_FAULT_STACK,
             interrupt::NON_MASKABLE => NON_MASKABLE_STACK,

@@ -96,6 +96,11 @@ pub fn load(task: &Task) {
 
 /// The CPU faults when it loads control bits or header words that it does not know, and `state` comes from a program.
 fn install(task: &Task, state: Option<&[u8]>, is_small: bool) {
+    put(task, state, is_small);
+    load(task);
+}
+
+fn put(task: &Task, state: Option<&[u8]>, is_small: bool) {
     let Some(area) = area(task) else { return };
     let size = SIZE.load(Relaxed);
     let _interrupts = NoInterrupts::new();
@@ -119,7 +124,17 @@ fn install(task: &Task, state: Option<&[u8]>, is_small: bool) {
             rest.fill(0);
         }
     }
-    load(task);
+}
+
+/// `task` is off its CPU, so all of its state is in memory.
+pub fn of_stopped(task: &Task) -> Option<&[u8]> {
+    // SAFETY: the task owns the area, which has this size.
+    area(task).map(|area| unsafe { core::slice::from_raw_parts(area.cast(), size()) })
+}
+
+/// As for `of_stopped`. The task loads it when it runs again.
+pub fn change_stopped(task: &Task, state: &[u8]) {
+    put(task, Some(state), state.len() <= SMALLEST);
 }
 
 pub fn size() -> usize {

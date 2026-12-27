@@ -15,7 +15,42 @@ pub enum Outcome {
     Kills,
 }
 
+/// The tracer sees every signal, also one that the program ignores, and decides what becomes of it.
+fn leave_to_tracer(process: Process, signal: Signal) -> bool {
+    if signal == KILL || !process.is_traced() {
+        return false;
+    }
+    pending(process).fetch_or(signal.bit(), AcqRel);
+    wake_threads(process, signal);
+    true
+}
+
+fn wake_threads(process: Process, signal: Signal) {
+    process.with_tasks(|tasks| {
+        for thread in tasks.filter(|task| !signal.is_in(task.sig_blocked)) {
+            // SAFETY: the task stays, and waking one that has ended does nothing.
+            unsafe { task::wake(core::ptr::from_ref(thread).cast_mut()) };
+        }
+    });
+}
+
+/// The caller keeps the task from being freed.
+pub fn mark_for(task: &Task, signal: Signal) {
+    pending_of(task).fetch_or(signal.bit(), AcqRel);
+    // SAFETY: the task stays, as the caller promises.
+    unsafe { task::wake(core::ptr::from_ref(task).cast_mut()) };
+}
+
+pub fn send_to_own_thread(signal: Signal) {
+    if let Some(task) = own_task() {
+        pending_of(task).fetch_or(signal.bit(), AcqRel);
+    }
+}
+
 fn stop_or_continue(process: Process, signal: Signal, note: &str) -> bool {
+    if leave_to_tracer(process, signal) {
+        return true;
+    }
     if signal == CONTINUE {
         process.go_on();
         return !with(process, |signals| signals.is_wanted(signal));
@@ -46,16 +81,14 @@ pub fn send(process: Process, signal: Signal) {
     }
     pending(process).fetch_or(signal.bit(), AcqRel);
     process.wake();
-    process.with_tasks(|tasks| {
-        for thread in tasks.filter(|task| !signal.is_in(task.sig_blocked)) {
-            // SAFETY: the task stays, and waking one that has ended does nothing.
-            unsafe { task::wake(core::ptr::from_ref(thread).cast_mut()) };
-        }
-    });
+    wake_threads(process, signal);
 }
 
 /// A signal that the process neither handles nor ignores does what it does by default.
 pub fn send_or_end(process: Process, signal: Signal) {
+    if leave_to_tracer(process, signal) {
+        return;
+    }
     if signal.ends_the_process() && !with(process, |signals| signals.is_wanted(signal)) {
         process.kill_by(signal.number());
     } else {
@@ -64,6 +97,9 @@ pub fn send_or_end(process: Process, signal: Signal) {
 }
 
 pub fn send_with_value(process: Process, sent: Sent) -> Option<()> {
+    if process.is_traced() {
+        with(process, |signals| signals.queue.push(sent)).then_some(())?;
+    }
     if stop_or_continue(process, sent.signal, " (queued)") {
         return Some(());
     }
@@ -140,6 +176,12 @@ fn raise_everywhere(signal: Signal) -> Option<Outcome> {
 }
 
 fn raise_for_task(process: Process, id: c_int, signal: Signal) -> Option<Outcome> {
+    if process.is_traced() && signal != KILL {
+        let mark = |found: &Task| pending_of(found).fetch_or(signal.bit(), AcqRel);
+        process.with_tasks(|tasks| tasks.filter(|task| task.id == id).map(mark).last())?;
+        wake_threads(process, signal);
+        return Some(Outcome::Done);
+    }
     if signal.stops_the_process() || signal == CONTINUE {
         (process.with_tasks(|tasks| tasks.filter(|task| task.id == id).count()) > 0).then_some(())?;
         return Some(raise(process, signal));

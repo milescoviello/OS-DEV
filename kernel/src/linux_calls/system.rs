@@ -126,6 +126,16 @@ fn set_capabilities(a: &Arguments) -> Result<(), Errno> {
     wanted.iter().all(|&byte| byte == 0).then_some(()).ok_or(EPERM)
 }
 
+fn change_personality(a: &Arguments) -> Result<u64, Errno> {
+    const ONLY_ASKS: u32 = u32::MAX;
+    let (process, wanted) = (a.process()?, a.word(0) as u32);
+    let before = process.personality();
+    if wanted != ONLY_ASKS {
+        process.set_personality(wanted);
+    }
+    Ok(before.into())
+}
+
 calls! {
     uname 63 |a| => describe_system(a)?;
     sysinfo 99 |a| => describe_memory(a)?;
@@ -137,7 +147,7 @@ calls! {
     getresgid 120 |a| => no_ids(a);
     capget 125 |a| => print_capabilities(a)?;
     capset 126 |a| => set_capabilities(a)?;
-    personality 135 |_a| => ();
+    personality 135 |a| => change_personality(a)?;
     getpriority 140 |_a| => 20;
     setpriority 141 |_a| => ();
     sched_setparam 142 |_a| => ();

@@ -20,6 +20,7 @@ use core::fmt::{self, Write};
 use process::Process;
 use window::Window;
 
+use crate::processes::trace::{read_memory, write_memory};
 use crate::processes::{self, memory_use, names};
 use crate::signals;
 use crate::start::{next, trial};
@@ -218,7 +219,7 @@ fn is_process(directory: &[u8]) -> bool {
 }
 
 fn list_processes(show: &mut dyn FnMut(&Entry) -> bool) -> bool {
-    let ids = processes::Process::alive().map(process::shown_id);
+    let ids = processes::Process::alive().map(processes::Process::id);
     let mut ids = ids.map(|id| show(&Entry { is_directory: true, ..Entry::new(id.to_string().as_bytes(), 0) }));
     ids.all(|goes_on| goes_on) && show(&Entry { is_directory: true, ..Entry::new(b"self", 0) })
 }
@@ -386,6 +387,38 @@ fn write_device(name: &[u8], data: &[u8]) -> Option<()> {
     Some(())
 }
 
+/// The caller's buffer can lie in the memory that is locked meanwhile, so everything goes through a page here.
+fn read_memory_of(process: processes::Process, address: u64, out: &mut [u8]) -> Option<usize> {
+    let mut part = [0; 4096];
+    let mut done = 0;
+    while done < out.len() {
+        let part = &mut part[..(out.len() - done).min(4096)];
+        let len = read_memory(process, address.checked_add(done as u64)?, part);
+        out[done..done + len].copy_from_slice(&part[..len]);
+        done += len;
+        if len < part.len() {
+            break;
+        }
+    }
+    (done > 0 || out.is_empty()).then_some(done)
+}
+
+fn write_memory_of(path: &[u8], address: u64, data: &[u8]) -> Option<usize> {
+    let (id, _) = process::split(path.strip_prefix(b"/proc/")?).filter(|(_, file)| *file == b"mem")?;
+    let mut part = [0; 4096];
+    let mut done = 0;
+    for data in data.chunks(part.len()) {
+        let part = &mut part[..data.len()];
+        part.copy_from_slice(data);
+        let len = write_memory(Process::find(id)?.process(), address.checked_add(done as u64)?, part, true);
+        done += len;
+        if len < part.len() {
+            break;
+        }
+    }
+    (done > 0).then_some(done)
+}
+
 fn read_signals(process: &Process, out: &mut [u8]) -> Option<usize> {
     if !process.is_running() {
         return None;
@@ -406,6 +439,7 @@ impl FileSystem for System {
             Node::Process(id, file) => Process::find(id).and_then(|process| match file {
                 b"sigfd" => read_signals(&process, out),
                 b"ctl" => None,
+                b"mem" => read_memory_of(process.process(), offset, out),
                 _ => Some(Window::fill(offset, out, |out| process.print(file, out))),
             }),
             Node::Directory | Node::Link(_) => None,
@@ -426,6 +460,7 @@ impl FileSystem for System {
             Node::Link(target) => Status { size: target.len() as u64, ..Status::new(Kind::Link, 0o777) },
             Node::Device { number } => Status { device: number, ..Status::new(Kind::Device, 0o666) },
             Node::Tree { is_setting: true, .. } => Status::new(Kind::File, 0o644),
+            Node::Process(_, b"mem") => Status::new(Kind::File, 0o600),
             Node::Kernel(_) | Node::Hardware(_) | Node::Tree { .. } | Node::Process(..) => {
                 Status::new(Kind::File, 0o444)
             }
@@ -498,7 +533,10 @@ impl FileSystem for System {
         done.map(|()| data.len()).ok_or(Error::Failed)
     }
 
-    fn write_at(&self, path: &Path, _: u64, data: &[u8]) -> Result<usize> {
+    fn write_at(&self, path: &Path, offset: u64, data: &[u8]) -> Result<usize> {
+        if let Some(len) = write_memory_of(path.bytes(), offset, data) {
+            return Ok(len);
+        }
         self.write(path, data)
     }
 

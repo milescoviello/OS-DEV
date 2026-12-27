@@ -51,7 +51,7 @@ fn filled_at(filled: Option<u64>, offset: u64, len: u64) -> u64 {
 
 impl Space {
     /// The space was free while the file was read, so another thread can have changed the mapping or filled the page.
-    fn put_page(&mut self, page: u64, source: (&Mapping, &Path), frame: Frame) -> Option<()> {
+    fn put_page(&mut self, root: u64, page: u64, source: (&Mapping, &Path), frame: Frame) -> Option<()> {
         let (before, path) = source;
         let Some(mapping) = self.ranges.find(page) else { return Some(()) };
         let is_same = match (&mapping.content, &before.content) {
@@ -60,8 +60,8 @@ impl Space {
             }
             _ => false,
         };
-        if is_same && tables::entry(page) == 0 {
-            tables::map(tables::root(), page, frame.address(), page_flags(mapping.access))?;
+        if is_same && tables::entry_in(root, page) == 0 {
+            tables::map(root, page, frame.address(), page_flags(mapping.access))?;
             frame.into_address();
         }
         Some(())
@@ -93,21 +93,25 @@ fn read_block(process: Process, mapping: &Mapping, page: u64) -> Option<()> {
         let frame = Frame::zeroed()?;
         // SAFETY: nobody else knows the frame yet, and it has room for a page.
         unsafe { window::<u8>(frame.address()).copy_from_nonoverlapping(part.as_ptr(), part.len()) };
-        space(process).put_page(page, (mapping, path), frame)?;
+        space(process).put_page(tables::root(), page, (mapping, path), frame)?;
     }
     (tables::entry(page) != 0).then_some(())
 }
 
 pub fn from_file(process: Process, mapping: &Mapping, page: u64) -> Option<()> {
-    let Content::File { path, offset, filled } = &mapping.content else { return None };
     if !mapping.is_shared && read_block(process, mapping, page).is_some() {
         return Some(());
     }
+    one_page(process, mapping, page)
+}
+
+pub fn one_page(process: Process, mapping: &Mapping, page: u64) -> Option<()> {
+    let Content::File { path, offset, filled } = &mapping.content else { return None };
     let frame = Frame::zeroed()?;
     let at = page - mapping.start;
     let len = filled_at(*filled, at, PAGE) as usize;
     // SAFETY: nobody else knows the frame yet, and it has room for a page.
     let out = unsafe { core::slice::from_raw_parts_mut(window::<u8>(frame.address()), len) };
     with_interrupts(|| read_page(mapping, path, offset + at, out))?;
-    space(process).put_page(page, (mapping, path), frame)
+    space(process).put_page(root_of(process), page, (mapping, path), frame)
 }

@@ -238,7 +238,11 @@ pub fn split_huge(address: u64) {
 }
 
 pub fn entry(address: u64) -> u64 {
-    find_page(root(), address).map_or(0, |entry| entry.load(Relaxed))
+    entry_in(root(), address)
+}
+
+pub fn entry_in(root: u64, address: u64) -> u64 {
+    find_page(root, address).map_or(0, |entry| entry.load(Relaxed))
 }
 
 pub enum UserPage {

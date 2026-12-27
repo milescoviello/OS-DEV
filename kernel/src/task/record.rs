@@ -1,6 +1,13 @@
 use core::ffi::{c_char, c_int, c_void};
 
+use super::watchpoints::Watchpoints;
 use crate::cpu::Registers;
+
+#[derive(Clone, Copy, Debug)]
+pub struct Interrupted {
+    pub call: usize,
+    pub goes_on_after_handler: bool,
+}
 
 #[repr(C)]
 #[derive(Clone, Copy, Debug)]
@@ -69,7 +76,10 @@ pub struct Task {
     pub lx_fault_valid: c_int,
     pub lx_frame_mask: u64,
     pub lx_frame_mask_set: c_int,
-    pub interrupted_call: Option<usize>,
+    pub interrupted_call: Option<Interrupted>,
+    pub has_entered_handler: bool,
+    pub is_traced: u32,
+    pub watchpoints: Watchpoints,
     pub copies: *mut crate::user::Copy,
     pub kept_copy: *mut crate::user::Copy,
 }

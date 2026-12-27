@@ -68,8 +68,9 @@ starts is only caught when its timer runs.
 
 ## Development on the machine itself
 
-`tools/dev-disk/build.sh IMAGE PUBLIC_KEY` makes an ext2 image with a login by key, compilers, git and the source. Who
-has the private half of the key can log in as root. `osboot` on it starts another kernel, on trial if asked to.
+`tools/dev-disk/build.sh IMAGE PUBLIC_KEY` makes an ext2 image with a login by key, compilers, debuggers, git and the
+source. Who has the private half of the key can log in as root. `osboot` on it starts another kernel, on trial if asked
+to.
 
 The image also works as the second partition of the stick, and then work on it survives a restart:
 

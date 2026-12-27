@@ -7,8 +7,9 @@ use crate::cpu::Registers;
 use crate::cpu::is_from_ring_3;
 use crate::mappings;
 use crate::memory::heap;
+use crate::processes::tracees::{self, details_of};
 use crate::processes::{Process, end_if_killed};
-use crate::task::Task;
+use crate::task::{Interrupted, Task};
 use crate::{log, task, user};
 
 const RED_ZONE: u64 = 128;
@@ -105,10 +106,83 @@ fn take(process: Process, task: &Task, signal: Signal) -> bool {
     [pending_of(task), pending(process)].into_iter().any(|set| signal.is_in(set.fetch_and(!signal.bit(), AcqRel)))
 }
 
+fn take_sent(process: Process, signal: Signal) -> (i32, u64) {
+    let (sent, has_more) = with(process, |signals| {
+        let sent = signals.queue.find(signal).map(|index| {
+            let sent = signals.queue.sent[index];
+            signals.queue.remove(index);
+            sent
+        });
+        (sent, signals.queue.find(signal).is_some())
+    });
+    if has_more {
+        pending(process).fetch_or(signal.bit(), AcqRel);
+    }
+    sent.map_or((0, 0), |sent| (sent.code, sent.value))
+}
+
+fn act(process: Process, task: &mut Task, now: &mut Registers, signal: Signal) -> bool {
+    let action = action_of(process, signal);
+    if action.is_handled() {
+        return enter_handler(process, task, now, signal);
+    }
+    if action.is_ignored() {
+        return false;
+    }
+    if signal.stops_the_process() {
+        tracees::stop_with_group(signal.number());
+    } else if signal.ends_the_process() {
+        tracees::show_end(signal.number());
+        process.end_by_signal(signal.number());
+    }
+    false
+}
+
+fn deliver_to_tracer(process: Process, task: &mut Task, now: &mut Registers) -> bool {
+    loop {
+        let waiting = (pending(process).load(Acquire) | pending_of(task).load(Acquire)) & !task.sig_blocked;
+        let mut waiting = Signal::all().filter(|signal| signal.is_in(waiting));
+        let Some(signal) = waiting.find(|&signal| take(process, task, signal)) else { return false };
+        let (code, value) = take_sent(process, signal);
+        let given = tracees::show_signal(now, signal.number(), details_of(signal.number(), code, [0, value]));
+        die_if_killed(process, now);
+        (task.sig_q_code, task.sig_q_value) = (code, value);
+        if Signal::new(given).is_some_and(|given| act(process, task, now, given)) {
+            return true;
+        }
+    }
+}
+
+pub fn give(now: &mut Registers, number: i32) {
+    if let (Some(process), Some(task), Some(signal)) = (Process::current(), own_task(), Signal::new(number)) {
+        act(process, task, now, signal);
+    }
+}
+
+pub fn show_fault(now: &mut Registers, page_address: u64) -> bool {
+    let (Some(process), Some(task)) = (Process::current(), own_task()) else { return false };
+    if !tracees::is_traced() {
+        return false;
+    }
+    let signal = signal_of_fault(now, page_address).unwrap_or(BAD_ACCESS);
+    let details = details_of(signal.number(), task.lx_fault_code, [task.lx_fault_addr, 0]);
+    let given = tracees::show_signal(now, signal.number(), details);
+    die_if_killed(process, now);
+    if given == signal.number() {
+        return false;
+    }
+    task.lx_fault_valid = 0;
+    give(now, given);
+    true
+}
+
 fn deliver_next(process: Process, task: &mut Task, now: &mut Registers) -> bool {
     let waiting = pending(process).load(Acquire) | pending_of(task).load(Acquire);
     if waiting == 0 || !is_from_ring_3(now) {
         return false;
+    }
+    if tracees::is_traced() {
+        return deliver_to_tracer(process, task, now);
     }
     for signal in Signal::all().filter(|signal| signal.is_in(waiting)) {
         let action = action_of(process, signal);
@@ -147,7 +221,8 @@ fn die_if_killed(process: Process, now: &Registers) {
 pub fn is_any_deliverable() -> bool {
     let (Some(process), Some(task)) = (Process::current(), own_task()) else { return false };
     let waiting = (pending(process).load(Acquire) | pending_of(task).load(Acquire)) & !task.sig_blocked;
-    Signal::all().any(|signal| signal.is_in(waiting) && action_of(process, signal).is_handled())
+    let is_traced = tracees::is_traced();
+    Signal::all().any(|signal| signal.is_in(waiting) && (is_traced || action_of(process, signal).is_handled()))
 }
 
 /// The end of the handler puts `before` back.
@@ -212,6 +287,7 @@ fn signal_of_fault(now: &Registers, page_address: u64) -> Option<Signal> {
     let is_own = || mappings::has_mapping(process, page_address);
     let (signal, code, address) = match now.int_no {
         0 => (8, 1, now.rip),
+        3 => (5, 0x80, 0),
         6 => (4, 2, now.rip),
         PAGE_FAULT => (11, if is_own() { NOT_ALLOWED } else { NOT_MAPPED }, page_address),
         16 | 19 => (8, 0, now.rip),
@@ -228,11 +304,20 @@ fn signal_of_fault(now: &Registers, page_address: u64) -> Option<Signal> {
     Signal::new(signal)
 }
 
-pub fn deliver_after_call(now: &mut Registers, call: usize, starts_again: bool) {
+pub fn deliver_after_call(now: &mut Registers, interrupted: Option<Interrupted>) {
     let Some(task) = own_task() else { return };
-    task.interrupted_call = starts_again.then_some(call);
+    task.interrupted_call = interrupted.filter(|_| !task.has_entered_handler);
     deliver_pending(now);
+    if is_any_deliverable() {
+        task.interrupted_call = None;
+    }
     linux::start_call_again(task, now);
+}
+
+pub fn no_handler_yet() {
+    if let Some(task) = own_task() {
+        task.has_entered_handler = false;
+    }
 }
 
 pub fn deliver_pending(now: &mut Registers) -> bool {

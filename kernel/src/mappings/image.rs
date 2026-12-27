@@ -7,6 +7,8 @@ use crate::memory::space::{self as address_space, fork as share_pages};
 use crate::memory::{tables, time_page, window};
 use crate::random;
 
+const HAS_SAME_ADDRESSES: u32 = 0x4_0000;
+
 pub struct Fresh {
     root: u64,
     ranges: Ranges,
@@ -78,8 +80,9 @@ impl Fresh {
         let mut space = space(process);
         space.write_back(process, &(0..u64::MAX));
         let ranges = core::mem::replace(&mut self.ranges, Ranges::new());
-        let before =
-            core::mem::replace(&mut *space, Space { ranges, first_choice: choose_first_address(), ..Space::EMPTY });
+        let first_choice =
+            if process.personality() & HAS_SAME_ADDRESSES != 0 { AREA.start } else { choose_first_address() };
+        let before = core::mem::replace(&mut *space, Space { ranges, first_choice, ..Space::EMPTY });
         let root = process.replace_root(core::mem::take(&mut self.root));
         drop(space);
         drop(before);

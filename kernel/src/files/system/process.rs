@@ -20,7 +20,7 @@ const PAGE: u64 = 4096;
 const STATES: [&str; 5] = ["ready", "running", "blocked", "dead", "stopped"];
 const LETTERS: [u8; 5] = *b"RRSZT";
 
-pub const FILES: [&[u8]; 28] = [
+pub const FILES: [&[u8]; 29] = [
     b"auxv",
     b"cgroup",
     b"cmdline",
@@ -33,6 +33,7 @@ pub const FILES: [&[u8]; 28] = [
     b"io",
     b"limits",
     b"maps",
+    b"mem",
     b"mountinfo",
     b"mounts",
     b"oom_score",
@@ -78,42 +79,32 @@ fn number(digits: &[u8]) -> Option<c_int> {
     core::str::from_utf8(digits).ok().filter(|_| is_number)?.parse().ok()
 }
 
-/// Linux programs know a process by its own number. For the programs of this system it is the number of its first task,
-/// which is what `/proc/processes` lists.
-pub fn shown_id(process: processes::Process) -> c_int {
-    if is_asked_by_linux() { process.id() } else { first_task(process) }
-}
-
 pub fn is_asked_by_linux() -> bool {
     processes::Process::current().is_some_and(processes::Process::is_linux)
-}
-
-fn first_task(process: processes::Process) -> c_int {
-    process.with_tasks(|mut tasks| Iterator::next(&mut tasks).map_or(0, |task| task.id))
 }
 
 pub fn of_directory(below_proc: &[u8]) -> Option<c_int> {
     if below_proc != b"self" {
         return number(below_proc);
     }
-    Some(processes::Process::current().map_or_else(task::id, shown_id))
+    Some(processes::Process::current().map_or_else(task::id, processes::Process::id))
 }
 
 /// The programs of this system read a list there instead.
 pub fn with_descriptors(below_proc: &[u8]) -> Option<processes::Process> {
     let (id, _) = split(below_proc.strip_suffix(b"/").unwrap_or(below_proc)).filter(|(_, file)| *file == b"fd")?;
-    processes::Process::find(id).filter(|_| is_asked_by_linux())
+    Process::find(id).map(|found| found.process).filter(|_| is_asked_by_linux())
 }
 
-/// `self/task/7/stat` is the same as `self/stat`: the threads of a program share these files.
 pub fn split(below_proc: &[u8]) -> Option<(c_int, &[u8])> {
-    let slash = below_proc.iter().position(|&byte| byte == b'/')?;
-    let (process, file) = (&below_proc[..slash], &below_proc[slash + 1..]);
+    let cut = |path: &[u8]| path.iter().position(|&byte| byte == b'/');
+    let slash = cut(below_proc)?;
+    let (process, file) = (of_directory(&below_proc[..slash])?, &below_proc[slash + 1..]);
     let of_thread = file.strip_prefix(b"task/").and_then(|rest| {
-        let slash = rest.iter().position(|&byte| byte == b'/')?;
-        rest.get(slash + 1..).filter(|file| !file.is_empty())
+        let slash = cut(rest)?;
+        Some((number(&rest[..slash])?, &rest[slash + 1..])).filter(|(_, file)| !file.is_empty())
     });
-    of_directory(process).zip(Some(of_thread.unwrap_or(file))).filter(|(_, file)| !file.is_empty())
+    Some(of_thread.unwrap_or((process, file))).filter(|(_, file)| !file.is_empty())
 }
 
 pub struct Process {
@@ -225,10 +216,15 @@ pub fn memory(out: &mut impl Write, wanted: &[u8], byte_at: impl Fn(u64) -> Opti
     Ok(())
 }
 
+const WORD: u64 = 8;
+
+fn word_at(root: u64, address: u64) -> u64 {
+    u64::from_le_bytes([0, 1, 2, 3, 4, 5, 6, 7].map(|at| space::user_byte(root, address + at).unwrap_or(0)))
+}
+
 impl Process {
     pub fn find(id: c_int) -> Option<Self> {
-        let of_process = processes::Process::find(id).filter(|_| is_asked_by_linux()).map(first_task);
-        let found = account::of_program(of_process.unwrap_or(id))?;
+        let found = account::of_program(id)?;
         let state = usize::try_from(found.state).ok().filter(|&state| state < STATES.len()).unwrap_or(0);
         Some(Self { id, state, waits_in: found.wchan, process: processes::Process::of(found.proc_.cast())? })
     }
@@ -239,6 +235,10 @@ impl Process {
 
     pub fn letter(&self) -> char {
         LETTERS[self.state].into()
+    }
+
+    pub fn id(&self) -> c_int {
+        self.id
     }
 
     pub fn is_running(&self) -> bool {
@@ -309,16 +309,31 @@ impl Process {
         writeln!(out, "{}{space}{}", Text(&title), Text(&argument))
     }
 
+    fn auxiliary_vector(&self, out: &mut Window) -> fmt::Result {
+        const MOST_WORDS: usize = 4096;
+        let visit = self.process.visit();
+        let Some(root) = visit.root() else { return Ok(()) };
+        let word = |address| word_at(root, address);
+        let arguments = self.process.first_stack() + WORD;
+        let variables = arguments + (word(arguments - WORD).min(PAGE) + 1) * WORD;
+        let mut words = (variables..).step_by(WORD as usize).take(MOST_WORDS).map(word).skip_while(|&word| word != 0);
+        _ = words.next();
+        while let Some([kind, value]) = words.next().zip(words.next()).map(<[u64; 2]>::from) {
+            out.add(&kind.to_le_bytes())?;
+            out.add(&value.to_le_bytes())?;
+            if kind == 0 {
+                break;
+            }
+        }
+        Ok(())
+    }
+
     /// The variables lie before the arguments, and those reach to the end of the stack.
     fn texts_at_start(&self, out: &mut Window, choose: impl Fn([u64; 2]) -> Range<u64>) -> fmt::Result {
-        const WORD: u64 = 8;
         let visit = self.process.visit();
         let Some(root) = visit.root() else { return Ok(()) };
         let byte = |address| space::user_byte(root, address);
-        let word = |address: u64| {
-            let bytes = [0, 1, 2, 3, 4, 5, 6, 7].map(|at| byte(address + at).unwrap_or(0));
-            u64::from_le_bytes(bytes)
-        };
+        let word = |address: u64| word_at(root, address);
         let arguments = self.process.first_stack() + WORD;
         let variables = arguments + (word(arguments - WORD).min(PAGE) + 1) * WORD;
         let first = [arguments, variables].map(word);
@@ -354,6 +369,7 @@ impl Process {
             b"maps" => mappings::print_maps(process, out),
             b"comm" => writeln!(out, "{}", Text(&names(process).title.get())),
             b"limits" => limits::print(process, out),
+            b"auxv" if process.is_linux() => self.auxiliary_vector(out),
             b"auxv" => out.add(&auxiliary_vector(process.entry())),
             b"smaps" => mappings::print_usage(process, out),
             b"pagemap" => mappings::print_pages(process, out),
