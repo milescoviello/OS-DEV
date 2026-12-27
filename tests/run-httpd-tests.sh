@@ -35,7 +35,7 @@ while [ $i -lt 580 ]; do
     kill -0 "$QPID" 2>/dev/null || break
     sleep 0.5; i=$((i+1))
 done
-[ "$got" -eq 1 ] || { echo "FAIL: never reached desktop"; tail -6 "$SLOG"; exit 1; }
+[ "$got" -eq 1 ] || { echo "FAIL: never reached desktop"; cat "$TMP/qemu.err"; tail -6 "$SLOG"; exit 1; }
 i=0
 until grep -aq "window for 'Shell'" "$SLOG" || [ $i -ge 580 ]; do sleep 0.5; i=$((i+1)); done
 

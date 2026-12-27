@@ -1,6 +1,8 @@
 const HEADER: usize = 9;
 const INTERFACE: u8 = 4;
 const ENDPOINT: u8 = 5;
+const REPORTS: u8 = 0x21;
+const REPORT_LAYOUT: u8 = 0x22;
 const ENDPOINT_COMPANION: u8 = 0x30;
 const FROM_DEVICE: u8 = 0x80;
 
@@ -23,6 +25,8 @@ pub struct Endpoint {
     pub burst: u8,
     /// Each packet carries the opposite of the one before, so that both sides notice a repeated one.
     pub toggle: bool,
+    /// In milliseconds for slow devices, and as a power of two of an eighth of that for fast ones.
+    pub interval: u8,
 }
 
 impl Endpoint {
@@ -38,6 +42,8 @@ pub struct Configuration<'a>(&'a [u8]);
 #[derive(Clone, Copy)]
 pub struct Interface<'a> {
     pub number: u8,
+    /// An interface can be there more than once, with other endpoints each time. The first is in use after a reset.
+    pub alternative: u8,
     pub class: [u8; 3],
     rest: &'a [u8],
 }
@@ -52,7 +58,7 @@ fn descriptors(mut bytes: &[u8]) -> impl Iterator<Item = (&[u8], &[u8])> {
 }
 
 impl<'a> Configuration<'a> {
-    pub const MOST_BYTES: usize = 255;
+    pub const MOST_BYTES: usize = 1024;
 
     pub fn total_len(header: &[u8; HEADER]) -> Option<usize> {
         let len = usize::from(u16::from_le_bytes([header[2], header[3]]));
@@ -67,10 +73,10 @@ impl<'a> Configuration<'a> {
         self.0[5]
     }
 
-    pub fn interfaces(&self) -> impl Iterator<Item = Interface<'a>> {
+    pub fn interfaces(&self) -> impl Iterator<Item = Interface<'a>> + use<'a> {
         descriptors(self.0).filter_map(|(descriptor, rest)| match descriptor {
-            &[_, INTERFACE, number, _, _, class, subclass, protocol, ..] => {
-                Some(Interface { number, class: [class, subclass, protocol], rest })
+            &[_, INTERFACE, number, alternative, _, class, subclass, protocol, ..] => {
+                Some(Interface { number, alternative, class: [class, subclass, protocol], rest })
             }
             _ => None,
         })
@@ -78,22 +84,34 @@ impl<'a> Configuration<'a> {
 }
 
 impl Interface<'_> {
-    pub fn endpoint(&self, transfer: Transfer, is_from_device: bool) -> Option<Endpoint> {
-        let own = descriptors(self.rest).take_while(|(own, _)| own[1] != INTERFACE);
-        own.filter_map(|(descriptor, next)| match descriptor {
-            &[_, ENDPOINT, address, attributes, low, high, ..] => {
-                let endpoint = Endpoint {
-                    number: address & 0x0F,
-                    is_from_device: address & FROM_DEVICE != 0,
-                    max_packet: u16::from_le_bytes([low, high]) & 0x07FF,
-                    burst: if let &[_, ENDPOINT_COMPANION, burst, ..] = next { burst } else { 0 },
-                    toggle: false,
-                };
-                (attributes & 3 == transfer as u8).then_some(endpoint)
-            }
+    fn own_descriptors(&self) -> impl Iterator<Item = (&[u8], &[u8])> {
+        descriptors(self.rest).take_while(|(own, _)| own[1] != INTERFACE)
+    }
+
+    pub fn len_of_report_layout(&self) -> Option<u16> {
+        self.own_descriptors().find_map(|(descriptor, _)| match descriptor {
+            &[_, REPORTS, _, _, _, _, REPORT_LAYOUT, low, high, ..] => Some(u16::from_le_bytes([low, high])),
             _ => None,
         })
-        .find(|endpoint| endpoint.is_from_device == is_from_device && endpoint.number != 0)
+    }
+
+    pub fn endpoint(&self, transfer: Transfer, is_from_device: bool) -> Option<Endpoint> {
+        self.own_descriptors()
+            .filter_map(|(descriptor, next)| match descriptor {
+                &[_, ENDPOINT, address, attributes, low, high, interval, ..] => {
+                    let endpoint = Endpoint {
+                        number: address & 0x0F,
+                        is_from_device: address & FROM_DEVICE != 0,
+                        max_packet: u16::from_le_bytes([low, high]) & 0x07FF,
+                        burst: if let &[_, ENDPOINT_COMPANION, burst, ..] = next { burst } else { 0 },
+                        toggle: false,
+                        interval,
+                    };
+                    (attributes & 3 == transfer as u8).then_some(endpoint)
+                }
+                _ => None,
+            })
+            .find(|endpoint| endpoint.is_from_device == is_from_device && endpoint.number != 0)
     }
 }
 
@@ -112,14 +130,15 @@ mod tests {
         assert_eq!(configuration.value(), 7);
         let [keyboard, disk]: [Interface; 2] =
             [BOOT_KEYBOARD, DISK].map(|class| configuration.interfaces().find(|own| own.class == class).unwrap());
-        let endpoint = |number, is_from_device, max_packet| {
-            Some(Endpoint { number, is_from_device, max_packet, burst: 0, toggle: false })
+        let endpoint = |number, is_from_device, max_packet, interval| {
+            Some(Endpoint { number, is_from_device, max_packet, burst: 0, toggle: false, interval })
         };
+        assert_eq!((keyboard.len_of_report_layout(), disk.len_of_report_layout()), (Some(63), None));
         assert_eq!((keyboard.number, disk.number), (0, 3));
-        assert_eq!(keyboard.endpoint(Transfer::Interrupt, true), endpoint(1, true, 8));
+        assert_eq!(keyboard.endpoint(Transfer::Interrupt, true), endpoint(1, true, 8, 10));
         assert_eq!(keyboard.endpoint(Transfer::Bulk, true), None);
-        assert_eq!(disk.endpoint(Transfer::Bulk, true), endpoint(2, true, 512));
-        assert_eq!(disk.endpoint(Transfer::Bulk, false), endpoint(4, false, 64));
+        assert_eq!(disk.endpoint(Transfer::Bulk, true), endpoint(2, true, 512, 0));
+        assert_eq!(disk.endpoint(Transfer::Bulk, false), endpoint(4, false, 64, 0));
         assert_eq!(disk.endpoint(Transfer::Bulk, false).unwrap().address(), 0x04);
     }
 

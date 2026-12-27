@@ -20,7 +20,7 @@ use core::sync::atomic::{AtomicI32, Ordering::*};
 
 pub use guards::{Guards, turn_on_guards, write_anywhere};
 pub use interrupt::{
-    install_line, is_from_ring_3, is_on_io_apic as is_line_on_io_apic, move_isa_line_to_io_apic,
+    Handler, install_line, is_from_ring_3, is_on_io_apic as is_line_on_io_apic, move_isa_line_to_io_apic,
     move_pci_line_to_io_apic,
 };
 pub use pic::{mask as mask_line, unmask as unmask_line};

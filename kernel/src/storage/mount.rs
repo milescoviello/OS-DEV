@@ -45,6 +45,7 @@ static MOUNTS: [Once<Mount>; MOST_MOUNTS] = [const { Once::new() }; MOST_MOUNTS]
 static COUNT: AtomicUsize = AtomicUsize::new(0);
 static ADDING: TaskLock<()> = TaskLock::new(());
 static ROOT_NAME: Once<Vec<u8>> = Once::new();
+static IS_SCANNED: Once<()> = Once::new();
 
 impl Disk for Source {
     fn read(&self, first: u64, out: &mut [u8]) -> Option<()> {
@@ -165,8 +166,8 @@ impl Mount {
     }
 }
 
-fn mount_devices() {
-    for device in devices() {
+pub(super) fn mount_from(first: usize) {
+    for device in devices().skip(first) {
         for start in possible_starts(device) {
             if known().any(|mount| mount.is_at(device, start)) {
                 continue;
@@ -186,14 +187,18 @@ fn known() -> impl Iterator<Item = &'static Mount> {
     MOUNTS.iter().take(COUNT.load(Acquire)).filter_map(Once::done)
 }
 
+/// The first look at all disks gives the root its number, so nothing is mounted before that.
+pub(super) fn is_scanned() -> bool {
+    IS_SCANNED.done().is_some()
+}
+
 fn mounts() -> impl Iterator<Item = &'static Mount> {
-    static IS_SCANNED: Once<()> = Once::new();
     IS_SCANNED.get(|| {
         find_all_once();
         mount_loaded(loaded().take(1));
         mount_root();
         mount_loaded(loaded().skip(1));
-        mount_devices();
+        mount_from(0);
     });
     known()
 }

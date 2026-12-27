@@ -85,6 +85,10 @@ impl<P: Pipe> Storage<P> {
         None
     }
 
+    pub fn pipe(&self) -> &P {
+        &self.pipe
+    }
+
     pub fn vendor_and_product(&mut self) -> Option<[u8; 24]> {
         let mut answer = [0; INQUIRY_LEN];
         let command = [INQUIRY, 0, 0, 0, INQUIRY_LEN as u8, 0];

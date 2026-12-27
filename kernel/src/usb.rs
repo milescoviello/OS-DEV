@@ -1,5 +1,6 @@
 pub mod ehci;
 mod firmware;
+pub mod inputs;
 pub mod keyboard;
 pub mod tablet;
 pub mod uhci;
@@ -22,7 +23,6 @@ const MOST_PORTS: usize = 64;
 
 pub static UHCI: Bus<uhci::Uhci> = Bus::new("usb-storage", "UHCI");
 pub static EHCI: Bus<ehci::Ehci> = Bus::new("ehci", "EHCI");
-pub static XHCI: Bus<xhci::Xhci> = Bus::new("xhci", "xHCI");
 
 #[derive(Clone, Copy)]
 pub struct Target {
@@ -47,48 +47,60 @@ pub trait Host {
         target.address = address;
         Some(target)
     }
-
-    fn open(&mut self, _: Target, _: &[Endpoint]) -> Option<()> {
-        Some(())
-    }
 }
 
-struct Found {
-    target: Target,
+struct Found<T = Target> {
+    target: T,
     vendor: u16,
     product: u16,
     class: u8,
+    serial: u8,
     configuration: [u8; Configuration::MOST_BYTES],
     len: usize,
 }
 
-impl Found {
-    fn read(host: &mut impl Host, address: u8) -> Option<Self> {
-        let target = host.attach(address)?;
+impl<T: Copy> Found<T> {
+    fn read_from(target: T, most: usize, mut control: impl FnMut(&Setup, Data) -> Option<()>) -> Option<Self> {
         let mut device = [0; DEVICE_DESCRIPTOR];
         let mut header = [0; 9];
         let mut configuration = [0; Configuration::MOST_BYTES];
         for (kind, out) in [(request::DEVICE, &mut device[..]), (request::CONFIGURATION, &mut header[..])] {
-            host.control(target, &request::get_descriptor(kind, out.len() as u8), Data::FromDevice(out))?;
+            control(&request::get_descriptor(kind, out.len() as u16), Data::FromDevice(out))?;
         }
-        let len = Configuration::total_len(&header)?;
-        let whole = request::get_descriptor(request::CONFIGURATION, len as u8);
-        host.control(target, &whole, Data::FromDevice(&mut configuration[..len]))?;
+        let len = Configuration::total_len(&header)?.min(most);
+        let whole = request::get_descriptor(request::CONFIGURATION, len as u16);
+        control(&whole, Data::FromDevice(&mut configuration[..len]))?;
         let word = |at: usize| u16::from_le_bytes([device[at], device[at + 1]]);
-        Some(Self { target, vendor: word(8), product: word(10), class: device[4], configuration, len })
+        let (vendor, product, class, serial) = (word(8), word(10), device[4], device[16]);
+        Some(Self { target, vendor, product, class, serial, configuration, len })
+    }
+
+    fn configuration(&self) -> Option<Configuration<'_>> {
+        Configuration::new(&self.configuration[..self.len])
+    }
+
+    fn interfaces(&self) -> impl Iterator<Item = Interface<'_>> {
+        self.configuration().into_iter().flat_map(|configuration| configuration.interfaces())
     }
 
     fn interface(&self, is_wanted: impl Fn([u8; 3]) -> bool) -> Option<Interface<'_>> {
-        Configuration::new(&self.configuration[..self.len])?.interfaces().find(|interface| is_wanted(interface.class))
-    }
-
-    fn configure(&self, host: &mut impl Host) -> Option<()> {
-        let value = Configuration::new(&self.configuration[..self.len])?.value();
-        host.control(self.target, &request::set_configuration(value), Data::None)
+        self.interfaces().find(|interface| is_wanted(interface.class))
     }
 }
 
-impl core::fmt::Display for Found {
+impl Found {
+    fn read(host: &mut impl Host, address: u8) -> Option<Self> {
+        const MOST_BYTES: usize = 255;
+        let target = host.attach(address)?;
+        Self::read_from(target, MOST_BYTES, |setup, data| host.control(target, setup, data))
+    }
+
+    fn configure(&self, host: &mut impl Host) -> Option<()> {
+        host.control(self.target, &request::set_configuration(self.configuration()?.value()), Data::None)
+    }
+}
+
+impl<T> core::fmt::Display for Found<T> {
     fn fmt(&self, out: &mut core::fmt::Formatter) -> core::fmt::Result {
         let Self { vendor, product, class, .. } = self;
         write!(out, "idVendor={vendor:04x} idProduct={product:04x} bDeviceClass={class:02x}")
@@ -149,7 +161,6 @@ impl<H: Host> Bus<H> {
         let mut place = self.host.lock();
         let host = place.as_mut()?;
         found.configure(host)?;
-        host.open(found.target, &[input, output])?;
         drop(place);
         let [class, subclass, protocol] = interface.class;
         log!(
@@ -179,24 +190,38 @@ impl<H: Host> Bus<H> {
     }
 
     fn check_disk(&self, can_write: bool) -> Option<()> {
-        let (name, controller) = (self.name, self.controller);
-        let (maker, blocks, size) = {
+        let facts = {
             let mut disk = self.disk.lock();
             let disk = disk.as_mut()?;
-            (disk.vendor_and_product().unwrap_or([b' '; 24]), disk.blocks, disk.block_size)
+            Facts {
+                maker: disk.vendor_and_product().unwrap_or([b' '; 24]),
+                blocks: disk.blocks,
+                block_size: disk.block_size,
+            }
         };
-        let mib = (blocks * u64::from(size)) >> 20;
-        log!(
-            "[ ok ] {name} up: READ CAPACITY = {blocks} blocks x {size} bytes ({mib} MiB) via BOT/SCSI over {controller}"
-        );
-        log!("[{name}] INQUIRY: '{}'", check::Printable(&maker));
-        check::show_sectors(name, self);
-        if can_write {
-            check::check_write(name, self, blocks);
-        }
-        log!("[ ok ] {name} read self-test complete (bytes above are the real flash-disk content).\n");
+        check_disk((self.name, self.controller), &facts, self, can_write);
         Some(())
     }
+}
+
+struct Facts {
+    maker: [u8; 24],
+    blocks: u64,
+    block_size: u32,
+}
+
+fn check_disk((name, controller): (&str, &str), facts: &Facts, disk: &impl disk::Disk, can_write: bool) {
+    let &Facts { ref maker, blocks, block_size } = facts;
+    let mib = (blocks * u64::from(block_size)) >> 20;
+    log!(
+        "[ ok ] {name} up: READ CAPACITY = {blocks} blocks x {block_size} bytes ({mib} MiB) via BOT/SCSI over {controller}"
+    );
+    log!("[{name}] INQUIRY: '{}'", check::Printable(maker));
+    check::show_sectors(name, disk);
+    if can_write {
+        check::check_write(name, disk, blocks);
+    }
+    log!("[ ok ] {name} read self-test complete (bytes above are the real flash-disk content).\n");
 }
 
 impl<H: Host> disk::Disk for Bus<H> {
@@ -244,4 +269,6 @@ fn wait_for_devices(ports: usize, is_connected: impl Fn(usize) -> bool) {
 pub fn poll_input() {
     tablet::poll();
     keyboard::poll(|_, _| {});
+    xhci::poll_events();
+    inputs::repeat();
 }
