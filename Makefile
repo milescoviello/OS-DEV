@@ -613,7 +613,7 @@ usb: $(KERNEL) $(DISK) $(LINUX_IMG)
 	    $(if $(LINUX_IMG),'menuentry "OS-DEV with Linux programs" --id memory {' \
 	        'multiboot2 (memdisk)/boot/kernel32.elf lxdesktop $(USB_OPTIONS)' \
 	        'module2 /osdev/boot.img' \
-	        'echo "Loading the Linux programs into memory. This takes some minutes and nothing moves until then."' \
+	        'echo "Loading the Linux programs into memory. Nothing moves until they are there, which can take minutes."' \
 	        'module2 /osdev/linux.img' 'echo "Starting."' '}') \
 	    'menuentry "OS-DEV" {' 'multiboot2 (memdisk)/boot/kernel32.elf nodisk netcon' 'module2 /osdev/boot.img' '}' \
 	    'search --no-floppy --label --set=stick osdev-root' \
