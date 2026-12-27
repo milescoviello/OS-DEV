@@ -1,7 +1,7 @@
 use core::ffi::c_int;
 
 use super::errors::*;
-use super::{Arguments, calls, interfaces, sound};
+use super::{Arguments, alsa, calls, interfaces, sound};
 use crate::descriptors::programs::{self as open_files, NoCount, Sort, set_ends_at_exec, set_waits, sort};
 use crate::ipc::terminal;
 use crate::ipc::terminal::settings::{SIZE as SETTINGS_SIZE, Settings};
@@ -184,6 +184,12 @@ fn control(a: &Arguments) -> Result<c_int, Errno> {
     }
     if let Some(result) = open_files::on_sound(number, |output| sound::control(a, output, request)) {
         return result.map(|()| 0);
+    }
+    if let Some(result) = open_files::on_pcm(number, |device| alsa::control(a, device, open_files::waits(number))) {
+        return result.map(|()| 0);
+    }
+    if matches!(sort, Some(Sort::Mixer)) {
+        return alsa::control_mixer(a);
     }
     match request {
         UNREAD => unread(a)?,

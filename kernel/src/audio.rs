@@ -1,14 +1,18 @@
 mod ac97;
 mod hda;
+pub mod pcm;
+mod player;
 mod recorder;
+pub mod streams;
+pub mod volume;
 
 use alloc::boxed::Box;
-use alloc::collections::VecDeque;
 use alloc::vec::Vec;
 use core::ffi::c_int;
 
 use codec::wav;
-use recorder::Recorder;
+use player::{Music, Player};
+use streams::{Id, OWN, Source};
 
 use crate::lock::Lock;
 use crate::shared::Buffer;
@@ -18,15 +22,10 @@ pub const FRAMES_PER_SECOND: u32 = 48_000;
 pub const MOST_WAITING: usize = FRAMES_PER_SECOND as usize - 1;
 const PAGE: usize = 4096;
 const PAGES: usize = 32;
-const PAGES_AHEAD: usize = 4;
-/// A card reads up to 50 ms before it plays, and what it has not played is lost when it stops.
-const PAGES_TO_THE_SPEAKER: usize = 3;
 const FRAMES_PER_PAGE: usize = PAGE / size_of::<Frame>();
 const FRAMES_AT_ONCE: usize = 256;
 const LOOK_AGAIN_MS: u64 = 10;
 const LONGEST_END_MS: u64 = 2000;
-
-const TICKS_BETWEEN_LOOKS_AT_JACKS: u32 = 50;
 
 pub type Frame = [i16; 2];
 
@@ -39,25 +38,6 @@ enum Direction {
 enum Device {
     Hda(Box<hda::Device>),
     Ac97(ac97::Device),
-}
-
-struct Music {
-    frames: Vec<Frame>,
-    played: usize,
-}
-
-struct Player {
-    device: Device,
-    pages: Buffer,
-    has_sound: [bool; PAGES],
-    next: usize,
-    playing: usize,
-    silent_pages: usize,
-    is_running: bool,
-    waiting: VecDeque<Frame>,
-    music: Option<Music>,
-    recorder: Recorder,
-    ticks: u32,
 }
 
 static PLAYER: Lock<Option<Player>> = Lock::new(None);
@@ -90,107 +70,10 @@ impl Device {
         }
     }
 
-    fn page_playing(&self) -> usize {
+    fn frame_playing(&self) -> usize {
         match self {
-            Self::Hda(device) => device.page_playing(),
-            Self::Ac97(device) => device.page_playing(),
-        }
-    }
-}
-
-impl Player {
-    fn silence(&mut self, page: usize) {
-        (0..FRAMES_PER_PAGE).for_each(|at| self.pages.write(page * PAGE + at * size_of::<Frame>(), 0u32));
-        self.has_sound[page] = false;
-    }
-
-    fn fill_next_page(&mut self) {
-        for at in 0..FRAMES_PER_PAGE.min(self.waiting.len()) {
-            let [left, right] =
-                self.waiting.pop_front().unwrap_or_default().map(|sample| u32::from(sample.cast_unsigned()));
-            self.pages.write(self.next * PAGE + at * size_of::<Frame>(), left | right << 16);
-        }
-        self.has_sound[self.next] = true;
-        self.next = (self.next + 1) % PAGES;
-    }
-
-    /// What is written now is heard after the pages that are filled already, so only a few are. A page that is not full
-    /// makes a gap, so it goes only when nothing else is left to play.
-    fn fill(&mut self) {
-        while !self.waiting.is_empty() {
-            let ahead = (self.next + PAGES - self.playing) % PAGES;
-            if ahead > PAGES_AHEAD || self.waiting.len() < FRAMES_PER_PAGE && ahead > 1 {
-                return;
-            }
-            self.fill_next_page();
-        }
-    }
-
-    fn is_silent(&self) -> bool {
-        let is_over = !self.is_running || self.silent_pages >= PAGES_TO_THE_SPEAKER;
-        self.waiting.is_empty() && !self.has_sound.contains(&true) && is_over
-    }
-
-    fn start(&mut self) {
-        if !self.is_running && !self.waiting.is_empty() {
-            (0..PAGES).for_each(|page| self.silence(page));
-            (self.playing, self.next, self.silent_pages) = (0, 1, 0);
-            self.fill();
-            self.device.start();
-            self.is_running = true;
-        }
-    }
-
-    fn start_with_a_page(&mut self) {
-        if self.waiting.len() >= FRAMES_PER_PAGE {
-            self.start();
-        }
-    }
-
-    fn stop(&mut self) {
-        self.device.stop();
-        self.is_running = false;
-    }
-
-    fn add(&mut self, frames: &[Frame]) -> usize {
-        if self.waiting.capacity() == 0 && self.waiting.try_reserve_exact(MOST_WAITING).is_err() {
-            return 0;
-        }
-        let count = frames.len().min(MOST_WAITING - self.waiting.len());
-        self.waiting.extend(&frames[..count]);
-        count
-    }
-
-    fn feed_music(&mut self) {
-        let Some(mut music) = self.music.take() else { return };
-        music.played += self.add(&music.frames[music.played..]);
-        self.music = Some(music);
-    }
-
-    fn work(&mut self) {
-        self.ticks = self.ticks.wrapping_add(1);
-        if let Device::Hda(device) = &mut self.device {
-            self.recorder.follow(device);
-            if self.ticks.is_multiple_of(TICKS_BETWEEN_LOOKS_AT_JACKS) {
-                device.look_at_jacks();
-            }
-        }
-        self.feed_music();
-        if !self.is_running {
-            return self.start();
-        }
-        let playing = self.device.page_playing();
-        while self.playing != playing {
-            self.silent_pages = if self.has_sound[self.playing] { 0 } else { self.silent_pages + 1 };
-            self.silence(self.playing);
-            self.playing = (self.playing + 1) % PAGES;
-            if self.next == self.playing {
-                self.next = (self.next + 1) % PAGES;
-            }
-        }
-        self.fill();
-        if self.is_silent() {
-            self.stop();
+            Self::Hda(device) => device.frame_playing(),
+            Self::Ac97(device) => device.frame_playing(),
         }
     }
 }
@@ -205,24 +88,34 @@ pub fn write(frames: &[Frame]) -> usize {
     for part in frames.chunks(FRAMES_AT_ONCE) {
         let mut copy = [[0; 2]; FRAMES_AT_ONCE];
         copy[..part.len()].copy_from_slice(part);
-        let count = with(|player| player.add(&copy[..part.len()])).unwrap_or(0);
+        let count = with(|player| player.streams.write(OWN, &copy[..part.len()])).unwrap_or(0);
         written += count;
         if count < part.len() {
             break;
         }
     }
-    with(Player::start_with_a_page);
     written
 }
 
+pub fn open(source: Source) -> Option<Id> {
+    with(|player| player.streams.add(source))?
+}
+
+pub fn close(id: Id) {
+    with(|player| player.streams.leave(id));
+}
+
 /// All of them before the player goes on, so that it never sees a part.
-pub fn write_together(frames: &[Frame]) -> usize {
-    with(|player| {
-        let written = player.add(frames);
-        player.start_with_a_page();
-        written
-    })
-    .unwrap_or(0)
+pub fn write_together(id: Id, frames: &[Frame]) -> usize {
+    with(|player| player.streams.write(id, frames)).unwrap_or(0)
+}
+
+pub fn on_pcm<T>(id: Id, run: impl FnOnce(&mut pcm::Pcm) -> T) -> Option<T> {
+    with(|player| player.streams.pcm(id).map(run))?
+}
+
+pub fn frames_on_the_way() -> u64 {
+    with(|player| player.frames_on_the_way()).unwrap_or(0)
 }
 
 pub fn play(mut frames: &[Frame]) -> Option<()> {
@@ -235,7 +128,7 @@ pub fn play(mut frames: &[Frame]) -> Option<()> {
         }
     }
     let end = timer::ms() + LONGEST_END_MS;
-    while with(|player| !player.is_silent())? && timer::ms() < end {
+    while with(|player| !player.is_over(OWN))? && timer::ms() < end {
         task::sleep_ms(LOOK_AGAIN_MS);
     }
     Some(())
@@ -256,7 +149,6 @@ pub fn play_music(file: &[u8]) -> Option<()> {
     let before = with(|player| {
         let before = player.music.replace(music);
         player.feed_music();
-        player.start();
         before
     });
     drop(before);
@@ -294,19 +186,19 @@ pub fn self_test() {
 }
 
 pub fn audio_stream_avail() -> c_int {
-    with(|player| MOST_WAITING - player.waiting.len()).unwrap_or(0) as c_int
+    with(|player| MOST_WAITING - player.streams.waiting(OWN)).unwrap_or(0) as c_int
 }
 
-pub fn waiting() -> usize {
-    with(|player| player.waiting.len()).unwrap_or(0)
+pub fn waiting(id: Id) -> usize {
+    with(|player| player.streams.waiting(id)).unwrap_or(0)
 }
 
-pub fn is_silent() -> bool {
-    with(|player| player.is_silent()).unwrap_or(true)
+pub fn is_over(id: Id) -> bool {
+    with(|player| player.is_over(id)).unwrap_or(true)
 }
 
-pub fn drop_waiting() {
-    with(|player| player.waiting.clear());
+pub fn drop_waiting(id: Id) {
+    with(|player| player.streams.clear(id));
 }
 
 pub fn is_there() -> bool {
@@ -341,20 +233,10 @@ pub fn audio_stop_bg() {
 }
 
 pub fn start() {
-    let player = Buffer::new(PAGES * PAGE).zip(Buffer::new(PAGES * PAGE)).and_then(|(pages, recorded)| {
-        Some(Player {
-            device: Device::find(&pages, &recorded)?,
-            recorder: Recorder::new(recorded),
-            ticks: 0,
-            pages,
-            has_sound: [false; PAGES],
-            next: 0,
-            playing: 0,
-            silent_pages: 0,
-            is_running: false,
-            waiting: VecDeque::new(),
-            music: None,
-        })
+    let buffers = Buffer::new(PAGES * PAGE).zip(Buffer::new(PAGES * PAGE));
+    let player = buffers.and_then(|(pages, recorded)| {
+        let device = Device::find(&pages, &recorded)?;
+        Some(Player::new(device, pages, recorded))
     });
     *PLAYER.lock() = player;
 }

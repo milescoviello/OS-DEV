@@ -2,6 +2,7 @@ use crate::files::open_path::OpenPath;
 use alloc::sync::Arc;
 
 use super::*;
+use crate::descriptors::pcm::Device;
 use crate::ipc::shared_memory;
 use crate::memory::frames::Frame;
 use crate::memory::tables;
@@ -123,6 +124,11 @@ pub fn map_memory_file(
     space(process).map(process, at, len, content, |mapping| {
         (mapping.access, mapping.is_shared) = (access | READ, is_shared);
     })
+}
+
+pub fn map_sound(process: Process, at: At, device: &Device, len: u64, access: u8) -> Option<u64> {
+    let len = whole_pages(len)?;
+    space(process).map_frames(process, at, len, access, |_, at| device.page(at / PAGE))
 }
 
 pub fn map_graphics(process: Process, at: At, node: &Node, len: u64, offset: u64, access: u8) -> Option<u64> {

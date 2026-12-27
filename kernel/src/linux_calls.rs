@@ -1,3 +1,4 @@
+mod alsa;
 mod arguments;
 pub mod backtrace;
 mod descriptors;

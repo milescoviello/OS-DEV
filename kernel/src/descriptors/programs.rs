@@ -7,6 +7,7 @@ use super::file::{Access, MemoryFile, RegularFile, Seek, set_times};
 use super::handles::{Buffer, Console, Program};
 pub use super::kinds::NoCount;
 use super::kinds::{Kind, Outcome};
+use super::pcm::{Device, Mixer};
 use super::signal_file::Signals;
 pub use super::sockets::State;
 use super::sound::Sound;
@@ -88,12 +89,23 @@ pub fn open_own_terminal() -> Option<c_int> {
     }
 }
 
+fn open_alsa(name: &[u8]) -> Option<Kind> {
+    Some(match name {
+        b"controlC0" if crate::audio::is_there() => Kind::Mixer(Mixer),
+        b"pcmC0D0p" => Kind::Pcm(Device::open(false)?),
+        b"pcmC0D0c" => Kind::Pcm(Device::open(true)?),
+        _ => return None,
+    })
+}
+
 pub fn open(path: &CStr, flags: c_int) -> Option<c_int> {
     let path = path.to_bytes();
     let kind = if path == render_node::PATH {
         Kind::Node(Node::open()?)
     } else if path == b"/dev/dsp" {
         Kind::Sound(Sound::open(flags & NOT_TO_READ == 0, flags & O_WRONLY != 0)?)
+    } else if let Some(name) = path.strip_prefix(b"/dev/snd/") {
+        open_alsa(name)?
     } else if path == b"/dev/ptmx" {
         Kind::Terminal(Terminal::open()?)
     } else if path.starts_with(b"/dev/pts/") {
@@ -250,6 +262,8 @@ pub enum Sort {
     Terminal,
     Console,
     Node,
+    Mixer,
+    Pcm { records: bool },
     Socket(State),
     Other,
 }
@@ -261,6 +275,8 @@ pub fn sort(number: c_int) -> Option<Sort> {
         Kind::Terminal(_) => Sort::Terminal,
         Kind::Console(_) => Sort::Console,
         Kind::Node(_) => Sort::Node,
+        Kind::Mixer(_) => Sort::Mixer,
+        Kind::Pcm(device) => Sort::Pcm { records: device.records() },
         Kind::Socket(socket) => Sort::Socket(socket.state()),
         _ => Sort::Other,
     })
@@ -345,6 +361,12 @@ pub fn target_of(number: c_int) -> Option<Path> {
             };
         }
         Kind::Console(_) => return Path::new(&[b"/dev/console"]).ok(),
+        Kind::Sound(_) => return Path::new(&[b"/dev/dsp"]).ok(),
+        Kind::Mixer(_) => return Path::new(&[b"/dev/snd/controlC0"]).ok(),
+        Kind::Pcm(device) => {
+            let name: &[u8] = if device.records() { b"/dev/snd/pcmC0D0c" } else { b"/dev/snd/pcmC0D0p" };
+            return Path::new(&[name]).ok();
+        }
         Kind::Socket(_) => "socket",
         Kind::Pipe(_) => "pipe",
         _ => "anon_inode",
@@ -569,6 +591,13 @@ pub fn graphics_buffer(number: c_int) -> Option<Arc<render_node::Buffer>> {
 pub fn on_sound<T>(number: c_int, run: impl FnOnce(&Sound) -> T) -> Option<T> {
     match &own(number)?.kind {
         Kind::Sound(sound) => Some(run(sound)),
+        _ => None,
+    }
+}
+
+pub fn on_pcm<T>(number: c_int, run: impl FnOnce(&Device) -> T) -> Option<T> {
+    match &own(number)?.kind {
+        Kind::Pcm(device) => Some(run(device)),
         _ => None,
     }
 }

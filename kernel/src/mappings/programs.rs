@@ -4,7 +4,10 @@ use core::ffi::{c_int, c_long};
 
 pub use super::map::{ANYWHERE, At};
 use super::*;
-use crate::descriptors::{memory_file_of, process_of, programs::on_node};
+use crate::descriptors::{
+    memory_file_of, process_of,
+    programs::{on_node, on_pcm},
+};
 use crate::user;
 
 const NO_ADDRESS: u64 = u64::MAX;
@@ -165,6 +168,10 @@ pub fn map_memory_file(
 
 pub fn map_graphics(number: c_int, at: At, len: u64, offset: u64, protection: c_int) -> Option<u64> {
     own(|process| on_node(number, |node| map::map_graphics(process, at, node, len, offset, access(protection)))?)
+}
+
+pub fn map_sound(number: c_int, at: At, len: u64, protection: c_int) -> Option<u64> {
+    own(|process| on_pcm(number, |device| map::map_sound(process, at, device, len, access(protection)))?)
 }
 
 pub fn munmap(start: u64, len: u64) -> c_int {

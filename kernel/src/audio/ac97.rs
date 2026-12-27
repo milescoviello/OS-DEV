@@ -17,6 +17,7 @@ const LOUDEST: u16 = 0;
 const LIST: u16 = 0x10;
 const PLAYING: u16 = 0x14;
 const LAST_VALID: u16 = 0x15;
+const SAMPLES_LEFT: u16 = 0x18;
 const CONTROL: u16 = 0x1B;
 const RUNS: u8 = 1 << 0;
 const RESETS: u8 = 1 << 1;
@@ -75,9 +76,15 @@ impl Device {
     }
 
     /// The card stops after the last valid page, so that has to stay one behind.
-    pub fn page_playing(&self) -> usize {
-        let page = usize::from(self.output.at::<u8>(PLAYING).read()) % PAGES;
+    pub fn frame_playing(&self) -> usize {
+        let page = || usize::from(self.output.at::<u8>(PLAYING).read()) % PAGES;
+        let (page, left) = loop {
+            let (before, left) = (page(), self.output.at::<u16>(SAMPLES_LEFT).read());
+            if page() == before {
+                break (before, usize::from(left));
+            }
+        };
         self.output.at::<u8>(LAST_VALID).write(((page + PAGES - 1) % PAGES) as u8);
-        page
+        page * FRAMES_PER_PAGE + FRAMES_PER_PAGE.saturating_sub(left / 2)
     }
 }
