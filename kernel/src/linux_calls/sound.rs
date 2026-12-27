@@ -16,6 +16,7 @@ const START: u64 = 0x5008;
 const PARTS: u64 = 0xC004_500A;
 const FORMATS: u64 = 0x8004_500B;
 const ROOM: u64 = 0x8010_500C;
+const RECORDED: u64 = 0x8010_500D;
 const WAITING: u64 = 0x8004_5017;
 
 const SIGNED_16_BIT: i32 = 0x10;
@@ -40,6 +41,10 @@ pub fn control(a: &Arguments, sound: &Sound, request: u64) -> Result<(), Errno> 
         ROOM => {
             let room = sound.room();
             a.write(2, [(room / bytes) as i32, count as i32, bytes as i32, room as i32])
+        }
+        RECORDED => {
+            let recorded = audio::recorded() * FRAME_BYTES;
+            a.write(2, [(recorded / bytes) as i32, count as i32, bytes as i32, recorded as i32])
         }
         WAITING => a.write(2, (audio::waiting() * FRAME_BYTES) as i32),
         DROP => {

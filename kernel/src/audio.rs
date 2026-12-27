@@ -1,11 +1,14 @@
 mod ac97;
 mod hda;
+mod recorder;
 
+use alloc::boxed::Box;
 use alloc::collections::VecDeque;
 use alloc::vec::Vec;
 use core::ffi::c_int;
 
 use codec::wav;
+use recorder::Recorder;
 
 use crate::lock::Lock;
 use crate::shared::Buffer;
@@ -23,10 +26,18 @@ const FRAMES_AT_ONCE: usize = 256;
 const LOOK_AGAIN_MS: u64 = 10;
 const LONGEST_END_MS: u64 = 2000;
 
+const TICKS_BETWEEN_LOOKS_AT_JACKS: u32 = 50;
+
 pub type Frame = [i16; 2];
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Direction {
+    Out,
+    In,
+}
+
 enum Device {
-    Hda(hda::Device),
+    Hda(Box<hda::Device>),
     Ac97(ac97::Device),
 }
 
@@ -45,13 +56,17 @@ struct Player {
     is_running: bool,
     waiting: VecDeque<Frame>,
     music: Option<Music>,
+    recorder: Recorder,
+    ticks: u32,
 }
 
 static PLAYER: Lock<Option<Player>> = Lock::new(None);
 
 impl Device {
-    fn find(pages: &Buffer) -> Option<Self> {
-        hda::Device::find(pages).map(Self::Hda).or_else(|| ac97::Device::find(pages).map(Self::Ac97))
+    fn find(pages: &Buffer, recorded: &Buffer) -> Option<Self> {
+        hda::Device::find(pages, recorded)
+            .map(|device| Self::Hda(Box::new(device)))
+            .or_else(|| ac97::Device::find(pages).map(Self::Ac97))
     }
 
     fn name(&self) -> &'static str {
@@ -126,7 +141,6 @@ impl Player {
         }
     }
 
-    /// The next tick starts what is shorter than a page.
     fn start_with_a_page(&mut self) {
         if self.waiting.len() >= FRAMES_PER_PAGE {
             self.start();
@@ -154,6 +168,13 @@ impl Player {
     }
 
     fn work(&mut self) {
+        self.ticks = self.ticks.wrapping_add(1);
+        if let Device::Hda(device) = &mut self.device {
+            self.recorder.follow(device);
+            if self.ticks.is_multiple_of(TICKS_BETWEEN_LOOKS_AT_JACKS) {
+                device.look_at_jacks();
+            }
+        }
         self.feed_music();
         if !self.is_running {
             return self.start();
@@ -249,19 +270,16 @@ pub fn play_file(file: &[u8]) -> Option<()> {
 
 pub fn self_test() {
     const FRAMES: usize = 9600;
-    const PERIOD: usize = 109;
     const MOVE_MS: u64 = 50;
     const REST_MS: u64 = 150;
-    let mut tone = Vec::new();
-    if with(|player| matches!(player.device, Device::Hda(_))) != Some(true) || tone.try_reserve_exact(FRAMES).is_err() {
+    let mut silence = Vec::new();
+    if with(|player| matches!(player.device, Device::Hda(_))) != Some(true)
+        || silence.try_reserve_exact(FRAMES).is_err()
+    {
         return;
     }
-    tone.extend((0..FRAMES).map(|frame| {
-        let at = frame % PERIOD;
-        let height = if at < PERIOD / 2 { at } else { PERIOD - at };
-        [(height as i16 - PERIOD as i16 / 4) * 400; 2]
-    }));
-    let queued = write(&tone);
+    silence.resize(FRAMES, Frame::default());
+    let queued = write(&silence);
     let state = || with(|player| if let Device::Hda(device) = &player.device { device.state() } else { (0, 0) });
     let (control, before) = state().unwrap_or_default();
     task::sleep_ms(MOVE_MS);
@@ -295,14 +313,39 @@ pub fn is_there() -> bool {
     with(|_| ()).is_some()
 }
 
+pub fn can_record() -> bool {
+    with(|player| matches!(&player.device, Device::Hda(device) if device.can_record())).unwrap_or(false)
+}
+
+pub fn record(out: &mut [Frame]) -> Option<usize> {
+    with(|player| match &player.device {
+        Device::Hda(device) => player.recorder.take(device, out),
+        Device::Ac97(_) => None,
+    })?
+}
+
+pub fn recorded() -> usize {
+    with(|player| player.recorder.waiting()).unwrap_or(0)
+}
+
+pub fn stop_recording() {
+    with(|player| {
+        if let Device::Hda(device) = &player.device {
+            player.recorder.stop(device);
+        }
+    });
+}
+
 pub fn audio_stop_bg() {
     let _stopped = with(|player| player.music.take());
 }
 
 pub fn start() {
-    let player = Buffer::new(PAGES * PAGE).and_then(|pages| {
+    let player = Buffer::new(PAGES * PAGE).zip(Buffer::new(PAGES * PAGE)).and_then(|(pages, recorded)| {
         Some(Player {
-            device: Device::find(&pages)?,
+            device: Device::find(&pages, &recorded)?,
+            recorder: Recorder::new(recorded),
+            ticks: 0,
             pages,
             has_sound: [false; PAGES],
             next: 0,

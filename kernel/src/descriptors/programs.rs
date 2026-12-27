@@ -87,7 +87,7 @@ pub fn open(path: &CStr, flags: c_int) -> Option<c_int> {
     let kind = if path == render_node::PATH {
         Kind::Node(Node::open()?)
     } else if path == b"/dev/dsp" {
-        Kind::Sound(Sound::open()?)
+        Kind::Sound(Sound::open(flags & NOT_TO_READ == 0, flags & O_WRONLY != 0)?)
     } else if path == b"/dev/ptmx" {
         Kind::Terminal(Terminal::open()?)
     } else if path.starts_with(b"/dev/pts/") {
