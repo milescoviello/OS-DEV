@@ -60,4 +60,5 @@ mod user_files;
 mod virtio;
 mod wait;
 mod wayland;
+mod wifi;
 mod window;

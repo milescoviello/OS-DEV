@@ -24,6 +24,8 @@ const LINK_RESET: u32 = 1 << 3;
 const FIXED_SPEED_AND_DUPLEX: u32 = 1 << 11 | 1 << 12;
 const RESET: u32 = 1 << 26;
 const RESET_ENDS_MS: u64 = 20;
+const STATE: usize = 0x0008;
+const HAS_LINK: u32 = 1 << 1;
 const EEPROM: usize = 0x0014;
 const EEPROM_START: u32 = 1 << 0;
 const EEPROM_DONE: u32 = 1 << 4;
@@ -160,6 +162,10 @@ impl super::Receive for Receiver {
 fn count_dropped(card: &Shared) {
     NO_DESCRIPTOR.fetch_add(card.read::<u32>(DROPPED_NO_DESCRIPTOR).into(), Relaxed);
     NO_BUFFER.fetch_add(card.read::<u32>(DROPPED_NO_BUFFER).into(), Relaxed);
+}
+
+pub fn has_link() -> Option<bool> {
+    CARD.done().map(|card| card.read::<u32>(STATE) & HAS_LINK != 0)
 }
 
 pub fn has_interrupts() -> bool {

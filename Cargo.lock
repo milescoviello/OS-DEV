@@ -142,6 +142,7 @@ dependencies = [
  "usb",
  "wayland",
  "web",
+ "wifi",
 ]
 
 [[package]]
@@ -274,5 +275,13 @@ dependencies = [
 name = "web"
 version = "0.0.0"
 dependencies = [
+ "testkit",
+]
+
+[[package]]
+name = "wifi"
+version = "0.0.0"
+dependencies = [
+ "crypto",
  "testkit",
 ]

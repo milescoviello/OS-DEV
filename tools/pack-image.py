@@ -24,7 +24,7 @@ def filled(image):
                 yield at // PAGE, page
             at += PAGE
 
-with open(source, 'rb') as image, open(target, 'wb') as packed:
+with open(source, 'rb', buffering=0) as image, open(target, 'wb') as packed:
     indexes = [index for index, _ in filled(image)]
     packed.write(b'SPARSE-1' + struct.pack(f'<{len(indexes) + 2}I', size // PAGE, len(indexes), *indexes))
     packed.write(bytes(-packed.tell() % PAGE))

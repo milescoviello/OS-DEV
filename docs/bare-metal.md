@@ -76,10 +76,26 @@ which is what the copy in memory should have: it has to work when the USB driver
 ## Hardware
 
 - **Network:** Intel 82540EM, I217 and I218, Realtek RTL8139, virtio. Other cards are not recognised.
+- **Wi-Fi:** Intel 7260, see below.
 - **Input:** PS/2, and USB behind a UHCI controller. Keyboards behind xHCI, as in most recent laptops, do not work.
 - **Screen:** the framebuffer that UEFI provides.
 - **Disk:** IDE, AHCI, NVMe and USB storage behind UHCI, EHCI and xHCI, one disk for each kind of controller. It has to
   be in a socket of the machine, not in a hub.
+
+### Wi-Fi
+
+The Intel 7260 needs its firmware, `/lib/firmware/iwlwifi-7260-17.ucode` on the Linux root. The repository does not
+contain it; the dev disk takes it from Debian. `dmesg` says when it is missing.
+
+`wifi` shows the connection and the networks, and `wifi NAME` connects to one. It stores the key in
+`/etc/osdev/wifi.conf`, so the next start connects by itself. The cable is used whenever it is plugged in; after
+`echo prefer wifi > /proc/wifi` it is Wi-Fi.
+
+Open networks and WPA2 with a password work, WPA3 and logins with a name do not. The driver uses 802.11ac and 802.11n
+where the network has them, with two streams and up to 80 MHz. A Latitude 3340 receives 29 MB/s and sends 15 MB/s.
+
+Without the tool, a program writes `join`, the name, and the password or its key in hexadecimal digits to `/proc/wifi`,
+on a line each and in one call. `scan` and `leave` are the other two requests.
 
 `make efitest` checks the GRUB path in QEMU with OVMF firmware. There the screen stays on the firmware's own buffer,
 so the test uses the network console.

@@ -24,6 +24,7 @@ tls = { path = "../crates/tls" }
 usb = { path = "../crates/usb" }
 wayland = { path = "../crates/wayland" }
 web = { path = "../crates/web" }
+wifi = { path = "../crates/wifi" }
 
 [features]
 programs = []

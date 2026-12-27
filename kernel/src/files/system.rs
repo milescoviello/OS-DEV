@@ -31,7 +31,7 @@ use crate::text::Hex;
 use crate::timer::{self, clock_chip};
 use crate::{
     acpi, blobs, bpf, cards, console, display, log, measure, module, net, parallel, profile, random, storage, symbols,
-    trace,
+    trace, wifi,
 };
 
 const LINKS: [(&[u8], &[u8]); 4] = [
@@ -45,7 +45,7 @@ const VERSION: &str = "OS-DEV version 1.0 (x86_64) - a from-scratch kernel\n";
 
 type Print = fn(&mut Window) -> fmt::Result;
 
-const FILES: [(&[u8], Print); 44] = [
+const FILES: [(&[u8], Print); 45] = [
     (b"cmdline", |out| writeln!(out, "{}", next::command_line(b"").escape_ascii())),
     (b"trial", |out| writeln!(out, "{}", trial::seconds_left().unwrap_or(0))),
     (b"meminfo", |out| kernel::memory(out, frames::bytes_of_ram(), frames::bytes_free())),
@@ -78,6 +78,7 @@ const FILES: [(&[u8], Print); 44] = [
     (b"fsevents", |out| trace::print_changes(out)),
     (b"profile", |out| profile::print(out)),
     (b"screen", |out| display::print_screen(out)),
+    (b"wifi", |out| wifi::print(out)),
     (b"ipc", |out| board::print_mailboxes(out)),
     (b"binds", |out| binds::print(out)),
     (b"bcache", |out| storage::cache::print(out)),
@@ -335,7 +336,8 @@ fn write_kernel(name: &[u8], data: &[u8]) -> Option<()> {
             net::filter::control(line);
         }
         b"sysrq-trigger" => answer_key(data.first()),
-        b"trial" if data.is_empty() => {}
+        b"trial" | b"wifi" if data.is_empty() => {}
+        b"wifi" => wifi::ask(data)?,
         b"trial" => match first_word(data) {
             b"keep" => _ = trial::keep(),
             seconds => trial::restart_in(str::from_utf8(seconds).ok()?.parse().ok()?),

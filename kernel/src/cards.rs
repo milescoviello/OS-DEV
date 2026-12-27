@@ -3,15 +3,15 @@ mod realtek;
 
 use core::ffi::CStr;
 use core::fmt::{self, Write};
-use core::sync::atomic::{AtomicU64, Ordering::Relaxed};
+use core::sync::atomic::{AtomicBool, AtomicU64, Ordering::Relaxed};
 
 use net::filter::Direction;
 
 use crate::lock::{Lock, TaskLock};
-use crate::log;
 use crate::net::filter::allows;
 use crate::once::Once;
 use crate::virtio::network as virtio;
+use crate::{log, wifi};
 
 pub type Address = [u8; 6];
 
@@ -51,6 +51,7 @@ struct Known {
 static KNOWN: Once<Option<Known>> = Once::new();
 static SENDER: TaskLock<Option<Sender>> = TaskLock::new(None);
 static RECEIVER: Lock<Option<Receiver>> = Lock::new(None);
+static USES_WIFI: AtomicBool = AtomicBool::new(false);
 static RECEIVED: Traffic = Traffic::new();
 static SENT: Traffic = Traffic::new();
 
@@ -86,7 +87,15 @@ fn known() -> Option<&'static Known> {
 }
 
 pub fn is_there() -> bool {
-    KNOWN.get(start).is_some()
+    KNOWN.get(start).is_some() || USES_WIFI.load(Relaxed)
+}
+
+pub fn has_cable() -> bool {
+    KNOWN.get(start).is_some() && intel::has_link().unwrap_or(true)
+}
+
+pub fn use_wifi(is_used: bool) -> bool {
+    USES_WIFI.swap(is_used, Relaxed) != is_used
 }
 
 pub fn name() -> &'static str {
@@ -94,6 +103,9 @@ pub fn name() -> &'static str {
 }
 
 pub fn address() -> Address {
+    if USES_WIFI.load(Relaxed) {
+        return wifi::address();
+    }
     known().map_or([0; 6], |card| card.address)
 }
 
@@ -107,6 +119,9 @@ pub fn send(frame: &[u8]) -> Option<()> {
         return Some(());
     }
     SENT.add(frame.len());
+    if USES_WIFI.load(Relaxed) {
+        return wifi::send(frame);
+    }
     match SENDER.lock().as_mut()? {
         Sender::Intel(card) => card.send(frame),
         Sender::Realtek(card) => card.send(frame),
@@ -116,11 +131,15 @@ pub fn send(frame: &[u8]) -> Option<()> {
 
 pub fn receive(out: &mut [u8]) -> Option<usize> {
     loop {
-        let len = match RECEIVER.lock().as_mut()? {
-            Receiver::Intel(card) => card.receive(out),
-            Receiver::Realtek(card) => card.receive(out),
-            Receiver::Virtio(card) => card.receive(out),
-        }?;
+        let len = if USES_WIFI.load(Relaxed) {
+            wifi::receive(out)?
+        } else {
+            match RECEIVER.lock().as_mut()? {
+                Receiver::Intel(card) => card.receive(out),
+                Receiver::Realtek(card) => card.receive(out),
+                Receiver::Virtio(card) => card.receive(out),
+            }?
+        };
         RECEIVED.add(len);
         if allows(Direction::In, &out[..len]) {
             return Some(len);

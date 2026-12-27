@@ -27,7 +27,7 @@ use crate::usb::{ehci, keyboard as usb_keyboard, tablet, uhci, xhci};
 use crate::virtio::{block, console as virtio_console, entropy};
 use crate::{
     acpi, audio, bpf, cards, console, descriptors, desktop, ipc, linux_calls, log, mappings, measure, memory_files,
-    module, native_calls, net, nvidia, pci, processes, random, serial, speaker, storage, text_screen, window,
+    module, native_calls, net, nvidia, pci, processes, random, serial, speaker, storage, text_screen, wifi, window,
 };
 use loader::{Framebuffer, Report};
 use options::Options;
@@ -87,6 +87,7 @@ unsafe extern "C" fn start_kernel(info: u32, magic: u32) -> ! {
     }
     log!("[main] launching the desktop environment...");
     speaker::chime();
+    wifi::start(use_new_address);
     desktop::start();
     other_cpus::work()
 }
@@ -222,13 +223,15 @@ fn start_devices(options: &Options) {
     bpf::test();
 }
 
+fn use_new_address() {
+    net::clock::set();
+    if files::status(b"/disk2/etc", true).is_ok() {
+        linux::name_the_servers();
+    }
+}
+
 fn keep_address() {
-    net::lease::keep(|| {
-        net::clock::set();
-        if files::status(b"/disk2/etc", true).is_ok() {
-            linux::name_the_servers();
-        }
-    });
+    net::lease::keep(use_new_address);
 }
 
 fn start_network(options: &Options) {

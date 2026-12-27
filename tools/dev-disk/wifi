@@ -1,0 +1,90 @@
+#!/usr/bin/env python3
+"""Connects to a wireless network.
+
+wifi            shows the connection and the networks that are there
+wifi NAME       connects to NAME, asks for its password, and connects to it again after a restart
+wifi --scan     looks for networks again
+wifi --leave    ends the connection and forgets the network
+wifi --known    connects to the network from the last time
+"""
+import getpass, hashlib, os, sys, time
+
+DEVICE, KNOWN = '/proc/wifi', '/etc/osdev/wifi.conf'
+
+
+def state():
+    with open(DEVICE) as device:
+        return device.read()
+
+
+def ask(*lines):
+    try:
+        with open(DEVICE, 'wb', buffering=0) as device:
+            device.write('\n'.join(lines).encode())
+    except OSError:
+        sys.exit('wifi: that is not possible')
+
+
+def says():
+    return state().split('\n')[0].removeprefix('Wi-Fi: ')
+
+
+def wait(is_over, seconds):
+    end = time.monotonic() + seconds
+    while time.monotonic() < end:
+        if is_over(says()):
+            return True
+        time.sleep(0.3)
+    return False
+
+
+def connect(name, key):
+    ask('join', name, key)
+    wait(lambda text: not text.startswith('is not connected'), 5)
+    wait(lambda text: text.startswith(('is connected', 'is not connected:')), 40)
+    print('Wi-Fi', says())
+    return says().startswith('is connected')
+
+
+def is_open(name):
+    lines = [line.split(maxsplit=5) for line in state().split('\n')[1:] if line]
+    return any(line[5:] == [name] and line[4] == 'open' for line in lines)
+
+
+def join(name):
+    key = ''
+    if not is_open(name):
+        password = getpass.getpass(f'Password of {name}: ')
+        if not 8 <= len(password.encode()) <= 63:
+            sys.exit('wifi: a password has 8 to 63 letters')
+        key = hashlib.pbkdf2_hmac('sha1', password.encode(), name.encode(), 4096, 32).hex()
+    if not connect(name, key):
+        sys.exit(1)
+    with open(os.open(KNOWN, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600), 'w') as known:
+        known.write(f'{name}\n{key}\n')
+
+
+def main():
+    match sys.argv[1:]:
+        case []:
+            print(state(), end='')
+        case ['--scan']:
+            ask('scan')
+            wait(lambda text: text.startswith('looks'), 2)
+            wait(lambda text: not text.startswith('looks'), 20)
+            print(state(), end='')
+        case ['--leave']:
+            ask('leave')
+            if os.path.exists(KNOWN):
+                os.remove(KNOWN)
+        case ['--known']:
+            if os.path.exists(KNOWN) and wait(lambda text: text.startswith('is not connected'), 30):
+                with open(KNOWN) as known:
+                    connect(*known.read().split('\n')[:2])
+        case [name] if not name.startswith('-'):
+            join(name)
+        case _:
+            sys.exit(__doc__)
+
+
+main()
