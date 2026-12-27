@@ -134,8 +134,36 @@ pub fn lxwait(_: &[String]) -> i32 {
             format_args!("a signal ends a child that {name}"),
         );
     }
+    check_busy_threads(&mut report);
     report.check_eq(wait_for_any(), Err(ECHILD), "without children there is ECHILD");
     report.finish()
+}
+
+/// The threads start to wait just after the first one ended the process.
+fn check_busy_threads(report: &mut Report) {
+    const ROUNDS: u32 = 40;
+    const THREADS: u64 = 3;
+    let busy_for = |time: Duration| {
+        let start = Instant::now();
+        while start.elapsed() < time {
+            std::hint::spin_loop();
+        }
+    };
+    let ended = (0..ROUNDS).take_while(|_| {
+        let child = in_child(|| {
+            for thread in 1..=THREADS {
+                spawn(move || {
+                    busy_for(Duration::from_millis(2 * thread));
+                    let never = AtomicU32::new(0);
+                    futex_wait(never.as_ptr() as usize, 0, None)
+                });
+            }
+            busy_for(Duration::from_millis(1));
+            0
+        });
+        soon(|| child.look() == Some(Exit(0)))
+    });
+    report.check_eq(ended.count(), ROUNDS as usize, "a process ends while its other threads are busy");
 }
 
 /// Threads that wait forever in eight ways must not keep an ending process, nor its memory.

@@ -2,8 +2,8 @@ use alloc::format;
 use alloc::string::String;
 use alloc::vec::Vec;
 
-use ulib::files;
 use ulib::system::*;
+use ulib::{files, sleep_ms};
 
 use super::{Outcome, Test, check, expect};
 
@@ -218,8 +218,13 @@ fn fifo_connects() -> Outcome {
     let name = format!("featuretest{}.pipe", process_id().unwrap_or(0));
     let name = Name(name.as_bytes());
     check(make_fifo(name).is_some(), "it cannot be made")?;
-    let child = start_check(|| open_fifo(name, 1).is_some_and(|end| write(end as i32, b"fifo!") == Some(5)))?;
-    let end = expect(open_fifo(name, 0), "reading end")? as i32;
-    check(next(end).as_deref() == Some(b"fifo!") && next(end).as_deref() == Some(b""), "other data came")?;
-    check(went_well(child), "the child could not write")
+    for reader_waits_ms in [0, 60] {
+        let child = start_check(|| open_fifo(name, 1).is_some_and(|end| write(end as i32, b"fifo!") == Some(5)))?;
+        sleep_ms(reader_waits_ms);
+        let end = expect(open_fifo(name, 0), "reading end")? as i32;
+        check(next(end).as_deref() == Some(b"fifo!") && next(end).as_deref() == Some(b""), "other data came")?;
+        check(went_well(child), "the child could not write")?;
+        close(end);
+    }
+    Ok(())
 }

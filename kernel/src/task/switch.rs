@@ -212,7 +212,7 @@ pub fn tick() {
 
 pub fn reschedule() {
     if !this_cpu().current.load(Relaxed).is_null() && !console::is_held_by(id()) {
-        stop::pause_if_asked();
+        stop::stop_or_pause_if_asked();
         // SAFETY: called from interrupt handlers, where interrupts are off.
         unsafe { switch() };
     }
