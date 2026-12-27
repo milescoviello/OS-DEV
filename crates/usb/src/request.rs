@@ -3,13 +3,28 @@ pub type Setup = [u8; 8];
 pub const DEVICE: u8 = 1;
 pub const CONFIGURATION: u8 = 2;
 pub const BOOT_PROTOCOL: u8 = 0;
+pub const OWN_PROTOCOL: u8 = 1;
 
 const FROM_DEVICE: u8 = 0x80;
+const FROM_INTERFACE: u8 = 0x81;
 const TO_INTERFACE: u8 = 0x21;
 const TO_ENDPOINT: u8 = 0x02;
 
-pub fn get_descriptor(kind: u8, len: u8) -> Setup {
-    [FROM_DEVICE, 0x06, 0, kind, 0, 0, len, 0]
+pub fn get_descriptor(kind: u8, len: u16) -> Setup {
+    let [low, high] = len.to_le_bytes();
+    [FROM_DEVICE, 0x06, 0, kind, 0, 0, low, high]
+}
+
+pub fn get_string(index: u8, len: u8) -> Setup {
+    const TEXT: u8 = 3;
+    const ENGLISH: [u8; 2] = [0x09, 0x04];
+    [FROM_DEVICE, 0x06, index, TEXT, ENGLISH[0], ENGLISH[1], len, 0]
+}
+
+pub fn get_report_layout(interface: u8, len: u16) -> Setup {
+    const REPORT_LAYOUT: u8 = 0x22;
+    let [low, high] = len.to_le_bytes();
+    [FROM_INTERFACE, 0x06, 0, REPORT_LAYOUT, interface, 0, low, high]
 }
 
 pub fn set_address(address: u8) -> Setup {

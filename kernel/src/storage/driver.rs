@@ -1,7 +1,7 @@
 use core::ffi::CStr;
 
 use super::{ahci, ata, cd, nvme};
-use crate::usb::{EHCI, UHCI, XHCI};
+use crate::usb::{EHCI, UHCI, xhci};
 use crate::virtio::block as virtio_block;
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -12,11 +12,12 @@ pub enum Driver {
     Nvme,
     UsbUhci,
     UsbEhci,
-    UsbXhci,
+    UsbXhci(usize),
     CdRom(ata::Drive),
 }
 
 const ATA_NAMES: [&CStr; ata::Drive::ALL.len()] = [c"ata0", c"ata1", c"ata2", c"ata3"];
+const XHCI_NAMES: [&CStr; xhci::MOST_DISKS] = [c"usb-xhci", c"usb-xhci1", c"usb-xhci2", c"usb-xhci3"];
 const AHCI_NAMES: [&CStr; 4] = [c"ahci0", c"ahci1", c"ahci2", c"ahci3"];
 
 pub fn for_each_present(mut found: impl FnMut(&'static CStr, Driver, u64)) {
@@ -36,13 +37,16 @@ pub fn for_each_present(mut found: impl FnMut(&'static CStr, Driver, u64)) {
     if let Some(sectors) = nvme::sectors() {
         found(c"nvme0n1", Driver::Nvme, sectors);
     }
-    for (name, driver, sectors) in [
-        (c"usb-storage", Driver::UsbUhci, UHCI.sectors()),
-        (c"usb-ehci", Driver::UsbEhci, EHCI.sectors()),
-        (c"usb-xhci", Driver::UsbXhci, XHCI.sectors()),
-    ] {
+    for (name, driver, sectors) in
+        [(c"usb-storage", Driver::UsbUhci, UHCI.sectors()), (c"usb-ehci", Driver::UsbEhci, EHCI.sectors())]
+    {
         if let Some(sectors) = sectors {
             found(name, driver, sectors);
+        }
+    }
+    for (disk, name) in XHCI_NAMES.into_iter().enumerate() {
+        if let Some(sectors) = xhci::sectors(disk) {
+            found(name, Driver::UsbXhci(disk), sectors);
         }
     }
     for drive in ata::Drive::ALL {
@@ -65,7 +69,7 @@ impl Driver {
             Self::Nvme => nvme::read(first, out),
             Self::UsbUhci => UHCI.read(first, out),
             Self::UsbEhci => EHCI.read(first, out),
-            Self::UsbXhci => XHCI.read(first, out),
+            Self::UsbXhci(disk) => xhci::read(disk, first, out),
             Self::CdRom(drive) => cd::read(drive, first, out),
         }
     }
@@ -78,7 +82,7 @@ impl Driver {
             Self::Nvme => nvme::write(first, data),
             Self::UsbUhci => UHCI.write(first, data),
             Self::UsbEhci => EHCI.write(first, data),
-            Self::UsbXhci => XHCI.write(first, data),
+            Self::UsbXhci(disk) => xhci::write(disk, first, data),
             Self::CdRom(_) => None,
         }
     }

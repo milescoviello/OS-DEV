@@ -74,11 +74,8 @@ require() {
 }
 
 require "xHCI HC up: USB 3.0 host"            "xHCI controller probed + reset + command/event rings running (MaxSlots/MaxPorts/version)"
-require "ENABLE SLOT got slot id"             "command + event rings working (ENABLE SLOT got a slot)"
-require "reset + detected a device"           "xHCI root-port reset detected a device"
-require "xHCI enumerated device over control transfers"  "device descriptor read over xHCI (ADDRESS DEVICE + EP0 TRB ring)"
-require "idVendor="                            "device idVendor/idProduct/class read over xHCI"
-require "device is BOT/SCSI mass-storage: bulk-in=ep"  "BOT/SCSI mass-storage interface + bulk endpoints found"
+require "says by message"                     "xHCI interrupts by message"
+require "idVendor=46f4 idProduct=0001 bDeviceClass=00 is the disk xhci, bulk-in=ep"  "xHCI root-port reset, device descriptors and the bulk endpoints of the disk"
 require "[xhci] sector 0 sum="  "sector 0 read over xHCI bulk (BOT/SCSI READ(10))"
 while read -r line; do
     require "$line"                            "xHCI bulk read matches known sector-0 content ($line)"
@@ -91,7 +88,7 @@ require "USB tablet active"                    "UHCI USB tablet still active (xH
 require "mounted FAT32 volume"                 "FAT32 still mounted on legacy ATA (boot path intact)"
 require "launching the desktop environment"    "reached desktop launch (no fault on the xHCI path)"
 
-grep -iE "xHCI HC up|ENABLE SLOT|enumerated device over control|sector 0 sum|up: READ CAPACITY" "$LOG" | sed 's/^/      /' || true
+grep -iE "xHCI HC up|is the disk|sector 0 sum|up: READ CAPACITY" "$LOG" | sed 's/^/      /' || true
 
 forbid() {
     if grep -qiE "$1" "$LOG"; then
@@ -107,7 +104,7 @@ forbid "general protection"          "#GP fault"
 forbid "did not complete"            "xHCI enumeration / bulk read did not complete"
 
 if [ "$fail" -eq 0 ]; then
-    echo "PASS: in-guest xhci (USB 3.0 HC up, command/event rings, port reset, device enumerated over xHCI control transfers, sector 0 read over xHCI bulk matching known content, UHCI tablet intact, no crash)"
+    echo "PASS: in-guest xhci (USB 3.0 HC up, command/event rings, port reset, device enumerated, sector 0 read over xHCI bulk matching known content, UHCI tablet intact, no crash)"
     exit 0
 else
     echo "FAIL: in-guest xhci test"

@@ -13,6 +13,7 @@ pub mod nvme;
 pub mod paths;
 pub mod raid;
 pub mod readers;
+pub mod removable;
 
 use core::ffi::{CStr, c_char};
 use core::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering::*};
@@ -25,7 +26,7 @@ use crate::once::Once;
 use crate::task;
 use driver::Driver;
 
-const MOST_DEVICES: usize = 8;
+const MOST_DEVICES: usize = 12;
 /// As much as one DMA buffer of a driver holds.
 pub const MOST_AT_ONCE: usize = 256;
 const FIRST_OWN_CACHE_OWNER: u32 = 16;
@@ -93,6 +94,13 @@ fn register(name: &'static CStr, driver: Driver, sectors: u64) {
 fn find_all() -> usize {
     driver::for_each_present(register);
     COUNT.load(Relaxed)
+}
+
+pub fn find_new() {
+    let before = COUNT.load(Acquire);
+    if mount::is_scanned() && find_all() > before {
+        mount::mount_from(before);
+    }
 }
 
 fn find_all_once() -> usize {

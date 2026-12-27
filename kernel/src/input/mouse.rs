@@ -97,7 +97,8 @@ impl Mouse {
         let [state, x, y, wheel] = self.packet;
         self.buttons = (state & BUTTONS).into();
         if self.has_wheel {
-            self.turned += i32::from((wheel << 4).cast_signed() >> 4);
+            // A PS/2 mouse counts turns towards the hand, and one with USB those away from it.
+            self.turned -= i32::from((wheel << 4).cast_signed() >> 4);
         }
         if state & HAS_OVERFLOWED != 0 {
             return;
@@ -124,8 +125,21 @@ pub fn put_at(x: i32, y: i32, buttons: i32) {
     mouse.buttons = buttons;
 }
 
-pub fn turn_wheel(by: i32) {
-    MOUSE.lock().turned += by;
+pub fn move_by(right: i32, down: i32, buttons: Option<i32>) {
+    let screen = screen();
+    {
+        let mut mouse = MOUSE.lock();
+        mouse.moved.0 += right;
+        mouse.moved.1 -= down;
+        let (x, y) = (mouse.x.saturating_add(right), mouse.y.saturating_add(down));
+        mouse.put_at(x, y, screen);
+        mouse.buttons = buttons.unwrap_or(mouse.buttons);
+    }
+    crate::desktop::wake();
+}
+
+pub fn turn_wheel(up: i32) {
+    MOUSE.lock().turned += up;
 }
 
 fn tell_mouse(bytes: &[u8]) {
@@ -218,7 +232,7 @@ mod tests {
                     0 => mouse.put_at(rng.below(900) as i32 - 100, rng.below(700) as i32 - 100, SCREEN),
                     1 => {
                         let (right, up) = take(&mut mouse.moved);
-                        [right, up, take(&mut mouse.turned)].into_iter().for_each(|number| fold.number(number));
+                        [right, up, -take(&mut mouse.turned)].into_iter().for_each(|number| fold.number(number));
                     }
                     _ => _ = mouse.receive(rng.byte(), SCREEN),
                 }

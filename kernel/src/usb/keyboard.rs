@@ -37,7 +37,7 @@ const FOLLOWED: [(u8, u16); 10] = [
 ];
 const FOLLOWED_MODIFIERS: [(u8, u16); 4] = [(CONTROL, 0x1D), (SHIFT, 0x2A), (ALT, 0x38), (SYSTEM, 0x5B)];
 
-fn character(usage: u8, modifiers: u8) -> Option<u8> {
+pub fn character(usage: u8, modifiers: u8) -> Option<u8> {
     let plain = *PLAIN.get(usize::from(usage)).filter(|&&character| character != 0)?;
     let is_shifted = modifiers & SHIFT != 0;
     let special = usage.checked_sub(FIRST_SHIFTED).and_then(|index| SHIFTED.get(usize::from(index)));
@@ -54,7 +54,7 @@ fn code(usage: u8) -> Option<u16> {
 }
 
 #[derive(Default)]
-struct Keys {
+pub struct Keys {
     pressed: [u8; 6],
     modifiers: u8,
 }
@@ -64,7 +64,7 @@ fn keys(pressed: [u8; 6]) -> impl Iterator<Item = u8> {
 }
 
 impl Keys {
-    fn change(&mut self, report: [u8; 8], mut event: impl FnMut(u16), mut typed: impl FnMut(u8, u8)) {
+    pub fn change(&mut self, report: [u8; 8], mut event: impl FnMut(u16), mut typed: impl FnMut(u8, u8)) {
         let [modifiers, _, pressed @ ..] = report;
         for (mask, code) in FOLLOWED_MODIFIERS {
             match (self.modifiers & mask != 0, modifiers & mask != 0) {
