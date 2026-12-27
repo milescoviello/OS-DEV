@@ -127,6 +127,11 @@ fn look(process: Process, wanted: &Wanted) -> Found {
     found
 }
 
+/// Another task may clean up the child and need this CPU for it, so the parent must not only look again.
+fn is_ending(child: Process) -> bool {
+    child.is_at(Stage::Leaving) || child.is_at(Stage::Ended) && !threads::are_others_gone(child)
+}
+
 pub fn wait(process: Process, wanted: &Wanted) -> Result<Option<Outcome>, NoChild> {
     loop {
         for child in process.children() {
@@ -139,10 +144,7 @@ pub fn wait(process: Process, wanted: &Wanted) -> Result<Option<Outcome>, NoChil
             Found::Outcome(result) => return Ok(Some(result)),
             Found::Nobody => return Err(NoChild),
             _ if !wanted.can_wait => return Ok(None),
-            Found::Ending => {
-                let is_ending = |child: &Process| child.is_at(Stage::Ended) && !threads::are_others_gone(*child);
-                wait_until_off_its_cpu(|| !process.children().any(|child| is_ending(&child)));
-            }
+            Found::Ending => wait_until_off_its_cpu(|| !process.children().any(is_ending)),
             Found::Running => task::block(),
         }
     }
@@ -169,4 +171,23 @@ pub fn details(result: Option<&Outcome>) -> siginfo {
     let Some(&Outcome { id, code, signal, .. }) = result else { return none };
     let (si_code, si_status) = if signal != 0 { (KILLED, signal) } else { (ENDED, code) };
     siginfo { si_code, si_pid: id, si_status, ..none }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::processes::tests::{end, start, take_turn};
+
+    #[test]
+    fn a_child_that_another_task_cleans_up_is_waited_for() {
+        let _turn = take_turn();
+        let child = start(901);
+        for (stage, is_waited_for) in
+            [(Stage::Alive, false), (Stage::Ended, false), (Stage::Leaving, true), (Stage::Zombie, false)]
+        {
+            child.set_stage(stage);
+            assert_eq!(is_ending(child), is_waited_for);
+        }
+        end(child);
+    }
 }
