@@ -35,7 +35,7 @@ ARG RUST
 ENV RUSTUP_HOME=/opt/rustup CARGO_HOME=/opt/cargo
 RUN curl -fsSL https://sh.rustup.rs | sh -s -- -y -q --profile minimal --default-toolchain $RUST -c rustfmt -c clippy \
         -t x86_64-unknown-none -t x86_64-unknown-linux-gnu \
-    && ln -s /opt/cargo/bin/* /usr/local/bin/
+    && ln -s /opt/cargo/bin/* /usr/local/bin/ && ln -s /opt/rustup /root/.rustup && ln -s /opt/cargo /root/.cargo
 
 COPY boot.cfg options.cfg /boot/
 COPY xkb /usr/share/X11/xkb
