@@ -6,11 +6,13 @@ use core::fmt::{self, Write};
 use super::tree::{Item, Kind, items};
 use super::window::Window;
 use crate::acpi::laptop::{self, Battery, Facts};
+use crate::camera;
 
 const CHARGER: &str = "AC";
 const SCREEN: &str = "acpi_video0";
 const NATIVE_SCREEN: &str = "intel_backlight";
 const PROCESSOR: &str = "x86_pkg_temp";
+const CAMERA_NUMBER: &str = "81:0";
 
 const BATTERY_FILES: [&str; 11] = [
     "capacity",
@@ -45,11 +47,21 @@ fn zone_of(facts: &Facts, name: &str) -> Option<(String, i64)> {
     zones(facts).into_iter().nth(name.strip_prefix("thermal_zone")?.parse().ok()?)
 }
 
+pub fn by_number() -> Vec<Item> {
+    let camera = Kind::Link("../../class/video4linux/video0".into());
+    items(&camera, camera::is_there().then_some(CAMERA_NUMBER))
+}
+
 pub fn inside(directory: &[&str]) -> Option<Vec<Item>> {
     let facts = laptop::facts();
     let directories = |names: Vec<String>| items(&Kind::Directory, names);
     Some(match directory {
-        [] => items(&Kind::Directory, ["backlight", "block", "hwmon", "net", "power_supply", "thermal"]),
+        [] => {
+            let usual = ["backlight", "block", "hwmon", "net", "power_supply", "thermal"];
+            items(&Kind::Directory, usual.into_iter().chain(camera::is_there().then_some("video4linux")))
+        }
+        ["video4linux"] if camera::is_there() => items(&Kind::Directory, ["video0"]),
+        ["video4linux", "video0"] if camera::is_there() => items(&Kind::File, ["dev", "index", "name", "uevent"]),
         ["power_supply"] => {
             let charger = facts.has_charger.map(|_| String::from(CHARGER));
             directories(charger.into_iter().chain(facts.batteries.iter().map(|battery| battery.name.clone())).collect())
@@ -118,6 +130,10 @@ fn print_battery(out: &mut Window, battery: &Battery, file: &str) -> fmt::Result
 pub fn print(out: &mut Window, parts: &[&str]) -> fmt::Result {
     let facts = laptop::facts();
     match parts {
+        ["video4linux", _, "name"] => writeln!(out, "{}", camera::name()),
+        ["video4linux", _, "dev"] => writeln!(out, "{CAMERA_NUMBER}"),
+        ["video4linux", _, "uevent"] => writeln!(out, "MAJOR=81\nMINOR=0\nDEVNAME=video0"),
+        ["video4linux", ..] => writeln!(out, "0"),
         ["power_supply", CHARGER, "online"] => writeln!(out, "{}", u8::from(facts.has_charger == Some(true))),
         ["power_supply", CHARGER, _] => writeln!(out, "Mains"),
         ["power_supply", name, file] => print_battery(out, battery(&facts, name).ok_or(fmt::Error)?, file),

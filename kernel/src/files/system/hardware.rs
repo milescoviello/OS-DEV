@@ -3,7 +3,7 @@ use core::fmt::{self, Write};
 use super::window::Window;
 use crate::display::virtio_gpu;
 use crate::nvidia;
-use crate::{audio, cpu};
+use crate::{audio, camera, cpu};
 
 pub const GRAPHICS_NODE: &[u8] = b"renderD128";
 const GRAPHICS_NUMBER: u64 = 226 << 8 | 128;
@@ -69,11 +69,24 @@ pub fn has_graphics() -> bool {
 const MEMORY_DEVICES: u64 = 1 << 8;
 const OWN_TERMINAL: u64 = 5 << 8;
 const ALSA_NUMBER: u64 = 116 << 8;
+const CAMERA_NUMBER: u64 = 81 << 8;
 
 pub fn alsa_devices() -> impl Iterator<Item = &'static [u8]> {
     let (plays, records) = (audio::is_there(), audio::can_record());
     let all = [(&b"controlC0"[..], plays), (b"pcmC0D0p", plays), (b"pcmC0D0c", records)];
     all.into_iter().filter(|(_, is_there)| *is_there).map(|(name, _)| name)
+}
+
+/// The groups have the numbers that Debian gives them.
+pub fn rights(name: &[u8]) -> (u32, u16) {
+    const SOUND: u16 = 29;
+    const VIDEO: u16 = 44;
+    match name {
+        b"video0" => (0o660, VIDEO),
+        b"dsp" => (0o660, SOUND),
+        name if name.starts_with(b"snd/") => (0o660, SOUND),
+        _ => (0o666, 0),
+    }
 }
 
 pub fn device_number(name: &[u8]) -> Option<u64> {
@@ -83,6 +96,7 @@ pub fn device_number(name: &[u8]) -> Option<u64> {
         b"snd/controlC0" => audio::is_there().then_some(ALSA_NUMBER),
         b"snd/pcmC0D0p" => audio::is_there().then_some(ALSA_NUMBER + 16),
         b"snd/pcmC0D0c" => audio::can_record().then_some(ALSA_NUMBER + 24),
+        b"video0" => camera::is_there().then_some(CAMERA_NUMBER),
         b"null" => Some(MEMORY_DEVICES + 3),
         b"zero" => Some(MEMORY_DEVICES + 5),
         b"full" => Some(MEMORY_DEVICES + 7),

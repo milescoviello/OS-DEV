@@ -1,12 +1,15 @@
 #![no_std]
 #![forbid(unsafe_code)]
 
+extern crate alloc;
+
 pub mod descriptor;
 pub mod handover;
 pub mod hid;
 pub mod hub;
 pub mod mass_storage;
 pub mod request;
+pub mod video;
 
 pub enum Data<'a> {
     None,

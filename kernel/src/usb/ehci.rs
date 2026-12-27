@@ -1,3 +1,8 @@
+pub mod camera;
+mod hub;
+mod stream;
+
+use alloc::vec::Vec;
 use core::sync::atomic::{Ordering::*, fence};
 
 use usb::Data;
@@ -290,6 +295,7 @@ impl Host for Ehci {
 struct Device {
     port: usize,
     found: Option<Found>,
+    behind: Vec<(u8, Found)>,
 }
 
 static DEVICE: TaskLock<Option<Device>> = TaskLock::new(None);
@@ -297,7 +303,13 @@ static DEVICE: TaskLock<Option<Device>> = TaskLock::new(None);
 pub fn start() -> Option<()> {
     let mut host = Ehci::find()?;
     let port = (0..host.ports).find(|&port| host.reset_port(port));
-    let device = port.map(|port| Device { port, found: Found::read(&mut host, 1) });
+    let device = port.map(|port| {
+        let found = Found::read(&mut host, 1);
+        let hub = found.as_ref().filter(|found| found.class == usb::hub::CLASS);
+        let behind = hub.and_then(|hub| hub::find_devices(&mut host, hub, 2)).unwrap_or_default();
+        camera::find(&mut host, &behind);
+        Device { port, found, behind }
+    });
     *EHCI.host.lock() = Some(host);
     let mut place = DEVICE.lock();
     *place = device;
@@ -312,7 +324,7 @@ pub fn self_test(can_write: bool) {
     let [minor, major] = version.to_le_bytes();
     log!("[ ok ] EHCI HC up: USB 2.0 host, HCIVERSION={major:x}.{minor:02x}, N_PORTS={ports}");
     let device = DEVICE.lock();
-    let Some(Device { port, found }) = device.as_ref() else {
+    let Some(Device { port, found, behind }) = device.as_ref() else {
         return log!("[ehci] no high-speed device on any root port\n");
     };
     log!("[ ok ] EHCI root-port {port} reset + enabled a high-speed device.");
@@ -320,7 +332,10 @@ pub fn self_test(can_write: bool) {
         return log!("[ehci] device present on port {port} but enumeration did not complete.\n");
     };
     log!("[ ok ] EHCI enumerated device over control transfers: {found}");
-    if EHCI.check_disk(can_write).is_none() {
+    for (port, found) in behind {
+        log!("[ ok ] EHCI enumerated what is on port {port} of its hub: {found}");
+    }
+    if EHCI.check_disk(can_write).is_none() && behind.is_empty() {
         log!("[ehci] the device is no disk, or its READ CAPACITY failed\n");
     }
 }
