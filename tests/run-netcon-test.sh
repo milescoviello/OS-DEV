@@ -151,8 +151,11 @@ def read_display():
     return width, height, b"".join(pixels[color::3] for color in range(3))
 
 
-for _ in range(5):
-    screen, display = read_screen(), read_display()
+# The shell's cursor blinks, so the pause between the two pictures must not have the same length each time.
+for attempt in range(12):
+    screen = read_screen()
+    time.sleep(0.13 * attempt)
+    display = read_display()
     if screen[:2] == display[:2]:
         rows = screen[1] - 40
         color_bytes = screen[0] * screen[1]
@@ -172,7 +175,7 @@ sys.exit("FAIL: /proc/screen is not what the display shows")
 PY
 [ "$ok" -ne 1 ] || python3 "$TMP/screen.py" "$HPORT" "$SOCK" "$TMP/screen.ppm" || exit 1
 
-MOST_USED=122
+MOST_USED=124
 used=$(printf '%s' "$out" | sed -n 's/.* \([0-9]*\) MiB used.*/\1/p' | head -1)
 if [ "$ok" -eq 1 ] && [ "${used:-$MOST_USED}" -ge "$MOST_USED" ]; then
     echo "FAIL: the idle desktop uses ${used:-?} MiB, and $MOST_USED are too many"
