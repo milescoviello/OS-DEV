@@ -152,12 +152,16 @@ pub fn set(seconds: u32) {
 }
 
 /// Reading the chip takes 14 slow port accesses, and every change of a file wants the time, so it is asked once.
-pub fn seconds() -> u32 {
+pub fn seconds_at_start() -> u32 {
     if SECONDS_AT_START.load(Relaxed) == NOT_KNOWN {
         let seconds = seconds_since_1970(&now());
         SECONDS_AT_START.store(seconds.wrapping_sub(seconds_running()), Relaxed);
     }
-    SECONDS_AT_START.load(Relaxed).wrapping_add(seconds_running())
+    SECONDS_AT_START.load(Relaxed)
+}
+
+pub fn seconds() -> u32 {
+    seconds_at_start().wrapping_add(seconds_running())
 }
 
 struct Test {

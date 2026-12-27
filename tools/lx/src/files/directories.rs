@@ -2,7 +2,7 @@ use std::collections::BTreeSet;
 use std::ffi::{CString, c_char, c_int, c_uint};
 use std::fs;
 use std::io::Write;
-use std::os::fd::AsRawFd;
+use std::os::fd::{AsRawFd, FromRawFd};
 use std::os::unix::fs::{MetadataExt, OpenOptionsExt, symlink};
 use std::path::Path;
 use std::time::{Duration, SystemTime};
@@ -55,6 +55,7 @@ fn delete_while_reading(report: &mut Report) {
 
 unsafe extern "C" {
     fn statx(folder: c_int, path: *const c_char, flags: c_int, mask: c_uint, out: *mut [u32; 64]) -> c_int;
+    fn openat(folder: c_int, path: *const c_char, flags: c_int) -> c_int;
     #[link_name = "gnu_dev_makedev"]
     fn makedev(major: c_uint, minor: c_uint) -> u64;
 }
@@ -123,6 +124,40 @@ fn check_links(report: &mut Report) {
     [target, link, to_folder, hard].iter().for_each(|path| fs::remove_file(path).expect("unlink"));
 }
 
+fn above(folder: &fs::File) -> Option<fs::File> {
+    const DIRECTORY: c_int = 0o200_000;
+    // SAFETY: the path ends with a zero.
+    let number = result(unsafe { openat(folder.as_raw_fd(), c"..".as_ptr(), DIRECTORY) }).ok()?;
+    // SAFETY: the descriptor is new and only used here.
+    Some(unsafe { fs::File::from_raw_fd(number) })
+}
+
+/// `rm -r` goes back up like this in a tree with more than four levels.
+fn check_way_up(report: &mut Report) {
+    let top = Path::new("/tmp/lxcwd-up");
+    fs::create_dir_all(top.join("a/b/c")).expect("mkdir");
+    let mut place = fs::File::open(top.join("a/b/c")).expect("open");
+    let is_it = |place: &fs::File, path: &Path| {
+        let inode = |data: std::io::Result<fs::Metadata>| data.map(|data| data.ino()).ok();
+        inode(place.metadata()) == inode(fs::metadata(path))
+    };
+    for (gone, path) in [("a/b/c", "a/b"), ("a/b", "a"), ("a", "")] {
+        let Some(next) = above(&place) else { break };
+        place = next;
+        let is_right = is_it(&place, &top.join(path)) && fs::remove_dir(top.join(gone)).is_ok();
+        report.check(is_right, format!("from {gone}, .. leads up, and it can go"));
+    }
+    report.check(is_it(&place, top), "...as far as the top");
+    symlink("/usr/bin", top.join("link")).expect("symlink");
+    let beside = fs::File::open(top.join("link/..")).expect("open");
+    report.check(is_it(&beside, &top.join("link/..")), "behind a link, .. is above its target");
+    report.check(!is_it(&beside, top), "...and not above the link");
+    fs::write(top.join("file"), "").expect("a file");
+    let error = fs::File::open(top.join("file/../link")).err().and_then(|error| error.raw_os_error());
+    report.check_eq(error, Some(20), "a file has nothing above it");
+    fs::remove_dir_all(top).expect("rm -r");
+}
+
 pub fn lxcwd(_: &[String]) -> i32 {
     let mut report = Report::new("LXCWD");
     check_root(&mut report);
@@ -131,6 +166,7 @@ pub fn lxcwd(_: &[String]) -> i32 {
     report.check(is_there && deep.join("f").is_file(), "a file four new directories deep");
     report.check(fs::remove_dir_all("/tmp/lxcwd").is_ok() && !Path::new("/tmp/lxcwd").exists(), "...goes with them");
     check_links(&mut report);
+    check_way_up(&mut report);
     report.finish()
 }
 

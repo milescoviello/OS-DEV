@@ -1,9 +1,9 @@
 use alloc::vec::Vec;
 use core::sync::atomic::{AtomicU32, Ordering::Relaxed};
 
-use super::errors::{ENAMETOOLONG, ENOMEM, Errno};
+use super::errors::{ELOOP, ENAMETOOLONG, ENOENT, ENOMEM, ENOTDIR, Errno};
 use crate::descriptors::programs::path_of;
-use crate::files::Path;
+use crate::files::{self, Path};
 use crate::log;
 use crate::processes::{Process, names};
 
@@ -97,6 +97,60 @@ fn into_what_the_kernel_makes(path: Path) -> Result<Path, Errno> {
         (true, _) => Ok(settled),
         (false, true) => join(&[ROOT, settled.bytes()]),
         (false, false) => Ok(path),
+    }
+}
+
+fn target_of_link(link: &[u8]) -> Option<Path> {
+    let mut target = Vec::new();
+    target.try_reserve_exact(Path::MOST).ok()?;
+    target.resize(Path::MOST, 0);
+    let len = files::read_link(link, &mut target).ok()?;
+    let target = target.get(..len)?;
+    if target.starts_with(b"/") {
+        return join(&[ROOT, target]).ok();
+    }
+    let slash = link.iter().rposition(|&byte| byte == b'/')?;
+    join(&[&link[..=slash], target]).ok()
+}
+
+/// What is open keeps this name. With a `..` in it, it would lead nowhere once the directory before that is removed,
+/// as when `rm -r` goes back up from a deep directory.
+pub fn without_ups(path: Path) -> Result<Path, Errno> {
+    const MOST_LINKS: usize = 40;
+    let (mut path, mut links) = (path, 0);
+    'again: loop {
+        if !has_dots(path.bytes()) {
+            return Ok(path);
+        }
+        let mut done: Vec<u8> = Vec::new();
+        done.try_reserve_exact(path.bytes().len() + 1).map_err(|_| ENOMEM)?;
+        let mut rest = path.bytes();
+        while let Some(name) = rest.split(|&byte| byte == b'/').next().filter(|_| !rest.is_empty()) {
+            rest = rest.get(name.len() + 1..).unwrap_or_default();
+            match name {
+                b"" | b"." => continue,
+                b".." => {}
+                name => {
+                    done.push(b'/');
+                    done.extend_from_slice(name);
+                    continue;
+                }
+            }
+            if let Some(target) = target_of_link(&done) {
+                links += 1;
+                if links > MOST_LINKS {
+                    return Err(ELOOP);
+                }
+                path = join(&[target.bytes(), b"/../", rest])?;
+                continue 'again;
+            }
+            let (status, _) = files::status(&done, false).map_err(|_| ENOENT)?;
+            status.is_directory().then_some(()).ok_or(ENOTDIR)?;
+            if done != ROOT {
+                done.truncate(done.iter().rposition(|&byte| byte == b'/').unwrap_or(0));
+            }
+        }
+        return join(&[&done]);
     }
 }
 

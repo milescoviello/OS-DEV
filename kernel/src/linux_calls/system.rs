@@ -95,6 +95,37 @@ fn no_ids(a: &Arguments) {
     }
 }
 
+/// Version 1 has one word for each of the three sets, the later ones have two.
+fn capability_bytes(a: &Arguments) -> Result<usize, Errno> {
+    const FIRST: u32 = 0x1998_0330;
+    const SECOND: u32 = 0x2007_1026;
+    const THIRD: u32 = 0x2008_0522;
+    const SET: usize = 3 * size_of::<u32>();
+    let head = a.input(0, 2 * size_of::<u32>())?;
+    match head.first_chunk().map(|version| u32::from_le_bytes(*version)) {
+        Some(FIRST) => Ok(SET),
+        Some(SECOND | THIRD) => Ok(2 * SET),
+        _ => {
+            a.write(0, THIRD as i32)?;
+            Err(EINVAL)
+        }
+    }
+}
+
+/// Nothing here asks for a capability, so no program has any, and a program can only give up what it does not have.
+fn print_capabilities(a: &Arguments) -> Result<(), Errno> {
+    let len = match capability_bytes(a) {
+        Err(EINVAL) if a.word(1) == 0 => return Ok(()),
+        len => len?,
+    };
+    if a.word(1) == 0 || user::write(a.word(1), &[0; 24][..len]) { Ok(()) } else { Err(EFAULT) }
+}
+
+fn set_capabilities(a: &Arguments) -> Result<(), Errno> {
+    let wanted = a.input(1, capability_bytes(a)?)?;
+    wanted.iter().all(|&byte| byte == 0).then_some(()).ok_or(EPERM)
+}
+
 calls! {
     uname 63 |a| => describe_system(a)?;
     sysinfo 99 |a| => describe_memory(a)?;
@@ -104,7 +135,8 @@ calls! {
     getegid 108 |_a| => ();
     getresuid 118 |a| => no_ids(a);
     getresgid 120 |a| => no_ids(a);
-    capget 125 |a| => a.write_if_wanted(1, [0i32; 3])?;
+    capget 125 |a| => print_capabilities(a)?;
+    capset 126 |a| => set_capabilities(a)?;
     personality 135 |_a| => ();
     getpriority 140 |_a| => 20;
     setpriority 141 |_a| => ();

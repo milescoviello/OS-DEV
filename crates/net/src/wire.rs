@@ -106,6 +106,22 @@ impl Frame {
         frame
     }
 
+    /// The number in the question belongs to this side, and the answer brings it back.
+    pub fn echo_with(route: &Route, id: u16, question: &[u8]) -> Option<Self> {
+        const REQUEST: [u8; 2] = [8, 0];
+        if !question.starts_with(&REQUEST) || question.len() < ECHO || LINK + IP + question.len() > LARGEST_FRAME {
+            return None;
+        }
+        let mut frame = Self::ip(route, ICMP, id, 0, question.len());
+        let message = &mut frame.content()[IP..];
+        put(message, 0, question);
+        put(message, 2, &[0, 0]);
+        put(message, 4, &id.to_be_bytes());
+        let sum = checksum(&[message]);
+        put(message, 2, &sum.to_be_bytes());
+        Some(frame)
+    }
+
     pub fn echo_reply(route: &Route, sent: &[u8]) -> Option<Self> {
         let len = ECHO_NUMBER + sent.len();
         if LINK + IP + len > LARGEST_FRAME {
@@ -247,7 +263,7 @@ pub struct Arp {
 #[derive(Debug, PartialEq, Eq)]
 pub enum Content<'a> {
     EchoRequest { sent: &'a [u8] },
-    EchoReply { id: u16, sequence: u16 },
+    EchoReply { id: u16, sequence: u16, message: &'a [u8] },
     Udp { from_port: u16, to_port: u16, data: &'a [u8] },
     Tcp(Segment<'a>),
     Other,
@@ -309,7 +325,7 @@ fn parse_echo(message: &[u8]) -> Option<Content<'_>> {
     const REQUEST: u8 = 8;
     let header = message.get(..ECHO).filter(|_| checksum(&[message]) == 0)?;
     Some(match header[0] {
-        REPLY => Content::EchoReply { id: u16_at(header, 4), sequence: u16_at(header, 6) },
+        REPLY => Content::EchoReply { id: u16_at(header, 4), sequence: u16_at(header, 6), message },
         REQUEST => Content::EchoRequest { sent: &message[ECHO_NUMBER..] },
         _ => Content::Other,
     })

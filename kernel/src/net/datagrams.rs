@@ -9,24 +9,38 @@ use super::{Network, copy, push_newest, random_number, wait, with};
 const MOST: usize = 256;
 const KEPT_MS: u64 = 5000;
 
+/// Where a datagram arrives. The number of an echo is no port, so both can be the same.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Line {
+    Port(u16),
+    Echo(u16),
+}
+
+impl From<u16> for Line {
+    fn from(port: u16) -> Self {
+        Self::Port(port)
+    }
+}
+
 pub struct Datagram {
     pub from: Address,
     pub from_port: u16,
     pub data: Vec<u8>,
-    to_port: u16,
+    to: Line,
     at: u64,
 }
 
 impl Network {
-    pub fn keep_datagram(&mut self, from: Address, from_port: u16, to_port: u16, data: &[u8], now: u64) {
+    pub fn keep_datagram(&mut self, from: Address, from_port: u16, to: Line, data: &[u8], now: u64) {
         self.datagrams.retain(|datagram| now - datagram.at < KEPT_MS);
         if let Some(data) = copy(data) {
-            push_newest(&mut self.datagrams, MOST, Datagram { from, from_port, data, to_port, at: now });
+            push_newest(&mut self.datagrams, MOST, Datagram { from, from_port, data, to, at: now });
         }
     }
 
-    pub fn take_datagram(&mut self, port: u16) -> Option<Datagram> {
-        let place = self.datagrams.iter().position(|datagram| datagram.to_port == port)?;
+    pub fn take_datagram(&mut self, line: impl Into<Line>) -> Option<Datagram> {
+        let line = line.into();
+        let place = self.datagrams.iter().position(|datagram| datagram.to == line)?;
         self.datagrams.remove(place)
     }
 }
@@ -40,12 +54,20 @@ pub fn send(to: Address, to_port: u16, from_port: u16, data: &[u8]) -> Option<()
     })
 }
 
-pub fn receive(port: u16, most_ms: u64) -> Option<Datagram> {
-    wait(most_ms, |network, _| network.take_datagram(port))
+pub fn send_echo(to: Address, id: u16, question: &[u8]) -> Option<()> {
+    let route = route_to(to)?;
+    let frame = Frame::echo_with(&route, id, question)?;
+    with(|network, _| network.wire.send(to, &frame));
+    Some(())
 }
 
-pub fn next_len(port: u16) -> Option<usize> {
-    with(|network, _| network.datagrams.iter().find(|datagram| datagram.to_port == port).map(|next| next.data.len()))
+pub fn receive(line: impl Into<Line>, most_ms: u64) -> Option<Datagram> {
+    let line = line.into();
+    wait(most_ms, |network, _| network.take_datagram(line))
+}
+
+pub fn next_len(line: Line) -> Option<usize> {
+    with(|network, _| network.datagrams.iter().find(|datagram| datagram.to == line).map(|next| next.data.len()))
 }
 
 pub fn unused_port() -> u16 {

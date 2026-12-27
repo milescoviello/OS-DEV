@@ -244,7 +244,7 @@ fn a_file_comes_with_the_bytes_of_its_message() {
 
 #[test]
 fn socket_options_are_kept() {
-    let socket = Socket::new(State::Datagrams { port: 0, peer: None });
+    let socket = Socket::new(State::Datagrams { port: 0, peer: None, is_echo: false });
     let get = |level, option| {
         let mut out = [0xFF; 16];
         socket.get_option(level, option, &mut out).map(|len| out[..len].to_vec())

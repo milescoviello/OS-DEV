@@ -8,10 +8,12 @@ use super::FOLDER;
 use crate::linux::Ending::Exit;
 use crate::linux::*;
 use crate::report::Report;
+use crate::waits::syscall;
 
 unsafe extern "C" {
     fn mkfifo(path: *const std::ffi::c_char, mode: u32) -> i32;
     fn chown(path: *const std::ffi::c_char, user: u32, group: u32) -> i32;
+    fn socket(family: i32, kind: i32, protocol: i32) -> i32;
     fn daemon(keeps_directory: i32, keeps_output: i32) -> i32;
     fn lchown(path: *const std::ffi::c_char, user: u32, group: u32) -> i32;
     fn utimensat(directory: i32, path: *const std::ffi::c_char, times: *const [i64; 2], flags: i32) -> i32;
@@ -35,6 +37,30 @@ fn check_descriptors(report: &mut Report) {
     let numbers = std::fs::read_dir("/proc/self/fd").expect("/proc/self/fd").flatten();
     let own = reader.as_raw_fd().to_string();
     report.check(numbers.into_iter().any(|entry| entry.file_name() == *own), "/proc/self/fd lists it");
+}
+
+fn check_capabilities(report: &mut Report) {
+    const GET: i64 = 125;
+    const SET: i64 = 126;
+    const NEWEST: u32 = 0x2008_0522;
+    let (mut head, mut sets) = ([NEWEST, 0_u32], [0_u32; 6]);
+    // SAFETY: the third version writes six words.
+    let answers = unsafe { [syscall(GET, &head, &mut sets), syscall(SET, &head, &sets)] };
+    report.check_eq(answers, [0, 0], "a program can read its capabilities and set the same ones");
+    head[0] = 1;
+    // SAFETY: an unknown version only changes the head.
+    let answer = unsafe { syscall(GET, &mut head, &mut sets) };
+    report.check_eq((answer, last_error(), head[0]), (-1, EINVAL, NEWEST), "...and learns the newest version");
+}
+
+fn check_protocols(report: &mut Report) {
+    const INTERNET: i32 = 2;
+    const NOT_SUPPORTED: i32 = 93;
+    let [stream, datagrams, tcp, udp] = [1, 2, 6, 17];
+    // SAFETY: always sound.
+    let refused = |kind, protocol| result(unsafe { socket(INTERNET, kind, protocol) }).err();
+    let answers = [refused(stream, udp), refused(datagrams, tcp), refused(stream, 99), refused(datagrams, 99)];
+    report.check_eq(answers, [Some(NOT_SUPPORTED); 4], "a socket is refused when its protocol does not fit");
 }
 
 fn check_named_pipe(report: &mut Report) {
@@ -210,6 +236,8 @@ fn check_relative_paths(report: &mut Report) {
 pub fn check(report: &mut Report) {
     check_relative_paths(report);
     check_descriptors(report);
+    check_capabilities(report);
+    check_protocols(report);
     check_named_pipe(report);
     check_files(report);
     check_link_itself(report);

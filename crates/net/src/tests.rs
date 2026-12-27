@@ -277,8 +277,22 @@ fn an_echo_comes_back_with_its_data() {
     assert_eq!(packet.content, Content::EchoRequest { sent: &sent });
     let reply = Frame::echo_reply(&route, &sent).unwrap();
     let Some(Received::Ip(packet)) = parse(reply.bytes()) else { panic!("the reply was not read") };
-    assert_eq!((packet.to, packet.content), (route.to, Content::EchoReply { id: 0x1234, sequence: 7 }));
+    let Content::EchoReply { id, sequence, message } = packet.content else { panic!("no reply") };
+    assert_eq!((packet.to, id, sequence, &message[4..]), (route.to, 0x1234, 7, &sent[..]));
     assert!(Frame::echo_reply(&route, &[0; 1477]).is_none());
+}
+
+#[test]
+fn a_question_goes_out_with_the_number_of_this_side() {
+    let route = Route { own_mac: OWN_MAC, own: OWN, mac: [2; 6], to: Address([10, 0, 2, 2]) };
+    let question = [&[8, 0, 0xFF, 0xFF, 0x12, 0x34, 0, 7][..], &[0xAB; 57]].concat();
+    let frame = Frame::echo_with(&route, 0x5678, &question).unwrap();
+    let Some(Received::Ip(packet)) = parse(frame.bytes()) else { panic!("the question was not read") };
+    let sent = [&[0x56, 0x78, 0, 7][..], &[0xAB; 57]].concat();
+    assert_eq!((packet.to, packet.content), (route.to, Content::EchoRequest { sent: &sent }));
+    for wrong in [&question[..7], &[0; 64], &[8, 1, 0, 0, 0, 0, 0, 0], &[8; 1481]] {
+        assert!(Frame::echo_with(&route, 1, wrong).is_none());
+    }
 }
 
 #[test]

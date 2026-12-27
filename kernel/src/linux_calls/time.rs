@@ -44,6 +44,17 @@ fn time_of_ns(ns: u64) -> Time {
     [(ns / NS_PER_SECOND as u64).cast_signed(), (ns % NS_PER_SECOND as u64).cast_signed()]
 }
 
+/// Seconds and their fraction come from one look at the clock. From two, the time can jump by a second and back.
+fn real_time() -> Time {
+    let [seconds, ns] = time_of_ns(timer::ns());
+    [i64::from(clock_chip::seconds_at_start()) + seconds, ns]
+}
+
+fn time_of_day() -> [i64; 2] {
+    let [seconds, ns] = real_time();
+    [seconds, ns / 1000]
+}
+
 /// The clock of one thread or process has its number in the upper bits, turned around, and 0 is the caller.
 fn cycles_of(process: Process, clock: i32) -> Option<u64> {
     const OF_PROCESS: i32 = 2;
@@ -63,7 +74,7 @@ fn cycles_of(process: Process, clock: i32) -> Option<u64> {
 fn now(process: Process, clock: i32) -> Result<Time, Errno> {
     let ns = timer::ns();
     match clock {
-        0 | 5 | 8 | 11 => Ok([now_seconds(), time_of_ns(ns)[1]]),
+        0 | 5 | 8 | 11 => Ok(real_time()),
         1 | 4 | 6 | 7 | 9 => Ok(time_of_ns(ns)),
         2 => Ok(time_of_ns(timer::ns_of_cycles(process.used().cycles))),
         3 => Ok(time_of_ns(timer::ns_of_cycles(task::cycles_used()))),
@@ -208,7 +219,7 @@ calls! {
     getitimer 36 |a| => { check_is_real_time(a)?; a.write(1, interval_timer())? };
     alarm 37 |a| => set_alarm(a);
     setitimer 38 |a| => set_interval_timer(a)?;
-    gettimeofday 96 |a| => a.write_if_wanted(0, [now_seconds(), timer::ms().cast_signed() % MS_PER_SECOND * 1000])?;
+    gettimeofday 96 |a| => a.write_if_wanted(0, time_of_day())?;
     getrusage 98 |a| => usage(a)?;
     times 100 |a| => times(a)?;
     time 201 |a| => { a.write_if_wanted(0, now_seconds())?; now_seconds() };

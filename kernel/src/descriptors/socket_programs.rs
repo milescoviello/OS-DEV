@@ -10,7 +10,7 @@ use super::sockets::{Place, Socket, State};
 use super::*;
 use crate::ipc::socket;
 use crate::memory_files;
-use crate::net::datagrams::Datagram;
+use crate::net::datagrams::{Datagram, Line};
 use crate::net::stream::{Ends, Stream};
 use crate::net::{server, sockets};
 use crate::render_node::Buffer;
@@ -34,18 +34,25 @@ fn local_end(number: c_int) -> Option<c_int> {
     on_socket(number, Socket::local_end)?
 }
 
-pub fn open(family: c_int, kind: c_int) -> c_int {
+pub fn open(family: c_int, kind: c_int, protocol: c_int) -> c_int {
     const LOCAL: c_int = 1;
     const INTERNET: c_int = 2;
     const STREAM: c_int = 1;
     const DATAGRAMS: c_int = 2;
+    const ANY: c_int = 0;
+    const ECHOES: c_int = 1;
+    const TCP: c_int = 6;
+    const UDP: c_int = 17;
     let state = match (family, kind & 0xF) {
         (LOCAL, STREAM | DATAGRAMS) => State::Local { end: None },
-        (INTERNET, STREAM) => match sockets::open() {
+        (INTERNET, STREAM) if matches!(protocol, ANY | TCP) => match sockets::open() {
             Some(socket) => State::Stream { socket, port: 0 },
             None => return -4,
         },
-        (INTERNET, DATAGRAMS) => State::Datagrams { port: 0, peer: None },
+        (INTERNET, DATAGRAMS) if matches!(protocol, ANY | UDP | ECHOES) => {
+            State::Datagrams { port: 0, peer: None, is_echo: protocol == ECHOES }
+        }
+        (INTERNET, STREAM | DATAGRAMS) => return -5,
         (LOCAL | INTERNET, _) => return -2,
         _ => return -1,
     };
@@ -137,12 +144,12 @@ pub fn receive_from(number: c_int, out: &mut [u8], waits: bool) -> Option<Result
 
 pub fn receive_datagram(number: c_int, waits: bool) -> Option<Result<Datagram, Refusal>> {
     let open = own(number)?;
-    let (wait, port) = match &open.kind {
-        Kind::Socket(socket) if socket.is_for_datagrams() && socket.port() != 0 => (open.wait(), socket.port()),
+    let (wait, line) = match &open.kind {
+        Kind::Socket(socket) => (open.wait(), socket.line()?),
         _ => return None,
     };
     drop(open);
-    Some(transfer::receive_datagram(port, if waits { wait } else { Wait::GiveUp }))
+    Some(transfer::receive_datagram(line, if waits { wait } else { Wait::GiveUp }))
 }
 
 pub fn bind_local(number: c_int, path: &[u8]) -> Option<()> {
@@ -169,8 +176,8 @@ pub fn set_option(number: c_int, level: c_int, name: c_int, value: &[u8]) -> c_i
     answer(number, |socket| socket.set_option(level, name, value).map(|()| 0))
 }
 
-pub fn port_to_send_from(number: c_int) -> Option<u16> {
-    on_socket(number, Socket::port_to_send_from)?
+pub fn line_to_send_from(number: c_int) -> Option<Line> {
+    on_socket(number, Socket::line_to_send_from)?
 }
 
 pub fn option_value(number: c_int, level: c_int, name: c_int) -> Option<c_int> {

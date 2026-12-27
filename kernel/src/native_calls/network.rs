@@ -62,8 +62,8 @@ fn receive_from(a: &Arguments) -> Option<i64> {
 }
 
 fn send_to(a: &Arguments) -> Option<i64> {
-    let port = sockets::port_to_send_from(a.int(0))?;
-    Some(code(transfer::send_to(port, place(a, 1)?, &a.input(2, a.small_len(3)?)?)))
+    let line = sockets::line_to_send_from(a.int(0))?;
+    Some(code(transfer::send_to(line, place(a, 1)?, &a.input(2, a.small_len(3)?)?)))
 }
 
 fn option_value(a: &Arguments) -> Option<()> {
@@ -167,7 +167,8 @@ fn fetch_from_gateway(a: &Arguments) -> Option<usize> {
 }
 
 fn new_socket(family: c_int, kind: c_int) -> Option<c_int> {
-    Some(sockets::open(family, kind)).filter(|&number| number >= 0)
+    const ANY: c_int = 0;
+    Some(sockets::open(family, kind, ANY)).filter(|&number| number >= 0)
 }
 
 calls! {
