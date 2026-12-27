@@ -48,6 +48,10 @@ fn step(rng: &mut Rng, tasks: &mut Vec<*mut Task>, fold: &mut Fold) {
             16 => {
                 set_policy(number % 4, number);
             }
+            // The recording is from a kernel that stopped a task while it ran on another CPU.
+            17 if !other.is_null() && other != running && (*other).state == RUNNING => {
+                ((*other).state, (*other).wake_at, (*other).wake_pending) = (STOPPED, 0, 0);
+            }
             17 if !other.is_null() => stop::stop(other),
             17..20 if !other.is_null() => stop::resume(&mut *other),
             20 if is_free => {
@@ -270,20 +274,26 @@ fn a_task_goes_on_until_it_let_go_of_everything() {
     use_cpu(0);
     let before = this_cpu().current.swap(&raw mut running, Relaxed);
     (running.next, other.next) = (&raw mut other, &raw mut running);
-    for (locks, state, wanted) in
-        [(1, READY, (READY, 1)), (1, BLOCKED, (READY, 1)), (0, READY, (STOPPED, 0)), (0, BLOCKED, (STOPPED, 0))]
-    {
+    for (locks, state, wanted) in [
+        (1, READY, (READY, 1)),
+        (1, BLOCKED, (READY, 1)),
+        (0, READY, (STOPPED, 0)),
+        (0, BLOCKED, (STOPPED, 0)),
+        (0, RUNNING, (RUNNING, 1)),
+    ] {
         (other.locks, other.state, other.stop_pending) = (locks, state, 0);
         // SAFETY: both tasks live as long as the test, and only this thread uses them.
         unsafe { stop::stop(&raw mut other) };
         assert_eq!((other.state, other.stop_pending), wanted, "{locks} locks in state {state}");
     }
+    other.stop_pending = 0;
     for (locks, in_kernel, state, wanted) in [
         (1, 1, READY, (READY, 1)),
         (1, 1, BLOCKED, (BLOCKED, 1)),
         (0, 1, READY, (READY, 1)),
         (0, 1, BLOCKED, (STOPPED, 0)),
         (0, 0, READY, (STOPPED, 0)),
+        (0, 0, RUNNING, (RUNNING, 1)),
     ] {
         (other.locks, other.in_kernel, other.state, other.pause_pending) = (locks, in_kernel, state, 0);
         // SAFETY: as above.

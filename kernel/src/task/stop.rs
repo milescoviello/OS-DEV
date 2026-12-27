@@ -5,7 +5,12 @@ use super::sleep::{wake, wake_when_off};
 use super::*;
 use crate::log;
 
-/// A task that holds a lock would keep it forever. It is only asked to stop, and does so on its way out of the kernel.
+const fn must_stop_by_itself(task: &Task) -> bool {
+    task.locks > 0 || task.state == RUNNING || task.in_kernel > 0 && task.state != BLOCKED
+}
+
+/// A task that holds a lock would keep it forever, and one that runs on another CPU can take one at any time. Both are
+/// only asked to stop, and do so on their way out of the kernel or at the next tick.
 ///
 /// # Safety
 /// `task` is null or allocated.
@@ -18,7 +23,7 @@ pub unsafe fn stop(task: *mut Task) {
         return;
     }
     task.wake_at = 0;
-    if task.locks > 0 || task.in_kernel > 0 && task.state != BLOCKED {
+    if must_stop_by_itself(task) {
         task.stop_pending = 1;
         drop(queue);
         // SAFETY: as above.
@@ -28,7 +33,7 @@ pub unsafe fn stop(task: *mut Task) {
     task.wake_pending = 0;
 }
 
-/// It goes on after `resume`. A task inside the kernel may hold something that others need, so it pauses on its way out.
+/// It goes on after `resume`. As with `stop`, a task that may hold something that others need pauses by itself.
 ///
 /// # Safety
 /// `task` is null or allocated.
@@ -39,7 +44,7 @@ pub unsafe fn pause(task: *mut Task) {
     if task.state == DEAD || task.state == STOPPED {
         return;
     }
-    if task.locks > 0 || task.in_kernel > 0 && task.state != BLOCKED {
+    if must_stop_by_itself(task) {
         task.pause_pending = 1;
     } else {
         task.wake_at = 0;
@@ -47,8 +52,22 @@ pub unsafe fn pause(task: *mut Task) {
     }
 }
 
+fn stop_if_asked() {
+    let must_stop = with_current(false, |task| {
+        task.in_kernel == 0 && task.locks == 0 && core::mem::take(&mut task.stop_pending) != 0
+    });
+    if must_stop {
+        switch::exit();
+    }
+}
+
 /// The timer asks, too, because a task can leave the kernel while another CPU sets the mark.
-pub fn pause_if_asked() {
+pub fn stop_or_pause_if_asked() {
+    stop_if_asked();
+    pause_if_asked();
+}
+
+fn pause_if_asked() {
     if with_current(true, |task| task.pause_pending == 0) {
         return;
     }
@@ -88,14 +107,8 @@ pub fn enter_kernel() {
 }
 
 pub fn leave_kernel() {
-    let must_stop = with_current(false, |task| {
-        task.in_kernel = (task.in_kernel - 1).max(0);
-        task.in_kernel == 0 && core::mem::take(&mut task.stop_pending) != 0
-    });
-    if must_stop {
-        switch::exit();
-    }
-    pause_if_asked();
+    with_current((), |task| task.in_kernel = (task.in_kernel - 1).max(0));
+    stop_or_pause_if_asked();
 }
 
 /// # Safety
