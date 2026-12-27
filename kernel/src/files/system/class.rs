@@ -49,7 +49,7 @@ pub fn inside(directory: &[&str]) -> Option<Vec<Item>> {
     let facts = laptop::facts();
     let directories = |names: Vec<String>| items(&Kind::Directory, names);
     Some(match directory {
-        [] => items(&Kind::Directory, ["backlight", "hwmon", "net", "power_supply", "thermal"]),
+        [] => items(&Kind::Directory, ["backlight", "block", "hwmon", "net", "power_supply", "thermal"]),
         ["power_supply"] => {
             let charger = facts.has_charger.map(|_| String::from(CHARGER));
             directories(charger.into_iter().chain(facts.batteries.iter().map(|battery| battery.name.clone())).collect())

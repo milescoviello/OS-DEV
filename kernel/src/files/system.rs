@@ -9,6 +9,7 @@ mod processors;
 #[cfg(test)]
 mod tests;
 mod tree;
+mod usb;
 pub mod window;
 
 use alloc::borrow::Cow;

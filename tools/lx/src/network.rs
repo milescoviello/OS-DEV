@@ -1,9 +1,10 @@
 use std::collections::BTreeSet;
 use std::ffi::{CString, c_char, c_int};
+use std::fs::File;
 use std::io::ErrorKind::{BrokenPipe, WouldBlock};
 use std::io::{Read, Write};
 use std::net::{Ipv4Addr, Shutdown, SocketAddr, TcpListener, TcpStream, ToSocketAddrs, UdpSocket};
-use std::os::fd::AsRawFd;
+use std::os::fd::{AsRawFd, FromRawFd};
 use std::sync::{Barrier, Mutex};
 use std::thread::{scope, sleep, spawn};
 use std::time::{Duration, Instant};
@@ -132,6 +133,82 @@ pub fn lxif(_: &[String]) -> i32 {
     report.check(content(mask).is_ok_and(|words| words[4..8] == [255, 0, 0, 0]), "...and its mask");
     report.check(content(index).is_ok_and(|words| words[0] == 1), "...and its number");
     report.check_eq(ask(&socket, flags, b"none7").err(), Some(ENODEV), "an unknown one is ENODEV");
+    report.finish()
+}
+
+unsafe extern "C" {
+    fn socket(family: c_int, kind: c_int, protocol: c_int) -> c_int;
+    fn if_indextoname(number: u32, name: *mut c_char) -> *mut c_char;
+}
+
+fn word(bytes: &[u8], at: usize) -> u32 {
+    bytes.get(at..at + 4).map_or(0, |word| u32::from_ne_bytes(word.try_into().expect("4 bytes")))
+}
+
+fn ask_routes(file: &mut File, kind: u16, flags: u16, body: &[u8]) -> Vec<(u16, Vec<u8>)> {
+    const HEADER: usize = 16;
+    const LAST: [u16; 2] = [2, 3];
+    const NUMBER: u32 = 77;
+    let mut question = Vec::from((HEADER as u32 + body.len() as u32).to_ne_bytes());
+    question.extend([kind, 1 | flags].iter().flat_map(|half| half.to_ne_bytes()));
+    question.extend([NUMBER, 0].iter().flat_map(|word| word.to_ne_bytes()));
+    question.extend(body);
+    file.write_all(&question).expect("a question");
+    let mut found = Vec::new();
+    loop {
+        let mut answer = vec![0; 32 << 10];
+        let len = file.read(&mut answer).expect("an answer");
+        let mut rest = &answer[..len];
+        while rest.len() >= HEADER {
+            let len = word(rest, 0) as usize;
+            let kind = word(rest, 4) as u16;
+            assert!(len >= HEADER && len <= rest.len() && word(rest, 8) == NUMBER, "a message of {len} bytes");
+            found.push((kind, rest[HEADER..len].to_vec()));
+            if LAST.contains(&kind) || flags == 0 {
+                return found;
+            }
+            rest = &rest[len.next_multiple_of(4).min(rest.len())..];
+        }
+    }
+}
+
+pub fn lxnetlink(_: &[String]) -> i32 {
+    let [netlink, raw]: [c_int; 2] = [16, 3];
+    const ERROR: u16 = 2;
+    const DONE: u16 = 3;
+    const NEW_LINK: u16 = 16;
+    const GET_LINK: u16 = 18;
+    const NEW_ADDRESS: u16 = 20;
+    const GET_ADDRESS: u16 = 22;
+    const ALL: u16 = 0x300;
+    const UNKNOWN: u16 = 1000;
+    let mut report = Report::new("LXNETLINK");
+    // SAFETY: only numbers.
+    let number = result(unsafe { socket(netlink, raw, 0) }).expect("a netlink socket");
+    // SAFETY: the descriptor is new and only used here.
+    let mut file = unsafe { File::from_raw_fd(number) };
+    let links = ask_routes(&mut file, GET_LINK, ALL, &[0; 16]);
+    let is_loop = |(kind, body): &(u16, Vec<u8>)| *kind == NEW_LINK && word(body, 4) == 1;
+    report.check(links.iter().any(is_loop), format_args!("{} messages list the links, lo as number 1", links.len()));
+    report.check_eq(links.last().map(|(kind, _)| *kind), Some(DONE), "...and the last one says that it is the last");
+    let has_text = |text: &[u8]| links.iter().any(|(_, body)| body.windows(text.len()).any(|part| part == text));
+    report.check(has_text(b"lo\0"), "...with its name");
+    let addresses = ask_routes(&mut file, GET_ADDRESS, ALL, &[2, 0, 0, 0, 0, 0, 0, 0]);
+    let own = |(kind, body): &(u16, Vec<u8>)| {
+        *kind == NEW_ADDRESS && body[..2] == [2, 8] && body.windows(4).any(|part| part == [127, 0, 0, 1])
+    };
+    report.check(addresses.iter().any(own), "the addresses have 127.0.0.1/8");
+    let one = ask_routes(&mut file, GET_LINK, 0, &[0, 0, 0, 0, 1, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0]);
+    report.check(one.len() == 1 && is_loop(&one[0]), "one link can be asked for by its number");
+    let missing = ask_routes(&mut file, GET_LINK, 0, &[0, 0, 0, 0, 99, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0]);
+    let error = missing.first().map(|(kind, body)| (*kind, word(body, 0).cast_signed()));
+    report.check_eq(error, Some((ERROR, -ENODEV)), "one that is not there is ENODEV");
+    let error = ask_routes(&mut file, UNKNOWN, 0, &[]).first().map(|(kind, _)| *kind);
+    report.check_eq(error, Some(ERROR), "a question that nobody knows is an error, and no silence");
+    let mut name = [0u8; 16];
+    // SAFETY: the library writes at most 16 bytes.
+    let is_named = !unsafe { if_indextoname(1, name.as_mut_ptr().cast()) }.is_null();
+    report.check(is_named && name.starts_with(b"lo\0"), "link number 1 is lo for the C library, too");
     report.finish()
 }
 

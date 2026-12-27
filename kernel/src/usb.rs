@@ -55,6 +55,7 @@ struct Found<T = Target> {
     product: u16,
     class: u8,
     serial: u8,
+    descriptor: [u8; DEVICE_DESCRIPTOR],
     configuration: [u8; Configuration::MOST_BYTES],
     len: usize,
 }
@@ -72,7 +73,7 @@ impl<T: Copy> Found<T> {
         control(&whole, Data::FromDevice(&mut configuration[..len]))?;
         let word = |at: usize| u16::from_le_bytes([device[at], device[at + 1]]);
         let (vendor, product, class, serial) = (word(8), word(10), device[4], device[16]);
-        Some(Self { target, vendor, product, class, serial, configuration, len })
+        Some(Self { target, vendor, product, class, serial, descriptor: device, configuration, len })
     }
 
     fn configuration(&self) -> Option<Configuration<'_>> {

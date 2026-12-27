@@ -37,6 +37,7 @@ pub fn inside(directory: &[&str]) -> Option<Vec<Item>> {
             let mut inside = items(&Kind::File, FILES);
             inside.extend(items(&Kind::Directory, ["device", "holders", "queue", "slaves"]));
             inside.extend(items(&Kind::Directory, disk.parts.into_iter().map(|part| part.name)));
+            inside.push(subsystem("../../class/block"));
             inside
         }
         [name, directory] => {
@@ -49,6 +50,7 @@ pub fn inside(directory: &[&str]) -> Option<Vec<Item>> {
                     part(&disk, other)?;
                     let mut inside = items(&Kind::File, PART_FILES);
                     inside.extend(items(&Kind::Directory, ["holders"]));
+                    inside.push(subsystem("../../../class/block"));
                     inside
                 }
             }
@@ -56,6 +58,22 @@ pub fn inside(directory: &[&str]) -> Option<Vec<Item>> {
         [_, _, "holders"] => Vec::new(),
         _ => return None,
     })
+}
+
+fn subsystem(path: &str) -> Item {
+    Item { name: "subsystem".into(), kind: Kind::Link(path.into()) }
+}
+
+pub fn by_name() -> Vec<Item> {
+    let mut links = Vec::new();
+    let mut add = |name: String, path: String| {
+        links.push(Item { name, kind: Kind::Link(format!("../../block/{path}")) });
+    };
+    for disk in names::all() {
+        add(disk.name.clone(), disk.name.clone());
+        disk.parts.iter().for_each(|part| add(part.name.clone(), format!("{}/{}", disk.name, part.name)));
+    }
+    links
 }
 
 pub fn by_number() -> Vec<Item> {

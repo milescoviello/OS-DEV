@@ -5,7 +5,7 @@ use core::fmt::{self, Write};
 
 use super::hardware::{Card, card_file};
 use super::window::Window;
-use super::{class, disks, networks, processors};
+use super::{class, disks, networks, processors, usb};
 use crate::{acpi, pci};
 
 const DEEPEST: usize = 8;
@@ -81,15 +81,20 @@ fn inside(directory: &[&str]) -> Option<Vec<Item>> {
         ["block", rest @ ..] => disks::inside(rest)?,
         ["dev"] => directories(&["block", "char"]),
         ["dev", "block"] => disks::by_number(),
-        ["devices"] => directories(&["system"]),
+        ["devices"] => directories(&["pci0000:00", "system"]),
         ["devices", "system"] => directories(&["cpu"]),
         ["devices", "system", "cpu", rest @ ..] => processors::inside(rest)?,
+        ["class", "block"] => disks::by_name(),
         ["class", "net", rest @ ..] => networks::inside(rest)?,
         ["class", rest @ ..] => class::inside(rest)?,
         ["firmware"] => directories(&["acpi"]),
         ["firmware", "acpi"] => directories(&["tables"]),
         ["firmware", "acpi", "tables"] => items(&Kind::File, acpi::tables().map(|(name, _)| name)),
-        ["bus"] => directories(&["pci"]),
+        ["bus"] => directories(&["pci", "usb"]),
+        ["bus", "usb"] => directories(&["devices"]),
+        ["bus", "usb", "devices"] => usb::links(),
+        ["devices", "pci0000:00"] => directories(&["usb1"]),
+        ["devices", "pci0000:00", "usb1", rest @ ..] => usb::inside(rest)?,
         ["bus", "pci"] => directories(&["devices"]),
         ["bus", "pci", "devices"] => items(&Kind::Directory, pci_devices().map(|(name, _)| name)),
         ["bus", "pci", "devices", name] => {
@@ -184,6 +189,7 @@ pub fn print(path: &[u8], out: &mut Window) -> fmt::Result {
         }
         ["block", rest @ ..] => disks::print(out, rest),
         ["devices", "system", "cpu", rest @ ..] => processors::print(out, rest),
+        ["devices", "pci0000:00", "usb1", rest @ ..] => usb::print(out, rest),
         ["class", "net", rest @ ..] => networks::print(out, rest),
         ["class", rest @ ..] => class::print(out, rest),
         ["bus", "pci", "devices", name, file] => print_pci(out, pci_device(name).ok_or(fmt::Error)?, file),

@@ -95,6 +95,7 @@ fn read_at(a: &Arguments) -> Result<usize, Errno> {
     user::fill_in_parts(a.word(1), length(a, 2)?, |out, done| {
         let offset = start.saturating_add(done as i64);
         match sort(number).ok_or(EBADF)? {
+            Sort::File if !open_files::access(number).is_some_and(|access| access.may_read) => Err(EBADF),
             Sort::File => open_files::read_at(number, out, offset).ok_or(EIO),
             Sort::Memory => {
                 open_files::read_memory_at(number, out, u64::try_from(offset).map_err(|_| EINVAL)?).ok_or(EBADF)

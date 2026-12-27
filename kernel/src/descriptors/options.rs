@@ -37,6 +37,9 @@ const LEAST_TO_SEND: c_int = 19;
 const RECEIVE_TIMEOUT: c_int = 20;
 const SEND_TIMEOUT: c_int = 21;
 const IS_LISTENING: c_int = 30;
+const RECEIVE_BUFFER_WITHOUT_LIMIT: c_int = 33;
+const FILTER: c_int = 26;
+const NO_FILTER: c_int = 27;
 const PROTOCOL: c_int = 38;
 const FAMILY: c_int = 39;
 
@@ -117,7 +120,7 @@ impl Socket {
     pub fn set_option(&self, level: c_int, option: c_int, value: &[u8]) -> Result<(), c_int> {
         let value = value.first_chunk().map(|value| c_int::from_ne_bytes(*value));
         match (level, option) {
-            (SOCKET, SEND_BUFFER | RECEIVE_BUFFER) => {
+            (SOCKET, SEND_BUFFER | RECEIVE_BUFFER | RECEIVE_BUFFER_WITHOUT_LIMIT) => {
                 let wanted = value.ok_or(ERR_FAULT)?;
                 if wanted < 0 {
                     return Err(ERR_INVALID);
@@ -128,6 +131,8 @@ impl Socket {
                 *place = Some(size);
             }
             (SOCKET, LINGER | RECEIVE_TIMEOUT | SEND_TIMEOUT) => {}
+            // Nothing comes to a netlink socket that its program did not ask for, so there is nothing to filter.
+            (SOCKET, FILTER | NO_FILTER) if self.is_netlink() => {}
             (IP, TYPE_OF_SERVICE | TIME_TO_LIVE | PATH_MTU) => {}
             _ => {
                 let flag = flag(level, option).ok_or_else(|| refuse(level, option))?;

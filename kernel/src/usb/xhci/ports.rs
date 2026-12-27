@@ -1,3 +1,5 @@
+use alloc::format;
+use alloc::string::String;
 use alloc::vec::Vec;
 use core::fmt;
 
@@ -28,6 +30,73 @@ struct Attached {
     place: Place,
     handle: Option<Handle>,
     hub: Option<Hub>,
+    about: Option<About>,
+}
+
+struct About {
+    descriptors: Vec<u8>,
+    maker: String,
+    product: String,
+    serial: String,
+}
+
+pub struct Shown {
+    pub name: String,
+    pub number: u8,
+    pub speed: Speed,
+    pub descriptors: Vec<u8>,
+    pub maker: String,
+    pub product: String,
+    pub serial: String,
+    pub ports: u8,
+}
+
+fn about(found: &Found<Handle>) -> Option<About> {
+    const MAKER: usize = 14;
+    const PRODUCT: usize = 15;
+    let whole = &found.configuration[..found.len];
+    let mut descriptors = Vec::new();
+    descriptors.try_reserve_exact(found.descriptor.len() + whole.len()).ok()?;
+    descriptors.extend_from_slice(&found.descriptor);
+    descriptors.extend_from_slice(whole);
+    let text = |index: u8| read_text(found.target, index).unwrap_or_default();
+    Some(About {
+        descriptors,
+        maker: text(found.descriptor[MAKER]),
+        product: text(found.descriptor[PRODUCT]),
+        serial: text(found.serial),
+    })
+}
+
+fn read_text(handle: Handle, index: u8) -> Option<String> {
+    const MOST: usize = 128;
+    const HEADER: usize = 2;
+    if index == 0 {
+        return None;
+    }
+    let mut text = [0; MOST];
+    control(handle, &request::get_string(index, MOST as u8), Data::FromDevice(&mut text))?;
+    let letters =
+        text.get(HEADER..usize::from(text[0]))?.as_chunks().0.iter().map(|&letter| u16::from_le_bytes(letter));
+    Some(char::decode_utf16(letters).map(|letter| letter.unwrap_or('?')).collect())
+}
+
+pub fn shown() -> Vec<Shown> {
+    let devices = ATTACHED.lock();
+    let shown = devices.iter().filter_map(|attached| {
+        let About { descriptors, maker, product, serial } = attached.about.as_ref()?;
+        Some(Shown {
+            name: format!("1-{}", attached.place),
+            number: attached.handle?.slot + 1,
+            speed: attached.place.speed,
+            descriptors: descriptors.clone(),
+            maker: maker.clone(),
+            product: product.clone(),
+            serial: serial.clone(),
+            ports: attached.hub.map_or(0, |hub| hub.ports),
+        })
+    });
+    shown.collect()
 }
 
 static ATTACHED: TaskLock<Vec<Attached>> = TaskLock::new(Vec::new());
@@ -134,7 +203,7 @@ fn use_device(place: Place) -> Option<Attached> {
     let found = read_device(place)?;
     let handle = found.target;
     control(handle, &request::set_configuration(found.configuration()?.value()), Data::None)?;
-    let mut attached = Attached { place, handle: Some(handle), hub: None };
+    let mut attached = Attached { place, handle: Some(handle), hub: None, about: about(&found) };
     if found.class == hub::CLASS && place.depth < DEEPEST {
         attached.hub = use_as_hub(place, &found);
         match attached.hub {
@@ -163,7 +232,7 @@ fn attach(devices: &mut Vec<Attached>, find: impl Fn() -> Option<Place>) {
     }
     if let Some(place) = last {
         log!("[xhci] port {place}: a device does not answer");
-        devices.push(Attached { place, handle: None, hub: None });
+        devices.push(Attached { place, handle: None, hub: None, about: None });
     }
 }
 
@@ -229,7 +298,7 @@ fn reset_port_of_hub(own: Place, hub: Handle, port: u8) -> Option<Place> {
 }
 
 fn look_at_hub(devices: &mut Vec<Attached>, index: usize) {
-    let Some(&Attached { place, handle: Some(handle), hub: Some(hub) }) = devices.get(index) else { return };
+    let Some(&Attached { place, handle: Some(handle), hub: Some(hub), .. }) = devices.get(index) else { return };
     sleep_ms(hub.power_ms.max(100));
     for port in 1..=hub.ports {
         let Some(status) = port_status(handle, port) else { return };
@@ -334,8 +403,6 @@ pub fn self_test(can_write: bool) {
 
 #[cfg(test)]
 mod tests {
-    use alloc::format;
-
     use super::*;
     use crate::usb::xhci::slot::test_handle;
 

@@ -1,3 +1,4 @@
+use alloc::vec::Vec;
 use core::ffi::c_int;
 
 use net::Address;
@@ -18,11 +19,25 @@ use abi::{EALREADY, EINPROGRESS, SO_ERROR, SOL_SOCKET};
 
 const LOCAL: u16 = 1;
 const INTERNET: u16 = 2;
+const NETLINK: u16 = net::netlink::FAMILY;
+pub const NETLINK_SIZE: u32 = 12;
 pub const INTERNET_SIZE: u32 = 16;
 pub const JUST_TRIES: u64 = 0x40;
+pub const PEEKS: u64 = 0x2;
+pub const WHOLE_LENGTH: u64 = 0x20;
 
 pub type Place = (Address, u16);
 pub type InternetAddress = [u8; INTERNET_SIZE as usize];
+
+pub const fn netlink_address(number: u32) -> [u8; NETLINK_SIZE as usize] {
+    let [family, _] = NETLINK.to_le_bytes();
+    let [a, b, c, d] = number.to_le_bytes();
+    [family, 0, 0, 0, a, b, c, d, 0, 0, 0, 0]
+}
+
+pub fn is_netlink(number: c_int) -> bool {
+    matches!(sort(number), Some(Sort::Socket(State::Netlink { .. })))
+}
 
 pub fn internet_address((Address([a, b, c, d]), port): Place) -> InternetAddress {
     let ([family, _], [high, low]) = (INTERNET.to_le_bytes(), port.to_be_bytes());
@@ -76,6 +91,7 @@ fn bind(a: &Arguments) -> Result<(), Errno> {
             Ok(_) => Ok(()),
         },
         LOCAL => bind_local(a),
+        NETLINK if is_netlink(a.int(0)) => Ok(()),
         _ => Err(EAFNOSUPPORT),
     }
 }
@@ -89,6 +105,7 @@ fn connect(a: &Arguments) -> Result<(), Errno> {
             Errno(error as u16)
         }),
         LOCAL => own::connect_local(a.int(0), local_path(a)?.bytes()).ok_or(ECONNREFUSED),
+        NETLINK if is_netlink(a.int(0)) => Ok(()),
         _ => Err(EAFNOSUPPORT),
     }
 }
@@ -161,6 +178,10 @@ fn own_address(a: &Arguments) -> Result<(), Errno> {
         Some(Sort::Socket(State::Datagrams { .. } | State::Stream { .. })) => {
             write_address(a, own::own_place_of(a.int(0)).unwrap_or(NOWHERE))
         }
+        Some(Sort::Socket(State::Netlink { number })) => {
+            a.write(1, netlink_address(number))?;
+            a.write_if_wanted(2, NETLINK_SIZE as c_int)
+        }
         _ => write_local_address(a),
     }
 }
@@ -200,6 +221,9 @@ fn send(a: &Arguments) -> Result<usize, Errno> {
     if !a.has(4) {
         return user::take_in_parts(a.word(1), len, |data, _| write_some(a.int(0), data, !a.flag(3, JUST_TRIES)));
     }
+    if is_netlink(a.int(0)) {
+        return write_some(a.int(0), &a.input(1, len)?, true);
+    }
     let data = a.input(1, len)?;
     let address = a.read::<[u8; 8]>(4)?;
     if address[..2] != INTERNET.to_le_bytes() {
@@ -218,6 +242,16 @@ pub fn send_to(number: c_int, to: Place, data: &[u8]) -> Result<usize, Errno> {
 
 fn receive(a: &Arguments) -> Result<usize, Errno> {
     let (room, waits) = (length(a, 2)?, !a.flag(3, JUST_TRIES));
+    if is_netlink(a.int(0)) {
+        let answer = next_answer(a.int(0), a.word(3), waits)?;
+        let len = answer.len().min(room);
+        user::write(a.word(1), &answer[..len]).then_some(()).ok_or(EFAULT)?;
+        if a.has(4) {
+            a.write(4, netlink_address(0))?;
+            a.write_if_wanted(5, NETLINK_SIZE as c_int)?;
+        }
+        return Ok(if a.flag(3, WHOLE_LENGTH) { answer.len() } else { len });
+    }
     if !matches!(sort(a.int(0)), Some(Sort::Socket(State::Datagrams { .. }))) {
         return user::fill_in_parts(a.word(1), room, |out, done| {
             Ok(transfer::read_part(a.int(0), out, waits && done == 0)?)
@@ -232,6 +266,22 @@ fn receive(a: &Arguments) -> Result<usize, Errno> {
         a.write(5, INTERNET_SIZE as c_int)?;
     }
     Ok(len)
+}
+
+pub fn next_answer(number: c_int, flags: u64, waits: bool) -> Result<Vec<u8>, Errno> {
+    const LOOK_AGAIN_MS: u64 = 50;
+    loop {
+        if let Some(answer) = own::next_answer(number, flags & PEEKS != 0) {
+            return Ok(answer);
+        }
+        if !waits || !crate::descriptors::programs::waits(number) {
+            return Err(EAGAIN);
+        }
+        if is_interrupted() {
+            return Err(EINTR);
+        }
+        with_interrupts(|| task::sleep_ms(LOOK_AGAIN_MS));
+    }
 }
 
 fn shut_down(a: &Arguments) -> Result<(), Errno> {

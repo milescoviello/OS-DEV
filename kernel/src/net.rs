@@ -22,6 +22,7 @@ use alloc::collections::VecDeque;
 use alloc::vec::Vec;
 use core::fmt::{self, Write};
 
+use net::netlink::Link;
 use net::tcp::{Connection, Flags, Options, Segment, Sequence};
 use net::wire::{Arp, Content, Frame, Packet, Received, Route, parse};
 use net::{Address, Mac, dhcp};
@@ -415,22 +416,24 @@ pub fn print_connections(out: &mut impl Write) -> fmt::Result {
     const ESTABLISHED: u8 = 1;
     const ASKING: u8 = 2;
     const ENDING: u8 = 6;
+    const LISTENING: u8 = 10;
     let own = settings(|settings| settings.own);
     let connections: Vec<_> = with(|network, _| {
+        let listeners = network.listeners.iter().map(|&port| (port, Address([0; 4]), 0, LISTENING, 0));
         let entries = network.connections.iter();
-        entries
-            .map(|Entry { route, own_port, port, connection, .. }| {
-                let state = match () {
-                    () if connection.is_asking() => ASKING,
-                    () if connection.end().is_some() => ENDING,
-                    () => ESTABLISHED,
-                };
-                (*own_port, route.to, *port, state, connection.unread())
-            })
-            .collect()
+        let connections = entries.map(|Entry { route, own_port, port, connection, .. }| {
+            let state = match () {
+                () if connection.is_asking() => ASKING,
+                () if connection.end().is_some() => ENDING,
+                () => ESTABLISHED,
+            };
+            (*own_port, route.to, *port, state, connection.unread())
+        });
+        listeners.chain(connections).collect()
     });
     writeln!(out, "  sl  local_address rem_address   st tx_queue rx_queue tr tm->when retrnsmt   uid  timeout inode")?;
     for (index, (own_port, to, port, state, unread)) in connections.into_iter().enumerate() {
+        let own = if state == LISTENING { Address([0; 4]) } else { own };
         let [own, to] = [own, to].map(|Address(bytes)| u32::from_le_bytes(bytes));
         writeln!(
             out,
@@ -475,6 +478,40 @@ impl fmt::Display for ShownMac {
 
 pub fn addresses() -> (Address, Address, Address) {
     settings(|settings| (settings.own, settings.gateway, settings.name_server))
+}
+
+pub fn gateway() -> Option<Address> {
+    settings(|settings| settings.is_leased.then_some(settings.gateway))
+}
+
+pub fn links() -> [Link; 2] {
+    let (own, mask, is_leased) = settings(|settings| (settings.own, settings.mask, settings.is_leased));
+    let ([bytes_in, frames_in], [bytes_out, frames_out]) = cards::traffic();
+    let has_card = cards::is_there();
+    [
+        Link {
+            index: 1,
+            name: "lo",
+            is_loop: true,
+            is_up: true,
+            mtu: 65536,
+            address: [0; 6],
+            own: Address::THIS_COMPUTER,
+            prefix: 8,
+            bytes_and_frames_in_and_out: [0; 4],
+        },
+        Link {
+            index: 2,
+            name: "eth0",
+            is_loop: false,
+            is_up: has_card,
+            mtu: 1500,
+            address: cards::address(),
+            own: if is_leased { own } else { Address([0; 4]) },
+            prefix: u32::from_be_bytes(mask.0).count_ones() as u8,
+            bytes_and_frames_in_and_out: [bytes_in, frames_in, bytes_out, frames_out],
+        },
+    ]
 }
 
 pub fn mask() -> net::Address {

@@ -3,7 +3,10 @@ use core::ffi::c_int;
 
 use super::descriptors::write_some;
 use super::errors::*;
-use super::sockets::{INTERNET_SIZE, JUST_TRIES, Place, internet_address, place, send_to};
+use super::sockets::{
+    INTERNET_SIZE, JUST_TRIES, NETLINK_SIZE, Place, WHOLE_LENGTH, internet_address, is_netlink, netlink_address,
+    next_answer, place, send_to,
+};
 use super::{Arguments, calls};
 use crate::descriptors::programs::{Sort, State, set_ends_at_exec, sort};
 use crate::descriptors::{Refusal, socket_programs as own, transfer};
@@ -122,6 +125,7 @@ fn send_one(number: c_int, header: &Header, flags: u64) -> Result<usize, Errno> 
     let data = gather(header, has_name || has_datagrams(number))?;
     send_files(number, header, data.len(), waits)?;
     match header.receiver() {
+        _ if is_netlink(number) => write_some(number, &data, waits),
         Some(to) => send_to(number, to, &data),
         None => write_some(number, &data, waits),
     }
@@ -193,10 +197,32 @@ fn receive_files(number: c_int, header: &Header, flags: u64) -> Result<bool, Err
     Ok(are_cut)
 }
 
+fn receive_answer(number: c_int, header: &Header, flags: u64, waits: bool) -> Result<usize, Errno> {
+    const WAS_CUT: u32 = 0x20;
+    let answer = next_answer(number, flags, waits)?;
+    let mut rest = &answer[..];
+    for part in header.all_parts() {
+        let [start, len] = part?;
+        let (now, later) = rest.split_at((len as usize).min(rest.len()));
+        write(start, now)?;
+        rest = later;
+    }
+    if header.name != 0 && header.name_len >= NETLINK_SIZE {
+        write(header.name, &netlink_address(0))?;
+        header.write(8, &NETLINK_SIZE.to_le_bytes())?;
+    }
+    header.write(40, &0u64.to_le_bytes())?;
+    header.write(48, &(if rest.is_empty() { 0 } else { WAS_CUT }).to_le_bytes())?;
+    Ok(if flags & WHOLE_LENGTH != 0 { answer.len() } else { answer.len() - rest.len() })
+}
+
 fn receive_one(number: c_int, header: &Header, flags: u64) -> Result<usize, Errno> {
     const FILES_WERE_CUT: u32 = 0x8;
     const DATA_WAS_CUT: u32 = 0x20;
     const NOWHERE: Place = (net::Address([0; 4]), 0);
+    if is_netlink(number) {
+        return receive_answer(number, header, flags, flags & JUST_TRIES == 0);
+    }
     let mut has_room = false;
     for part in header.all_parts() {
         has_room |= part?[1] > 0;

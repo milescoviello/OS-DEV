@@ -75,9 +75,8 @@ fn add_user(place: Place, name: &Path) -> Option<()> {
 }
 
 impl OpenPath {
-    #[cfg(test)]
-    pub fn without_inode(name: &[u8]) -> Self {
-        Self { path: Path::new(&[name]).unwrap(), place: None }
+    pub fn without_inode(name: &[u8]) -> Option<Self> {
+        Some(Self { path: Path::new(&[name]).ok()?, place: None })
     }
 
     pub fn new(name: &[u8]) -> Option<Self> {
