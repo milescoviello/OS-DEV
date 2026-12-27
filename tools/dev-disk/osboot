@@ -5,7 +5,7 @@ osboot KERNEL [OPTION...]   OPTION replaces the one with the same name, and -NAM
                             machine restarts after 120 s, unless someone runs
 osboot --keep               in the new kernel. Then the boot loader starts its own kernel again.
 osboot --install KERNEL     A stick with the root on it starts this kernel from now on.
-osboot --rescue             Restarts the machine with the copy in memory, once. The start after that is as usual.
+osboot --rescue             Restarts the machine with the small system for repairs, once. The next start is as usual.
 osboot --watch              Restarts the machine when a login has not been possible for ten minutes. On a start from the
                             stick, the first time that it is possible keeps the kernel. The kernel's log of each start
                             goes to /var/log/starts.
@@ -61,7 +61,7 @@ def install(kernel):
 
 def rescue():
     if not os.path.exists(TRIES):
-        sys.exit('osboot: only a stick with the root on it has a copy in memory')
+        sys.exit('osboot: only a stick with the root on it has another system')
     allow_starts(2, rescue=1)
     leave(NAMES['reboot'])
 
