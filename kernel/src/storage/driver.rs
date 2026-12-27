@@ -1,6 +1,6 @@
 use core::ffi::CStr;
 
-use super::{ahci, ata, cd, nvme};
+use super::{ahci, ata, cd, nvme, removable, sdhci};
 use crate::usb::{EHCI, UHCI, xhci};
 use crate::virtio::block as virtio_block;
 
@@ -13,11 +13,13 @@ pub enum Driver {
     UsbUhci,
     UsbEhci,
     UsbXhci(usize),
+    SdCard(usize),
     CdRom(ata::Drive),
 }
 
 const ATA_NAMES: [&CStr; ata::Drive::ALL.len()] = [c"ata0", c"ata1", c"ata2", c"ata3"];
 const XHCI_NAMES: [&CStr; xhci::MOST_DISKS] = [c"usb-xhci", c"usb-xhci1", c"usb-xhci2", c"usb-xhci3"];
+const CARD_NAMES: [&CStr; removable::MOST] = [c"sd-card", c"sd-card1", c"sd-card2", c"sd-card3"];
 const AHCI_NAMES: [&CStr; 4] = [c"ahci0", c"ahci1", c"ahci2", c"ahci3"];
 
 pub fn for_each_present(mut found: impl FnMut(&'static CStr, Driver, u64)) {
@@ -49,6 +51,11 @@ pub fn for_each_present(mut found: impl FnMut(&'static CStr, Driver, u64)) {
             found(name, Driver::UsbXhci(disk), sectors);
         }
     }
+    for (card, name) in CARD_NAMES.into_iter().enumerate() {
+        if let Some(sectors) = sdhci::sectors(card) {
+            found(name, Driver::SdCard(card), sectors);
+        }
+    }
     for drive in ata::Drive::ALL {
         if let Some(sectors) = cd::sectors(drive) {
             found(c"cdrom", Driver::CdRom(drive), sectors);
@@ -58,7 +65,11 @@ pub fn for_each_present(mut found: impl FnMut(&'static CStr, Driver, u64)) {
 
 impl Driver {
     pub fn can_write(self) -> bool {
-        !matches!(self, Self::CdRom(_))
+        match self {
+            Self::CdRom(_) => false,
+            Self::SdCard(card) => sdhci::may_write(card),
+            _ => true,
+        }
     }
 
     pub fn read(self, first: u64, out: &mut [u8]) -> Option<()> {
@@ -70,6 +81,7 @@ impl Driver {
             Self::UsbUhci => UHCI.read(first, out),
             Self::UsbEhci => EHCI.read(first, out),
             Self::UsbXhci(disk) => xhci::read(disk, first, out),
+            Self::SdCard(card) => sdhci::read(card, first, out),
             Self::CdRom(drive) => cd::read(drive, first, out),
         }
     }
@@ -83,7 +95,8 @@ impl Driver {
             Self::UsbUhci => UHCI.write(first, data),
             Self::UsbEhci => EHCI.write(first, data),
             Self::UsbXhci(disk) => xhci::write(disk, first, data),
-            Self::CdRom(_) => None,
+            Self::SdCard(card) if sdhci::may_write(card) => sdhci::write(card, first, data),
+            Self::SdCard(_) | Self::CdRom(_) => None,
         }
     }
 }

@@ -20,7 +20,7 @@ use crate::display::{self, virtio_gpu, vmware};
 use crate::files;
 use crate::input::{keyboard, mouse};
 use crate::memory::{flush, frames, heap, image, space, stacks, time_page};
-use crate::storage::{ahci, ata, boot_volume, cache, cd, floppy, list, nvme, raid, readers};
+use crate::storage::{ahci, ata, boot_volume, cache, cd, floppy, list, nvme, raid, readers, sdhci};
 use crate::task::{self, new::Plan};
 use crate::timer::{self, clock_chip, hpet};
 use crate::usb::{ehci, keyboard as usb_keyboard, tablet, uhci, xhci};
@@ -311,6 +311,7 @@ fn start_disks(options: &Options) {
     entropy::start();
     virtio_console::start();
     nvme::start();
+    sdhci::start();
     floppy::start();
     if !options.nodisk {
         block::self_test();

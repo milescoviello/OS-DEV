@@ -14,6 +14,7 @@ pub mod paths;
 pub mod raid;
 pub mod readers;
 pub mod removable;
+pub mod sdhci;
 
 use core::ffi::{CStr, c_char};
 use core::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering::*};
