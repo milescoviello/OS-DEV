@@ -56,6 +56,12 @@ A camera behind the hub of an EHCI controller, where laptops have theirs, is `/d
 as `ffmpeg` and `v4l2-ctl`. In a dark room a camera lights each picture longer and sends fewer of them, until
 `v4l2-ctl -c auto_exposure=1` says otherwise. Cameras at an xHCI controller are not used.
 
+## Other USB devices
+
+What the kernel has no driver for is in `/dev/bus/usb` for programs that use `libusb`, when it is at an xHCI controller.
+Transfers can be control, bulk and interrupt ones. Bluetooth is one of these devices: there are no Bluetooth sockets,
+but a stack that brings its own driver, such as Bumble for Python, runs.
+
 ## Network console
 
 The stick takes an address by DHCP and listens on TCP port 2323, so a machine with a dark screen can still be

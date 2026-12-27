@@ -171,6 +171,10 @@ impl Status {
             Sort::Console => terminal(CONSOLE, 0),
             Sort::Mixer => device(MIXER, 0o660, 0x3100),
             Sort::Camera => device(CAMERA, 0o660, 0x3110),
+            Sort::Usb => {
+                let path = open_files::target_of_own(number).ok_or(EBADF)?;
+                return Self::of_path(path.bytes(), true).map_err(|_| EBADF);
+            }
             Sort::Pcm { records } => {
                 device(if records { MICROPHONE } else { SPEAKER }, 0o660, 0x3101 + u64::from(records))
             }

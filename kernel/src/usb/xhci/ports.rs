@@ -31,6 +31,7 @@ struct Attached {
     handle: Option<Handle>,
     hub: Option<Hub>,
     about: Option<About>,
+    is_used: bool,
 }
 
 struct About {
@@ -87,7 +88,7 @@ pub fn shown() -> Vec<Shown> {
         let About { descriptors, maker, product, serial } = attached.about.as_ref()?;
         Some(Shown {
             name: format!("1-{}", attached.place),
-            number: attached.handle?.slot + 1,
+            number: number_of(attached.handle?),
             speed: attached.place.speed,
             descriptors: descriptors.clone(),
             maker: maker.clone(),
@@ -97,6 +98,29 @@ pub fn shown() -> Vec<Shown> {
         })
     });
     shown.collect()
+}
+
+pub struct Facts {
+    pub handle: Handle,
+    pub speed: Speed,
+    pub is_used: bool,
+    pub descriptors: Vec<u8>,
+}
+
+fn number_of(handle: Handle) -> u8 {
+    handle.slot + 1
+}
+
+pub fn facts_of(number: u8) -> Option<Facts> {
+    let devices = ATTACHED.lock();
+    let is_it = |attached: &&Attached| attached.handle.is_some_and(|handle| number_of(handle) == number);
+    let attached = devices.iter().find(is_it)?;
+    let descriptors = attached.about.as_ref()?.descriptors.clone();
+    Some(Facts { handle: attached.handle?, speed: attached.place.speed, is_used: attached.is_used, descriptors })
+}
+
+pub fn numbers() -> Vec<u8> {
+    ATTACHED.lock().iter().filter_map(|attached| attached.about.as_ref().and(attached.handle)).map(number_of).collect()
 }
 
 static ATTACHED: TaskLock<Vec<Attached>> = TaskLock::new(Vec::new());
@@ -203,7 +227,7 @@ fn use_device(place: Place) -> Option<Attached> {
     let found = read_device(place)?;
     let handle = found.target;
     control(handle, &request::set_configuration(found.configuration()?.value()), Data::None)?;
-    let mut attached = Attached { place, handle: Some(handle), hub: None, about: about(&found) };
+    let mut attached = Attached { place, handle: Some(handle), hub: None, about: about(&found), is_used: true };
     if found.class == hub::CLASS && place.depth < DEEPEST {
         attached.hub = use_as_hub(place, &found);
         match attached.hub {
@@ -215,6 +239,7 @@ fn use_device(place: Place) -> Option<Attached> {
             log!("[xhci] port {place}: {found} is a disk that does not work, or one too many");
         }
     } else if use_inputs(place, &found) == 0 {
+        attached.is_used = false;
         log!("[xhci] port {place}: {found} is no disk, keyboard, mouse or hub");
     }
     Some(attached)
@@ -232,7 +257,7 @@ fn attach(devices: &mut Vec<Attached>, find: impl Fn() -> Option<Place>) {
     }
     if let Some(place) = last {
         log!("[xhci] port {place}: a device does not answer");
-        devices.push(Attached { place, handle: None, hub: None, about: None });
+        devices.push(Attached { place, handle: None, hub: None, about: None, is_used: false });
     }
 }
 
@@ -246,6 +271,7 @@ fn detach(devices: &mut Vec<Attached>, place: Place) {
             inputs::close(handle.slot);
             disks::remove(handle);
             leave(handle);
+            programs::lose(handle.slot);
         }
         !is_gone
     });

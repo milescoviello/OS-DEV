@@ -32,6 +32,7 @@ mod terminals;
 mod time;
 mod timers;
 mod tracing;
+mod usb;
 pub mod waiting;
 
 use core::arch::x86_64::_rdtsc;

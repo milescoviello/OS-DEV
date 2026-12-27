@@ -1,10 +1,11 @@
 mod disks;
 mod ports;
+pub mod programs;
 mod ring;
 mod slot;
 
 pub use disks::{MOST_DISKS, read, sectors, write};
-pub use ports::{Shown, self_test, shown, start};
+pub use ports::{Shown, numbers, self_test, shown, start};
 pub use slot::LARGEST_REPORT;
 
 use alloc::vec::Vec;

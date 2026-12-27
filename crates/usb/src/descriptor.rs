@@ -83,6 +83,33 @@ impl<'a> Configuration<'a> {
     }
 }
 
+impl<'a> Interface<'a> {
+    pub fn endpoints(self) -> impl Iterator<Item = (Endpoint, Transfer)> + use<'a> {
+        let own = descriptors(self.rest).take_while(|(own, _)| own[1] != INTERFACE);
+        own.filter_map(|(descriptor, next)| Endpoint::read(descriptor, next))
+    }
+}
+
+impl Endpoint {
+    fn read(descriptor: &[u8], next: &[u8]) -> Option<(Self, Transfer)> {
+        let &[_, ENDPOINT, address, attributes, low, high, interval, ..] = descriptor else { return None };
+        let transfer = match attributes & 3 {
+            2 => Transfer::Bulk,
+            3 => Transfer::Interrupt,
+            _ => return None,
+        };
+        let endpoint = Self {
+            number: address & 0x0F,
+            is_from_device: address & FROM_DEVICE != 0,
+            max_packet: u16::from_le_bytes([low, high]) & 0x07FF,
+            burst: if let &[_, ENDPOINT_COMPANION, burst, ..] = next { burst } else { 0 },
+            toggle: false,
+            interval,
+        };
+        Some((endpoint, transfer))
+    }
+}
+
 impl Interface<'_> {
     fn own_descriptors(&self) -> impl Iterator<Item = (&[u8], &[u8])> {
         descriptors(self.rest).take_while(|(own, _)| own[1] != INTERFACE)
@@ -97,20 +124,9 @@ impl Interface<'_> {
 
     pub fn endpoint(&self, transfer: Transfer, is_from_device: bool) -> Option<Endpoint> {
         self.own_descriptors()
-            .filter_map(|(descriptor, next)| match descriptor {
-                &[_, ENDPOINT, address, attributes, low, high, interval, ..] => {
-                    let endpoint = Endpoint {
-                        number: address & 0x0F,
-                        is_from_device: address & FROM_DEVICE != 0,
-                        max_packet: u16::from_le_bytes([low, high]) & 0x07FF,
-                        burst: if let &[_, ENDPOINT_COMPANION, burst, ..] = next { burst } else { 0 },
-                        toggle: false,
-                        interval,
-                    };
-                    (attributes & 3 == transfer as u8).then_some(endpoint)
-                }
-                _ => None,
-            })
+            .filter_map(|(descriptor, next)| Endpoint::read(descriptor, next))
+            .filter(|(_, own)| *own == transfer)
+            .map(|(endpoint, _)| endpoint)
             .find(|endpoint| endpoint.is_from_device == is_from_device && endpoint.number != 0)
     }
 }

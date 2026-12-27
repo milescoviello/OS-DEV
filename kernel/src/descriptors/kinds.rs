@@ -14,6 +14,7 @@ use super::transfer::Slow;
 use crate::camera;
 use crate::processes::Process;
 use crate::render_node::Node;
+use crate::usb::xhci::programs;
 use crate::user::NotMapped;
 use crate::wait::Wait;
 
@@ -123,6 +124,7 @@ pub enum Kind {
     Pcm(pcm::Device),
     Mixer(pcm::Mixer),
     Camera(camera::Handle),
+    Usb(programs::Device),
 }
 
 impl Kind {
@@ -146,6 +148,7 @@ impl Kind {
             Self::Pcm(file) => file,
             Self::Mixer(file) => file,
             Self::Camera(file) => file,
+            Self::Usb(file) => file,
         }
     }
 
@@ -169,6 +172,7 @@ impl Kind {
             Self::Pcm(_) => 22,
             Self::Mixer(_) => 23,
             Self::Camera(_) => 24,
+            Self::Usb(_) => 25,
         }
     }
 }

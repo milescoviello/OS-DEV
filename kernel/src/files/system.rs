@@ -38,6 +38,7 @@ use crate::native_calls;
 use crate::task::{account, new};
 use crate::text::Hex;
 use crate::timer::{self, clock_chip};
+use crate::usb::xhci;
 use crate::{
     acpi, blobs, bpf, cards, console, display, log, measure, module, net, parallel, profile, random, storage, symbols,
     trace, wifi,
@@ -247,7 +248,8 @@ pub fn owns(path: &[u8]) -> bool {
 
 fn find(path: &[u8]) -> Option<Node<'_>> {
     let directory = without_last_slash(path);
-    if matches!(directory, b"/proc" | b"/dev" | b"/dev/shm" | b"/dev/dri")
+    if matches!(directory, b"/proc" | b"/dev" | b"/dev/shm" | b"/dev/dri" | b"/dev/bus" | b"/dev/bus/usb")
+        || directory == b"/dev/bus/usb/001"
         || directory == b"/dev/snd" && audio::is_there()
         || hardware::is_directory(directory)
         || is_process(directory)
@@ -522,6 +524,13 @@ impl FileSystem for System {
             });
             return Ok(());
         }
+        if without_last_slash(path.bytes()) == b"/dev/bus/usb/001" {
+            let numbers = xhci::numbers();
+            _ = numbers
+                .iter()
+                .all(|number| show(&Entry { kind: DEVICE, ..Entry::new(format!("{number:03}").as_bytes(), 0) }));
+            return Ok(());
+        }
         let mut names = [None; FILES.len()];
         let mut add = |names_there: &mut dyn Iterator<Item = &'static [u8]>| {
             names.iter_mut().zip(names_there).for_each(|(place, name)| *place = Some(name));
@@ -532,15 +541,17 @@ impl FileSystem for System {
                 let graphics = hardware::has_graphics().then_some(&b"dri"[..]);
                 let sound = [&b"dsp"[..], b"snd"].into_iter().filter(|_| audio::is_there());
                 let camera = camera::is_there().then_some(&b"video0"[..]);
-                add(&mut graphics.into_iter().chain(sound).chain(camera).chain(DEVICES));
+                add(&mut graphics.into_iter().chain(sound).chain(camera).chain([&b"bus"[..]]).chain(DEVICES));
             }
             b"/dev/snd" => add(&mut hardware::alsa_devices()),
+            b"/dev/bus" => add(&mut [&b"usb"[..]].into_iter()),
+            b"/dev/bus/usb" => add(&mut [&b"001"[..]].into_iter()),
             b"/dev/dri" => add(&mut hardware::has_graphics().then_some(hardware::GRAPHICS_NODE).into_iter()),
             _ => {}
         }
         let kind = if path.bytes().starts_with(b"/dev") { DEVICE } else { FILE };
         names.iter().map_while(|name| *name).all(|name| {
-            let is_directory = matches!(name, b"dri" | b"snd");
+            let is_directory = matches!(name, b"dri" | b"snd" | b"bus" | b"usb" | b"001");
             show(&Entry { kind, is_directory, ..Entry::new(name, 0) })
         });
         Ok(())

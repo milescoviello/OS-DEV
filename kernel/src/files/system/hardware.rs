@@ -3,6 +3,7 @@ use core::fmt::{self, Write};
 use super::window::Window;
 use crate::display::virtio_gpu;
 use crate::nvidia;
+use crate::usb::xhci;
 use crate::{audio, camera, cpu};
 
 pub const GRAPHICS_NODE: &[u8] = b"renderD128";
@@ -70,6 +71,7 @@ const MEMORY_DEVICES: u64 = 1 << 8;
 const OWN_TERMINAL: u64 = 5 << 8;
 const ALSA_NUMBER: u64 = 116 << 8;
 const CAMERA_NUMBER: u64 = 81 << 8;
+const USB_NUMBER: u64 = 189 << 8;
 
 pub fn alsa_devices() -> impl Iterator<Item = &'static [u8]> {
     let (plays, records) = (audio::is_there(), audio::can_record());
@@ -84,6 +86,7 @@ pub fn rights(name: &[u8]) -> (u32, u16) {
     match name {
         b"video0" => (0o660, VIDEO),
         b"dsp" => (0o660, SOUND),
+        name if name.starts_with(b"bus/usb/") => (0o664, 0),
         name if name.starts_with(b"snd/") => (0o660, SOUND),
         _ => (0o666, 0),
     }
@@ -97,6 +100,10 @@ pub fn device_number(name: &[u8]) -> Option<u64> {
         b"snd/pcmC0D0p" => audio::is_there().then_some(ALSA_NUMBER + 16),
         b"snd/pcmC0D0c" => audio::can_record().then_some(ALSA_NUMBER + 24),
         b"video0" => camera::is_there().then_some(CAMERA_NUMBER),
+        name if name.starts_with(b"bus/usb/001/") => {
+            let number: u8 = str::from_utf8(&name[12..]).ok()?.parse().ok()?;
+            xhci::numbers().contains(&number).then(|| USB_NUMBER + u64::from(number) - 1)
+        }
         b"null" => Some(MEMORY_DEVICES + 3),
         b"zero" => Some(MEMORY_DEVICES + 5),
         b"full" => Some(MEMORY_DEVICES + 7),

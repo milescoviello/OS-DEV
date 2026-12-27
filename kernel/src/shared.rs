@@ -82,6 +82,18 @@ impl Buffer {
         Some(Self { memory: Shared { start: window(address), len }, address })
     }
 
+    /// Starts at a multiple of its size, which is a power of two.
+    #[cfg(not(test))]
+    pub fn aligned(len: usize) -> Option<Self> {
+        let address = frames::aligned_run((len as u64).div_ceil(PAGE))?;
+        Some(Self { memory: Shared { start: window(address), len }, address })
+    }
+
+    #[cfg(test)]
+    pub fn aligned(len: usize) -> Option<Self> {
+        Self::new(len)
+    }
+
     #[cfg(test)]
     pub fn new(len: usize) -> Option<Self> {
         let start = Box::leak(vec![0u64; len.div_ceil(8)].into_boxed_slice()).as_mut_ptr().cast();
