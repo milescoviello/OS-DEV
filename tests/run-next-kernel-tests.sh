@@ -9,6 +9,19 @@ FILES=$(mktemp -d /tmp/osdev_next.XXXXXX)
 trap 'code=$?; stop; rm -f "$LOG"; rm -rf "$FILES"; exit $code' EXIT
 mkdir "$FILES/root"
 cp "$KERNEL" "$FILES/root/next.elf"
+# The same kernel with 8 MiB more memory, so that it reaches into the first image.
+python3 - "$KERNEL" "$FILES/root/longer.elf" <<'PY'
+import struct, sys
+
+file = bytearray(open(sys.argv[1], "rb").read())
+headers, = struct.unpack_from("<I", file, 28)
+size, count = struct.unpack_from("<HH", file, 42)
+for at in range(headers, headers + size * count, size):
+    kind, _, _, _, _, memory, _, _ = struct.unpack_from("<8I", file, at)
+    if kind == 1:
+        struct.pack_into("<I", file, at + 20, memory + (8 << 20))
+open(sys.argv[2], "wb").write(file)
+PY
 head -c 100000 "$KERNEL" > "$FILES/root/half.elf"
 tools/stage-linux-tool.sh "$FILES/root" bash >/dev/null
 cat > "$FILES/root/mark.sh" <<'SH'
@@ -58,12 +71,15 @@ case $(ask "boot /disk2/none.elf") in *"refused (File)"*) echo "  ok: a missing 
 
 until_lines "\[mark\] done" 1
 for start in 2 3; do
-    ask "boot /disk2/next.elf trial=100" >/dev/null || true
+    case $start in 2) next=longer;; *) next=next;; esac
+    ask "boot /disk2/$next.elf trial=100" >/dev/null || true
     until_lines "launching the desktop" $start
     until_lines "\[netcon\] debug console" $start
     until_lines "\[mark\] done" $start
 done
 expect "\[next\] /disk2/next.elf is ready" "the console starts another kernel"
+[ "$(grep -ac "\[mount\] disk1 = an image from the boot loader, fstype fat" "$LOG")" -eq 3 ] && echo "  ok: a longer kernel finds the image that was in its way" \
+    || { echo "  FAIL: the first image"; failed=1; }
 [ "$(grep -acE '6 of 6 CPUs online' "$LOG")" -eq 3 ] && echo "  ok: every CPU starts again, each time" || { echo "  FAIL: the CPUs"; failed=1; }
 [ "$(grep -acF '[mark] 60000 numbers, 0 wrong' "$LOG")" -eq 2 ] && echo "  ok: what was written to the disk in memory is there" \
     || { echo "  FAIL: the disk in memory"; grep -aF '[mark]' "$LOG"; failed=1; }

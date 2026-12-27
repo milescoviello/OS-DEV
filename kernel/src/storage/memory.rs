@@ -56,6 +56,10 @@ impl Sparse {
         Some(Self { pages, image })
     }
 
+    pub fn image(&self) -> u64 {
+        self.image
+    }
+
     pub fn table_size(&self) -> u64 {
         let stored = self.pages.iter().filter(|page| !page.load(Relaxed).is_null()).count();
         (TABLE_HEADER + stored * TABLE_ENTRY) as u64
