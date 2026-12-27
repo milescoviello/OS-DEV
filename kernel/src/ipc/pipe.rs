@@ -8,10 +8,14 @@ use crate::task::Task;
 use crate::wait::{Wait, Waiters};
 
 const MOST: usize = 1024;
-const ROOM: usize = 4095;
+/// Programs count on this much before anyone reads: a shell writes a whole document into a pipe that it reads later.
+const USUAL_ROOM: usize = 64 * 1024;
+const MOST_ROOM: usize = 1 << 20;
+const WHOLE: usize = 4096;
 
 struct Pipe {
-    bytes: Ring<ROOM>,
+    bytes: Ring<MOST_ROOM>,
+    size: usize,
     read_ends: u32,
     write_ends: u32,
     /// Whoever waits for the other end can miss one that was there only for a moment, but not that it came.
@@ -26,6 +30,10 @@ struct Pipe {
 static ALL: Lock<Vec<Option<Pipe>>> = Lock::new(Vec::new());
 
 impl Pipe {
+    fn room(&self) -> usize {
+        self.size.saturating_sub(self.bytes.len())
+    }
+
     fn is_at_end(&self) -> bool {
         self.write_ends == 0 && self.had_writer
     }
@@ -56,6 +64,7 @@ pub fn new(is_named: bool) -> Option<usize> {
     let ends = u32::from(!is_named);
     all[slot] = Some(Pipe {
         bytes: Ring::new(),
+        size: USUAL_ROOM,
         read_ends: ends,
         write_ends: ends,
         times_opened: [0; 2],
@@ -149,7 +158,9 @@ pub fn write(index: usize, bytes: &[u8], wait: Wait) -> Step {
         if pipe.read_ends == 0 {
             return Step::Done(Err(Refusal::PeerIsGone));
         }
-        let moved = pipe.bytes.put(bytes);
+        let room = pipe.room();
+        let has_to_wait = bytes.len() <= WHOLE && room < bytes.len();
+        let moved = if has_to_wait { 0 } else { pipe.bytes.put(&bytes[..bytes.len().min(room)]) };
         if moved > 0 {
             pipe.readers.wake();
         }
@@ -164,7 +175,8 @@ pub fn write(index: usize, bytes: &[u8], wait: Wait) -> Step {
 pub fn move_bytes(from: usize, to: usize, most: usize, removes: bool) -> Option<usize> {
     let mut all = ALL.lock();
     let [Some(from), Some(to)] = all.get_disjoint_mut([from, to]).ok()? else { return None };
-    let len = from.bytes.copy_to(&mut to.bytes, most);
+    let room = to.room();
+    let len = from.bytes.copy_to(&mut to.bytes, most.min(room));
     if len > 0 {
         to.readers.wake();
         if removes {
@@ -175,12 +187,49 @@ pub fn move_bytes(from: usize, to: usize, most: usize, removes: bool) -> Option<
     Some(len)
 }
 
+pub fn look(index: usize, out: &mut [u8]) -> usize {
+    with(index, 0, |pipe| pipe.bytes.look(out))
+}
+
+pub fn skip(index: usize, len: usize) {
+    with(index, (), |pipe| {
+        pipe.bytes.skip(len.min(pipe.bytes.len()));
+        pipe.writers.wake();
+    });
+}
+
+pub fn room(index: usize) -> usize {
+    with(index, 0, |pipe| pipe.room())
+}
+
 pub fn can_read(index: usize) -> bool {
     with(index, false, |pipe| !pipe.bytes.is_empty() || pipe.is_at_end())
 }
 
 pub fn can_write(index: usize) -> bool {
-    with(index, false, |pipe| pipe.read_ends == 0 || pipe.bytes.room() > 0)
+    with(index, false, |pipe| pipe.read_ends == 0 || pipe.room() >= WHOLE)
+}
+
+pub fn size(index: usize) -> usize {
+    with(index, 0, |pipe| pipe.size)
+}
+
+pub enum NotResized {
+    TooLarge,
+    HoldsMore,
+}
+
+pub fn resize(index: usize, wanted: usize) -> Result<usize, NotResized> {
+    let size = wanted.max(WHOLE).checked_next_power_of_two().filter(|&size| size <= MOST_ROOM);
+    let size = size.ok_or(NotResized::TooLarge)?;
+    with(index, Err(NotResized::HoldsMore), |pipe| {
+        if pipe.bytes.len() > size {
+            return Err(NotResized::HoldsMore);
+        }
+        pipe.size = size;
+        pipe.writers.wake();
+        Ok(size)
+    })
 }
 
 pub fn unread(index: usize) -> Option<usize> {

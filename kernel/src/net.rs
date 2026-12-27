@@ -292,6 +292,7 @@ impl Network {
         let mut count = 0;
         while !self.wire.looping.is_empty() && count < MOST_FRAMES {
             while let Some(frame) = self.wire.looping.pop_front() {
+                cards::count_inside(frame.len());
                 self.receive(&frame, now);
                 count += 1;
             }

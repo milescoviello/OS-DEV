@@ -1,10 +1,11 @@
 use super::errors::*;
-use super::permissions::check_root;
+use super::permissions::check_can;
 use super::{Arguments, calls};
 use crate::acpi;
 use crate::descriptors::programs::path_of;
 use crate::lock::TaskLock;
 use crate::log;
+use crate::processes::capabilities::Capability::Restart;
 use crate::start::next::{self, Prepared, Refused};
 
 static NEXT: TaskLock<Option<Prepared>> = TaskLock::new(None);
@@ -56,6 +57,6 @@ fn restart(a: &Arguments) -> Result<(), Errno> {
 }
 
 calls! {
-    reboot 169 |a| => { check_root(a.process()?)?; restart(a)? };
-    kexec_file_load 320 |a| => { check_root(a.process()?)?; load(a)? };
+    reboot 169 |a| => { check_can(a.process()?, Restart)?; restart(a)? };
+    kexec_file_load 320 |a| => { check_can(a.process()?, Restart)?; load(a)? };
 }

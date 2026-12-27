@@ -1,10 +1,11 @@
 use super::descriptors::set_flags;
 use super::errors::*;
 use super::files::{CLOSE_AT_EXEC, DO_NOT_WAIT};
-use super::permissions::check_root;
+use super::permissions::check_can;
 use super::{Arguments, calls};
 use crate::descriptors::programs as open_files;
 use crate::processes::Process;
+use crate::processes::capabilities::Capability::SetClock;
 use crate::processes::usage::Used;
 use crate::signals::timers;
 use crate::task;
@@ -14,7 +15,7 @@ use crate::wait::is_interrupted;
 const REAL_TIME: i32 = 0;
 pub const MS_PER_SECOND: i64 = 1000;
 pub const NS_PER_MS: i64 = 1_000_000;
-const NS_PER_SECOND: i64 = 1_000_000_000;
+pub const NS_PER_SECOND: i64 = 1_000_000_000;
 const US_PER_SECOND: i64 = 1_000_000;
 const US_PER_TICK: u64 = US_PER_SECOND as u64 / timer::HZ;
 
@@ -37,7 +38,7 @@ pub fn ms_rounded_up([seconds, ns]: Time) -> i64 {
     ms_of([seconds, ns.saturating_add(NS_PER_MS - 1)])
 }
 
-fn time_of(ms: i64) -> Time {
+pub fn time_of(ms: i64) -> Time {
     [ms / MS_PER_SECOND, ms % MS_PER_SECOND * NS_PER_MS]
 }
 
@@ -105,7 +106,7 @@ fn sleep(a: &Arguments, clock: i32, is_absolute: bool, times_at: usize) -> Resul
 }
 
 fn set_alarm(a: &Arguments) -> u64 {
-    let [left, _] = timers::remaining();
+    let [left, _] = timers::ticks_and_interval_of_alarm();
     timers::setitimer(u64::from(a.word(0) as u32) * timer::HZ, 0);
     left.div_ceil(timer::HZ)
 }
@@ -115,7 +116,7 @@ fn interval_timer() -> [Time; 2] {
         let us = (ticks * US_PER_TICK).cast_signed();
         [us / US_PER_SECOND, us % US_PER_SECOND]
     };
-    let [left, interval] = timers::remaining();
+    let [left, interval] = timers::ticks_and_interval_of_alarm();
     [interval, left].map(time_of)
 }
 
@@ -224,8 +225,8 @@ calls! {
     getrusage 98 |a| => usage(a)?;
     times 100 |a| => times(a)?;
     time 201 |a| => { a.write_if_wanted(0, now_seconds())?; now_seconds() };
-    settimeofday 164 |a| => { check_root(a.process()?)?; if a.has(0) { set_clock(REAL_TIME, a.read::<Time>(0)?)? } };
-    clock_settime 227 |a| => { check_root(a.process()?)?; set_clock(a.int(0), a.read::<Time>(1)?)? };
+    settimeofday 164 |a| => { check_can(a.process()?, SetClock)?; if a.has(0) { set_clock(REAL_TIME, a.read::<Time>(0)?)? } };
+    clock_settime 227 |a| => { check_can(a.process()?, SetClock)?; set_clock(a.int(0), a.read::<Time>(1)?)? };
     clock_gettime 228 |a| => a.write(1, now(a.process()?, a.int(0))?)?;
     clock_getres 229 |a| => a.write_if_wanted(1, [0, timer::resolution_ns().cast_signed()])?;
     clock_nanosleep 230 waits |a| => sleep(a, a.int(0), a.flag(1, 1), 2)?;

@@ -15,6 +15,12 @@ pub fn start(id: c_int) -> Process {
     process
 }
 
+impl Process {
+    pub fn follow_linux(self) {
+        self.0.is_linux.store(true, Relaxed);
+    }
+}
+
 pub fn end(process: Process) {
     process.set_stage(Stage::Free);
 }

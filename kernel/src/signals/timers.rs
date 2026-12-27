@@ -1,24 +1,33 @@
 use core::ffi::{c_int, c_long};
-use core::sync::atomic::{AtomicU32, Ordering::Relaxed};
+use core::sync::atomic::{AtomicU64, Ordering::Relaxed};
 
-use super::send::{send_or_end, send_with_value};
-use super::{Sent, Signal, with};
+use super::send::{send_or_end, send_to_thread_with_value, send_with_value};
+use super::{MOST_PROCESSES, Queue, Sent, Signal, Signals, with};
 use crate::processes::Process;
 use crate::processes::limits::{self, Limit};
 use crate::{task, timer};
 
-const MOST: usize = 8;
+const MOST: usize = 16;
 const ALARM: Signal = Signal(14);
 const OUT_OF_TIME: Signal = Signal(24);
 const FROM_TIMER: i32 = -2;
 const MS_PER_SECOND: u64 = 1000;
 
 #[derive(Clone, Copy)]
+pub enum Tells {
+    Nobody,
+    Process(Signal),
+    Thread(Signal, c_int),
+}
+
+#[derive(Clone, Copy)]
 struct Timer {
-    signal: Signal,
+    tells: Tells,
     value: u64,
     next_ms: Option<u64>,
     interval_ms: u64,
+    missed: u32,
+    is_real_time: bool,
 }
 
 #[derive(Clone, Copy)]
@@ -29,19 +38,63 @@ pub struct Timers {
     next_reminder: u64,
 }
 
-/// One bit for each process that has a timer, so that a tick looks at no other.
-static HAVE_TIMERS: AtomicU32 = AtomicU32::new(0);
-static HAVE_ALARMS: AtomicU32 = AtomicU32::new(0);
+struct Owners([AtomicU64; MOST_PROCESSES.div_ceil(BITS)]);
+
+const BITS: usize = u64::BITS as usize;
+
+static HAVE_TIMERS: Owners = Owners::new();
+static HAVE_ALARMS: Owners = Owners::new();
+
+impl Owners {
+    const fn new() -> Self {
+        Self([const { AtomicU64::new(0) }; MOST_PROCESSES.div_ceil(BITS)])
+    }
+
+    fn place(&self, process: Process) -> (&AtomicU64, u64) {
+        (&self.0[process.slot() / BITS], 1 << (process.slot() % BITS))
+    }
+
+    fn add(&self, process: Process) {
+        let (word, bit) = self.place(process);
+        word.fetch_or(bit, Relaxed);
+    }
+
+    fn remove(&self, process: Process) {
+        let (word, bit) = self.place(process);
+        word.fetch_and(!bit, Relaxed);
+    }
+
+    fn all(&self) -> impl Iterator<Item = Process> {
+        let has_any = self.0.iter().any(|word| word.load(Relaxed) != 0);
+        let has = |process: &Process| {
+            let (word, bit) = self.place(*process);
+            word.load(Relaxed) & bit != 0
+        };
+        has_any.then(Process::all).into_iter().flatten().filter(has)
+    }
+}
+
+impl Timer {
+    fn new(tells: Tells, value: u64, is_real_time: bool) -> Self {
+        Self { tells, value, next_ms: None, interval_ms: 0, missed: 0, is_real_time }
+    }
+
+    fn take_times_due(&mut self, now_ms: u64) -> Option<u32> {
+        let due = self.next_ms.filter(|&due| now_ms >= due)?;
+        let times = (now_ms - due).checked_div(self.interval_ms).map_or(1, |more| more + 1);
+        self.next_ms = (self.interval_ms > 0).then(|| due + times * self.interval_ms);
+        Some(u32::try_from(times).unwrap_or(u32::MAX))
+    }
+}
 
 impl Timers {
     pub const NONE: Self = Self { all: [None; MOST], alarm_at: None, alarm_interval: 0, next_reminder: 0 };
+}
 
-    fn take_due(&mut self, now_ms: u64) -> impl Iterator<Item = Sent> {
-        self.all.iter_mut().flatten().filter_map(move |timer| {
-            let due = timer.next_ms.filter(|&due| now_ms >= due)?;
-            timer.next_ms = (timer.interval_ms > 0).then(|| due + timer.interval_ms);
-            Some(Sent { signal: timer.signal, code: FROM_TIMER, value: timer.value })
-        })
+impl Queue {
+    fn has_of_timer(&self, signal: Signal, id: usize) -> bool {
+        let is_it = |sent: &Sent| sent.signal == signal && sent.code == FROM_TIMER && sent.who == id as u64;
+        self.sent[..self.len].iter().any(is_it)
     }
 }
 
@@ -58,46 +111,49 @@ fn set_alarm(delay: u64, interval: u64) {
             signals.timers.alarm_at = (delay > 0).then(|| timer::ticks() + delay);
             signals.timers.alarm_interval = if delay > 0 { interval } else { 0 };
         });
-        HAVE_ALARMS.fetch_or(1 << process.slot(), Relaxed);
+        HAVE_ALARMS.add(process);
     }
 }
 
-/// How long until the alarm, and how often it comes back.
-pub fn remaining() -> [u64; 2] {
+pub fn ticks_and_interval_of_alarm() -> [u64; 2] {
     let timers = Process::current().map(|process| with(process, |signals| signals.timers));
     timers.map_or([0; 2], |timers| {
         [timers.alarm_at.map_or(0, |at| at.saturating_sub(timer::ticks())), timers.alarm_interval]
     })
 }
 
-pub fn tick() {
-    let have = HAVE_TIMERS.load(Relaxed);
-    if have == 0 {
-        return;
+fn take_due(signals: &mut Signals, now_ms: u64, id: usize) -> Option<(Tells, Sent)> {
+    let timer = signals.timers.all[id].as_mut()?;
+    let times = timer.take_times_due(now_ms)?;
+    let (Tells::Process(signal) | Tells::Thread(signal, _)) = timer.tells else { return None };
+    if signals.queue.has_of_timer(signal, id) {
+        timer.missed = timer.missed.saturating_add(times);
+        return None;
     }
-    for process in Process::all().filter(|process| have >> process.slot() & 1 != 0) {
+    timer.missed = times - 1;
+    Some((timer.tells, Sent { signal, code: FROM_TIMER, value: timer.value, who: id as u64 }))
+}
+
+pub fn tick() {
+    for process in HAVE_TIMERS.all() {
         let now = timer::ms();
-        let mut due = [None; MOST];
-        with(process, |signals| {
-            due.iter_mut().zip(signals.timers.take_due(now)).for_each(|(to, sent)| *to = Some(sent))
-        });
-        for sent in due.into_iter().flatten() {
-            send_with_value(process, sent);
+        for id in 0..MOST {
+            match with(process, |signals| take_due(signals, now, id)) {
+                Some((Tells::Thread(_, thread), sent)) => _ = send_to_thread_with_value(process, thread, sent),
+                Some((_, sent)) => _ = send_with_value(process, sent),
+                None => {}
+            }
         }
     }
 }
 
 pub fn tick_alarm() {
-    let have = HAVE_ALARMS.load(Relaxed);
-    if have == 0 {
-        return;
-    }
     let now = timer::ticks();
-    for process in Process::all().filter(|process| have >> process.slot() & 1 != 0) {
+    for process in HAVE_ALARMS.all() {
         let is_due = with(process, |signals| {
             let timers = &mut signals.timers;
             if timers.alarm_at.is_none() {
-                HAVE_ALARMS.fetch_and(!(1 << process.slot()), Relaxed);
+                HAVE_ALARMS.remove(process);
             }
             let due = timers.alarm_at.filter(|&at| now >= at)?;
             timers.alarm_at = (timers.alarm_interval > 0).then(|| due + timers.alarm_interval);
@@ -122,15 +178,32 @@ pub fn tick_limit() {
     }
 }
 
-pub fn timer_create(number: c_int, value: u64) -> c_long {
-    let (Some(process), Some(signal)) = (Process::current(), Signal::new(number)) else { return -1 };
+pub fn add(process: Process, tells: Tells, value: Option<u64>, is_real_time: bool) -> Option<c_int> {
     let id = with(process, |signals| {
         let id = signals.timers.all.iter().position(Option::is_none)?;
-        signals.timers.all[id] = Some(Timer { signal, value, next_ms: None, interval_ms: 0 });
+        signals.timers.all[id] = Some(Timer::new(tells, value.unwrap_or(id as u64), is_real_time));
         Some(id)
-    });
-    HAVE_TIMERS.fetch_or(1 << process.slot(), Relaxed);
-    id.map_or(-1, |id| id as c_long)
+    })?;
+    HAVE_TIMERS.add(process);
+    Some(id as c_int)
+}
+
+pub fn timer_create(number: c_int, value: u64) -> c_long {
+    let (Some(process), Some(signal)) = (Process::current(), Signal::new(number)) else { return -1 };
+    add(process, Tells::Process(signal), Some(value), false).map_or(-1, c_long::from)
+}
+
+pub fn left_and_interval_ms(id: c_int) -> Option<[u64; 2]> {
+    let timer = on_timer(id, |timer| *timer)??;
+    Some([timer.next_ms.map_or(0, |next| next.saturating_sub(timer::ms()).max(1)), timer.interval_ms])
+}
+
+pub fn is_real_time(id: c_int) -> Option<bool> {
+    on_timer(id, |timer| timer.map(|timer| timer.is_real_time))?
+}
+
+pub fn missed(id: c_int) -> Option<u32> {
+    on_timer(id, |timer| timer.map(|timer| timer.missed))?
 }
 
 pub fn timer_settime(id: c_int, is_absolute: c_int, value_ms: u64, interval_ms: u64) -> c_long {
@@ -159,4 +232,33 @@ pub fn set_own_alarm(ticks: u64) {
 
 pub fn setitimer(delay: u64, interval: u64) {
     set_alarm(delay, interval)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::processes::tests::{end, start};
+
+    #[test]
+    fn a_process_without_a_timer_takes_nobody_elses() {
+        let processes: Vec<_> = (0..40).map(|number| start(3000 + number)).collect();
+        let owners = Owners::new();
+        processes.iter().for_each(|process| owners.add(*process));
+        owners.remove(processes[0]);
+        let mut left: Vec<_> = owners.all().map(Process::id).collect();
+        left.sort_unstable();
+        assert_eq!(left, processes[1..].iter().map(|process| process.id()).collect::<Vec<_>>());
+        processes.into_iter().for_each(end);
+    }
+
+    #[test]
+    fn a_timer_that_is_looked_at_late_counts_what_it_missed() {
+        let mut timer = Timer::new(Tells::Nobody, 0, false);
+        assert_eq!(timer.take_times_due(1000), None);
+        (timer.next_ms, timer.interval_ms) = (Some(100), 10);
+        assert_eq!([99, 100, 105, 145].map(|now| timer.take_times_due(now)), [None, Some(1), None, Some(4)]);
+        assert_eq!(timer.next_ms, Some(150));
+        (timer.next_ms, timer.interval_ms) = (Some(200), 0);
+        assert_eq!([250, 300].map(|now| timer.take_times_due(now)), [Some(1), None]);
+    }
 }

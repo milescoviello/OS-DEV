@@ -3,7 +3,7 @@ use core::sync::atomic::Ordering::*;
 
 use super::{MOST, Process, Stage, core_dump, ended_at, exec, screen, threads, wait};
 use crate::cpu::Registers;
-use crate::ipc::{file_lock, terminal};
+use crate::ipc::{file_lock, keyed, terminal};
 use crate::signals::{self, Signal};
 use crate::{descriptors, futex, mappings, task, window};
 
@@ -53,6 +53,7 @@ pub fn end_by_fault(registers: &Registers) -> ! {
 
 pub fn release(process: Process) {
     file_lock::flock_release_pid(process.id());
+    keyed::end_process(process.id());
     terminal::release_of(process.id());
     descriptors::end(process);
     threads::free_others(process);

@@ -203,6 +203,14 @@ pub fn lxnetlink(_: &[String]) -> i32 {
     let missing = ask_routes(&mut file, GET_LINK, 0, &[0, 0, 0, 0, 99, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0]);
     let error = missing.first().map(|(kind, body)| (*kind, word(body, 0).cast_signed()));
     report.check_eq(error, Some((ERROR, -ENODEV)), "one that is not there is ENODEV");
+    const GET_ROUTE: u16 = 26;
+    const TO_THIS_COMPUTER: u8 = 2;
+    let question = [2, 32, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 8, 0, 1, 0, 127, 0, 0, 1];
+    let route = ask_routes(&mut file, GET_ROUTE, 0, &question);
+    let from = [8, 0, 7, 0, 127, 0, 0, 1];
+    let has_more = |body: &[u8]| body.windows(8).position(|part| part == from).is_some_and(|at| at + 8 < body.len());
+    let is_right = route.first().is_some_and(|(_, body)| body[7] == TO_THIS_COMPUTER && has_more(body));
+    report.check(is_right, "a route to this computer has its source, and more behind it, as nmap counts on");
     let error = ask_routes(&mut file, UNKNOWN, 0, &[]).first().map(|(kind, _)| *kind);
     report.check_eq(error, Some(ERROR), "a question that nobody knows is an error, and no silence");
     let mut name = [0u8; 16];

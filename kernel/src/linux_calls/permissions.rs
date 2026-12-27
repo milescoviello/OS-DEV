@@ -4,6 +4,7 @@ use super::status::Status;
 use crate::files::open_path::to_link_itself;
 use crate::files::{self, Path};
 use crate::processes::Process;
+use crate::processes::capabilities::Capability::{self, ActAsOwner, IgnorePermissions};
 use crate::processes::identity::{self, Identity, RUN, WRITE};
 
 fn parent_of(path: &[u8]) -> Option<&[u8]> {
@@ -20,7 +21,7 @@ pub fn check(who: &Identity, status: &Status, wanted: u32) -> Result<(), Errno> 
 
 pub fn check_path(process: Process, path: &Path, wanted: u32) -> Result<(), Errno> {
     let who = identity::of(process);
-    if who.is_root() {
+    if who.can(IgnorePermissions) {
         return Ok(());
     }
     let status = Status::of_path(path.bytes(), true)?;
@@ -32,7 +33,7 @@ pub fn check_path(process: Process, path: &Path, wanted: u32) -> Result<(), Errn
 
 pub fn check_way(process: Process, path: &Path) -> Result<(), Errno> {
     let who = identity::of(process);
-    if who.is_root() || is_ours(path.bytes()) {
+    if who.can(IgnorePermissions) || is_ours(path.bytes()) {
         return Ok(());
     }
     let Some(parent) = parent_of(path.bytes()) else { return Ok(()) };
@@ -49,7 +50,7 @@ pub fn check_way(process: Process, path: &Path) -> Result<(), Errno> {
 
 pub fn check_new(process: Process, path: &Path) -> Result<(), Errno> {
     let who = identity::of(process);
-    match parent_of(path.bytes()).filter(|_| !who.is_root()) {
+    match parent_of(path.bytes()).filter(|_| !who.can(IgnorePermissions)) {
         Some(parent) => match Status::of_path(parent, true) {
             Ok(status) => check(&who, &status, WRITE | RUN),
             Err(_) => Ok(()),
@@ -61,7 +62,7 @@ pub fn check_new(process: Process, path: &Path) -> Result<(), Errno> {
 pub fn check_removal(process: Process, path: &Path) -> Result<(), Errno> {
     check_new(process, path)?;
     let who = identity::of(process);
-    let Some(parent) = parent_of(path.bytes()).filter(|_| !who.is_root()) else { return Ok(()) };
+    let Some(parent) = parent_of(path.bytes()).filter(|_| !who.can(ActAsOwner)) else { return Ok(()) };
     let parent = Status::of_path(parent, true)?;
     let owns = |status: &Status| status.owners()[0] == who.user.effective;
     if parent.keeps_files() && !owns(&parent) && !owns(&Status::of_path(path.bytes(), false)?) {
@@ -72,15 +73,15 @@ pub fn check_removal(process: Process, path: &Path) -> Result<(), Errno> {
 
 pub fn check_owner(process: Process, path: &Path) -> Result<(), Errno> {
     let who = identity::of(process);
-    if who.is_root() || Status::of_path(path.bytes(), true)?.owners()[0] == who.user.effective {
+    if who.can(ActAsOwner) || Status::of_path(path.bytes(), true)?.owners()[0] == who.user.effective {
         Ok(())
     } else {
         Err(EPERM)
     }
 }
 
-pub fn check_root(process: Process) -> Result<(), Errno> {
-    if identity::is_root(process) { Ok(()) } else { Err(EPERM) }
+pub fn check_can(process: Process, capability: Capability) -> Result<(), Errno> {
+    if identity::can(process, capability) { Ok(()) } else { Err(EPERM) }
 }
 
 pub fn own_new(process: Process, path: &Path) -> Result<(), Errno> {

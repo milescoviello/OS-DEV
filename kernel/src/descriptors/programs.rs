@@ -83,9 +83,10 @@ pub fn open_place(path: &Path, is_link_itself: bool) -> Option<c_int> {
 
 /// What `/dev/tty` means: the terminal of the session, or the window in which the program was started.
 pub fn open_own_terminal() -> Option<c_int> {
-    match Process::current()?.terminal() {
+    let process = Process::current()?;
+    match process.terminal() {
         Some(terminal) => add_own(open_terminal(terminal)?, true, false),
-        None => open_console(),
+        None => (process.has_window_as_terminal() && has_console(process)).then(open_console)?,
     }
 }
 
@@ -232,6 +233,10 @@ pub fn close_range(first: c_uint, last: c_uint, flags: c_int) -> Option<()> {
     Some(())
 }
 
+pub fn pipe_index(number: c_int, writes: bool) -> Option<usize> {
+    if let Kind::Pipe(pipe) = &own(number)?.kind { pipe.end_to(writes) } else { None }
+}
+
 pub fn move_between_pipes(from: c_int, to: c_int, most: c_ulong, removes: bool) -> Option<usize> {
     transfer::move_between_pipes(Process::current()?, from, to, most as usize, removes)
 }
@@ -368,17 +373,14 @@ pub fn ready(process: Process, number: c_int, wanted: u32) -> u32 {
     get(process, number).map_or(NOT_OPEN, |open| open.ready(process, wanted))
 }
 
-pub fn target_of(number: c_int) -> Option<Path> {
-    let open = own(number)?;
+pub fn target_of(process: Process, number: c_int) -> Option<Path> {
+    let open = get(process, number)?;
     let kind = match &open.kind {
         Kind::File(file) => return Some(file.path().name()),
-        Kind::Terminal(_) => {
-            let digits = number_on_program_side(number).map(|terminal| alloc::format!("{terminal}"));
-            return match digits {
-                Some(digits) => Path::new(&[b"/dev/pts/", digits.as_bytes()]).ok(),
-                None => Path::new(&[b"/dev/ptmx"]).ok(),
-            };
+        Kind::Terminal(end) if end.0 % 2 == 1 => {
+            return Path::new(&[b"/dev/pts/", alloc::format!("{}", end.0 / 2).as_bytes()]).ok();
         }
+        Kind::Terminal(_) => return Path::new(&[b"/dev/ptmx"]).ok(),
         Kind::Console(_) => return Path::new(&[b"/dev/console"]).ok(),
         Kind::Sound(_) => return Path::new(&[b"/dev/dsp"]).ok(),
         Kind::Mixer(_) => return Path::new(&[b"/dev/snd/controlC0"]).ok(),

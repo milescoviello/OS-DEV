@@ -154,6 +154,33 @@ fn check_marked_program(report: &mut Report) {
     report.check_eq(start(&program, OTHER, false), None, "a user cannot run what is only for its owner");
 }
 
+fn check_capabilities(report: &mut Report) {
+    const GET: i64 = 125;
+    const SET: i64 = 126;
+    const KEEP: usize = 8;
+    const VERSION: i32 = 0x2008_0522;
+    const SET_GROUPS: i32 = 1 << 6;
+    let get = || {
+        let (head, mut sets) = ([VERSION, 0], [0_i32; 6]);
+        raw_call(GET, [(&raw const head).addr(), (&raw mut sets).addr(), 0, 0]).expect("capget");
+        // SAFETY: the kernel has written them.
+        unsafe { (&raw const sets).read_volatile() }
+    };
+    let child = in_child(|| {
+        let has_all = get()[0] & SET_GROUPS != 0;
+        raw_call(PRCTL, [KEEP, 1, 0, 0]).expect("prctl");
+        raw_call(SETRESUID, [USER as usize; 4]).expect("setresuid");
+        let is_off = get()[0] == 0 && raw_call(SETRESGID, [USER as usize; 4]) == Err(EPERM);
+        let (head, sets) = ([VERSION, 0], [SET_GROUPS, SET_GROUPS, 0, 0, 0, 0]);
+        raw_call(SET, [(&raw const head).addr(), (&raw const sets).addr(), 0, 0]).expect("capset");
+        let is_on = raw_call(SETRESGID, [USER as usize; 4]) == Ok(0);
+        let more = [-1, -1, 0, 0, 0, 0];
+        let is_refused = raw_call(SET, [(&raw const head).addr(), (&raw const more).addr(), 0, 0]) == Err(EPERM);
+        i32::from([has_all, is_off, is_on, is_refused].contains(&false))
+    });
+    report.check_eq(child.wait(), Exit(0), "a user keeps the capabilities of root that it asks for");
+}
+
 fn check_tool(report: &mut Report) {
     let output = Command::new("setpriv").args(["--reuid", "1000", "--regid", "1000", "--clear-groups", "id"]).output();
     if let Ok(output) = output {
@@ -171,6 +198,25 @@ fn check_for_a_while(report: &mut Report) {
         i32::from(!is_refused || File::open(place("secret")).is_err())
     });
     report.check_eq(child.wait(), Exit(0), "root acts as a user for a while");
+}
+
+fn check_root(report: &mut Report) {
+    const CHROOT: i64 = 161;
+    let jail = place("jail");
+    create_dir(&jail).expect("a directory");
+    std::fs::write(format!("{jail}/inside"), "in").expect("a file");
+    symlink("/inside", format!("{jail}/link")).expect("a link");
+    let path = std::ffi::CString::new(jail).expect("a path");
+    let child = in_child(|| {
+        raw_call(CHROOT, [path.as_ptr().addr(), 0, 0, 0]).expect("chroot");
+        std::env::set_current_dir("/").expect("chdir");
+        let read = |path: &str| read_to_string(path).unwrap_or_default();
+        let is_in = ["/inside", "/link", "../../inside", "/../inside"].map(|path| read(path) == "in");
+        let is_out = Path::new(FOLDER).exists();
+        let directory = std::env::current_dir().expect("getcwd");
+        i32::from(is_in.contains(&false) || is_out || directory != Path::new("/"))
+    });
+    report.check_eq(child.wait(), Exit(0), "a program can get another root, and does not leave it");
 }
 
 pub fn lxusers(arguments: &[String]) -> i32 {
@@ -195,6 +241,8 @@ pub fn lxusers(arguments: &[String]) -> i32 {
         }
     });
     check_for_a_while(&mut report);
+    check_root(&mut report);
+    check_capabilities(&mut report);
     check_tool(&mut report);
     check_marked_program(&mut report);
     report.check(Path::new(FOLDER).is_dir() && std::fs::remove_dir_all(FOLDER).is_ok(), "root removes all of it");

@@ -86,6 +86,12 @@ fn check_root(report: &mut Report) {
     report.check_eq(fs::canonicalize("/tmp/..").ok().as_deref(), Some(Path::new("/")), "realpath");
     const O_PATH: i32 = 0o10_000_000;
     let place = fs::OpenOptions::new().read(true).custom_flags(O_PATH).open("/").expect("O_PATH");
+    let of_other = in_child(|| {
+        let path = format!("/proc/{}/fd/{}", std::os::unix::process::parent_id(), place.as_raw_fd());
+        let is_there = fs::read_link(&path).is_ok_and(|link| link == Path::new("/"));
+        i32::from(!is_there || !fs::metadata(&path).is_ok_and(|status| status.is_dir()))
+    });
+    report.check_eq(of_other.wait(), Exit(0), "...and another program sees what it leads to");
     let link = fs::read_link(format!("/proc/self/fd/{}", place.as_raw_fd()));
     report.check_eq(link.ok().as_deref(), Some(Path::new("/")), "/proc/self/fd names a directory opened with O_PATH");
     report.check(place.metadata().is_ok_and(|data| data.is_dir()), "...and fstat knows it");

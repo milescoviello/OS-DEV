@@ -1,4 +1,5 @@
 mod activity;
+pub mod capabilities;
 mod core_dump;
 pub mod embedded;
 pub mod end;
@@ -67,7 +68,9 @@ fn next_id() -> c_int {
 }
 
 const USUAL_UMASK: u64 = 0o22;
-const NO_TERMINAL: c_int = -1;
+/// The window of a program is its terminal, until it starts a session of its own.
+const WINDOW: c_int = -1;
+const NO_TERMINAL: c_int = -2;
 
 struct Place {
     stage: AtomicU8,
@@ -150,7 +153,7 @@ impl Place {
         parent: AtomicI32::new(0),
         group: AtomicI32::new(0),
         session: AtomicI32::new(0),
-        terminal: AtomicI32::new(NO_TERMINAL),
+        terminal: AtomicI32::new(WINDOW),
         namespace: AtomicI32::new(0),
         exit_code: AtomicI32::new(0),
         end_signal: AtomicI32::new(0),
@@ -251,7 +254,7 @@ impl Process {
         self.0.used_by_children.start();
         self.0.umask.store(USUAL_UMASK, Relaxed);
         self.0.personality.store(0, Relaxed);
-        self.0.terminal.store(NO_TERMINAL, Relaxed);
+        self.0.terminal.store(WINDOW, Relaxed);
         limits::start(self);
         identity::start(self);
         rights::start(self);
@@ -365,11 +368,16 @@ impl Process {
     /// A session keeps its first terminal, which only the process that started the session can choose.
     pub fn adopt_terminal(self, terminal: c_int) -> bool {
         let place = &self.0.terminal;
-        self.session() == self.id() && place.compare_exchange(NO_TERMINAL, terminal, Relaxed, Relaxed).is_ok()
+        let take = |from| place.compare_exchange(from, terminal, Relaxed, Relaxed).is_ok();
+        self.session() == self.id() && (take(NO_TERMINAL) || take(WINDOW))
     }
 
     pub fn leave_terminal(self) {
         self.0.terminal.store(NO_TERMINAL, Relaxed);
+    }
+
+    pub fn has_window_as_terminal(self) -> bool {
+        self.0.terminal.load(Relaxed) == WINDOW
     }
 
     pub fn terminal(self) -> Option<usize> {

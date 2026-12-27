@@ -25,6 +25,7 @@ pub struct Names {
     pub path: SharedPath,
     pub argument: Name<ROOM_FOR_ARGUMENT>,
     pub directory: SharedPath,
+    pub root: SharedPath,
 }
 
 pub struct SharedPath(Lock<Path>);
@@ -102,6 +103,7 @@ impl Names {
             path: SharedPath::new(),
             argument: Name::new(),
             directory: SharedPath::new(),
+            root: SharedPath::new(),
         }
     }
 
@@ -115,6 +117,7 @@ impl Names {
     pub fn start(&self) {
         self.change(b"", b"", b"");
         self.directory.set(Path::new(&[b"/"]).unwrap_or(Path::EMPTY));
+        self.root.set(Path::EMPTY);
     }
 
     pub fn fork(&self, parent: &Self) {
@@ -127,6 +130,7 @@ impl Names {
             place.store(byte, Relaxed);
         }
         self.directory.set(parent.directory.get());
+        self.root.set(parent.root.get());
     }
 }
 

@@ -26,5 +26,5 @@ calls! {
     SYS_timer_delete STDIO |a| => timers::timer_delete(a.int(0));
     SYS_alarm STDIO |a| => timers::set_own_alarm(a.word(0));
     SYS_setitimer STDIO |a| => timers::setitimer(a.word(0), a.word(1));
-    SYS_getitimer STDIO |a| => { let [left, every] = timers::remaining(); a.write_if_wanted(0, left)?; a.write_if_wanted(1, every)? };
+    SYS_getitimer STDIO |a| => { let [left, every] = timers::ticks_and_interval_of_alarm(); a.write_if_wanted(0, left)?; a.write_if_wanted(1, every)? };
 }

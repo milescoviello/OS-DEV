@@ -54,6 +54,7 @@ static RECEIVER: Lock<Option<Receiver>> = Lock::new(None);
 static USES_WIFI: AtomicBool = AtomicBool::new(false);
 static RECEIVED: Traffic = Traffic::new();
 static SENT: Traffic = Traffic::new();
+static INSIDE: Traffic = Traffic::new();
 
 struct Traffic {
     frames: AtomicU64,
@@ -147,6 +148,10 @@ pub fn receive(out: &mut [u8]) -> Option<usize> {
     }
 }
 
+pub fn count_inside(len: usize) {
+    INSIDE.add(len);
+}
+
 pub fn traffic() -> ([u64; 2], [u64; 2]) {
     (RECEIVED.counts(), SENT.counts())
 }
@@ -158,10 +163,14 @@ pub fn print_traffic(out: &mut impl Write) -> fmt::Result {
         out,
         " face |bytes    packets errs drop fifo frame compressed multicast|bytes    packets errs drop fifo colls carrier compressed"
     )?;
-    writeln!(
-        out,
-        "  eth0: {received:7} {frames:7}    0    0    0     0          0         0 {sent:8} {frames_sent:7}    0    0    0     0       0          0"
-    )
+    let [inside, frames_inside] = INSIDE.counts();
+    for (name, received, frames, sent, frames_sent) in
+        [("lo", inside, frames_inside, inside, frames_inside), ("eth0", received, frames, sent, frames_sent)]
+    {
+        write!(out, "{name:>6}: {received:7} {frames:7}    0    0    0     0          0         0 ")?;
+        writeln!(out, "{sent:8} {frames_sent:7}    0    0    0     0       0          0")?;
+    }
+    Ok(())
 }
 
 pub fn report() {

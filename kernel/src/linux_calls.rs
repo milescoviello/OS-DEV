@@ -23,10 +23,13 @@ mod select;
 mod signals;
 mod sockets;
 mod sound;
+mod splice;
 mod status;
 mod system;
+mod system_v;
 mod terminals;
 mod time;
+mod timers;
 mod tracing;
 pub mod waiting;
 
@@ -92,9 +95,12 @@ static TABLE: [Option<Call>; MOST] = {
         select::CALLS,
         signals::CALLS,
         sockets::CALLS,
+        splice::CALLS,
         system::CALLS,
+        system_v::CALLS,
         terminals::CALLS,
         time::CALLS,
+        timers::CALLS,
         tracing::CALLS,
         waiting::CALLS,
     ];

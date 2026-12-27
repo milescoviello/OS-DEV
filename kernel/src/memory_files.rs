@@ -272,6 +272,10 @@ impl File {
         }
     }
 
+    pub fn users(self) -> u32 {
+        ENTRIES.lock()[self.0].users
+    }
+
     pub fn info(self) -> Info {
         let entries = ENTRIES.lock();
         let Entry { size, pages, .. } = entries[self.0];

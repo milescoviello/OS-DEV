@@ -1,3 +1,4 @@
+mod awaited;
 mod deliver;
 mod frame;
 pub mod groups;
@@ -14,6 +15,7 @@ use core::sync::atomic::{AtomicU64, Ordering::*};
 use crate::lock::Lock;
 use crate::processes::{MOST as MOST_PROCESSES, Process};
 use crate::task::Task;
+pub use awaited::{Ended, wait_for_any};
 pub use deliver::{
     deliver_after_call, deliver_for_fault, deliver_pending, deliver_then_mask, give, is_any_deliverable, leave_handler,
     no_handler_yet, show_fault, wait_for_one, wait_with_mask,
@@ -63,9 +65,11 @@ const DEFAULT: Action = Action { handler: 0, flags: 0, blocks: 0 };
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Sent {
-    signal: Signal,
-    code: i32,
-    value: u64,
+    pub signal: Signal,
+    pub code: i32,
+    pub value: u64,
+    /// The number of a process and its user, or of a timer and how often it was too late.
+    pub who: u64,
 }
 
 struct Queue {
@@ -111,8 +115,13 @@ impl Signal {
         matches!(self, STOP | STOP_FROM_TERMINAL | READS_BEHIND | WRITES_BEHIND)
     }
 
-    fn ends_the_process(self) -> bool {
-        matches!(self.0, 1..=9 | 11 | 13..=15 | 24 | 25 | 31)
+    fn ends(self, process: Process) -> bool {
+        const URGENT: Signal = Signal(23);
+        if process.is_linux() {
+            !self.stops_the_process() && !matches!(self, CHILD | CONTINUE | URGENT | SIZE_CHANGED)
+        } else {
+            matches!(self.0, 1..=9 | 11 | 13..=15 | 24 | 25 | 31)
+        }
     }
 }
 
@@ -127,7 +136,7 @@ impl Action {
 }
 
 impl Queue {
-    const EMPTY: Self = Self { sent: [Sent { signal: Signal(0), code: 0, value: 0 }; MOST_QUEUED], len: 0 };
+    const EMPTY: Self = Self { sent: [Sent { signal: Signal(0), code: 0, value: 0, who: 0 }; MOST_QUEUED], len: 0 };
 
     fn push(&mut self, sent: Sent) -> bool {
         let has_room = self.len < MOST_QUEUED;
@@ -183,6 +192,12 @@ fn pending(process: Process) -> &'static AtomicU64 {
 fn own_task() -> Option<&'static mut Task> {
     // SAFETY: the running task stays while it runs, and the callers do not keep two references.
     unsafe { crate::task::current().as_mut() }
+}
+
+impl Task {
+    fn note_sent(&mut self, sent: &Sent) {
+        (self.sig_q_code, self.sig_q_value, self.sig_q_who) = (sent.code, sent.value, sent.who);
+    }
 }
 
 fn pending_of(task: &Task) -> &AtomicU64 {

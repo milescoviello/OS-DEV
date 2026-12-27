@@ -59,6 +59,16 @@ fn name_of(name: *const c_char) -> Option<PathBuf> {
     (!name.is_null()).then(|| unsafe { CStr::from_ptr(name) }.to_string_lossy().into_owned().into())
 }
 
+fn check_without_terminal(report: &mut Report) {
+    const ENXIO: i32 = 6;
+    let child = in_child(|| {
+        // SAFETY: this child is not the leader of a group yet, and starts a session of its own.
+        unsafe { setsid() };
+        File::open("/dev/tty").map_or_else(|error| error.raw_os_error().unwrap_or(1), |_| 0)
+    });
+    report.check_eq(child.wait(), Exit(ENXIO), "/dev/tty is not there without a terminal");
+}
+
 fn check_session(report: &mut Report) {
     const INTERRUPT: i32 = 2;
     let (mut master, mut slave) = (0, 0);
@@ -162,6 +172,7 @@ pub fn lxpty(_: &[String]) -> i32 {
     let read = count(|| slave.read(&mut [0; 4096]));
     report.check_eq(read, written, "the slave reads every byte the master was told it wrote");
     report.check_eq(state_of(master.as_raw_fd(), POLL_OUT, 0), POLL_OUT, "...and there is room again");
+    check_without_terminal(&mut report);
     check_session(&mut report);
     report.finish()
 }

@@ -309,6 +309,11 @@ pub fn lxbox(arguments: &[String]) -> i32 {
         let mut command = Command::new("/proc/self/exe");
         command.arg("lxbox").args(words).stdin(input).stdout(output).spawn().expect("a child")
     };
+    let words: Vec<String> = (0..3000).map(|number| number.to_string()).collect();
+    let output = Command::new("/proc/self/exe").args(["lxbox", "echo"]).args(&words).output().expect("a child");
+    report.check(output.stdout == (words.join("\n") + "\n").as_bytes(), "a program gets all of 3000 arguments");
+    let error = Command::new("/proc/self/exe").arg("x".repeat(200_000)).spawn().map_err(|error| error.raw_os_error());
+    report.check_eq(error.err(), Some(Some(E2BIG)), "...and one that is too long is refused");
     let mut writer = run(&["echo", "one", "two", "three", "four"], Stdio::null(), Stdio::piped());
     let between = writer.stdout.take().expect("a pipe");
     let counted = run(&["wc"], between.into(), Stdio::inherit()).wait().expect("wait4").code();
