@@ -19,6 +19,7 @@ use crate::ipc::{file_lock, named_pipe, pipe, terminal};
 use crate::lock::with_interrupts;
 use crate::render_node::{self, Node};
 use crate::signals::Signal;
+use crate::usb;
 use crate::wait::is_interrupted;
 use crate::{memory_files, signals, task};
 use abi::epoll_event;
@@ -106,6 +107,9 @@ pub fn open(path: &CStr, flags: c_int) -> Option<c_int> {
         Kind::Node(Node::open()?)
     } else if path == b"/dev/dsp" {
         Kind::Sound(Sound::open(flags & NOT_TO_READ == 0, flags & O_WRONLY != 0)?)
+    } else if let Some(digits) = path.strip_prefix(b"/dev/bus/usb/001/") {
+        let number = str::from_utf8(digits).ok()?.parse().ok()?;
+        Kind::Usb(usb::xhci::programs::Device::open(number)?)
     } else if path == b"/dev/video0" {
         Kind::Camera(Handle::open()?)
     } else if let Some(name) = path.strip_prefix(b"/dev/snd/") {
@@ -273,6 +277,7 @@ pub enum Sort {
     Mixer,
     Pcm { records: bool },
     Camera,
+    Usb,
     Socket(State),
     Other,
 }
@@ -287,6 +292,7 @@ pub fn sort(number: c_int) -> Option<Sort> {
         Kind::Mixer(_) => Sort::Mixer,
         Kind::Pcm(device) => Sort::Pcm { records: device.records() },
         Kind::Camera(_) => Sort::Camera,
+        Kind::Usb(_) => Sort::Usb,
         Kind::Socket(socket) => Sort::Socket(socket.state()),
         _ => Sort::Other,
     })
@@ -378,6 +384,10 @@ pub fn ready(process: Process, number: c_int, wanted: u32) -> u32 {
     get(process, number).map_or(NOT_OPEN, |open| open.ready(process, wanted))
 }
 
+pub fn target_of_own(number: c_int) -> Option<Path> {
+    target_of(Process::current()?, number)
+}
+
 pub fn target_of(process: Process, number: c_int) -> Option<Path> {
     let open = get(process, number)?;
     let kind = match &open.kind {
@@ -390,6 +400,9 @@ pub fn target_of(process: Process, number: c_int) -> Option<Path> {
         Kind::Sound(_) => return Path::new(&[b"/dev/dsp"]).ok(),
         Kind::Mixer(_) => return Path::new(&[b"/dev/snd/controlC0"]).ok(),
         Kind::Camera(_) => return Path::new(&[b"/dev/video0"]).ok(),
+        Kind::Usb(device) => {
+            return Path::new(&[b"/dev/bus/usb/001/", alloc::format!("{:03}", device.number).as_bytes()]).ok();
+        }
         Kind::Pcm(device) => {
             let name: &[u8] = if device.records() { b"/dev/snd/pcmC0D0c" } else { b"/dev/snd/pcmC0D0p" };
             return Path::new(&[name]).ok();
@@ -618,6 +631,13 @@ pub fn graphics_buffer(number: c_int) -> Option<Arc<render_node::Buffer>> {
 pub fn on_sound<T>(number: c_int, run: impl FnOnce(&Sound) -> T) -> Option<T> {
     match &own(number)?.kind {
         Kind::Sound(sound) => Some(run(sound)),
+        _ => None,
+    }
+}
+
+pub fn on_usb<T>(number: c_int, run: impl FnOnce(&usb::xhci::programs::Device) -> T) -> Option<T> {
+    match &own(number)?.kind {
+        Kind::Usb(device) => Some(run(device)),
         _ => None,
     }
 }

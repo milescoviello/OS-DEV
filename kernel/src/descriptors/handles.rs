@@ -7,6 +7,7 @@ use crate::camera::Handle;
 use crate::console;
 use crate::processes::Process;
 use crate::render_node::{self, Node};
+use crate::usb::xhci::programs::Device;
 use crate::window::{console as window, write_to};
 
 pub struct Console;
@@ -90,5 +91,15 @@ impl File for Handle {
 
     fn print(&self, out: &mut dyn Write) -> fmt::Result {
         write!(out, "camera")
+    }
+}
+
+impl File for Device {
+    fn can_write(&self, _: Process) -> bool {
+        self.has_done() || !self.is_there()
+    }
+
+    fn print(&self, out: &mut dyn Write) -> fmt::Result {
+        write!(out, "USB device {}", self.number)
     }
 }

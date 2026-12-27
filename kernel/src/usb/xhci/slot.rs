@@ -5,7 +5,7 @@ use usb::{Data, hub};
 
 use super::super::inputs;
 use super::ring::{Event, Kind, Ring};
-use super::{COMMANDS, Commands, MOST_MS, Xhci, wait_for, with};
+use super::{COMMANDS, Commands, MOST_MS, Xhci, programs, wait_for, with};
 use crate::memory::PAGE;
 use crate::shared::Buffer;
 use crate::task::sleep_ms;
@@ -49,6 +49,7 @@ pub struct Handle {
 pub enum Reader {
     Input,
     Hub,
+    Program,
 }
 
 struct Pipe {
@@ -65,6 +66,7 @@ pub struct Slot {
     pipes: [Option<Pipe>; MOST_CONTEXTS],
     turn: u32,
     is_used: bool,
+    configured: u32,
     last_context: usize,
     place: Place,
 }
@@ -103,6 +105,7 @@ impl Slot {
             pipes: [const { None }; MOST_CONTEXTS],
             turn: 0,
             is_used: false,
+            configured: 0,
             last_context: CONTROL,
             place,
         })
@@ -121,6 +124,9 @@ impl Xhci {
     pub fn finish_transfer(&mut self, event: &Event) {
         let Some(slot) = self.slots.get_mut(usize::from(event.slot)).and_then(Option::as_mut) else { return };
         let Some(pipe) = slot.pipe(event.context) else { return };
+        if matches!(pipe.reader, Some(Reader::Program)) {
+            return programs::finish(event);
+        }
         let Some(reader) = pipe.reader else {
             let result = event.missing();
             if event.address == pipe.waited || result.is_none() {
@@ -137,7 +143,29 @@ impl Xhci {
         match reader {
             Reader::Input => inputs::receive((event.slot, event.context), &report[..len]),
             Reader::Hub => self.changed_hubs |= 1 << (event.slot % 64),
+            Reader::Program => {}
         }
+    }
+
+    pub fn has_pipe_for_programs(&mut self, handle: Handle, context: usize) -> bool {
+        self.slot(handle).is_some_and(|slot| {
+            let is_configured = slot.configured >> context & 1 != 0;
+            is_configured && slot.pipe(context).is_some_and(|pipe| matches!(pipe.reader, Some(Reader::Program)))
+        })
+    }
+
+    /// With other settings an endpoint can have packets of another size, so its next use describes it anew.
+    pub fn forget_pipes_of_programs(&mut self, handle: Handle) {
+        let Some(slot) = self.slot(handle) else { return };
+        for pipe in slot.pipes.iter_mut().flatten().filter(|pipe| matches!(pipe.reader, Some(Reader::Program))) {
+            pipe.reader = None;
+        }
+    }
+
+    pub fn put_for_program(&mut self, handle: Handle, context: usize, put: impl FnOnce(&mut Ring)) -> Option<()> {
+        put(&mut self.slot(handle)?.pipe(context)?.ring);
+        self.ring_doorbell(handle.slot, context);
+        Some(())
     }
 
     fn give_up(&mut self, slot: u8) {
@@ -161,7 +189,7 @@ impl Commands {
             hub.map_or((0, 0, 0), |hub| (IS_HUB, u32::from(hub.ports) << 24, u32::from(hub.think_time) << 16));
         let (hub_slot, hub_port) = translator.unwrap_or((0, 0));
         self.input.copy_from(0, &[0; PAGE as usize]);
-        self.write_context(host, 0, &[0, 1 | used]);
+        self.write_context(host, 0, &[used & slot.configured, 1 | used]);
         self.write_context(
             host,
             1,
@@ -280,7 +308,8 @@ pub fn open(handle: Handle, endpoints: &[(Endpoint, Transfer, Option<Reader>)], 
         let context = context_of(endpoint);
         let is_there = with(|host| host.slot(handle).map(|slot| slot.pipes[context].is_some()))??;
         let new = if is_there { None } else { Some(Pipe::new()?) };
-        let reports = if reader.is_some() { Some(Buffer::new(REPORT_PLACES * LARGEST_REPORT)?) } else { None };
+        let has_reports = matches!(reader, Some(Reader::Input | Reader::Hub));
+        let reports = if has_reports { Some(Buffer::new(REPORT_PLACES * LARGEST_REPORT)?) } else { None };
         with(|host| {
             let slot = host.slot(handle)?;
             slot.last_context = slot.last_context.max(context);
@@ -310,6 +339,7 @@ pub fn open(handle: Handle, endpoints: &[(Endpoint, Transfer, Option<Reader>)], 
         Some(commands.input.address())
     })??;
     commands.run(Kind::ConfigureEndpoints, input, u32::from(handle.slot) << 24)?;
+    with(|host| host.slot(handle).map(|slot| slot.configured |= used))??;
     Some(())
 }
 
@@ -349,7 +379,7 @@ impl Place {
             if first_pipe.is_some() {
                 slot.pipes[CONTROL] = first_pipe;
             }
-            (slot.is_used, slot.last_context, slot.place) = (true, CONTROL, self);
+            (slot.is_used, slot.configured, slot.last_context, slot.place) = (true, 0, CONTROL, self);
             slot.context.copy_from(0, &[0; PAGE as usize]);
             let pipe = slot.pipes[CONTROL].as_mut()?;
             pipe.ring.empty();
@@ -389,7 +419,11 @@ pub fn learn_max_packet(handle: Handle) -> Option<u16> {
     Some(max_packet)
 }
 
-fn is_connected(handle: Handle) -> bool {
+pub fn put_back(commands: &Commands, slot: u8, context: usize) {
+    commands.take_back(slot, context);
+}
+
+pub fn is_connected(handle: Handle) -> bool {
     with(|host| host.slot(handle).is_some()) == Some(true)
 }
 

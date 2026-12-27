@@ -35,6 +35,11 @@ pub fn set_configuration(value: u8) -> Setup {
     [0, 0x09, value, 0, 0, 0, 0, 0]
 }
 
+pub fn set_interface(interface: u8, alternative: u8) -> Setup {
+    const SET_INTERFACE: u8 = 0x0B;
+    [0x01, SET_INTERFACE, alternative, 0, interface, 0, 0, 0]
+}
+
 pub fn set_protocol(interface: u8, protocol: u8) -> Setup {
     [TO_INTERFACE, 0x0B, protocol, 0, interface, 0, 0, 0]
 }
