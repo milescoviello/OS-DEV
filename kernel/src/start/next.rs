@@ -115,7 +115,7 @@ impl Tags {
 
 impl Kept {
     /// The same list that GRUB makes, so that a kernel cannot tell the two apart.
-    fn tags(&self, command_line: &[u8], tables: &[Range<u64>]) -> Vec<u8> {
+    fn tags(&self, command_line: &[u8], images: &[Range<u64>]) -> Vec<u8> {
         const COMMAND_LINE: u32 = 1;
         const MODULE: u32 = 3;
         const MEMORY_MAP: u32 = 6;
@@ -125,7 +125,7 @@ impl Kept {
         const TRUE_COLOUR: u8 = 1;
         let mut tags = Tags::new();
         tags.add(COMMAND_LINE, command_line.iter().copied().chain([0]));
-        for image in self.images.iter().chain(tables) {
+        for image in images {
             tags.add(MODULE, numbers(&[image.start as u32, image.end as u32]).chain([0]));
         }
         let entry = |(range, kind): (&Range<u64>, u32)| {
@@ -221,6 +221,7 @@ pub struct Prepared {
 
 struct HandOver {
     tables: Runs,
+    _moved: Runs,
     tags: Vec<u8>,
 }
 
@@ -228,6 +229,10 @@ impl Drop for Prepared {
     fn drop(&mut self) {
         release(&self.pages);
     }
+}
+
+fn overlap(one: &Range<u64>, other: &Range<u64>) -> bool {
+    one.start < other.end && other.start < one.end
 }
 
 struct Runs(Vec<Range<u64>>);
@@ -268,9 +273,10 @@ impl Prepared {
         let rest = memory.start.max(frames::end_of_image())..memory.end;
         let is_there =
             rest.is_empty() || kept.memory.iter().any(|range| range.start <= rest.start && rest.end <= range.end);
-        let is_free = kept.images.iter().all(|image| image.end <= memory.start || memory.end <= image.start);
+        let is_packed = |image: &Range<u64>| sparse_disks().any(|disk| disk.image() == image.start);
+        let is_free = !kept.images.iter().any(|image| overlap(image, &memory) && is_packed(image));
         if !is_there || !is_free || memory.end > LOWEST_NEW_PAGE - ROOM_FOR_THE_MAP {
-            log!("[next] {memory:#x?} is not free: there {is_there}, without images {is_free}");
+            log!("[next] {memory:#x?} is not free: there {is_there}, without packed images {is_free}");
             return Err(Refused::Memory);
         }
         let pages = run_away_from(&memory, memory.end - memory.start, FOUR_GIB).ok_or(Refused::Memory)?;
@@ -290,13 +296,32 @@ impl Prepared {
         for disk in sparse_disks() {
             tables.0.push(run_away_from(&self.memory, disk.table_size(), FOUR_GIB)?);
         }
-        let tags = KEPT.done()?.tags(&self.command_line, &tables.0);
-        (tags.len() as u64 <= TABLES - REPORT).then_some(HandOver { tables, tags })
+        let kept = KEPT.done()?;
+        let mut moved = Runs(Vec::new());
+        let mut images = kept.images.clone();
+        for image in images.iter_mut().filter(|image| overlap(image, &self.memory)) {
+            *image = self.move_away(image)?;
+            moved.0.push(image.clone());
+        }
+        images.extend_from_slice(&tables.0);
+        let tags = kept.tags(&self.command_line, &images);
+        (tags.len() as u64 <= TABLES - REPORT).then_some(HandOver { tables, _moved: moved, tags })
+    }
+
+    /// The boot loader puts an image right behind the kernel that it starts, and the next kernel can be longer.
+    fn move_away(&self, image: &Range<u64>) -> Option<Range<u64>> {
+        let len = image.end - image.start;
+        let new = run_away_from(&self.memory, len, FOUR_GIB)?;
+        // SAFETY: the run is long enough and nobody else has it, and nobody writes to the disks any more.
+        unsafe {
+            window::<u8>(new.start).copy_from_nonoverlapping(window::<u8>(image.start), len as usize);
+        }
+        Some(new.start..new.start + len)
     }
 
     /// # Safety
     /// This is the only CPU that still runs, and its interrupts are off.
-    unsafe fn enter(&self, HandOver { tables: disks, tags }: &HandOver) -> ! {
+    unsafe fn enter(&self, HandOver { tables: disks, tags, .. }: &HandOver) -> ! {
         const PRESENT_WRITABLE: u64 = 0b11;
         const HUGE: u64 = 1 << 7;
         const ENTRIES: usize = 512;
@@ -436,11 +461,12 @@ mod tests {
             firmware_memory: 0x8000_0000..0x8000_4000,
         };
         let table = 0x5000_0000..0x5000_0200;
-        let tags = kept.tags(b"netcon nodisk", core::slice::from_ref(&table));
+        let images = [&kept.images[..], core::slice::from_ref(&table)].concat();
+        let tags = kept.tags(b"netcon nodisk", &images);
         let report = Report::second_version(&tags);
         assert_eq!(report.command_line, b"netcon nodisk");
         assert_eq!(report.usable_memory(), kept.memory);
-        assert_eq!(report.disk_images(), [&kept.images[..], &[table]].concat());
+        assert_eq!(report.disk_images(), images);
         assert_eq!(report.framebuffer, kept.framebuffer);
         assert_eq!(report.firmware_memory, kept.firmware_memory);
         assert_eq!(report.firmware_tables, kept.firmware_tables.as_deref());
