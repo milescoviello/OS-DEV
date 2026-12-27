@@ -24,6 +24,9 @@ pub enum Refusal {
     TryAgain,
     IsDirectory,
     PeerIsGone,
+    HungUp,
+    Interrupted,
+    StopsFirst,
 }
 
 pub enum Step {
@@ -65,6 +68,8 @@ impl Refusal {
             Self::TryAgain => -11,
             Self::IsDirectory => -21,
             Self::PeerIsGone => -32,
+            Self::HungUp => -5,
+            Self::Interrupted | Self::StopsFirst => -4,
         }
     }
 }

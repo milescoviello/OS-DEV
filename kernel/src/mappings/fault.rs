@@ -165,6 +165,21 @@ fn resolve(process: Process, space: &Space, root: u64, address: u64, access: u8)
     }
 }
 
+/// A page that comes to be after a fork would belong to one of the two only.
+pub(super) fn fill_shared(process: Process, space: &Space) -> Option<()> {
+    let is_filled = |mapping: &&Mapping| mapping.is_shared && matches!(mapping.content, Content::Zeros);
+    let root = root_of(process);
+    for mapping in space.ranges.within(&(0..u64::MAX)).iter().filter(is_filled) {
+        for page in (mapping.start..mapping.end).step_by(PAGE as usize) {
+            let entry = tables::pages(root, page..page + PAGE).next().map_or(0, |(_, entry)| entry.load(Relaxed));
+            if entry & PRESENT == 0 {
+                map_empty(root, page, mapping.access)?;
+            }
+        }
+    }
+    Some(())
+}
+
 fn count_for(process: Process, reads_file: bool) {
     let activity = activity(process);
     if reads_file { &activity.major_faults } else { &activity.minor_faults }.fetch_add(1, Relaxed);

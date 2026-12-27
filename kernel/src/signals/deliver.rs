@@ -100,9 +100,9 @@ fn enter_handler(process: Process, task: &mut Task, now: &mut Registers, signal:
     }
 }
 
-fn forget(process: Process, task: &Task, signal: Signal) {
-    pending(process).fetch_and(!signal.bit(), AcqRel);
-    pending_of(task).fetch_and(!signal.bit(), AcqRel);
+/// Another thread can look at the same signal, and only one of them may act on it.
+fn take(process: Process, task: &Task, signal: Signal) -> bool {
+    [pending_of(task), pending(process)].into_iter().any(|set| signal.is_in(set.fetch_and(!signal.bit(), AcqRel)))
 }
 
 fn deliver_next(process: Process, task: &mut Task, now: &mut Registers) -> bool {
@@ -113,24 +113,25 @@ fn deliver_next(process: Process, task: &mut Task, now: &mut Registers) -> bool 
     for signal in Signal::all().filter(|signal| signal.is_in(waiting)) {
         let action = action_of(process, signal);
         if action.is_ignored() {
-            forget(process, task, signal);
+            take(process, task, signal);
         }
-        if !action.is_handled() || signal.is_in(task.sig_blocked) {
+        if !action.is_handled() || signal.is_in(task.sig_blocked) || !take(process, task, signal) {
             continue;
         }
         let sent = with(process, |signals| signals.queue.find(signal).map(|index| signals.queue.sent[index]));
         (task.sig_q_code, task.sig_q_value) = sent.map_or((0, 0), |sent| (sent.code, sent.value));
         if !enter_handler(process, task, now, signal) {
+            pending(process).fetch_or(signal.bit(), AcqRel);
             return false;
         }
-        let is_last = with(process, |signals| {
+        let has_more = with(process, |signals| {
             if let Some(index) = signals.queue.find(signal).filter(|_| sent.is_some()) {
                 signals.queue.remove(index);
             }
-            signals.queue.find(signal).is_none()
+            signals.queue.find(signal).is_some()
         });
-        if is_last {
-            forget(process, task, signal);
+        if has_more {
+            pending(process).fetch_or(signal.bit(), AcqRel);
         }
         return true;
     }
@@ -225,6 +226,13 @@ fn signal_of_fault(now: &Registers, page_address: u64) -> Option<Signal> {
         task.lx_fault_valid = 1;
     }
     Signal::new(signal)
+}
+
+pub fn deliver_after_call(now: &mut Registers, call: usize, starts_again: bool) {
+    let Some(task) = own_task() else { return };
+    task.interrupted_call = starts_again.then_some(call);
+    deliver_pending(now);
+    linux::start_call_again(task, now);
 }
 
 pub fn deliver_pending(now: &mut Registers) -> bool {

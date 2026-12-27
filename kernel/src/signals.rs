@@ -15,15 +15,15 @@ use crate::lock::Lock;
 use crate::processes::{MOST as MOST_PROCESSES, Process};
 use crate::task::Task;
 pub use deliver::{
-    deliver_for_fault, deliver_pending, deliver_then_mask, is_any_deliverable, leave_handler, wait_for_one,
-    wait_with_mask,
+    deliver_after_call, deliver_for_fault, deliver_pending, deliver_then_mask, is_any_deliverable, leave_handler,
+    wait_for_one, wait_with_mask,
 };
 pub use groups::{foreground, send_to_group};
 pub use send::{
-    Outcome, first_for_descriptor, has_for_descriptor, raise_own, read_for_descriptor, send, send_or_end,
-    take_for_descriptor, want_by_descriptor,
+    Outcome, first_for_descriptor, has_for_descriptor, raise_own, read_for_descriptor, refuse_behind, send,
+    send_or_end, take_for_descriptor, want_by_descriptor,
 };
-pub use settings::{fork, has_action, start, start_task};
+pub use settings::{fork, has_action, ignores_stops, start, start_task};
 
 const COUNT: usize = 65;
 const IGNORE: u64 = 1;
@@ -32,11 +32,16 @@ const MOST_QUEUED: usize = 32;
 const KILL: Signal = Signal(9);
 pub const CONTINUE: Signal = Signal(18);
 pub const STOP: Signal = Signal(19);
-const STOP_FROM_TERMINAL: Signal = Signal(20);
+pub const STOP_FROM_TERMINAL: Signal = Signal(20);
+pub const READS_BEHIND: Signal = Signal(21);
+pub const WRITES_BEHIND: Signal = Signal(22);
+pub const HANG_UP: Signal = Signal(1);
 pub const INTERRUPT: Signal = Signal(2);
+pub const QUIT: Signal = Signal(3);
 pub const CHILD: Signal = Signal(17);
 pub const BROKEN_PIPE: Signal = Signal(13);
 pub const FILE_TOO_LARGE: Signal = Signal(25);
+pub const SIZE_CHANGED: Signal = Signal(28);
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Signal(u8);
@@ -99,6 +104,10 @@ impl Signal {
 
     pub fn number(self) -> c_int {
         self.0.into()
+    }
+
+    fn stops_the_process(self) -> bool {
+        matches!(self, STOP | STOP_FROM_TERMINAL | READS_BEHIND | WRITES_BEHIND)
     }
 
     fn ends_the_process(self) -> bool {

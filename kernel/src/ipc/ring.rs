@@ -20,7 +20,6 @@ impl<const ROOM: usize> Ring<ROOM> {
         self.0.is_empty()
     }
 
-    /// Takes as much as fits. Without memory nothing fits.
     pub fn put(&mut self, bytes: &[u8]) -> usize {
         let len = bytes.len().min(self.room());
         if self.0.try_reserve(len).is_err() {
@@ -40,7 +39,16 @@ impl<const ROOM: usize> Ring<ROOM> {
         len
     }
 
-    /// Returns how many bytes went from the front of this ring to the end of `to`.
+    pub fn take_line(&mut self, out: &mut [u8]) -> usize {
+        let most = out.len().min(self.len());
+        let end = self.0.iter().take(most).position(|&byte| byte == b'\n').map_or(most, |at| at + 1);
+        self.take(&mut out[..end])
+    }
+
+    pub fn clear(&mut self) {
+        self.0.clear();
+    }
+
     pub fn copy_to(&self, to: &mut Self, most: usize) -> usize {
         let len = most.min(self.len()).min(to.room());
         if to.0.try_reserve(len).is_err() {

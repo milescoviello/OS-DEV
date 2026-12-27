@@ -13,6 +13,7 @@ use crate::net::datagrams::{Datagram, Line};
 use crate::net::stream::Stream;
 use crate::net::{datagrams, sockets};
 use crate::processes::Process;
+use crate::signals::is_any_deliverable;
 use crate::wait::Wait;
 use crate::{ipc, log, task, timer};
 
@@ -115,6 +116,9 @@ fn run(
         }
         if process.is_ending() {
             return after(done, Refusal::Failed);
+        }
+        if process.is_linux() && is_any_deliverable() {
+            return after(done, Refusal::Interrupted);
         }
     }
 }

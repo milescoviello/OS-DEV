@@ -179,7 +179,12 @@ fn use_futex(a: &Arguments) -> Result<i64, Errno> {
                 FOREVER
             };
             let is_woken = futex::futex(address, WAIT, value, most_ms) == 0;
-            if is_woken { Ok(0) } else { Err(if most_ms >= 0 { ETIMEDOUT } else { EAGAIN }) }
+            match most_ms {
+                _ if is_woken => Ok(0),
+                0.. if !is_interrupted() => Err(ETIMEDOUT),
+                0.. => Err(EINTR),
+                _ => Err(EAGAIN),
+            }
         }
         WAKE | WAKE_SOME => Ok(futex::futex(address, WAKE, value, FOREVER).max(0)),
         _ => Err(ENOSYS),

@@ -4,19 +4,24 @@ use super::errors::*;
 use super::{Arguments, calls, interfaces, sound};
 use crate::descriptors::programs::{self as open_files, NoCount, Sort, set_ends_at_exec, set_waits, sort};
 use crate::ipc::terminal;
+use crate::ipc::terminal::settings::{SIZE as SETTINGS_SIZE, Settings};
+use crate::processes::Process;
 use crate::render_node;
 use crate::window::console::{shown_size, waiting_keys};
-use crate::window::settings::{self, SETTINGS_SIZE};
-use abi::{ECHO, ICANON, ISIG};
+use crate::window::settings;
 
 const GET_SETTINGS: u64 = 0x5401;
 const SET_SETTINGS: core::ops::RangeInclusive<u64> = 0x5402..=0x5404;
+const SEND_BREAK: u64 = 0x5409;
+const FLUSH: u64 = 0x540B;
 const BECOME_OWN: u64 = 0x540E;
 const GET_GROUP: u64 = 0x540F;
 const SET_GROUP: u64 = 0x5410;
 const GET_SIZE: u64 = 0x5413;
 const SET_SIZE: u64 = 0x5414;
 const UNREAD: u64 = 0x541B;
+const LEAVE_OWN: u64 = 0x5422;
+const GET_SESSION: u64 = 0x5429;
 const SET_DO_NOT_WAIT: u64 = 0x5421;
 const KEEP_AT_EXEC: u64 = 0x5450;
 const CLOSE_AT_EXEC: u64 = 0x5451;
@@ -28,7 +33,6 @@ const SET_SETTINGS_AND_SPEED: core::ops::RangeInclusive<u64> = 0x402C_542B..=0x4
 const SETTINGS_AND_SPEED_SIZE: usize = 44;
 const CHARACTER: (u16, u16) = (8, 16);
 
-type Settings = [u8; SETTINGS_SIZE];
 type SettingsAndSpeed = [u8; SETTINGS_AND_SPEED_SIZE];
 
 fn is_console(number: c_int) -> bool {
@@ -52,14 +56,14 @@ fn write_size(a: &Arguments, columns: u16, rows: u16) -> Result<(), Errno> {
     a.write(2, words.map(u16::to_le_bytes))
 }
 
-fn write_settings(a: &Arguments, settings: &Settings, has_speed: bool) -> Result<(), Errno> {
+fn write_settings(a: &Arguments, settings: Settings, has_speed: bool) -> Result<(), Errno> {
     const SPEED: u32 = 38_400;
     if !has_speed {
-        return a.write(2, *settings);
+        return a.write(2, settings.bytes());
     }
     let mut all: SettingsAndSpeed = [0; SETTINGS_AND_SPEED_SIZE];
     let (start, speeds) = all.split_at_mut(SETTINGS_SIZE);
-    start.copy_from_slice(settings);
+    start.copy_from_slice(&settings.bytes());
     speeds.as_chunks_mut().0.iter_mut().for_each(|speed: &mut [u8; 4]| *speed = SPEED.to_le_bytes());
     a.write(2, all)
 }
@@ -72,10 +76,10 @@ fn control_console(a: &Arguments, request: u64) -> Result<(), Errno> {
     let process = a.process()?;
     match request {
         GET_SETTINGS | GET_SETTINGS_AND_SPEED => {
-            write_settings(a, &settings::for_linux(process), request == GET_SETTINGS_AND_SPEED)
+            write_settings(a, settings::for_linux(process), request == GET_SETTINGS_AND_SPEED)
         }
         request if SET_SETTINGS.contains(&request) || SET_SETTINGS_AND_SPEED.contains(&request) => {
-            settings::set_for_linux(process, &a.read(2)?);
+            settings::set_for_linux(process, read_settings(a)?);
             Ok(())
         }
         GET_SIZE => {
@@ -88,22 +92,32 @@ fn control_console(a: &Arguments, request: u64) -> Result<(), Errno> {
     }
 }
 
-const MODES: u32 = ISIG | ICANON | ECHO;
+fn read_settings(a: &Arguments) -> Result<Settings, Errno> {
+    Ok(Settings::from_bytes(&a.read::<[u8; SETTINGS_SIZE]>(2)?))
+}
 
-fn terminal_settings(number: c_int) -> Settings {
-    const INPUT: u32 = 0x0500;
-    const OUTPUT: u32 = 0x0005;
-    const CONTROL: u32 = 0x0CBF;
-    const LOCAL: u32 = 0x8010;
-    const KEYS: [u8; 5] = [3, 28, 127, 21, 4];
-    const FIRST_KEY: usize = 17;
-    let modes = u32::try_from(terminal::control(number, terminal::GET_MODES, 0)).unwrap_or(MODES);
-    let mut settings = [0; SETTINGS_SIZE];
-    for (place, word) in settings.as_chunks_mut().0.iter_mut().zip([INPUT, OUTPUT, CONTROL, modes | LOCAL]) {
-        *place = word.to_le_bytes();
+fn flush(a: &Arguments, number: c_int) -> Result<(), Errno> {
+    const TYPED: u64 = 0;
+    const SHOWN: u64 = 1;
+    const BOTH: u64 = 2;
+    let which = a.word(2);
+    if which > BOTH {
+        return Err(EINVAL);
     }
-    settings[FIRST_KEY..FIRST_KEY + KEYS.len()].copy_from_slice(&KEYS);
-    settings
+    if which != SHOWN {
+        terminal::forget_typed(number);
+    }
+    if which != TYPED {
+        terminal::forget_shown(number);
+    }
+    Ok(())
+}
+
+fn leave_own(a: &Arguments) -> Result<(), Errno> {
+    let process = a.process()?;
+    process.terminal().ok_or(ENOTTY)?;
+    process.leave_terminal();
+    Ok(())
 }
 
 fn become_own(a: &Arguments, number: c_int) -> Result<(), Errno> {
@@ -131,16 +145,25 @@ fn control_terminal(a: &Arguments, request: u64, number: c_int) -> Result<(), Er
             Ok(())
         }
         GET_SETTINGS | GET_SETTINGS_AND_SPEED => {
-            let settings = terminal_settings(number);
-            write_settings(a, &settings, request == GET_SETTINGS_AND_SPEED)
+            let settings = terminal::settings_of(number).ok_or(ENOTTY)?;
+            write_settings(a, settings, request == GET_SETTINGS_AND_SPEED)
         }
         request if SET_SETTINGS.contains(&request) || SET_SETTINGS_AND_SPEED.contains(&request) => {
-            let [_, _, _, local] = a.read::<[c_int; SETTINGS_SIZE / 4]>(2)?[..4] else { return Err(EINVAL) };
-            terminal::control(number, terminal::SET_MODES, local & MODES as c_int);
+            let forgets_typed = request == *SET_SETTINGS.end() || request == *SET_SETTINGS_AND_SPEED.end();
+            terminal::change_settings(number, read_settings(a)?, forgets_typed);
             Ok(())
         }
         GET_GROUP => a.write(2, terminal::control(number, terminal::GET_GROUP, 0)),
         BECOME_OWN => become_own(a, number),
+        LEAVE_OWN => leave_own(a),
+        FLUSH => flush(a, number),
+        SEND_BREAK => Ok(()),
+        GET_SESSION => {
+            let index = number as usize / 2;
+            let leader =
+                Process::alive().find(|process| process.terminal() == Some(index) && process.session() == process.id());
+            a.write(2, leader.ok_or(ENOTTY)?.id())
+        }
         SET_GROUP => {
             if a.has(2) {
                 terminal::control(number, terminal::SET_GROUP, a.read(2)?);

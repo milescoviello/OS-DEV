@@ -16,6 +16,15 @@ pub fn send_to_group(group: c_int, signal: Signal) -> usize {
     Process::alive().filter(|process| process.group() == group).map(|process| send_or_end(process, signal)).count()
 }
 
+/// POSIX: a terminal does not stop a group that nobody could let go on.
+pub fn has_no_shell(group: c_int) -> bool {
+    let has_shell = |member: Process| {
+        let parent = Process::find(member.parent());
+        parent.is_some_and(|parent| parent.group() != group && parent.session() == member.session())
+    };
+    !Process::alive().filter(|process| process.group() == group).any(has_shell)
+}
+
 pub fn setpgid(id: c_int, group: c_int) -> c_int {
     let Some(process) = Process::find_or_current(id) else { return -1 };
     process.join_group(if group == 0 { process.id() } else { group });

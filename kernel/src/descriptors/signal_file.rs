@@ -22,10 +22,11 @@ impl Signals {
 
 /// A program that waits for its children reads here which one has ended, before it asks for its result.
 fn fill(record: &mut [u8], signal: Signal, process: Process) {
-    const RETURNS_AND_KEEPS: i32 = 0x0100_0001;
+    const RETURNS_AND_KEEPS_ALL: i32 = 0x0100_000F;
     const ANY_CHILD: i32 = 0;
     record.fill(0);
-    let ended = (signal == CHILD).then(|| wait::wait_for_kind(process, ANY_CHILD, 0, RETURNS_AND_KEEPS).ok()).flatten();
+    let ended =
+        (signal == CHILD).then(|| wait::wait_for_kind(process, ANY_CHILD, 0, RETURNS_AND_KEEPS_ALL).ok()).flatten();
     let found = wait::details(ended.flatten().as_ref());
     let fields = [(0, signal.number()), (8, found.si_code), (12, found.si_pid), (40, found.si_status)];
     for (at, value) in fields {

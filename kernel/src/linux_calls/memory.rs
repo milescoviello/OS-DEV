@@ -19,7 +19,7 @@ fn place(a: &Arguments) -> At {
 }
 
 fn map_zeros(a: &Arguments, len: u64) -> Option<u64> {
-    let map = |at| crate::mappings::map_zeros(a.process().ok()?, at, len);
+    let map = |at| crate::mappings::map_zeros(a.process().ok()?, at, len, a.flag(3, SHARED));
     let wanted = a.word(0);
     let has_wish = !a.flag(3, FIXED | FIXED_IF_FREE) && wanted != 0 && wanted.is_multiple_of(PAGE);
     if has_wish { map(At::IfFree(wanted)).or_else(|| map(ANYWHERE)) } else { map(place(a)) }

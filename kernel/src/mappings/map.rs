@@ -85,7 +85,7 @@ impl Space {
     }
 }
 
-pub fn map_zeros(process: Process, at: At, len: u64) -> Option<u64> {
+pub fn map_zeros(process: Process, at: At, len: u64, is_shared: bool) -> Option<u64> {
     let len = whole_pages(len)?;
     let at = match at {
         At::Anywhere { .. } if len >= HUGE_PAGE => At::Anywhere { align: HUGE_PAGE },
@@ -93,7 +93,7 @@ pub fn map_zeros(process: Process, at: At, len: u64) -> Option<u64> {
     };
     let mut space = space(process);
     let locks = space.locks_new;
-    space.map(process, at, len, Content::Zeros, |mapping| mapping.is_locked = locks)
+    space.map(process, at, len, Content::Zeros, |mapping| (mapping.is_locked, mapping.is_shared) = (locks, is_shared))
 }
 
 pub fn map_huge_zeros(process: Process, len: u64) -> Option<u64> {

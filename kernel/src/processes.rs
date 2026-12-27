@@ -14,6 +14,7 @@ pub mod run;
 pub mod screen;
 mod stack;
 pub mod start;
+pub mod stops;
 #[cfg(test)]
 pub mod tests;
 pub mod threads;
@@ -57,6 +58,12 @@ enum Stage {
     Zombie,
 }
 
+/// Programs use the number of a thread where that of a process can stand, too, so no two are the same.
+fn next_id() -> c_int {
+    static NEXT_ID: AtomicI32 = AtomicI32::new(FIRST_ID);
+    NEXT_ID.fetch_add(1, Relaxed)
+}
+
 const USUAL_UMASK: u64 = 0o22;
 const NO_TERMINAL: c_int = -1;
 
@@ -75,6 +82,8 @@ struct Place {
     exit_code: AtomicI32,
     end_signal: AtomicI32,
     signal_when_parent_ends: AtomicI32,
+    stopped_by: AtomicI32,
+    news: AtomicU8,
     main: AtomicPtr<Task>,
     threads: [AtomicPtr<Task>; MOST_THREADS],
     root: AtomicU64,
@@ -141,6 +150,8 @@ impl Place {
         exit_code: AtomicI32::new(0),
         end_signal: AtomicI32::new(0),
         signal_when_parent_ends: AtomicI32::new(0),
+        stopped_by: AtomicI32::new(0),
+        news: AtomicU8::new(0),
         main: AtomicPtr::new(null_mut()),
         threads: [const { AtomicPtr::new(null_mut()) }; MOST_THREADS],
         root: AtomicU64::new(0),
@@ -161,10 +172,17 @@ impl Place {
         for flag in [&self.is_killed, &self.is_linux, &self.holds_parent] {
             flag.store(false, Relaxed);
         }
-        for number in [&self.parent, &self.namespace, &self.exit_code, &self.end_signal, &self.signal_when_parent_ends]
-        {
+        for number in [
+            &self.parent,
+            &self.namespace,
+            &self.exit_code,
+            &self.end_signal,
+            &self.signal_when_parent_ends,
+            &self.stopped_by,
+        ] {
             number.store(0, Relaxed);
         }
+        self.news.store(0, Relaxed);
         for number in [&self.id, &self.group, &self.session] {
             number.store(id, Relaxed);
         }
@@ -211,9 +229,8 @@ impl Process {
     }
 
     fn claim() -> Option<Self> {
-        static NEXT_ID: AtomicI32 = AtomicI32::new(FIRST_ID);
         let process = Self::places().find(|process| process.advance(Stage::Free, Stage::New))?;
-        process.0.reset(NEXT_ID.fetch_add(1, Relaxed));
+        process.0.reset(next_id());
         process.0.start_ms.store(timer::ms(), Relaxed);
         Some(process)
     }
@@ -235,6 +252,7 @@ impl Process {
     }
 
     fn live(self, main: &mut Task) {
+        main.id = self.id();
         self.0.main.store(main, Release);
         self.set_stage(Stage::Alive);
         task::resume(main);
@@ -335,6 +353,10 @@ impl Process {
     pub fn adopt_terminal(self, terminal: c_int) -> bool {
         let place = &self.0.terminal;
         self.session() == self.id() && place.compare_exchange(NO_TERMINAL, terminal, Relaxed, Relaxed).is_ok()
+    }
+
+    pub fn leave_terminal(self) {
+        self.0.terminal.store(NO_TERMINAL, Relaxed);
     }
 
     pub fn terminal(self) -> Option<usize> {

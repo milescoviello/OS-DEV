@@ -56,6 +56,11 @@ pub fn has_action(process: Process, signal: Signal) -> bool {
     action_of(process, signal).handler != 0
 }
 
+pub fn ignores_stops(parent: Process) -> bool {
+    const ONLY_WHEN_CHILDREN_END: u32 = 1;
+    action_of(parent, super::CHILD).flags & ONLY_WHEN_CHILDREN_END != 0
+}
+
 pub fn signal_set(number: c_int, handler: u64, restorer: u64) {
     set_action(number, handler, restorer, 0, None)
 }

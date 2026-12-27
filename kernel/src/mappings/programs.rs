@@ -146,7 +146,7 @@ pub fn set_break(end: u64) {
 }
 
 pub fn mmap(len: u64) -> u64 {
-    address(own(|process| map::map_zeros(process, ANYWHERE, len)))
+    address(own(|process| map::map_zeros(process, ANYWHERE, len, false)))
 }
 
 pub fn map_memory_file(

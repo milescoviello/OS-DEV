@@ -5,7 +5,7 @@ use super::usage::Used;
 use super::{MOST, Process, Stage, end, threads};
 use crate::descriptors;
 use crate::lock::{Lock, with_interrupts};
-use crate::signals::{self, CHILD};
+use crate::signals::{self, CHILD, CONTINUE};
 use crate::task::{self, Task};
 use crate::timer;
 use crate::wait::Waiters;
@@ -14,20 +14,54 @@ use abi::siginfo;
 /// Also held while a process becomes a zombie and while one is taken off the table, so that only one parent gets it.
 static WAITING: Lock<[Waiters; MOST]> = Lock::new([const { Waiters::new() }; MOST]);
 
+#[derive(Clone, Copy)]
+pub enum Who {
+    Any,
+    One(c_int),
+    Group(c_int),
+}
+
 pub struct Wanted {
-    pub id: Option<c_int>,
+    pub who: Who,
     pub can_wait: bool,
     pub stays: bool,
+    pub sees_ends: bool,
+    pub sees_stops: bool,
+    pub sees_going_on: bool,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Event {
+    Ended { code: c_int, signal: c_int },
+    Stopped(c_int),
+    GoesOn,
 }
 
 pub struct Outcome {
     pub id: c_int,
-    pub code: c_int,
-    pub signal: c_int,
+    pub event: Event,
     pub used: Used,
 }
 
-pub struct NoChild;
+pub enum NoOutcome {
+    NoChild,
+    Interrupted,
+}
+
+impl Who {
+    fn is(self, child: Process) -> bool {
+        match self {
+            Self::Any => true,
+            Self::One(id) => child.id() == id,
+            Self::Group(group) => child.group() == group,
+        }
+    }
+}
+
+impl Wanted {
+    pub const END_OF_ANY: Self =
+        Self { who: Who::Any, can_wait: true, stays: false, sees_ends: true, sees_stops: false, sees_going_on: false };
+}
 
 enum Found {
     Outcome(Outcome),
@@ -104,18 +138,21 @@ pub fn leave_result(process: Process) {
 fn look(process: Process, wanted: &Wanted) -> Found {
     let mut waiting = WAITING.lock();
     let mut found = Found::Nobody;
-    for child in process.children().filter(|child| wanted.id.is_none_or(|id| child.id() == id)) {
-        if child.is_zombie() {
-            let (code, signal) = (child.0.exit_code.load(Relaxed), child.end_signal());
+    for child in process.children().filter(|&child| wanted.who.is(child)) {
+        if let Some(event) = child.take_news(wanted).filter(|_| !child.has_ended()) {
+            return Found::Outcome(Outcome { id: child.id(), event, used: child.used() });
+        }
+        if child.is_zombie() && wanted.sees_ends {
+            let event = Event::Ended { code: child.0.exit_code.load(Relaxed), signal: child.end_signal() };
             let used = child.used().plus(child.used_by_children());
-            let result = Outcome { id: child.id(), code, signal, used };
+            let result = Outcome { id: child.id(), event, used };
             if !wanted.stays {
                 process.0.used_by_children.add(used);
                 child.set_stage(Stage::Free);
             }
             return Found::Outcome(result);
         }
-        if child.has_ended() {
+        if child.has_ended() && wanted.sees_ends {
             found = Found::Ending;
         } else if matches!(found, Found::Nobody) {
             found = Found::Running;
@@ -132,7 +169,7 @@ fn is_ending(child: Process) -> bool {
     child.is_at(Stage::Leaving) || child.is_at(Stage::Ended) && !threads::are_others_gone(child)
 }
 
-pub fn wait(process: Process, wanted: &Wanted) -> Result<Option<Outcome>, NoChild> {
+pub fn wait(process: Process, wanted: &Wanted) -> Result<Option<Outcome>, NoOutcome> {
     loop {
         for child in process.children() {
             end::clean(child);
@@ -142,8 +179,9 @@ pub fn wait(process: Process, wanted: &Wanted) -> Result<Option<Outcome>, NoChil
         }
         match look(process, wanted) {
             Found::Outcome(result) => return Ok(Some(result)),
-            Found::Nobody => return Err(NoChild),
+            Found::Nobody => return Err(NoOutcome::NoChild),
             _ if !wanted.can_wait => return Ok(None),
+            _ if process.is_linux() && signals::is_any_deliverable() => return Err(NoOutcome::Interrupted),
             Found::Ending => wait_until_off_its_cpu(|| !process.children().any(is_ending)),
             Found::Running => task::block(),
         }
@@ -151,25 +189,46 @@ pub fn wait(process: Process, wanted: &Wanted) -> Result<Option<Outcome>, NoChil
 }
 
 /// The numbers are Linux's.
-pub fn wait_for_kind(process: Process, kind: c_int, id: c_int, options: c_int) -> Result<Option<Outcome>, NoChild> {
+pub fn wait_for_kind(process: Process, kind: c_int, id: c_int, options: c_int) -> Result<Option<Outcome>, NoOutcome> {
     const PROCESS: c_int = 1;
+    const GROUP: c_int = 2;
     const DESCRIPTOR: c_int = 3;
     const RETURNS: c_int = 1;
+    const STOPS: c_int = 2;
+    const ENDS: c_int = 4;
+    const GOING_ON: c_int = 8;
     const STAYS: c_int = 0x0100_0000;
-    let id = match kind {
-        DESCRIPTOR => Some(descriptors::process_of(id).ok_or(NoChild)?),
-        PROCESS => Some(id),
-        _ => None,
+    let who = match kind {
+        DESCRIPTOR => Who::One(descriptors::process_of(id).ok_or(NoOutcome::NoChild)?),
+        PROCESS => Who::One(id),
+        GROUP => Who::Group(if id == 0 { process.group() } else { id }),
+        _ => Who::Any,
     };
-    wait(process, &Wanted { id, can_wait: options & RETURNS == 0, stays: options & STAYS != 0 })
+    let sees = |option| options & option != 0;
+    let wanted = Wanted {
+        who,
+        can_wait: !sees(RETURNS),
+        stays: sees(STAYS),
+        sees_ends: sees(ENDS),
+        sees_stops: sees(STOPS),
+        sees_going_on: sees(GOING_ON),
+    };
+    wait(process, &wanted)
 }
 
 pub fn details(result: Option<&Outcome>) -> siginfo {
     const ENDED: c_int = 1;
     const KILLED: c_int = 2;
+    const STOPPED: c_int = 5;
+    const GOES_ON: c_int = 6;
     let none = siginfo { si_signo: CHILD.number(), si_errno: 0, si_code: 0, si_pid: 0, si_uid: 0, si_status: 0 };
-    let Some(&Outcome { id, code, signal, .. }) = result else { return none };
-    let (si_code, si_status) = if signal != 0 { (KILLED, signal) } else { (ENDED, code) };
+    let Some(&Outcome { id, event, .. }) = result else { return none };
+    let (si_code, si_status) = match event {
+        Event::Ended { code, signal: 0 } => (ENDED, code),
+        Event::Ended { signal, .. } => (KILLED, signal),
+        Event::Stopped(signal) => (STOPPED, signal),
+        Event::GoesOn => (GOES_ON, CONTINUE.number()),
+    };
     siginfo { si_code, si_pid: id, si_status, ..none }
 }
 
