@@ -41,6 +41,8 @@ fn map(a: &Arguments) -> Result<u64, Errno> {
         map_zeros(a, len).inspect(|&start| _ = mappings::mprotect(start, len, protection))
     } else {
         match open_files::sort(number) {
+            Some(Sort::Pcm { .. }) if offset != 0 => return Err(ENXIO),
+            Some(Sort::Pcm { .. }) => mappings::map_sound(number, at, len, protection),
             Some(Sort::Node) => mappings::map_graphics(number, at, len, offset, protection),
             Some(Sort::Memory) if is_shared && a.flag(2, WRITE) && is_sealed(number) => return Err(EPERM),
             Some(Sort::Memory) => mappings::map_memory_file(number, at, len, offset, protection, is_shared),

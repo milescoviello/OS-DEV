@@ -6,6 +6,7 @@ use super::epoll::Epoll;
 use super::event::{Event, Timer};
 use super::file::{MemoryFile, RegularFile};
 use super::handles::{Buffer, Console, Program};
+use super::pcm;
 use super::signal_file::Signals;
 use super::sockets::Socket;
 use super::sound::Sound;
@@ -118,6 +119,8 @@ pub enum Kind {
     Node(Node),
     Buffer(Buffer),
     Sound(Sound),
+    Pcm(pcm::Device),
+    Mixer(pcm::Mixer),
 }
 
 impl Kind {
@@ -138,6 +141,8 @@ impl Kind {
             Self::Node(file) => file,
             Self::Buffer(file) => file,
             Self::Sound(file) => file,
+            Self::Pcm(file) => file,
+            Self::Mixer(file) => file,
         }
     }
 
@@ -158,6 +163,8 @@ impl Kind {
             Self::Node(_) => 17,
             Self::Buffer(_) => 18,
             Self::Sound(_) => 19,
+            Self::Pcm(_) => 22,
+            Self::Mixer(_) => 23,
         }
     }
 }

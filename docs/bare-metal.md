@@ -38,8 +38,14 @@ The kernel runs the firmware's ACPI methods. What they tell is where Linux progr
 | `/sys/class/backlight` | The brightness of the screen, which can be written |
 | `/sys/firmware/acpi/tables` | The firmware's tables |
 
-The power button turns the machine off, after what programs wrote is on the disks. The keys for brightness work, and the
-screen is dark while the lid is closed. The machine goes on then: there is no sleep.
+The power button turns the machine off, after what programs wrote is on the disks. The keys for brightness and volume
+work, and the screen is dark while the lid is closed. The machine goes on then: there is no sleep.
+
+## Sound
+
+Programs play and record through ALSA (`/dev/snd`) or OSS (`/dev/dsp`), several at the same time. `/proc/volume` has the
+volume in percent and takes `40`, `+5`, `-5`, `mute` and `unmute`; the mixer of ALSA changes the same one. Firefox only
+knows PulseAudio, so the development disk has `apulse`, which hands its sound on to ALSA.
 
 ## Network console
 

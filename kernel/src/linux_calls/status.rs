@@ -121,6 +121,9 @@ impl Status {
 
     pub fn of_open(number: i32) -> Result<Self, Errno> {
         const GRAPHICS: [u32; 2] = [226, 128];
+        const MIXER: [u32; 2] = [116, 0];
+        const SPEAKER: [u32; 2] = [116, 16];
+        const MICROPHONE: [u32; 2] = [116, 24];
         const CONSOLE: [u32; 2] = [5, 1];
         const NEW_TERMINALS: [u32; 2] = [5, 2];
         let device = |numbers, permissions, inode| Self {
@@ -139,6 +142,10 @@ impl Status {
                 Self { size, ..Self::made_up(REGULAR | 0o600, 0x2000 + own) }
             }
             Sort::Console => terminal(CONSOLE, 0),
+            Sort::Mixer => device(MIXER, 0o660, 0x3100),
+            Sort::Pcm { records } => {
+                device(if records { MICROPHONE } else { SPEAKER }, 0o660, 0x3101 + u64::from(records))
+            }
             Sort::Node => device(GRAPHICS, 0o666, 0x3000),
             Sort::Terminal => match open_files::number_on_program_side(number) {
                 Some(index) => Self::of_terminal(index.cast_unsigned()),

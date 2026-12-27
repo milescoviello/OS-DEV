@@ -6,6 +6,7 @@ pub mod handles;
 mod kinds;
 pub mod listing;
 mod options;
+pub mod pcm;
 pub mod programs;
 mod signal_file;
 pub mod socket_programs;

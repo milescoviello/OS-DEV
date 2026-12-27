@@ -2,6 +2,7 @@ use core::mem::take;
 
 use super::controller::{CONTROLLER, Source};
 use super::key;
+use crate::audio::volume;
 use crate::cpu::Registers;
 use crate::cpu::install_line;
 use crate::lock::Lock;
@@ -93,10 +94,23 @@ impl Keyboard {
 
 static KEYBOARD: Lock<Keyboard> = Lock::new(Keyboard { has_prefix: false, has_shift: false, has_control: false });
 
+fn change_volume(event: u16) {
+    const MUTE: u16 = EVENT_EXTENDED | 0x20;
+    const LOWER: u16 = EVENT_EXTENDED | 0x2E;
+    const RAISE: u16 = EVENT_EXTENDED | 0x30;
+    match event {
+        MUTE => volume::mute(!volume::is_muted()),
+        LOWER => volume::lower(),
+        RAISE => volume::raise(),
+        _ => {}
+    }
+}
+
 unsafe extern "C" fn receive(_: *mut Registers) {
     let byte = CONTROLLER.lock().byte_from(Source::Keyboard);
     let stroke = byte.and_then(|byte| KEYBOARD.lock().receive(byte));
     if let Some(stroke) = stroke {
+        change_volume(stroke.event);
         super::push_event(stroke.event);
         stroke.character.into_iter().for_each(super::push_from_keyboard);
     }

@@ -1,8 +1,10 @@
+use alloc::collections::VecDeque;
 use alloc::vec::Vec;
 use core::fmt::{self, Write};
 use core::sync::atomic::{AtomicBool, AtomicUsize, Ordering::*};
 
 use super::kinds::{Caller, FAILED, File, Step};
+use crate::audio::streams::{Id, Source};
 use crate::audio::{self, Frame};
 use crate::processes::Process;
 
@@ -12,29 +14,56 @@ const PARTS: usize = 4;
 const LOOK_AGAIN_MS: u64 = 5;
 const FRAMES_AT_ONCE: usize = 512;
 
-static IS_PLAYING: AtomicBool = AtomicBool::new(false);
 static IS_RECORDING: AtomicBool = AtomicBool::new(false);
 
 pub struct Sound {
     part_bytes: AtomicUsize,
     parts: AtomicUsize,
-    plays: bool,
-    records: bool,
+    stream: Option<Id>,
+    records: Option<Recording>,
+}
+
+/// There is one microphone, and what one program takes from it is gone for the others.
+pub struct Recording;
+
+impl Recording {
+    pub fn start() -> Option<Self> {
+        (audio::can_record() && !IS_RECORDING.swap(true, AcqRel)).then_some(Self)
+    }
+}
+
+impl Drop for Recording {
+    fn drop(&mut self) {
+        audio::stop_recording();
+        IS_RECORDING.store(false, Release);
+    }
 }
 
 impl Sound {
     pub fn open(may_read: bool, may_write: bool) -> Option<Self> {
         audio::is_there().then_some(())?;
-        let mut sound = Self {
+        let stream = if may_write { Some(audio::open(Source::Queue(VecDeque::new()))?) } else { None };
+        let sound = Self {
             part_bytes: AtomicUsize::new(PART_BYTES),
             parts: AtomicUsize::new(PARTS),
-            plays: false,
-            records: false,
+            stream,
+            records: if may_read { Recording::start() } else { None },
         };
-        sound.plays = may_write && !IS_PLAYING.swap(true, AcqRel);
-        sound.records = may_read && audio::can_record() && !IS_RECORDING.swap(true, AcqRel);
-        let is_enough = if may_write { sound.plays } else { sound.records };
-        is_enough.then_some(sound)
+        (may_write || sound.records.is_some()).then_some(sound)
+    }
+
+    pub fn waiting(&self) -> usize {
+        self.stream.map_or(0, audio::waiting) * FRAME_BYTES
+    }
+
+    pub fn is_over(&self) -> bool {
+        self.stream.is_none_or(audio::is_over)
+    }
+
+    pub fn drop_waiting(&self) {
+        if let Some(stream) = self.stream {
+            audio::drop_waiting(stream);
+        }
     }
 
     pub fn parts(&self) -> (usize, usize) {
@@ -51,30 +80,26 @@ impl Sound {
 
     pub fn room(&self) -> usize {
         let (bytes, count) = self.parts();
-        (bytes * count).saturating_sub(audio::waiting() * FRAME_BYTES)
+        (bytes * count).saturating_sub(self.waiting())
     }
 }
 
 impl Drop for Sound {
     fn drop(&mut self) {
-        if self.records {
-            audio::stop_recording();
-            IS_RECORDING.store(false, Release);
-        }
-        if self.plays {
-            IS_PLAYING.store(false, Release);
+        if let Some(stream) = self.stream {
+            audio::close(stream);
         }
     }
 }
 
-fn frames(bytes: &[u8]) -> impl Iterator<Item = Frame> {
+pub fn frames(bytes: &[u8]) -> impl Iterator<Item = Frame> {
     let sample = |[low, high]: [u8; 2]| i16::from_le_bytes([low, high]);
     bytes.as_chunks::<FRAME_BYTES>().0.iter().map(move |&[a, b, c, d]| [sample([a, b]), sample([c, d])])
 }
 
 impl File for Sound {
     fn read(&self, _: Caller, out: &mut [u8]) -> Step {
-        if !self.records {
+        if self.records.is_none() {
             return FAILED;
         }
         let mut frames = [Frame::default(); FRAMES_AT_ONCE];
@@ -90,15 +115,13 @@ impl File for Sound {
 
     /// A program can wait for sound before its first read, so the microphone has to run by then.
     fn can_read(&self, _: Process) -> bool {
-        self.records
+        self.records.is_some()
             && audio::record(&mut []).is_some()
             && audio::recorded() * FRAME_BYTES >= self.part_bytes.load(Relaxed)
     }
 
     fn write(&self, _: Caller, data: &[u8]) -> Step {
-        if !self.plays || !data.len().is_multiple_of(FRAME_BYTES) {
-            return FAILED;
-        }
+        let Some(stream) = self.stream.filter(|_| data.len().is_multiple_of(FRAME_BYTES)) else { return FAILED };
         let part = &data[..data.len().min(self.room() / FRAME_BYTES * FRAME_BYTES)];
         if part.is_empty() && !data.is_empty() {
             return Step::LookAgain { after_ms: LOOK_AGAIN_MS };
@@ -108,12 +131,12 @@ impl File for Sound {
             return FAILED;
         }
         copy.extend(frames(part));
-        let written = audio::write_together(&copy) * FRAME_BYTES;
+        let written = audio::write_together(stream, &copy) * FRAME_BYTES;
         Step::Done(Ok(written))
     }
 
     fn can_write(&self, _: Process) -> bool {
-        self.plays && self.room() >= self.part_bytes.load(Relaxed)
+        self.stream.is_some() && self.room() >= self.part_bytes.load(Relaxed)
     }
 
     fn print(&self, out: &mut dyn Write) -> fmt::Result {

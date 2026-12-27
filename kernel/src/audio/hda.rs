@@ -2,7 +2,7 @@ mod codec;
 
 use codec::{Codec, Plug, Route, Routes, TWO_CHANNELS_OF_16_BITS_AT_48_KHZ, find_routes, wake};
 
-use super::{Direction, PAGE, PAGES};
+use super::{Direction, Frame, PAGE, PAGES};
 use crate::shared::{Buffer, Shared};
 use crate::timer::poll;
 use crate::{log, pci, task};
@@ -238,8 +238,8 @@ impl Device {
         self.output.stop(&self.registers);
     }
 
-    pub fn page_playing(&self) -> usize {
-        self.output.position(&self.registers) / PAGE % PAGES
+    pub fn frame_playing(&self) -> usize {
+        self.output.position(&self.registers) / size_of::<Frame>()
     }
 
     pub fn state(&self) -> (u32, usize) {

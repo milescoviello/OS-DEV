@@ -68,11 +68,21 @@ pub fn has_graphics() -> bool {
 /// The C library only starts a program in the background when `/dev/null` has the number that Linux gives it.
 const MEMORY_DEVICES: u64 = 1 << 8;
 const OWN_TERMINAL: u64 = 5 << 8;
+const ALSA_NUMBER: u64 = 116 << 8;
+
+pub fn alsa_devices() -> impl Iterator<Item = &'static [u8]> {
+    let (plays, records) = (audio::is_there(), audio::can_record());
+    let all = [(&b"controlC0"[..], plays), (b"pcmC0D0p", plays), (b"pcmC0D0c", records)];
+    all.into_iter().filter(|(_, is_there)| *is_there).map(|(name, _)| name)
+}
 
 pub fn device_number(name: &[u8]) -> Option<u64> {
     match name {
         b"dri/renderD128" => has_graphics().then_some(GRAPHICS_NUMBER),
         b"dsp" => audio::is_there().then_some(SOUND_NUMBER),
+        b"snd/controlC0" => audio::is_there().then_some(ALSA_NUMBER),
+        b"snd/pcmC0D0p" => audio::is_there().then_some(ALSA_NUMBER + 16),
+        b"snd/pcmC0D0c" => audio::can_record().then_some(ALSA_NUMBER + 24),
         b"null" => Some(MEMORY_DEVICES + 3),
         b"zero" => Some(MEMORY_DEVICES + 5),
         b"full" => Some(MEMORY_DEVICES + 7),

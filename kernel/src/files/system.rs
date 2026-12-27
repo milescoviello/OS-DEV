@@ -53,7 +53,7 @@ const VERSION: &str = "OS-DEV version 1.0 (x86_64) - a from-scratch kernel\n";
 
 type Print = fn(&mut Window) -> fmt::Result;
 
-const FILES: [(&[u8], Print); 45] = [
+const FILES: [(&[u8], Print); 46] = [
     (b"cmdline", |out| writeln!(out, "{}", next::command_line(b"").escape_ascii())),
     (b"trial", |out| writeln!(out, "{}", trial::seconds_left().unwrap_or(0))),
     (b"meminfo", |out| kernel::memory(out, frames::bytes_of_ram(), frames::bytes_free())),
@@ -87,6 +87,7 @@ const FILES: [(&[u8], Print); 45] = [
     (b"profile", |out| profile::print(out)),
     (b"screen", |out| display::print_screen(out)),
     (b"wifi", |out| wifi::print(out)),
+    (b"volume", |out| audio::volume::print(out)),
     (b"ipc", |out| board::print_mailboxes(out)),
     (b"binds", |out| binds::print(out)),
     (b"bcache", |out| storage::cache::print(out)),
@@ -246,6 +247,7 @@ pub fn owns(path: &[u8]) -> bool {
 fn find(path: &[u8]) -> Option<Node<'_>> {
     let directory = without_last_slash(path);
     if matches!(directory, b"/proc" | b"/dev" | b"/dev/shm" | b"/dev/dri")
+        || directory == b"/dev/snd" && audio::is_there()
         || hardware::is_directory(directory)
         || is_process(directory)
         || process_with_threads(directory).is_some()
@@ -357,8 +359,9 @@ fn write_kernel(name: &[u8], data: &[u8]) -> Option<()> {
             net::filter::control(line);
         }
         b"sysrq-trigger" => answer_key(data.first()),
-        b"trial" | b"wifi" if data.is_empty() => {}
+        b"trial" | b"wifi" | b"volume" if data.is_empty() => {}
         b"wifi" => wifi::ask(data)?,
+        b"volume" => audio::volume::ask(first_word(data))?,
         b"trial" => match first_word(data) {
             b"keep" => _ = trial::keep(),
             seconds => trial::restart_in(str::from_utf8(seconds).ok()?.parse().ok()?),
@@ -508,15 +511,16 @@ impl FileSystem for System {
             b"/proc" => add(&mut FILES.iter().map(|(name, _)| *name).filter(|name| !name.contains(&b'/'))),
             b"/dev" => {
                 let graphics = hardware::has_graphics().then_some(&b"dri"[..]);
-                let sound = audio::is_there().then_some(&b"dsp"[..]);
+                let sound = [&b"dsp"[..], b"snd"].into_iter().filter(|_| audio::is_there());
                 add(&mut graphics.into_iter().chain(sound).chain(DEVICES));
             }
+            b"/dev/snd" => add(&mut hardware::alsa_devices()),
             b"/dev/dri" => add(&mut hardware::has_graphics().then_some(hardware::GRAPHICS_NODE).into_iter()),
             _ => {}
         }
         let kind = if path.bytes().starts_with(b"/dev") { DEVICE } else { FILE };
         names.iter().map_while(|name| *name).all(|name| {
-            let is_directory = name == b"dri";
+            let is_directory = matches!(name, b"dri" | b"snd");
             show(&Entry { kind, is_directory, ..Entry::new(name, 0) })
         });
         Ok(())

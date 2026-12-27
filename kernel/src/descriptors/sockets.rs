@@ -120,7 +120,7 @@ impl Socket {
             State::LocalServer { .. } => 13,
             State::Server { .. } => 15,
             State::Accepted { .. } => 16,
-            State::Netlink { .. } => 17,
+            State::Netlink { .. } => 21,
         }
     }
 

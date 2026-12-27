@@ -20,8 +20,9 @@ RUN ln -s osboot /usr/local/sbin/reboot && ln -s osboot /usr/local/sbin/poweroff
 FROM small AS full
 RUN apt-get update -qq && apt-get install -y -qq --no-install-recommends \
         xz-utils tmux git gcc libc6-dev binutils make nasm strace gdb \
-        libgtk-3-0 libdbus-1-3 libasound2 libx11-xcb1 libxt6 libxtst6 libpci3 fontconfig fonts-dejavu-core \
-        fonts-liberation adwaita-icon-theme \
+        libgtk-3-0 libdbus-1-3 libasound2 alsa-utils apulse libx11-xcb1 libxt6 libxtst6 libpci3 \
+        fontconfig fonts-dejavu-core fonts-liberation adwaita-icon-theme \
+    && echo /usr/lib/x86_64-linux-gnu/apulse > /etc/ld.so.conf.d/apulse.conf && ldconfig \
     && rm -rf /var/lib/apt/lists/* /var/cache/apt/* /usr/share/doc/* /usr/share/man/* /usr/share/locale/*
 
 ARG FIREFOX=162.0.1

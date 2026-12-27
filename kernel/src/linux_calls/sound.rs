@@ -1,6 +1,6 @@
 use super::Arguments;
 use super::errors::*;
-use crate::audio::{self, FRAMES_PER_SECOND};
+use crate::audio::{self, FRAMES_PER_SECOND, volume};
 use crate::descriptors::sound::{FRAME_BYTES, Sound};
 use crate::lock::with_interrupts;
 use crate::task;
@@ -19,6 +19,12 @@ const ROOM: u64 = 0x8010_500C;
 const RECORDED: u64 = 0x8010_500D;
 const WAITING: u64 = 0x8004_5017;
 
+const GET_VOLUME: u64 = 0x8004_5018;
+const SET_VOLUME: u64 = 0xC004_5018;
+const GET_MASTER_VOLUME: u64 = 0x8004_4D00;
+const SET_MASTER_VOLUME: u64 = 0xC004_4D00;
+
+const BOTH_SIDES: i32 = 0x101;
 const SIGNED_16_BIT: i32 = 0x10;
 const LOOK_AGAIN_MS: u64 = 10;
 
@@ -46,18 +52,23 @@ pub fn control(a: &Arguments, sound: &Sound, request: u64) -> Result<(), Errno> 
             let recorded = audio::recorded() * FRAME_BYTES;
             a.write(2, [(recorded / bytes) as i32, count as i32, bytes as i32, recorded as i32])
         }
-        WAITING => a.write(2, (audio::waiting() * FRAME_BYTES) as i32),
+        WAITING => a.write(2, sound.waiting() as i32),
         DROP => {
-            audio::drop_waiting();
+            sound.drop_waiting();
             Ok(())
         }
         FINISH => {
-            while !audio::is_silent() {
+            while !sound.is_over() {
                 with_interrupts(|| task::sleep_ms(LOOK_AGAIN_MS));
             }
             Ok(())
         }
         START => Ok(()),
+        GET_VOLUME | GET_MASTER_VOLUME => a.write(2, i32::from(volume::get()) * BOTH_SIDES),
+        SET_VOLUME | SET_MASTER_VOLUME => {
+            volume::set((a.read::<i32>(2)? & 0xFF).min(volume::LOUDEST.into()) as u8);
+            a.write(2, i32::from(volume::get()) * BOTH_SIDES)
+        }
         _ => Err(EINVAL),
     }
 }
