@@ -3,6 +3,7 @@ use core::ffi::c_int;
 use core::fmt::{self, Write};
 
 use super::kinds::{Caller, File, NoCount, Step};
+use crate::camera::Handle;
 use crate::console;
 use crate::processes::Process;
 use crate::render_node::{self, Node};
@@ -79,5 +80,15 @@ impl File for Buffer {
 
     fn print(&self, out: &mut dyn Write) -> fmt::Result {
         write!(out, "graphics buffer {}", self.0.resource())
+    }
+}
+
+impl File for Handle {
+    fn can_read(&self, _: Process) -> bool {
+        self.has_picture()
+    }
+
+    fn print(&self, out: &mut dyn Write) -> fmt::Result {
+        write!(out, "camera")
     }
 }

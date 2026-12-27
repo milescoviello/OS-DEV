@@ -11,6 +11,7 @@ use super::signal_file::Signals;
 use super::sockets::Socket;
 use super::sound::Sound;
 use super::transfer::Slow;
+use crate::camera;
 use crate::processes::Process;
 use crate::render_node::Node;
 use crate::user::NotMapped;
@@ -121,6 +122,7 @@ pub enum Kind {
     Sound(Sound),
     Pcm(pcm::Device),
     Mixer(pcm::Mixer),
+    Camera(camera::Handle),
 }
 
 impl Kind {
@@ -143,6 +145,7 @@ impl Kind {
             Self::Sound(file) => file,
             Self::Pcm(file) => file,
             Self::Mixer(file) => file,
+            Self::Camera(file) => file,
         }
     }
 
@@ -165,6 +168,7 @@ impl Kind {
             Self::Sound(_) => 19,
             Self::Pcm(_) => 22,
             Self::Mixer(_) => 23,
+            Self::Camera(_) => 24,
         }
     }
 }

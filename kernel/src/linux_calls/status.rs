@@ -147,6 +147,7 @@ impl Status {
 
     pub fn of_open(number: i32) -> Result<Self, Errno> {
         const GRAPHICS: [u32; 2] = [226, 128];
+        const CAMERA: [u32; 2] = [81, 0];
         const MIXER: [u32; 2] = [116, 0];
         const SPEAKER: [u32; 2] = [116, 16];
         const MICROPHONE: [u32; 2] = [116, 24];
@@ -169,6 +170,7 @@ impl Status {
             }
             Sort::Console => terminal(CONSOLE, 0),
             Sort::Mixer => device(MIXER, 0o660, 0x3100),
+            Sort::Camera => device(CAMERA, 0o660, 0x3110),
             Sort::Pcm { records } => {
                 device(if records { MICROPHONE } else { SPEAKER }, 0o660, 0x3101 + u64::from(records))
             }

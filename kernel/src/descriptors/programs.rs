@@ -12,6 +12,7 @@ use super::signal_file::Signals;
 pub use super::sockets::State;
 use super::sound::Sound;
 use super::*;
+use crate::camera::Handle;
 use crate::files::open_path::OpenPath;
 use crate::files::{self, Path};
 use crate::ipc::{file_lock, named_pipe, pipe, terminal};
@@ -105,6 +106,8 @@ pub fn open(path: &CStr, flags: c_int) -> Option<c_int> {
         Kind::Node(Node::open()?)
     } else if path == b"/dev/dsp" {
         Kind::Sound(Sound::open(flags & NOT_TO_READ == 0, flags & O_WRONLY != 0)?)
+    } else if path == b"/dev/video0" {
+        Kind::Camera(Handle::open()?)
     } else if let Some(name) = path.strip_prefix(b"/dev/snd/") {
         open_alsa(name)?
     } else if path == b"/dev/ptmx" {
@@ -269,6 +272,7 @@ pub enum Sort {
     Node,
     Mixer,
     Pcm { records: bool },
+    Camera,
     Socket(State),
     Other,
 }
@@ -282,6 +286,7 @@ pub fn sort(number: c_int) -> Option<Sort> {
         Kind::Node(_) => Sort::Node,
         Kind::Mixer(_) => Sort::Mixer,
         Kind::Pcm(device) => Sort::Pcm { records: device.records() },
+        Kind::Camera(_) => Sort::Camera,
         Kind::Socket(socket) => Sort::Socket(socket.state()),
         _ => Sort::Other,
     })
@@ -384,6 +389,7 @@ pub fn target_of(process: Process, number: c_int) -> Option<Path> {
         Kind::Console(_) => return Path::new(&[b"/dev/console"]).ok(),
         Kind::Sound(_) => return Path::new(&[b"/dev/dsp"]).ok(),
         Kind::Mixer(_) => return Path::new(&[b"/dev/snd/controlC0"]).ok(),
+        Kind::Camera(_) => return Path::new(&[b"/dev/video0"]).ok(),
         Kind::Pcm(device) => {
             let name: &[u8] = if device.records() { b"/dev/snd/pcmC0D0c" } else { b"/dev/snd/pcmC0D0p" };
             return Path::new(&[name]).ok();
@@ -612,6 +618,13 @@ pub fn graphics_buffer(number: c_int) -> Option<Arc<render_node::Buffer>> {
 pub fn on_sound<T>(number: c_int, run: impl FnOnce(&Sound) -> T) -> Option<T> {
     match &own(number)?.kind {
         Kind::Sound(sound) => Some(run(sound)),
+        _ => None,
+    }
+}
+
+pub fn on_camera<T>(number: c_int, run: impl FnOnce(&Handle) -> T) -> Option<T> {
+    match &own(number)?.kind {
+        Kind::Camera(camera) => Some(run(camera)),
         _ => None,
     }
 }

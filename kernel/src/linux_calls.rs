@@ -1,6 +1,7 @@
 mod alsa;
 mod arguments;
 pub mod backtrace;
+mod camera;
 mod controls;
 mod descriptors;
 mod entry;

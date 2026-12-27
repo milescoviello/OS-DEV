@@ -8,6 +8,7 @@ mod audio;
 mod blobs;
 mod bpf;
 mod call_ring;
+mod camera;
 mod cards;
 mod compress;
 mod console;

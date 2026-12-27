@@ -50,6 +50,12 @@ Programs play and record through ALSA (`/dev/snd`) or OSS (`/dev/dsp`), several 
 volume in percent and takes `40`, `+5`, `-5`, `mute` and `unmute`; the mixer of ALSA changes the same one. Firefox only
 knows PulseAudio, so the development disk has `apulse`, which hands its sound on to ALSA.
 
+## Camera
+
+A camera behind the hub of an EHCI controller, where laptops have theirs, is `/dev/video0` for programs that use V4L2, such
+as `ffmpeg` and `v4l2-ctl`. In a dark room a camera lights each picture longer and sends fewer of them, until
+`v4l2-ctl -c auto_exposure=1` says otherwise. Cameras at an xHCI controller are not used.
+
 ## Network console
 
 The stick takes an address by DHCP and listens on TCP port 2323, so a machine with a dark screen can still be

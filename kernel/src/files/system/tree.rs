@@ -81,6 +81,7 @@ fn inside(directory: &[&str]) -> Option<Vec<Item>> {
         ["block", rest @ ..] => disks::inside(rest)?,
         ["dev"] => directories(&["block", "char"]),
         ["dev", "block"] => disks::by_number(),
+        ["dev", "char"] => class::by_number(),
         ["devices"] => directories(&["pci0000:00", "system"]),
         ["devices", "system"] => directories(&["cpu"]),
         ["devices", "system", "cpu", rest @ ..] => processors::inside(rest)?,

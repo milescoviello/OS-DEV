@@ -28,6 +28,7 @@ use crate::start::{next, trial};
 use super::records::{DEVICE, FILE, LINK};
 use super::{Entry, Error, FileSystem, Kind, Path, Result, Status, binds};
 use crate::audio;
+use crate::camera;
 use crate::cpu::{self, interrupt};
 use crate::descriptors;
 use crate::ipc::{board, file_lock, queue, shared_memory, socket, system_v};
@@ -476,7 +477,10 @@ impl FileSystem for System {
             }
             Node::Directory => Status::new(Kind::Directory, 0o755),
             Node::Link(target) => Status { size: target.len() as u64, ..Status::new(Kind::Link, 0o777) },
-            Node::Device { number } => Status { device: number, ..Status::new(Kind::Device, 0o666) },
+            Node::Device { number } => {
+                let (mode, group) = hardware::rights(path.strip_prefix(b"/dev/").unwrap_or_default());
+                Status { device: number, group, ..Status::new(Kind::Device, mode) }
+            }
             Node::Tree { is_setting: true, .. } => Status::new(Kind::File, 0o644),
             Node::Process(id, b"mem") => owned(id, Status::new(Kind::File, 0o600)),
             Node::Process(id, file) if process::is_private(file) => owned(id, Status::new(Kind::File, 0o400)),
@@ -527,7 +531,8 @@ impl FileSystem for System {
             b"/dev" => {
                 let graphics = hardware::has_graphics().then_some(&b"dri"[..]);
                 let sound = [&b"dsp"[..], b"snd"].into_iter().filter(|_| audio::is_there());
-                add(&mut graphics.into_iter().chain(sound).chain(DEVICES));
+                let camera = camera::is_there().then_some(&b"video0"[..]);
+                add(&mut graphics.into_iter().chain(sound).chain(camera).chain(DEVICES));
             }
             b"/dev/snd" => add(&mut hardware::alsa_devices()),
             b"/dev/dri" => add(&mut hardware::has_graphics().then_some(hardware::GRAPHICS_NODE).into_iter()),
