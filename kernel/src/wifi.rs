@@ -67,6 +67,10 @@ fn wake() {
     }
 }
 
+pub fn is_there() -> bool {
+    !TASK.load(Acquire).is_null()
+}
+
 pub fn is_joined() -> bool {
     IS_JOINED.load(Relaxed)
 }

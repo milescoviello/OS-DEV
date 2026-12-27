@@ -7,6 +7,7 @@ use core::sync::atomic::{AtomicU64, Ordering::*};
 
 use crate::cpu::Registers;
 use crate::cpu::{is_from_ring_3, time_stamp};
+use crate::input::mouse;
 use crate::memory::{flush, time_page};
 use crate::port::Port;
 use crate::signals::timers;
@@ -41,6 +42,7 @@ unsafe extern "C" fn tick(registers: *mut Registers) {
     profile::sample(registers);
     task::count_tick(TICK_MS, is_from_ring_3(registers));
     audio::tick();
+    mouse::tick();
     serial::fill_port();
     task::watch_stack();
     task::sample_load();

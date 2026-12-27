@@ -470,6 +470,14 @@ pub fn start() {
     }
 }
 
+pub fn charge() -> Option<(u64, bool)> {
+    const CHARGES: u64 = 1 << 1;
+    let facts = FACTS.lock();
+    let battery = facts.as_ref()?.batteries.iter().find(|battery| battery.is_present)?;
+    let full = if battery.full == 0 { battery.designed } else { battery.full };
+    Some(((battery.left * 100).checked_div(full)?.min(100), battery.state & CHARGES != 0))
+}
+
 pub fn facts() -> Facts {
     FACTS.lock().clone().unwrap_or_default()
 }

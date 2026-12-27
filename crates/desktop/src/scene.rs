@@ -141,6 +141,11 @@ impl<S: System> Desktop<S> {
             self.draw_workspaces(surface, area);
         }
         draw_clock(surface, layout, self.system.date());
+        if let Some(area) = layout.status() {
+            surface.bar(area.x, area.y, area.width, area.height, color::TITLE);
+            surface.glowing_border(area, color::DIM_TEXT);
+            surface.label(area.x + 14, area.y + 4, self.status.get(), color::TEXT);
+        }
     }
 
     fn draw_workspaces(&self, surface: &mut Surface, area: Area) {

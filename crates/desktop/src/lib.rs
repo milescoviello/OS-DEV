@@ -61,6 +61,8 @@ pub struct Desktop<S: System> {
     next_wallpaper: usize,
     next_screenshot: u32,
     second: Option<u64>,
+    status: Line,
+    status_changes: u32,
     needs_drawing: bool,
     changed: Vec<Area>,
     statistics: Statistics,
@@ -76,7 +78,9 @@ impl<S: System> Desktop<S> {
         let [width, height] = size.map(|size| size as i32);
         let mut desktop = Self {
             system,
-            layout: Layout { width, height },
+            layout: Layout { width, height, status_letters: 0 },
+            status: Line::EMPTY,
+            status_changes: 0,
             scene: wallpaper::filled(count, color::VOID)?,
             back: wallpaper::filled(count, color::VOID)?,
             windows: Windows::new(),
@@ -175,6 +179,10 @@ impl<S: System> Desktop<S> {
         let second = self.system.ms() / 1000;
         let is_new_second = self.second.replace(second) != Some(second);
         self.needs_drawing |= self.system.take_wallpaper_change();
+        let changes = self.system.status_changes();
+        if core::mem::replace(&mut self.status_changes, changes) != changes || is_new_second {
+            self.renew_status();
+        }
         let has_moved = self.mouse.has_changed();
         self.needs_drawing |= has_moved && self.mouse.moves_window();
         if let Some(context) = self.overlays.context.as_ref().filter(|_| has_moved) {
@@ -195,6 +203,18 @@ impl<S: System> Desktop<S> {
             }
         }
         self.mouse.keep();
+    }
+
+    fn renew_status(&mut self) {
+        let before = core::mem::replace(&mut self.status, self.system.status());
+        if before.len() != self.status.len() {
+            self.layout.status_letters = self.status.len() as i32;
+            self.needs_drawing = true;
+        } else if before != self.status
+            && let Some(area) = self.layout.status()
+        {
+            self.note_change(area);
+        }
     }
 
     fn show_everything(&mut self) {

@@ -41,6 +41,9 @@ The kernel runs the firmware's ACPI methods. What they tell is where Linux progr
 The power button turns the machine off, after what programs wrote is on the disks. The keys for brightness and volume
 work, and the screen is dark while the lid is closed. The machine goes on then: there is no sleep.
 
+Touchpads of ALPS with the model `73 03 0a` and the firmware `88 08` report places: one finger points, two scroll, a tap
+is a click, a tap with two fingers a right click, and a tap before a touch drags. Any other touchpad works as a mouse.
+
 ## Sound
 
 Programs play and record through ALSA (`/dev/snd`) or OSS (`/dev/dsp`), several at the same time. `/proc/volume` has the

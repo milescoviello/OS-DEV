@@ -146,6 +146,15 @@ pub trait System: Programs + Clients + Files {
     fn ms(&self) -> u64;
     fn cycles(&self) -> u64;
     fn date(&self) -> Date;
+
+    fn status(&self) -> Line {
+        Line::EMPTY
+    }
+
+    fn status_changes(&self) -> u32 {
+        0
+    }
+
     fn machine(&self) -> Machine;
     fn disk(&self) -> Disk;
     fn log(&self, line: fmt::Arguments);

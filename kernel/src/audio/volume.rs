@@ -1,5 +1,5 @@
 use core::fmt::{self, Write};
-use core::sync::atomic::{AtomicBool, AtomicU8, Ordering::Relaxed};
+use core::sync::atomic::{AtomicBool, AtomicU8, AtomicU32, Ordering::Relaxed};
 
 use super::Frame;
 
@@ -8,6 +8,7 @@ const STEP: u8 = 5;
 
 static VOLUME: AtomicU8 = AtomicU8::new(LOUDEST);
 static IS_MUTED: AtomicBool = AtomicBool::new(false);
+static CHANGES: AtomicU32 = AtomicU32::new(0);
 
 pub fn get() -> u8 {
     VOLUME.load(Relaxed)
@@ -15,6 +16,16 @@ pub fn get() -> u8 {
 
 pub fn set(volume: u8) {
     VOLUME.store(volume.min(LOUDEST), Relaxed);
+    note_change();
+}
+
+fn note_change() {
+    CHANGES.fetch_add(1, Relaxed);
+    crate::desktop::wake();
+}
+
+pub fn changes() -> u32 {
+    CHANGES.load(Relaxed)
 }
 
 pub fn is_muted() -> bool {
@@ -23,6 +34,7 @@ pub fn is_muted() -> bool {
 
 pub fn mute(is_muted: bool) {
     IS_MUTED.store(is_muted, Relaxed);
+    note_change();
 }
 
 pub fn raise() {
