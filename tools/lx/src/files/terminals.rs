@@ -5,7 +5,7 @@ use std::os::fd::{AsRawFd, FromRawFd};
 use std::path::PathBuf;
 use std::ptr::null_mut;
 use std::thread::sleep;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use crate::linux::Ending::{Exit, Signal};
 use crate::linux::{F_SETFL, O_NONBLOCK, control, in_child, result};
@@ -59,7 +59,6 @@ fn name_of(name: *const c_char) -> Option<PathBuf> {
     (!name.is_null()).then(|| unsafe { CStr::from_ptr(name) }.to_string_lossy().into_owned().into())
 }
 
-/// What a login does with a terminal, up to a key that interrupts the program in front.
 fn check_session(report: &mut Report) {
     const INTERRUPT: i32 = 2;
     let (mut master, mut slave) = (0, 0);
@@ -97,8 +96,59 @@ fn check_session(report: &mut Report) {
     report.check_eq(login.wait(), Exit(0), "Ctrl-C ends the program in front, and not the login behind it");
 }
 
+fn read_some(file: &mut File) -> Vec<u8> {
+    let mut bytes = [0; 256];
+    let len = file.read(&mut bytes).expect("the terminal");
+    bytes[..len].to_vec()
+}
+
+fn check_lines(report: &mut Report) {
+    const LEAST: usize = 17 + 6;
+    const TIME: usize = 17 + 5;
+    let (mut master, mut slave) = (0, 0);
+    // SAFETY: as in `open_terminal`.
+    let [mut master, mut slave] = unsafe {
+        result(openpty(&mut master, &mut slave, null_mut(), null_mut(), null_mut())).expect("openpty");
+        [File::from_raw_fd(master), File::from_raw_fd(slave)]
+    };
+    slave.write_all(b"a\nb\n").expect("two lines");
+    report.check_eq(
+        read_some(&mut master),
+        b"a\r\nb\r\n".to_vec(),
+        "each line that a program writes ends with a return",
+    );
+    master.write_all(b"one\rtwo\r").expect("two lines");
+    report.check_eq(read_some(&mut slave), b"one\n".to_vec(), "the return key ends a line, and a read takes one line");
+    report.check_eq(read_some(&mut slave), b"two\n".to_vec(), "...and the next read the next");
+    report.check_eq(read_some(&mut master), b"one\r\ntwo\r\n".to_vec(), "both were shown");
+    master.write_all(b"ab cd\x17ef\x7Fg\x16\x03\r").expect("keys");
+    report.check_eq(read_some(&mut slave), b"ab eg\x03\n".to_vec(), "Ctrl-W, backspace and Ctrl-V work in a line");
+    let shown = b"ab cd\x08 \x08\x08 \x08ef\x08 \x08g^\x08^C\r\n".to_vec();
+    report.check_eq(read_some(&mut master), shown, "...and are shown as what they do");
+    let mut settings = [0u32; 15];
+    // SAFETY: the structure has the 60 bytes of glibc.
+    unsafe {
+        result(tcgetattr(slave.as_raw_fd(), &mut settings)).expect("tcgetattr");
+        let before = settings;
+        cfmakeraw(&mut settings);
+        let mut bytes = settings.map(u32::to_ne_bytes);
+        (bytes.as_flattened_mut()[LEAST], bytes.as_flattened_mut()[TIME]) = (0, 2);
+        settings = bytes.map(u32::from_ne_bytes);
+        result(tcsetattr(slave.as_raw_fd(), 0, &settings)).expect("tcsetattr");
+        let mut now = [0; 15];
+        result(tcgetattr(slave.as_raw_fd(), &mut now)).expect("tcgetattr");
+        report.check(now[..9] == settings[..9] && now != before, "all settings read back as they were set");
+    }
+    let start = Instant::now();
+    let is_empty = read_some(&mut slave).is_empty();
+    let took = start.elapsed();
+    let is_right = is_empty && took >= Duration::from_millis(150) && took < Duration::from_secs(2);
+    report.check(is_right, format_args!("with VMIN 0 and VTIME 2 a read gives up after {took:?}"));
+}
+
 pub fn lxpty(_: &[String]) -> i32 {
     let mut report = Report::new("LXPTY");
+    check_lines(&mut report);
     let [mut master, mut slave] = open_terminal();
     let mut bytes = [0; 8];
     master.write_all(b"hi").expect("two bytes");

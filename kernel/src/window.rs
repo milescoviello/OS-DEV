@@ -11,10 +11,10 @@ use terminal::Terminal;
 use terminal::editor::{Editor, History};
 use terminal::keys::{self, Keys, PAGE_DOWN, PAGE_UP};
 
+use crate::ipc::terminal::settings::Settings;
 use crate::lock::{Lock, TaskLock, with_interrupts};
 use crate::log;
 use crate::processes::{MOST, Process};
-use settings::Settings;
 
 const LINES_PER_PAGE_KEY: usize = 4;
 

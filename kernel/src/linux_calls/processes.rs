@@ -6,6 +6,7 @@ use super::time::shown_usage;
 use super::{Arguments, backtrace, calls};
 use crate::processes::threads::{self, NewThread};
 use crate::processes::usage::Used;
+use crate::processes::wait::{Event, NoOutcome, Wanted, Who};
 use crate::processes::{Process, fork, wait};
 use crate::signals::{Outcome, Signal, groups, send};
 use crate::{log, task};
@@ -44,24 +45,61 @@ fn known(id: c_int) -> Result<c_int, Errno> {
 
 fn wait_for_child(a: &Arguments) -> Result<c_int, Errno> {
     const RETURNS: u64 = 1;
+    const STOPS: u64 = 2;
+    const GOING_ON: u64 = 8;
+    let process = a.process()?;
     if a.has(1) {
         a.can_write::<c_int>(1)?;
     }
-    let id = Some(a.int(0)).filter(|&id| id > 0);
-    let wanted = wait::Wanted { id, can_wait: !a.flag(2, RETURNS), stays: false };
-    let Some(ended) = wait::wait(a.process()?, &wanted).map_err(|_| ECHILD)? else { return Ok(0) };
-    a.write_if_wanted(1, if ended.signal != 0 { ended.signal & 0x7F } else { (ended.code & 0xFF) << 8 })?;
-    a.write_if_wanted(3, shown_usage(&ended.used))?;
-    Ok(ended.id)
+    let who = match a.int(0) {
+        -1 => Who::Any,
+        0 => Who::Group(process.group()),
+        id if id > 0 => Who::One(id),
+        group => Who::Group(group.wrapping_neg()),
+    };
+    let wanted = Wanted {
+        who,
+        can_wait: !a.flag(2, RETURNS),
+        sees_stops: a.flag(2, STOPS),
+        sees_going_on: a.flag(2, GOING_ON),
+        ..Wanted::END_OF_ANY
+    };
+    let Some(found) = wait::wait(process, &wanted)? else { return Ok(0) };
+    a.write_if_wanted(1, status_word(found.event))?;
+    a.write_if_wanted(3, shown_usage(&found.used))?;
+    Ok(found.id)
+}
+
+fn status_word(event: Event) -> c_int {
+    const STOPPED: c_int = 0x7F;
+    const GOES_ON: c_int = 0xFFFF;
+    match event {
+        Event::Ended { code, signal: 0 } => (code & 0xFF) << 8,
+        Event::Ended { signal, .. } => signal & 0x7F,
+        Event::Stopped(signal) => signal << 8 | STOPPED,
+        Event::GoesOn => GOES_ON,
+    }
+}
+
+impl From<NoOutcome> for Errno {
+    fn from(reason: NoOutcome) -> Self {
+        match reason {
+            NoOutcome::NoChild => ECHILD,
+            NoOutcome::Interrupted => EINTR,
+        }
+    }
 }
 
 fn wait_for_details(a: &Arguments) -> Result<(), Errno> {
-    const OPTIONS: c_int = 0x0100_0001;
+    const EVENTS: c_int = 0xE;
     type Details = [c_int; 32];
+    if a.int(3) & EVENTS == 0 {
+        return Err(EINVAL);
+    }
     if a.has(2) {
         a.can_write::<Details>(2)?;
     }
-    let ended = wait::wait_for_kind(a.process()?, a.int(0), a.int(1), a.int(3) & OPTIONS).map_err(|_| ECHILD)?;
+    let ended = wait::wait_for_kind(a.process()?, a.int(0), a.int(1), a.int(3))?;
     let mut details: Details = [0; 32];
     if let Some(ended) = &ended {
         let found = wait::details(Some(ended));

@@ -35,7 +35,7 @@ use crate::processes::{Process, count_linux_call};
 use crate::{log, signals as deliver, task};
 use arguments::Arguments;
 pub use entry::{set_up_this_cpu, use_stack};
-use errors::{ENOSYS, Errno};
+use errors::{EINTR, ENOSYS, Errno, START_AGAIN};
 pub use names::name;
 
 const MOST: usize = 512;
@@ -117,6 +117,16 @@ fn report_missing(number: usize) {
     }
 }
 
+/// Those that wait for a time do not, because they would wait for all of it again.
+fn can_start_again(number: usize, registers: &Registers) -> bool {
+    const FUTEX: usize = 202;
+    match number {
+        0..=2 | 16 | 19 | 20 | 42..=47 | 61 | 72 | 73 | 247 | 257 | 288 | 299 | 307 | 318 => true,
+        FUTEX => registers.r10 == 0,
+        _ => false,
+    }
+}
+
 fn run(registers: &mut Registers) -> u64 {
     let number = registers.rax as usize;
     let Some(call) = TABLE.get(number).and_then(Option::as_ref) else {
@@ -138,7 +148,9 @@ fn dispatch(registers: &mut Registers) {
     registers.rax = run(registers);
     // SAFETY: as above.
     record::end(order, number, registers.rax, unsafe { _rdtsc() } - start);
-    deliver::deliver_pending(registers);
+    let starts_again =
+        registers.rax == START_AGAIN.word() || registers.rax == EINTR.word() && can_start_again(number, registers);
+    deliver::deliver_after_call(registers, number, starts_again);
 }
 
 extern "C" fn handle(registers: &mut Registers) {

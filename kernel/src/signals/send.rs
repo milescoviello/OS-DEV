@@ -1,8 +1,8 @@
 use core::ffi::{c_int, c_long};
 use core::fmt::Write;
-use core::ptr::null_mut;
 
 use super::*;
+use crate::descriptors::Refusal;
 use crate::processes::{Process, trace};
 use crate::task::DEAD;
 use crate::text::Text;
@@ -15,24 +15,29 @@ pub enum Outcome {
     Kills,
 }
 
-/// Stopping and continuing act on the first task, and never reach a handler.
 fn stop_or_continue(process: Process, signal: Signal, note: &str) -> bool {
-    let main = if process.has_ended() { null_mut() } else { process.main_task() };
-    match signal {
-        CONTINUE => {
-            // SAFETY: a process keeps its first task until it leaves the table.
-            if let Some(main) = unsafe { main.as_mut() } {
-                task::resume(main);
-            }
-        }
-        STOP | STOP_FROM_TERMINAL => {
-            log!("[app] pid {} STOPPED by signal {}{note}", process.id(), signal.number());
-            // SAFETY: as above.
-            unsafe { task::pause(main) };
-        }
-        _ => return false,
+    if signal == CONTINUE {
+        process.go_on();
+        return !with(process, |signals| signals.is_wanted(signal));
     }
-    true
+    let stops = signal.stops_the_process()
+        && (signal == STOP
+            || action_of(process, signal).handler == 0
+                && !(process.is_linux() && groups::has_no_shell(process.group())));
+    if stops && !process.has_ended() {
+        log!("[app] pid {} STOPPED by signal {}{note}", process.id(), signal.number());
+        process.stop(signal.number());
+    }
+    stops
+}
+
+pub fn refuse_behind(process: Process, signal: Signal) -> Option<Refusal> {
+    let is_blocked = own_task().is_some_and(|task| signal.is_in(task.sig_blocked));
+    if is_blocked || action_of(process, signal).is_ignored() || groups::has_no_shell(process.group()) {
+        return (signal == READS_BEHIND).then_some(Refusal::HungUp);
+    }
+    groups::send_to_group(process.group(), signal);
+    Some(Refusal::StopsFirst)
 }
 
 pub fn send(process: Process, signal: Signal) {
@@ -90,6 +95,9 @@ fn act_by_default(process: Process, signal: Signal, is_own: bool) -> Outcome {
 }
 
 fn raise(process: Process, signal: Signal) -> Outcome {
+    if stop_or_continue(process, signal, "") {
+        return Outcome::Done;
+    }
     let action = action_of(process, signal);
     if action.is_handled() {
         send(process, signal);
@@ -132,6 +140,10 @@ fn raise_everywhere(signal: Signal) -> Option<Outcome> {
 }
 
 fn raise_for_task(process: Process, id: c_int, signal: Signal) -> Option<Outcome> {
+    if signal.stops_the_process() || signal == CONTINUE {
+        (process.with_tasks(|tasks| tasks.filter(|task| task.id == id).count()) > 0).then_some(())?;
+        return Some(raise(process, signal));
+    }
     let action = action_of(process, signal);
     let is_own = process.with_tasks(|tasks| {
         let mut matching = tasks.filter(|task| task.id == id && task.state != DEAD);

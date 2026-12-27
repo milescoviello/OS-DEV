@@ -4,7 +4,7 @@ use core::ptr::null_mut;
 use core::sync::atomic::Ordering::*;
 
 use super::usage::Used;
-use super::{Process, TASKS_STAY};
+use super::{Process, TASKS_STAY, next_id};
 use crate::cpu::Registers;
 use crate::lock::{TaskLock, with_interrupts};
 use crate::task::new::{Plan, create, free};
@@ -99,10 +99,13 @@ fn start(process: Process, start: Registers, prepare: impl FnOnce(&mut Task)) ->
         return None;
     };
     let new = add_task(process, Registers { rax: 0, ..start })?;
+    let id = next_id();
+    new.id = id;
     prepare(new);
-    let id = new.id;
     set_place(process, place, new);
-    task::resume(new);
+    if !process.is_stopped() {
+        task::resume(new);
+    }
     Some(id)
 }
 
@@ -165,6 +168,7 @@ pub fn become_main(process: Process) {
     if let Some(place) = find_place(process, own) {
         set_place(process, place, null_mut());
         process.0.main.store(own, Release);
+        running().id = process.id();
     }
 }
 

@@ -4,6 +4,7 @@ use super::queue::{QUEUE, is_on_a_cpu, remove, ring};
 use super::sleep::{wake, wake_when_off};
 use super::*;
 use crate::log;
+use crate::processes::stops;
 
 const fn must_stop_by_itself(task: &Task) -> bool {
     task.locks > 0 || task.state == RUNNING || task.in_kernel > 0 && task.state != BLOCKED
@@ -68,9 +69,10 @@ pub fn stop_or_pause_if_asked() {
 }
 
 fn pause_if_asked() {
-    if with_current(true, |task| task.pause_pending == 0) {
+    if with_current(true, |task| task.pause_pending == 0 || task.in_kernel != 0 || task.locks != 0) {
         return;
     }
+    stops::this_task_rests();
     let _interrupts = NoInterrupts::new();
     let must_pause = {
         let _queue = QUEUE.lock();

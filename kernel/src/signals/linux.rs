@@ -13,6 +13,7 @@ use crate::task::float_state;
 use crate::user;
 
 const RED_ZONE: u64 = 128;
+const STARTS_CALLS_AGAIN: u32 = 1 << 28;
 const LETS_ITSELF_IN: u32 = 1 << 30;
 const ACTS_ONCE: u32 = 1 << 31;
 const FROM_TIMER: i32 = -2;
@@ -64,6 +65,18 @@ fn take_fault(task: &mut Task, signal: Signal) -> Option<Fault> {
     Some(Fault { error: task.lx_fault_err, vector: task.lx_fault_trapno, page_address: task.lx_fault_cr2 })
 }
 
+fn start_again(now: &mut Registers, call: usize) {
+    const INSTRUCTION_LEN: u64 = 2;
+    (now.rip, now.rax) = (now.rip.wrapping_sub(INSTRUCTION_LEN), call as u64);
+}
+
+/// Without a handler the program must not notice that something interrupted its call.
+pub fn start_call_again(task: &mut Task, now: &mut Registers) {
+    if let Some(call) = task.interrupted_call.take() {
+        start_again(now, call);
+    }
+}
+
 pub fn enter(process: Process, task: &mut Task, now: &mut Registers, signal: Signal) -> Option<()> {
     let action = action_of(process, signal);
     let restorer = with(process, |signals| signals.restorer);
@@ -84,6 +97,10 @@ pub fn enter(process: Process, task: &mut Task, now: &mut Registers, signal: Sig
     let address = (float_state.wrapping_sub(frame::SIZE) & !15).wrapping_sub(8);
     if !user::prepare_write(address, (float_state + room).wrapping_sub(address)) {
         return None;
+    }
+    let interrupted = task.interrupted_call.take();
+    if let Some(call) = interrupted.filter(|_| action.flags & STARTS_CALLS_AGAIN != 0) {
+        start_again(now, call);
     }
     let (code, details) = match &fault {
         Some(_) => (task.lx_fault_code, Details::Fault { address: task.lx_fault_addr }),

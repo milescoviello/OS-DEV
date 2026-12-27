@@ -5,7 +5,7 @@ use super::epoll;
 use super::kinds::{Caller, FAILED, File, Kind, NoCount, Refusal, Step};
 use crate::ipc::{pipe, terminal, watch};
 use crate::processes::Process;
-use crate::signals::{self, BROKEN_PIPE};
+use crate::signals::{self, BROKEN_PIPE, READS_BEHIND, WRITES_BEHIND};
 
 pub struct Pipe {
     index: usize,
@@ -89,7 +89,7 @@ impl File for Pipe {
 
 impl Terminal {
     pub fn open() -> Option<Self> {
-        let number = terminal::open()?;
+        let number = terminal::open_as_linux()?;
         terminal::give_away(number);
         Some(Self(number))
     }
@@ -111,15 +111,25 @@ impl Drop for Terminal {
 
 impl File for Terminal {
     fn read(&self, by: Caller, out: &mut [u8]) -> Step {
+        if terminal::is_behind(by.process, self.0, false)
+            && let Some(refusal) = signals::refuse_behind(by.process, READS_BEHIND)
+        {
+            return Step::Done(Err(refusal));
+        }
         terminal::read(self.0, out, by.wait)
     }
 
-    fn write(&self, _: Caller, data: &[u8]) -> Step {
-        let written = terminal::write(self.0, data);
-        if written.is_some_and(|len| len > 0) {
+    fn write(&self, by: Caller, data: &[u8]) -> Step {
+        if terminal::is_behind(by.process, self.0, true)
+            && let Some(refusal) = signals::refuse_behind(by.process, WRITES_BEHIND)
+        {
+            return Step::Done(Err(refusal));
+        }
+        let step = terminal::write_all(self.0, data, by.wait);
+        if matches!(step, Step::Done(Ok(1..)) | Step::Blocked { moved: 1.. }) {
             epoll::note_other_side_ready(|kind| matches!(kind, Kind::Terminal(other) if other.0 == self.0 ^ 1));
         }
-        Step::Done(written.ok_or(Refusal::Failed))
+        step
     }
 
     fn can_read(&self, _: Process) -> bool {

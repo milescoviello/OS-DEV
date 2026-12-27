@@ -21,6 +21,9 @@ impl From<Refusal> for Errno {
             Refusal::TryAgain => EAGAIN,
             Refusal::IsDirectory => EISDIR,
             Refusal::PeerIsGone => EPIPE,
+            Refusal::HungUp => EIO,
+            Refusal::Interrupted => EINTR,
+            Refusal::StopsFirst => START_AGAIN,
         }
     }
 }

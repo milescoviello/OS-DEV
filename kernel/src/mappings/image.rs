@@ -103,6 +103,7 @@ pub fn fork(child: Process, parent: Process) -> Option<()> {
     child.replace_root(address_space::create()?);
     let copy = {
         let locked = space(parent);
+        fault::fill_shared(parent, &locked)?;
         let is_shared = share_pages(root_of(child));
         // The parent's pages can no longer be written to without a copy.
         others_forget(parent);

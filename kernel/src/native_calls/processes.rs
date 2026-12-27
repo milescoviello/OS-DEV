@@ -3,6 +3,7 @@ use core::ffi::c_int;
 
 use super::{Arguments, calls};
 use crate::files::Path;
+use crate::processes::wait::{Event, Wanted, Who};
 use crate::processes::{
     Process, activity, embedded, exec, fork, limits, names, rights, run_linux, start, start_from_file, threads, trace,
     wait,
@@ -38,17 +39,19 @@ fn wait_for_child(a: &Arguments) -> Option<c_int> {
     if a.has(1) {
         a.can_write::<c_int>(1)?;
     }
-    let id = Some(a.int(0)).filter(|&id| id > 0);
-    let ended = wait::wait(a.process?, &wait::Wanted { id, can_wait: true, stays: false }).ok()??;
-    a.write_if_wanted(1, ended.code)?;
+    let who = if a.int(0) > 0 { Who::One(a.int(0)) } else { Who::Any };
+    let ended = wait::wait(a.process?, &Wanted { who, ..Wanted::END_OF_ANY }).ok()??;
+    let Event::Ended { code, .. } = ended.event else { return None };
+    a.write_if_wanted(1, code)?;
     Some(ended.id)
 }
 
 fn wait_for_details(a: &Arguments) -> Option<()> {
+    const ENDS: c_int = 4;
     if a.has(2) {
         a.can_write::<siginfo>(2)?;
     }
-    let ended = wait::wait_for_kind(a.process?, a.int(0), a.int(1), a.int(3)).ok()?;
+    let ended = wait::wait_for_kind(a.process?, a.int(0), a.int(1), a.int(3) | ENDS).ok()?;
     a.write_if_wanted(2, wait::details(ended.as_ref()))
 }
 
