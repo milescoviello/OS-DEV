@@ -1,12 +1,13 @@
 use core::fmt::{self, Write};
 use core::hint::spin_loop;
-use core::sync::atomic::{AtomicBool, AtomicI32, AtomicU8, AtomicU32, Ordering::*};
+use core::sync::atomic::{AtomicBool, AtomicI32, AtomicU8, AtomicU32, AtomicU64, Ordering::*};
 
 pub mod selftest;
 
 use crate::{display, serial, task, text_screen, timer};
 
 const LOG_SIZE: usize = 65536;
+const MOST_LINES: usize = 2048;
 const NOBODY: i32 = i32::MIN;
 /// The holder always goes on, so this ends the wait only when its CPU stands still. Then mixed lines are better than a
 /// lost fault report.
@@ -24,6 +25,13 @@ static DESKTOP_OWNS_SCREEN: AtomicBool = AtomicBool::new(false);
 
 static LOG: [AtomicU8; LOG_SIZE] = [const { AtomicU8::new(0) }; LOG_SIZE];
 static LOGGED: AtomicU32 = AtomicU32::new(0);
+static LINES: [Line; MOST_LINES] = [const { Line { start: AtomicU32::new(0), ns: AtomicU64::new(0) } }; MOST_LINES];
+static LINES_STARTED: AtomicU32 = AtomicU32::new(0);
+
+struct Line {
+    start: AtomicU32,
+    ns: AtomicU64,
+}
 
 /// The holder is a task, not a core, so that interrupts can stay on: a line takes about 7 ms to send, and a handler
 /// that interrupts the holder counts as the holder. It is not preempted, because every CPU can be busy with a task that
@@ -84,6 +92,11 @@ impl Write for Turn {
 
 fn log(byte: u8) {
     let index = LOGGED.fetch_add(1, Relaxed) as usize;
+    if index == 0 || LOG[(index - 1) % LOG_SIZE].load(Relaxed) == b'\n' {
+        let line = &LINES[LINES_STARTED.fetch_add(1, Relaxed) as usize % MOST_LINES];
+        line.start.store(index as u32, Relaxed);
+        line.ns.store(timer::ns(), Relaxed);
+    }
     LOG[index % LOG_SIZE].store(byte, Relaxed);
 }
 
@@ -119,6 +132,17 @@ pub fn recent(most: usize) -> impl Iterator<Item = u8> {
     let end = LOGGED.load(Relaxed) as usize;
     let len = end.min(LOG_SIZE).min(most);
     (end - len..end).map(|index| LOG[index % LOG_SIZE].load(Relaxed))
+}
+
+pub fn recent_lines() -> impl Iterator<Item = (u64, impl Iterator<Item = u8>)> {
+    let end = LOGGED.load(Relaxed);
+    let first = end.saturating_sub(LOG_SIZE as u32);
+    let started = LINES_STARTED.load(Relaxed) as usize;
+    let lines = (started.saturating_sub(MOST_LINES)..started).map(|line| &LINES[line % MOST_LINES]);
+    let byte = |index: u32| LOG[index as usize % LOG_SIZE].load(Relaxed);
+    let starts = lines.map(|line| (line.start.load(Relaxed), line.ns.load(Relaxed)));
+    let whole = starts.filter(move |&(start, _)| start >= first && byte(start) != b'\n');
+    whole.map(move |(start, ns)| (ns, (start..end).map(byte).take_while(|&byte| byte != b'\n')))
 }
 
 #[cfg(test)]
