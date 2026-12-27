@@ -52,7 +52,7 @@ pub fn read(frame: &[u8], own: Address, other: Address) -> Option<Step> {
 
 /// The card gets stuck when its place in the queue moves by a multiple of 64.
 pub fn possible_first(number: u16) -> u16 {
-    if number % WINDOW == 0 { (number + 1) & HIGHEST_NUMBER } else { number }
+    if number.is_multiple_of(WINDOW) { (number + 1) & HIGHEST_NUMBER } else { number }
 }
 
 pub fn ask(own: Address, other: Address, token: u8, traffic: u8, first: u16) -> Vec<u8> {
