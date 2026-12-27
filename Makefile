@@ -179,9 +179,12 @@ $(LXROOT)/hello.c: tools/lx/hello.c
 	@cp -f $< $@
 	@echo "  STAGE   $@ (source for the in-guest COMPILE demo)"
 
+OWN_SOURCE := kernel crates programs tools/lx/Cargo.toml tools/lx/src linker.ld Cargo.toml Cargo.lock
+source_files = if git rev-parse --git-dir > /dev/null 2>&1; then git ls-files $(1); else find $(1) -type f; fi
+
 $(LXROOT)/.src-staged: linker.ld
 	@rm -rf $(LXROOT)/src && mkdir -p $(LXROOT)/src
-	@git ls-files kernel crates programs tools/lx/Cargo.toml tools/lx/src linker.ld Cargo.toml Cargo.lock | tar cf - -T - | tar xf - -C $(LXROOT)/src
+	@$(call source_files,$(OWN_SOURCE)) | tar cf - -T - | tar xf - -C $(LXROOT)/src
 	@cd $(LXROOT)/src && git init -q -b main && git add -A && \
 	   git -c user.name='OS-DEV' -c user.email='osdev@localhost' -c commit.gpgsign=false commit -q \
 	       -m 'OS-DEV kernel source as staged into the guest volume' && git repack -adq
@@ -200,7 +203,7 @@ $(SELF)/disk.img: $(KERNEL) tools/lx/build-kernel.sh tools/stage-linux-tool.sh
 	    xargs cp -Lt $(SELF)/root/usr/lib64
 	@for target in x86_64-unknown-none x86_64-unknown-linux-gnu; do \
 	    cp -r $(RUST_HOME)/lib/rustlib/$$target $(SELF)/root/opt/rust/lib/rustlib/; done
-	@git ls-files kernel crates programs tools/lx/Cargo.toml tools/lx/src tests/recorded tools/gen_ksyms.sh tools/lx/build-kernel.sh linker.ld Cargo.toml Cargo.lock | \
+	@$(call source_files,$(OWN_SOURCE) tests/recorded tools/gen_ksyms.sh tools/lx/build-kernel.sh) | \
 	    tar cf - -T - | tar xf - -C $(SELF)/root/src
 	@cp $(USER_ELFS) $(SELF)/root/src/build/
 	@truncate -s 3G $@ && tools/make-ext2.sh $(SELF)/root $@ $(MKE2FS_FLAGS)
