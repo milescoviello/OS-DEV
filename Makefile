@@ -49,7 +49,7 @@ TESTAUDIOFLAGS := -device AC97,audiodev=snd0 -audiodev none,id=snd0
 HDAAUDIOFLAGS := -device intel-hda -device hda-output,audiodev=snd0 -audiodev $(AUDIODEV),id=snd0
 TESTHDAFLAGS := -device intel-hda -device hda-output,audiodev=snd0 -audiodev none,id=snd0
 
-.PHONY: all usb loadeddisktest nextkerneltest stackusagetest guestlogintest nodetest selfhosttest linuxabitest run run-rtl8139 run-virtio-net run-hda test rtl8139test virtionettest virtioblktest virtiorngtest virtioconsoletest nvmetest floppytest parttest blockdevtest raidtest nodisktest ahcitest atapitest atalba48test idedmatest virtiogputest rendernodetest svgatest firstkeystest usbstoragetest usbkbdtest ehcitest xhcitest usblatetest usbsecondtest usbroottest usbplugtest latenettest lockuptest busmastertest filesinusetest desktoptest ipctest hdatest httpdtest lxinettest claudetest waylandtest firefoxtest firefoxpagetest lanreachabletest claudebashtest firefoxonscreentest faultvaddrtest readerstest check check-all clean
+.PHONY: all usb loadeddisktest nextkerneltest stackusagetest guestlogintest nodetest selfhosttest linuxabitest run run-rtl8139 run-virtio-net run-hda test rtl8139test virtionettest virtioblktest virtiorngtest virtioconsoletest nvmetest floppytest parttest blockdevtest raidtest nodisktest ahcitest atapitest atalba48test idedmatest virtiogputest rendernodetest svgatest firstkeystest usbstoragetest usbkbdtest ehcitest xhcitest usblatetest usbsecondtest usbroottest usbplugtest sdcardtest latenettest lockuptest busmastertest filesinusetest desktoptest ipctest hdatest httpdtest lxinettest claudetest waylandtest firefoxtest firefoxpagetest lanreachabletest claudebashtest firefoxonscreentest faultvaddrtest readerstest check check-all clean
 
 all: $(KERNEL) $(DISK)
 
@@ -511,6 +511,9 @@ usbroottest: $(KERNEL) $(DISK)
 usbplugtest: $(KERNEL) $(DISK)
 	@tests/run-usb-plug-tests.sh
 
+sdcardtest: $(KERNEL) $(DISK)
+	@tests/run-sd-card-tests.sh
+
 filesinusetest: $(KERNEL) $(DISK)
 	@tests/run-files-in-use-tests.sh
 
@@ -616,7 +619,7 @@ usb: $(KERNEL) $(DISK) $(LINUX_IMG)
 	    $(if $(LINUX_IMG),'menuentry "OS-DEV with Linux programs" --id memory {' \
 	        'multiboot2 (memdisk)/boot/kernel32.elf lxdesktop $(USB_OPTIONS)' \
 	        'module2 /osdev/boot.img' \
-	        'echo "Loading the Linux programs into memory. Nothing moves until they are there."' \
+	        'echo "Loading the Linux programs into memory. This takes some minutes and nothing moves until then."' \
 	        'module2 /osdev/linux.img' 'echo "Starting."' '}') \
 	    'menuentry "OS-DEV" {' 'multiboot2 (memdisk)/boot/kernel32.elf nodisk netcon' 'module2 /osdev/boot.img' '}' \
 	    'search --no-floppy --label --set=stick osdev-root' \
@@ -696,7 +699,7 @@ HOST_SUITES := xkbtest ext2test programtest
 GUEST_SUITES := stackusagetest guestlogintest waylandtest browsertest gfxtest desktoptest httpdtest usbkbdtest lxinettest boottest featuretest kstacktest ustacktest wxtest smeptest smpthreadtest smpschedtest \
 	journalguesttest fatjournaltest netcontest gdbstubtest loadeddisktest nextkerneltest efitest rtl8139test virtionettest virtioblktest virtiorngtest \
 	virtioconsoletest nvmetest floppytest parttest blockdevtest raidtest nodisktest ahcitest atapitest atalba48test idedmatest \
-	virtiogputest rendernodetest svgatest firstkeystest usbstoragetest ehcitest xhcitest usblatetest usbsecondtest usbroottest usbplugtest latenettest lockuptest busmastertest filesinusetest hdatest ipctest faultvaddrtest readerstest linuxabitest
+	virtiogputest rendernodetest svgatest firstkeystest usbstoragetest ehcitest xhcitest usblatetest usbsecondtest usbroottest usbplugtest sdcardtest latenettest lockuptest busmastertest filesinusetest hdatest ipctest faultvaddrtest readerstest linuxabitest
 
 programtest: $(USER_ELFS)
 	@$(CARGO_BUILD) run -p playback --release --target-dir $(CARGO_OUT) -- check tests/programs.txt $(BUILD) tests/recorded/programs.txt
