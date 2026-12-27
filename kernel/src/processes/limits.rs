@@ -3,6 +3,7 @@ use core::fmt::{self, Write};
 
 use super::{MOST, Process};
 use crate::lock::Lock;
+use crate::{descriptors, mappings};
 
 const UNLIMITED: u64 = u64::MAX;
 
@@ -29,11 +30,42 @@ const ALL: [(Limit, &str); 8] = [
     (Limit::LockedMemory, "RLIMIT_MEMLOCK"),
     (Limit::Core, "RLIMIT_CORE"),
 ];
-const PLACES: usize = Limit::Memory as usize + 1;
+const LINUX_NAMES: [(&str, &str); 16] = [
+    ("cpu time", "seconds"),
+    ("file size", "bytes"),
+    ("data size", "bytes"),
+    ("stack size", "bytes"),
+    ("core file size", "bytes"),
+    ("resident set", "bytes"),
+    ("processes", "processes"),
+    ("open files", "files"),
+    ("locked memory", "bytes"),
+    ("address space", "bytes"),
+    ("file locks", "locks"),
+    ("pending signals", "signals"),
+    ("msgqueue size", "bytes"),
+    ("nice priority", ""),
+    ("realtime priority", ""),
+    ("realtime timeout", "us"),
+];
+const PLACES: usize = LINUX_NAMES.len();
 
-type Limits = [u64; PLACES];
+#[derive(Clone, Copy)]
+struct Limits {
+    now: [u64; PLACES],
+    highest: [u64; PLACES],
+}
 
-static LIMITS: [Lock<Limits>; MOST] = [const { Lock::new([UNLIMITED; PLACES]) }; MOST];
+impl Limits {
+    const NONE: Self = Self { now: [UNLIMITED; PLACES], highest: [UNLIMITED; PLACES] };
+}
+
+pub enum NotSet {
+    Wrong,
+    TooHigh,
+}
+
+static LIMITS: [Lock<Limits>; MOST] = [const { Lock::new(Limits::NONE) }; MOST];
 
 fn limits(process: Process) -> &'static Lock<Limits> {
     &LIMITS[process.slot()]
@@ -43,18 +75,44 @@ fn known(number: c_int) -> Option<Limit> {
     ALL.iter().map(|(limit, _)| *limit).find(|limit| *limit as c_int == number)
 }
 
-/// `u64::MAX` if there is none.
 pub fn get(process: Process, limit: Limit) -> u64 {
-    limits(process).lock()[limit as usize]
+    limits(process).lock().now[limit as usize]
 }
 
-/// Like the C did, 0 also means that there is no limit.
 pub fn set(process: Process, limit: Limit, value: u64) -> u64 {
-    core::mem::replace(&mut limits(process).lock()[limit as usize], if value == 0 { UNLIMITED } else { value })
+    core::mem::replace(&mut limits(process).lock().now[limit as usize], if value == 0 { UNLIMITED } else { value })
 }
 
 pub fn start(process: Process) {
-    *limits(process).lock() = [UNLIMITED; PLACES];
+    *limits(process).lock() = Limits::NONE;
+}
+
+fn of_this_kernel(place: usize) -> u64 {
+    const STACK: usize = 3;
+    const PROCESSES: usize = Limit::Processes as usize;
+    const FILES: usize = Limit::Files as usize;
+    match place {
+        STACK => mappings::STACK.end - mappings::STACK.start,
+        PROCESSES => MOST as u64,
+        FILES => descriptors::MOST as u64,
+        _ => UNLIMITED,
+    }
+}
+
+pub fn both(process: Process, number: c_int) -> Option<[u64; 2]> {
+    let place = usize::try_from(number).ok().filter(|&place| place < PLACES)?;
+    let limits = limits(process).lock();
+    Some([limits.now[place], limits.highest[place]].map(|limit| limit.min(of_this_kernel(place))))
+}
+
+pub fn set_both(process: Process, number: c_int, [now, highest]: [u64; 2]) -> Result<(), NotSet> {
+    let place = usize::try_from(number).ok().filter(|&place| place < PLACES && now <= highest).ok_or(NotSet::Wrong)?;
+    if highest > of_this_kernel(place) {
+        return Err(NotSet::TooHigh);
+    }
+    let mut limits = limits(process).lock();
+    (limits.now[place], limits.highest[place]) = (now, highest);
+    Ok(())
 }
 
 pub fn fork(child: Process, parent: Process) {
@@ -62,7 +120,24 @@ pub fn fork(child: Process, parent: Process) {
     *limits(child).lock() = copy;
 }
 
+fn print_for_linux(process: Process, out: &mut impl Write) -> fmt::Result {
+    writeln!(out, "{:<26}{:<21}{:<21}{:<10}", "Limit", "Soft Limit", "Hard Limit", "Units")?;
+    (0..).zip(LINUX_NAMES).try_for_each(|(number, (name, unit))| {
+        write!(out, "Max {name:<22}")?;
+        for limit in both(process, number).unwrap_or([UNLIMITED; 2]) {
+            match limit {
+                UNLIMITED => write!(out, "{:<21}", "unlimited")?,
+                limit => write!(out, "{limit:<21}")?,
+            }
+        }
+        writeln!(out, "{unit:<10}")
+    })
+}
+
 pub fn print(process: Process, out: &mut impl Write) -> fmt::Result {
+    if process.is_linux() {
+        return print_for_linux(process, out);
+    }
     writeln!(out, "Limit           Value")?;
     ALL.iter().try_for_each(|(limit, name)| match get(process, *limit) {
         UNLIMITED => writeln!(out, "{name:<16}unlimited"),

@@ -2,9 +2,12 @@ use alloc::vec::Vec;
 use core::sync::atomic::{AtomicU64, Ordering::Relaxed};
 
 use super::errors::*;
+use super::permissions::check;
+use super::status::Status;
 use super::{Arguments, calls, paths};
 use crate::descriptors::programs::name_of;
 use crate::files::{self, Path};
+use crate::processes::identity::{self, RUN};
 use crate::processes::{Process, exec, tracees};
 use crate::{log, task, timer, user};
 
@@ -77,18 +80,30 @@ fn execute_at(a: &mut Arguments) -> Result<(), Errno> {
 
 fn execute(a: &mut Arguments, path: Path, arguments_at: usize) -> Result<(), Errno> {
     let process = a.process()?;
+    let who = identity::of(process);
+    check(&who, &Status::of_path(path.bytes(), true)?, RUN)?;
     let (arguments, variables) = (texts(a.word(arguments_at))?, texts(a.word(arguments_at + 1))?);
-    let (path, arguments) = follow_scripts(process, path, arguments)?;
-    let shown = path.bytes().escape_ascii();
-    if path.bytes().windows(6).any(|part| part == b"claude") {
+    let (program, arguments) = follow_scripts(process, path.clone(), arguments)?;
+    let program = if paths::is_made_by_the_kernel(program.bytes()) { program } else { paths::without_links(program)? };
+    let status = Status::of_path(program.bytes(), true)?;
+    check(&who, &status, RUN)?;
+    let who = if tracees::is_traced() && !who.is_root() {
+        who
+    } else {
+        who.for_program(status.owners(), status.permissions())
+    };
+    let shown = program.bytes().escape_ascii();
+    if program.bytes().windows(6).any(|part| part == b"claude") {
         CLAUDE_STARTED_MS.store(timer::ms(), Relaxed);
     }
     log!("[exec] pid {} -> {shown} ({} arguments)", process.id(), arguments.len());
     let id = task::id();
-    exec::linux(process, path.bytes(), arguments, variables, a.registers()).ok_or_else(|| {
-        log!("[linux] pid {} could not run {shown}", process.id());
-        ENOEXEC
-    })?;
+    exec::linux(process, who, [path.bytes(), program.bytes()], arguments, variables, a.registers()).ok_or_else(
+        || {
+            log!("[linux] pid {} could not run {shown}", process.id());
+            ENOEXEC
+        },
+    )?;
     if tracees::is_traced() {
         tracees::show_program(id);
     }

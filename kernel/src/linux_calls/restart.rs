@@ -1,4 +1,5 @@
 use super::errors::*;
+use super::permissions::check_root;
 use super::{Arguments, calls};
 use crate::acpi;
 use crate::descriptors::programs::path_of;
@@ -55,6 +56,6 @@ fn restart(a: &Arguments) -> Result<(), Errno> {
 }
 
 calls! {
-    reboot 169 |a| => restart(a)?;
-    kexec_file_load 320 |a| => load(a)?;
+    reboot 169 |a| => { check_root(a.process()?)?; restart(a)? };
+    kexec_file_load 320 |a| => { check_root(a.process()?)?; load(a)? };
 }

@@ -1,6 +1,8 @@
 use crate::files::open_path::OpenPath;
 use alloc::sync::Arc;
 
+use super::heap::HEAP;
+use super::unmap::drop_pages;
 use super::*;
 use crate::descriptors::pcm::Device;
 use crate::ipc::shared_memory;
@@ -20,6 +22,16 @@ pub enum At {
 }
 
 pub const ANYWHERE: At = At::Anywhere { align: PAGE };
+
+/// The heap, the stack and the page with the time have fixed places, and above those the first tables can be the
+/// kernel's.
+const LOW: Range<u64> = 0x1_0000..0x8000_0000;
+const FIXED: Range<u64> = HEAP.start..STACK.end;
+
+fn is_open(range: &Range<u64>) -> bool {
+    let is_in = |area: &Range<u64>| area.start <= range.start && range.end <= area.end;
+    is_in(&AREA) || is_in(&LOW) && (range.end <= FIXED.start || range.start >= FIXED.end)
+}
 
 impl Space {
     pub fn may_grow(&self, process: Process, more: u64) -> bool {
@@ -48,11 +60,14 @@ impl Space {
             At::IfFree(start) | At::Exactly(start) => start,
         };
         let range = start..start.checked_add(len)?;
-        if start % PAGE != 0 || range.start < AREA.start || range.end > AREA.end {
+        if start % PAGE != 0 || !is_open(&range) {
             return None;
         }
         if let At::Exactly(_) = at {
             self.unmap(process, &range).ok()?;
+            if range.end <= LOW.end {
+                drop_pages(process, range.clone());
+            }
         }
         let mut mapping = Mapping::new(range, content, READ | WRITE);
         prepare(&mut mapping);

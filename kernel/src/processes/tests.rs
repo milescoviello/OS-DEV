@@ -1,6 +1,7 @@
 use std::sync::{MutexGuard, PoisonError};
 
 use super::*;
+use crate::processes::identity::Identity;
 use crate::processes::stack::{Facts, build};
 
 pub fn take_turn() -> MutexGuard<'static, ()> {
@@ -53,8 +54,15 @@ fn text(stack: &[u8], start: u64, address: u64) -> &[u8] {
 #[test]
 fn a_linux_program_finds_its_arguments_and_facts() {
     const END: u64 = 0x5100_1000;
-    let facts =
-        Facts { headers: 0x4000_0040, header_size: 56, header_count: 9, base: 0xB000_0000, entry: 77, random: [5; 16] };
+    let facts = Facts {
+        headers: 0x4000_0040,
+        header_size: 56,
+        header_count: 9,
+        base: 0xB000_0000,
+        entry: 77,
+        random: [5; 16],
+        who: &Identity::ROOT,
+    };
     for count in 0..5 {
         let arguments = &[&b"/bin/sh"[..], b"-c", b"", b"echo a b", b"x"][..count];
         let variables = [&b"PATH=/bin"[..], b"EMPTY="];

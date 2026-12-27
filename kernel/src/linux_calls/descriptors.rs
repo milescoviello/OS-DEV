@@ -1,7 +1,8 @@
+use alloc::vec::Vec;
 use core::ffi::c_int;
 
 use super::errors::*;
-use super::files::{APPEND, CLOSE_AT_EXEC, DO_NOT_WAIT, READ_AND_WRITE, WRITE_ONLY};
+use super::files::{APPEND, CLOSE_AT_EXEC, DO_NOT_WAIT, READ_AND_WRITE, SIGNALS_CHANGES, WRITE_ONLY};
 use super::{Arguments, calls};
 use crate::descriptors::programs::{self as open_files, Sort, State, set_ends_at_exec, set_waits, sort};
 use crate::descriptors::{Refusal, transfer};
@@ -194,19 +195,47 @@ fn flags(number: c_int) -> Result<c_int, Errno> {
     };
     let appends = if access.appends { APPEND } else { 0 };
     let does_not_wait = if open_files::waits(number) { 0 } else { DO_NOT_WAIT };
-    Ok((how | appends | does_not_wait) as c_int)
+    let signals = if open_files::signals_changes(number) { SIGNALS_CHANGES } else { 0 };
+    Ok((how | appends | does_not_wait | signals) as c_int)
 }
 
 fn control(a: &Arguments) -> Result<c_int, Errno> {
     const FLAGS: c_int = 3;
     const SET_FLAGS: c_int = 4;
+    const SET_OWNER: c_int = 8;
+    const OWNER: c_int = 9;
+    const SET_OWNER_AND_KIND: c_int = 15;
+    const OWNER_AND_KIND: c_int = 16;
+    const PROCESS: c_int = 1;
+    const GROUP: c_int = 2;
     const ADD_SEALS: c_int = 1033;
     const SEALS: c_int = 1034;
     let (number, command) = (a.int(0), a.int(1));
     match command {
         FLAGS => flags(number),
         SET_FLAGS => {
+            open_files::set_signals_changes(number, a.flag(2, SIGNALS_CHANGES))
+                .ok_or_else(|| missing(number, EINVAL))?;
             set_waits(number, !a.flag(2, DO_NOT_WAIT));
+            Ok(0)
+        }
+        OWNER => open_files::owner(number).ok_or(EBADF),
+        SET_OWNER => {
+            open_files::set_owner(number, a.int(2)).ok_or(EBADF)?;
+            Ok(0)
+        }
+        OWNER_AND_KIND => {
+            let owner = open_files::owner(number).ok_or(EBADF)?;
+            a.write(2, if owner < 0 { [GROUP, -owner] } else { [PROCESS, owner] })?;
+            Ok(0)
+        }
+        SET_OWNER_AND_KIND => {
+            let owner = match a.read::<[c_int; 2]>(2)? {
+                [PROCESS, id] => id,
+                [GROUP, id] => -id,
+                _ => return Err(EINVAL),
+            };
+            open_files::set_owner(number, owner).ok_or(EBADF)?;
             Ok(0)
         }
         ADD_SEALS | SEALS => {
@@ -238,6 +267,57 @@ fn send_file(a: &Arguments) -> Result<i64, Errno> {
         a.write(2, offset)?;
     }
     Ok(sent)
+}
+
+fn copy_part(a: &Arguments, starts: [Option<u64>; 2], done: usize, part: &mut [u8]) -> Result<usize, Errno> {
+    let (from, to) = (a.int(0), a.int(2));
+    let at = starts.map(|start| start.map(|start| start.saturating_add(done as u64).cast_signed()));
+    let len = match at[0] {
+        Some(at) => open_files::read_at(from, part, at).ok_or(EIO)?,
+        None => transfer::read_part(from, part, true)?,
+    };
+    match at[1] {
+        _ if len == 0 => Ok(0),
+        Some(at) => write_at(to, &part[..len], at),
+        None => write(to, &part[..len]),
+    }
+}
+
+fn copy_file_range(a: &Arguments) -> Result<usize, Errno> {
+    const PART: usize = 64 * 1024;
+    if a.has(5) {
+        return Err(EINVAL);
+    }
+    let access = [a.int(0), a.int(2)].map(|number| open_files::access(number).filter(|_| is_file(number)));
+    let [Some(from), Some(to)] = access else { return Err(missing(a.int(0), missing(a.int(2), EINVAL))) };
+    if !from.may_read || !to.may_write || to.appends {
+        return Err(EBADF);
+    }
+    let start = |at: usize| if a.has(at) { a.read::<u64>(at).map(Some) } else { Ok(None) };
+    let (starts, len) = ([start(1)?, start(3)?], length(a, 4)?);
+    let mut part = Vec::new();
+    part.try_reserve_exact(PART.min(len)).map_err(|_| ENOMEM)?;
+    part.resize(PART.min(len), 0);
+    let mut done = 0;
+    while done < len {
+        let room = part.len().min(len - done);
+        match copy_part(a, starts, done, &mut part[..room]) {
+            Ok(0) => break,
+            Ok(copied) => done += copied,
+            Err(error) if done == 0 => return Err(error),
+            Err(_) => break,
+        }
+    }
+    for (at, start) in [1, 3].into_iter().zip(starts) {
+        if let Some(start) = start {
+            a.write(at, start + done as u64)?;
+        }
+    }
+    Ok(done)
+}
+
+fn is_file(number: c_int) -> bool {
+    matches!(sort(number), Some(Sort::File))
 }
 
 fn new_memory_file(a: &Arguments) -> Result<c_int, Errno> {
@@ -294,9 +374,9 @@ fn new_event(a: &Arguments, flags: u64) -> Result<c_int, Errno> {
     open_files::new_event(a.word(0) as u32, own).ok_or(EMFILE)
 }
 
-fn new_watches(a: &Arguments) -> Result<c_int, Errno> {
+fn new_watches(flags: u64) -> Result<c_int, Errno> {
     let number = open_files::new_watches().ok_or(EMFILE)?;
-    set_flags(number, a.word(0));
+    set_flags(number, flags);
     Ok(number)
 }
 
@@ -327,6 +407,7 @@ calls! {
     syncfs 306 |a| => flush(a)?;
     readahead 187 |_a| => ();
     fadvise64 221 |_a| => ();
+    inotify_init 253 |_a| => new_watches(0)?;
     inotify_add_watch 254 |a| => open_files::watch_path(a.int(0), a.path(1)?.bytes(), a.word(2) as u32).ok_or(ENOENT)?;
     inotify_rm_watch 255 |a| => open_files::stop_watching(a.int(0), a.int(1)).ok_or(EINVAL)?;
     eventfd 284 |a| => new_event(a, 0)?;
@@ -334,10 +415,11 @@ calls! {
     eventfd2 290 |a| => new_event(a, a.word(1))?;
     dup3 292 |a| => duplicate_to(a)?;
     pipe2 293 |a| => open_pipe(a, a.word(1))?;
-    inotify_init1 294 |a| => new_watches(a)?;
+    inotify_init1 294 |a| => new_watches(a.word(0))?;
     preadv 295 |a| => read_parts(a, Some(a.signed(3)))?;
     pwritev 296 |a| => write_parts(a, Some(a.signed(3)))?;
     memfd_create 319 |a| => new_memory_file(a)?;
+    copy_file_range 326 |a| => copy_file_range(a)?;
     preadv2 327 |a| => read_parts(a, Some(a.signed(3)))?;
     pwritev2 328 |a| => write_parts(a, Some(a.signed(3)))?;
     pidfd_open 434 |a| => open_files::open_process(a.int(0)).ok_or(ESRCH)?;

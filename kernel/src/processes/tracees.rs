@@ -7,7 +7,7 @@ use core::sync::atomic::{AtomicU32, Ordering::*};
 pub use state::{Details, REGISTERS, details_of};
 
 use super::wait::{self, Event, Wanted, Who};
-use super::{Process, TASKS_STAY};
+use super::{Process, TASKS_STAY, trace};
 use crate::cpu::Registers;
 use crate::lock::Lock;
 use crate::signals::{self, Signal};
@@ -288,8 +288,9 @@ pub fn before_call(registers: &mut Registers) -> bool {
 }
 
 pub fn after_call(registers: &mut Registers) {
+    let was_shown = with_own(|own| own.call.is_some()).unwrap_or(false);
     match with_own(|own| own.goes) {
-        Some(Goes::ToNextCall) => stop_at_call(Part::AfterCall),
+        Some(Goes::ToNextCall) if was_shown => stop_at_call(Part::AfterCall),
         Some(Goes::OneStep) => show_step(registers),
         _ => {}
     }
@@ -482,7 +483,7 @@ pub fn attach(tracer: Process, id: c_int) -> Result<(), Refused> {
     let (process, task) = find_task(id).filter(|(process, _)| process.is_linux()).ok_or(Refused::NotThere)?;
     // SAFETY: the task stays while the lock is held, and only fields that are atomic or its own number are used.
     let task = unsafe { &mut *task };
-    if process == tracer || mark_of(task).load(Acquire) != 0 {
+    if process == tracer || mark_of(task).load(Acquire) != 0 || !trace::may_look_into(tracer, process) {
         return Err(Refused::NotAllowed);
     }
     tracees.try_reserve(1).map_err(|_| Refused::NotAllowed)?;

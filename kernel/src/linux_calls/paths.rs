@@ -2,6 +2,7 @@ use alloc::vec::Vec;
 use core::sync::atomic::{AtomicU32, Ordering::Relaxed};
 
 use super::errors::{ELOOP, ENAMETOOLONG, ENOENT, ENOMEM, ENOTDIR, Errno};
+use super::permissions::check_way;
 use crate::descriptors::programs::path_of;
 use crate::files::{self, Path};
 use crate::log;
@@ -116,10 +117,18 @@ fn target_of_link(link: &[u8]) -> Option<Path> {
 /// What is open keeps this name. With a `..` in it, it would lead nowhere once the directory before that is removed,
 /// as when `rm -r` goes back up from a deep directory.
 pub fn without_ups(path: Path) -> Result<Path, Errno> {
+    resolve(path, false, &|_| Ok(()))
+}
+
+pub fn without_links(path: Path) -> Result<Path, Errno> {
+    resolve(path, true, &|_| Ok(()))
+}
+
+pub fn resolve(path: Path, follows_all: bool, may_pass: &dyn Fn(&[u8]) -> Result<(), Errno>) -> Result<Path, Errno> {
     const MOST_LINKS: usize = 40;
     let (mut path, mut links) = (path, 0);
     'again: loop {
-        if !has_dots(path.bytes()) {
+        if !follows_all && !has_dots(path.bytes()) {
             return Ok(path);
         }
         let mut done: Vec<u8> = Vec::new();
@@ -127,22 +136,28 @@ pub fn without_ups(path: Path) -> Result<Path, Errno> {
         let mut rest = path.bytes();
         while let Some(name) = rest.split(|&byte| byte == b'/').next().filter(|_| !rest.is_empty()) {
             rest = rest.get(name.len() + 1..).unwrap_or_default();
-            match name {
-                b"" | b"." => continue,
-                b".." => {}
-                name => {
-                    done.push(b'/');
-                    done.extend_from_slice(name);
-                    continue;
-                }
+            let goes_up = name == b"..";
+            if matches!(name, b"" | b".") {
+                continue;
             }
-            if let Some(target) = target_of_link(&done) {
+            if !done.is_empty() {
+                may_pass(&done)?;
+            }
+            if !goes_up {
+                done.push(b'/');
+                done.extend_from_slice(name);
+            }
+            let target = if goes_up || follows_all { target_of_link(&done) } else { None };
+            if let Some(target) = target {
                 links += 1;
                 if links > MOST_LINKS {
                     return Err(ELOOP);
                 }
-                path = join(&[target.bytes(), b"/../", rest])?;
+                path = join(&[target.bytes(), if goes_up { b"/../" } else { b"/" }, rest])?;
                 continue 'again;
+            }
+            if !goes_up {
+                continue;
             }
             let (status, _) = files::status(&done, false).map_err(|_| ENOENT)?;
             status.is_directory().then_some(()).ok_or(ENOTDIR)?;
@@ -155,7 +170,9 @@ pub fn without_ups(path: Path) -> Result<Path, Errno> {
 }
 
 pub fn translate(process: Process, name: &[u8]) -> Result<Path, Errno> {
-    into_what_the_kernel_makes(translate_as_written(process, name)?)
+    let path = into_what_the_kernel_makes(translate_as_written(process, name)?)?;
+    check_way(process, &path)?;
+    Ok(path)
 }
 
 /// Linux programs see the second disk as their root.
@@ -191,7 +208,10 @@ pub fn translate_at(process: Process, directory: i32, name: &[u8]) -> Result<Pat
     match path_of(directory) {
         Some(directory) => {
             let slash: &[u8] = if directory.bytes().ends_with(b"/") { b"" } else { b"/" };
-            into_what_the_kernel_makes(without_slashes(join(&[directory.bytes(), slash, without_dots(name)])?.bytes())?)
+            let path = join(&[directory.bytes(), slash, without_dots(name)])?;
+            let path = into_what_the_kernel_makes(without_slashes(path.bytes())?)?;
+            check_way(process, &path)?;
+            Ok(path)
         }
         None => translate(process, name),
     }

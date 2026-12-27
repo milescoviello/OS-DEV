@@ -4,6 +4,7 @@ use core::sync::atomic::{AtomicI32, Ordering::*};
 
 use super::embedded::find;
 use super::exec::first_registers;
+use super::identity::Identity;
 use super::load::{self, File, Loaded, copy};
 use super::names::ROOM_FOR_ARGUMENT;
 use super::{Process, Stage, end, names, rights, threads, waiting_windows};
@@ -56,7 +57,6 @@ struct Wishes {
     directory: Option<Path>,
 }
 
-/// What the kernel's command line adds for Linux programs.
 static WISHES: Lock<Wishes> = Lock::new(Wishes { for_all: Vec::new(), for_next: Vec::new(), directory: None });
 static LAST: AtomicI32 = AtomicI32::new(0);
 
@@ -165,7 +165,7 @@ fn start_linux(path: &[u8], arguments: &[&[u8]], argument: &[u8], caller: Caller
     let variables: Vec<&[u8]> = VARIABLES.into_iter().chain(graphics).chain(wishes).collect();
 
     let file = File::open(path)?;
-    let loaded = load::linux(&file, &arguments, &variables)?;
+    let loaded = load::linux(&file, &Identity::ROOT, &arguments, &variables)?;
     start(loaded, file.stored(), &Plan { caller, linux_directory: Some(directory), ..Plan::new(path, argument) })
 }
 
@@ -173,7 +173,6 @@ pub fn from_file(path: &[u8]) -> Option<()> {
     start_native(&load::read_whole(path)?, &Plan::new(path, b"")).map(|_| ())
 }
 
-/// What the program prints goes to the window of the one that starts it.
 pub fn linux_for(path: &[u8], arguments: &[&[u8]], starter: Process) -> Option<Process> {
     start_linux(path, arguments, b"", Caller { shown_in: Some(starter), parent: starter.id() })
 }

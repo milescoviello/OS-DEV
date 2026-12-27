@@ -130,7 +130,7 @@ fn act_by_default(process: Process, signal: Signal, is_own: bool) -> Outcome {
     }
 }
 
-fn raise(process: Process, signal: Signal) -> Outcome {
+pub fn raise(process: Process, signal: Signal) -> Outcome {
     if stop_or_continue(process, signal, "") {
         return Outcome::Done;
     }

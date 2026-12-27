@@ -1,7 +1,7 @@
 use alloc::vec::Vec;
 use core::ops::Deref;
 
-use super::errors::{EFAULT, ENAMETOOLONG, ESRCH, Errno};
+use super::errors::{EFAULT, ENAMETOOLONG, ENOENT, ESRCH, Errno};
 use super::paths;
 use crate::cpu::Registers;
 use crate::files::Path;
@@ -44,12 +44,17 @@ impl<'a> Arguments<'a> {
             .ok_or_else(|| if user::is_range_ready(start, LONGEST_NAME as u64) { ENAMETOOLONG } else { EFAULT })
     }
 
+    /// An empty name is no name. Shell scripts count on that when they look for a program that is not installed.
+    fn name(&self, at: usize) -> Result<Vec<u8>, Errno> {
+        Some(self.text(at)?).filter(|name| !name.is_empty()).ok_or(ENOENT)
+    }
+
     pub fn path(&self, at: usize) -> Result<Path, Errno> {
-        paths::translate(self.process()?, &self.text(at)?)
+        paths::translate(self.process()?, &self.name(at)?)
     }
 
     pub fn path_at(&self, directory_at: usize, name_at: usize) -> Result<Path, Errno> {
-        paths::translate_at(self.process()?, self.int(directory_at), &self.text(name_at)?)
+        paths::translate_at(self.process()?, self.int(directory_at), &self.name(name_at)?)
     }
 
     pub fn input(&self, at: usize, len: usize) -> Result<Input, Errno> {

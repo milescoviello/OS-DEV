@@ -88,7 +88,9 @@ pub fn add_task(process: Process, start: Registers) -> Option<&'static mut Task>
         // SAFETY: no task has it.
         drop(unsafe { Box::from_raw(start) });
     }
-    new
+    let new = new?;
+    new.set_nice(task::nice());
+    Some(new)
 }
 
 /// `prepare` changes the thread before it runs.
@@ -194,16 +196,40 @@ fn release_held_locks(process: Process, own: &Task) -> Option<()> {
     Some(())
 }
 
-pub fn exit() -> ! {
+fn let_go(process: Process) {
     let own = running();
-    futex::forget(own);
+    release_held_locks(process, own);
+    if own.clear_child_tid != 0 {
+        futex::clear_and_wake(process, own.clear_child_tid);
+    }
+}
+
+pub fn exit_with(code: c_int) -> ! {
     if let Some(process) = Process::current() {
-        release_held_locks(process, own);
-        if own.clear_child_tid != 0 {
-            futex::clear_and_wake(process, own.clear_child_tid);
-        }
+        process.0.exit_code.store(code, Relaxed);
+    }
+    exit()
+}
+
+pub fn exit() -> ! {
+    futex::forget(running());
+    if let Some(process) = Process::current() {
+        let_go(process);
+        process.wake();
     }
     task::exit()
+}
+
+/// The first thread is the process for everybody else, so it stays until the others have ended. The code of the last one
+/// counts.
+pub fn end_first(process: Process, code: c_int) -> c_int {
+    const LOOK_AGAIN_MS: u64 = 20;
+    process.0.exit_code.store(code, Relaxed);
+    let_go(process);
+    while process.has_more_threads() && !process.is_ending() {
+        with_interrupts(|| task::sleep_until_woken(LOOK_AGAIN_MS));
+    }
+    process.0.exit_code.load(Relaxed)
 }
 
 fn join(process: Process, id: c_int) -> Option<()> {
@@ -247,23 +273,44 @@ pub struct NewThread {
     pub id_for_parent: u64,
     pub id_for_child: u64,
     pub thread_pointer: u64,
+    pub descriptor_for_parent: u64,
+}
+
+impl NewThread {
+    fn has(&self, flag: u64) -> bool {
+        self.flags & flag != 0
+    }
+
+    pub fn place_in_parent(&self) -> Option<u64> {
+        const TELL_PARENT: u64 = 0x10_0000;
+        self.has(TELL_PARENT).then_some(self.id_for_parent)
+    }
+
+    pub fn place_in_child(&self) -> Option<u64> {
+        const TELL_CHILD: u64 = 0x100_0000;
+        self.has(TELL_CHILD).then_some(self.id_for_child)
+    }
+
+    pub fn place_for_descriptor(&self) -> Option<u64> {
+        const OPEN_CHILD: u64 = 0x1000;
+        self.has(OPEN_CHILD).then_some(self.descriptor_for_parent)
+    }
+
+    pub fn place_to_clear(&self) -> u64 {
+        const CLEAR_AT_EXIT: u64 = 0x20_0000;
+        if self.has(CLEAR_AT_EXIT) { self.id_for_child } else { 0 }
+    }
 }
 
 pub fn start_linux(process: Process, caller: &Registers, new: &NewThread) -> Option<c_int> {
     const SET_THREAD_POINTER: u64 = 0x8_0000;
-    const TELL_PARENT: u64 = 0x10_0000;
-    const CLEAR_AT_EXIT: u64 = 0x20_0000;
-    const TELL_CHILD: u64 = 0x100_0000;
-    let has = |flag| new.flags & flag != 0;
     thread_pointer::is_allowed(new.thread_pointer).then_some(())?;
     start(process, Registers { rsp: new.stack, ..*caller }, |task| {
         task.gs_base = running().gs_base;
-        task.fs_base = if has(SET_THREAD_POINTER) { new.thread_pointer } else { running().fs_base };
-        task.clear_child_tid = if has(CLEAR_AT_EXIT) { new.id_for_child } else { 0 };
-        for (flag, address) in [(TELL_CHILD, new.id_for_child), (TELL_PARENT, new.id_for_parent)] {
-            if has(flag) {
-                user::write(address, &task.id.to_ne_bytes());
-            }
+        task.fs_base = if new.has(SET_THREAD_POINTER) { new.thread_pointer } else { running().fs_base };
+        task.clear_child_tid = new.place_to_clear();
+        for place in [new.place_in_child(), new.place_in_parent()].into_iter().flatten() {
+            user::write(place, &task.id.to_ne_bytes());
         }
     })
 }

@@ -458,15 +458,30 @@ impl FileSystem for System {
     fn status(&self, path: &Path, follows: bool) -> Result<Status> {
         let behind = if follows { tree::behind_link(path.bytes()) } else { None };
         let path = behind.as_ref().map_or(path.bytes(), |behind| behind.as_bytes());
+        let owned = |id, status| {
+            process::owner(id).map_or(status, |who| Status {
+                user: who.user.effective as u16,
+                group: who.group.effective as u16,
+                ..status
+            })
+        };
         Ok(match find(path).ok_or(Error::Failed)? {
+            Node::Directory if let Some(name) = without_last_slash(path).strip_prefix(b"/proc/") => {
+                let whose = process::of_directory(name).map(|id| (id, 0o555));
+                let descriptors = || process::with_descriptors(name).map(|process| (process.id(), 0o500));
+                match whose.or_else(descriptors) {
+                    Some((id, mode)) => owned(id, Status::new(Kind::Directory, mode)),
+                    None => Status::new(Kind::Directory, 0o555),
+                }
+            }
             Node::Directory => Status::new(Kind::Directory, 0o755),
             Node::Link(target) => Status { size: target.len() as u64, ..Status::new(Kind::Link, 0o777) },
             Node::Device { number } => Status { device: number, ..Status::new(Kind::Device, 0o666) },
             Node::Tree { is_setting: true, .. } => Status::new(Kind::File, 0o644),
-            Node::Process(_, b"mem") => Status::new(Kind::File, 0o600),
-            Node::Kernel(_) | Node::Hardware(_) | Node::Tree { .. } | Node::Process(..) => {
-                Status::new(Kind::File, 0o444)
-            }
+            Node::Process(id, b"mem") => owned(id, Status::new(Kind::File, 0o600)),
+            Node::Process(id, file) if process::is_private(file) => owned(id, Status::new(Kind::File, 0o400)),
+            Node::Process(id, _) => owned(id, Status::new(Kind::File, 0o444)),
+            Node::Kernel(_) | Node::Hardware(_) | Node::Tree { .. } => Status::new(Kind::File, 0o444),
         })
     }
 

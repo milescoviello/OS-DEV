@@ -4,6 +4,7 @@ pub mod embedded;
 pub mod end;
 pub mod exec;
 pub mod fork;
+pub mod identity;
 pub mod limits;
 pub mod load;
 pub mod memory_use;
@@ -252,6 +253,7 @@ impl Process {
         self.0.personality.store(0, Relaxed);
         self.0.terminal.store(NO_TERMINAL, Relaxed);
         limits::start(self);
+        identity::start(self);
         rights::start(self);
         trace::start(self);
         memory_use::start(self);
@@ -461,6 +463,21 @@ impl Process {
         self.0.start_ms.load(Relaxed)
     }
 
+    pub fn living_parent(self) -> c_int {
+        const ADOPTS: c_int = 1;
+        let parent = self.parent();
+        let is_alive = parent == 0 || Self::find(parent).is_some_and(|parent| !parent.has_ended());
+        if is_alive { parent } else { ADOPTS }
+    }
+
+    pub fn signal_when_parent_ends(self) -> c_int {
+        self.0.signal_when_parent_ends.load(Relaxed)
+    }
+
+    pub fn set_signal_when_parent_ends(self, signal: c_int) {
+        self.0.signal_when_parent_ends.store(signal, Relaxed);
+    }
+
     pub fn umask(self) -> u64 {
         self.0.umask.load(Relaxed)
     }
@@ -485,6 +502,23 @@ impl Process {
         let _tasks_stay = TASKS_STAY.lock();
         // SAFETY: a task leaves the table before it is freed, and that takes the lock.
         run(&mut self.tasks().map(|task| unsafe { &*task }))
+    }
+
+    pub fn nice(self, thread: Option<c_int>) -> Option<c_int> {
+        let is_wanted = |task: &&Task| thread.is_none_or(|id| task.id == id);
+        self.with_tasks(|tasks| tasks.filter(is_wanted).map(|task| task.nice).min())
+    }
+
+    pub fn set_nice(self, thread: Option<c_int>, nice: c_int) {
+        let _tasks_stay = TASKS_STAY.lock();
+        for task in self.tasks() {
+            // SAFETY: a task leaves the table before it is freed, and that takes the lock.
+            unsafe {
+                if thread.is_none_or(|id| (*task).id == id) {
+                    task::set_nice_of(task, nice);
+                }
+            }
+        }
     }
 
     pub fn has_more_threads(self) -> bool {

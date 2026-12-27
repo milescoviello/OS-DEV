@@ -23,6 +23,7 @@ const UNREAD: u64 = 0x541B;
 const LEAVE_OWN: u64 = 0x5422;
 const GET_SESSION: u64 = 0x5429;
 const SET_DO_NOT_WAIT: u64 = 0x5421;
+const SIGNAL_CHANGES: u64 = 0x5452;
 const KEEP_AT_EXEC: u64 = 0x5450;
 const CLOSE_AT_EXEC: u64 = 0x5451;
 const NUMBER_OF_TERMINAL: u64 = 0x8004_5430;
@@ -194,6 +195,9 @@ fn control(a: &Arguments) -> Result<c_int, Errno> {
     match request {
         UNREAD => unread(a)?,
         SET_DO_NOT_WAIT => set_waits(number, a.read::<c_int>(2)? == 0).ok_or(EBADF)?,
+        SIGNAL_CHANGES => {
+            open_files::set_signals_changes(number, a.read::<c_int>(2)? != 0).ok_or(ENOTTY)?;
+        }
         KEEP_AT_EXEC | CLOSE_AT_EXEC => set_ends_at_exec(number, request == CLOSE_AT_EXEC).ok_or(EBADF)?,
         _ if matches!(sort, Some(Sort::Terminal)) => {
             control_terminal(a, request, open_files::inner_number(number).ok_or(EBADF)?)?;

@@ -42,6 +42,7 @@ pub const CHILD: Signal = Signal(17);
 pub const BROKEN_PIPE: Signal = Signal(13);
 pub const FILE_TOO_LARGE: Signal = Signal(25);
 pub const SIZE_CHANGED: Signal = Signal(28);
+pub const CHANGE: Signal = Signal(29);
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Signal(u8);

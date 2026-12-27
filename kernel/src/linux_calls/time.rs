@@ -1,6 +1,7 @@
 use super::descriptors::set_flags;
 use super::errors::*;
 use super::files::{CLOSE_AT_EXEC, DO_NOT_WAIT};
+use super::permissions::check_root;
 use super::{Arguments, calls};
 use crate::descriptors::programs as open_files;
 use crate::processes::Process;
@@ -223,8 +224,8 @@ calls! {
     getrusage 98 |a| => usage(a)?;
     times 100 |a| => times(a)?;
     time 201 |a| => { a.write_if_wanted(0, now_seconds())?; now_seconds() };
-    settimeofday 164 |a| => if a.has(0) { set_clock(REAL_TIME, a.read::<Time>(0)?)? };
-    clock_settime 227 |a| => set_clock(a.int(0), a.read::<Time>(1)?)?;
+    settimeofday 164 |a| => { check_root(a.process()?)?; if a.has(0) { set_clock(REAL_TIME, a.read::<Time>(0)?)? } };
+    clock_settime 227 |a| => { check_root(a.process()?)?; set_clock(a.int(0), a.read::<Time>(1)?)? };
     clock_gettime 228 |a| => a.write(1, now(a.process()?, a.int(0))?)?;
     clock_getres 229 |a| => a.write_if_wanted(1, [0, timer::resolution_ns().cast_signed()])?;
     clock_nanosleep 230 waits |a| => sleep(a, a.int(0), a.flag(1, 1), 2)?;

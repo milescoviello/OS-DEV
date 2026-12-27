@@ -1,27 +1,24 @@
-use alloc::vec::Vec;
+use core::ffi::c_char;
 use core::fmt::{self, Write};
 
 use super::process::{Process, Usage};
 use crate::memory::PAGE;
-use crate::processes::{self, activity, names, tracees};
+use crate::processes::names::LinuxName;
+use crate::processes::{activity, identity, names, tracees};
 use crate::task::Task;
 use crate::{cpu, mappings, timer};
 
-const SHORT_NAME: usize = 15;
 const FIRST_TERMINAL: u32 = 136 << 8;
 
-/// `top` and `pidof` look for the last part of a program's path, of which Linux keeps so much.
-pub fn short_name(process: processes::Process) -> Vec<u8> {
-    let names = names(process);
-    let (path, title) = (names.path.get(), names.title.get());
-    let is_own_name = !title.contains(&b'/') && !title.starts_with(b" ");
-    let whole = if is_own_name { &title[..] } else { path.bytes() };
-    let mut name = whole.rsplit(|&byte| byte == b'/').next().unwrap_or_default().to_vec();
-    name.truncate(SHORT_NAME);
-    name
-}
-
 impl Process {
+    pub fn linux_name(&self) -> LinuxName {
+        let of_thread = self.process().with_tasks(|tasks| {
+            let mut own = tasks.filter(|task| task.id == self.id());
+            own.next().map(|task| LinuxName::from(task.name.map(c_char::cast_unsigned))).filter(|name| !name.is_empty())
+        });
+        of_thread.unwrap_or_else(|| names(self.process()).in_linux.get())
+    }
+
     fn state_letter(&self) -> char {
         if tracees::is_stopped(self.id()) { 't' } else { self.letter() }
     }
@@ -29,7 +26,7 @@ impl Process {
     pub fn linux_status(&self, usage: &Usage, out: &mut impl Write) -> fmt::Result {
         const KIB: u64 = 1024;
         let process = self.process();
-        let name = short_name(process);
+        let name = self.linux_name();
         writeln!(out, "Name:\t{}\nUmask:\t{:04o}", name.escape_ascii(), process.umask())?;
         let state = self.state_letter();
         let long = match state {
@@ -40,10 +37,16 @@ impl Process {
             _ => "sleeping",
         };
         let (id, threads) = (process.id(), process.with_tasks(|tasks| tasks.count()));
-        let (thread, parent) = (self.id(), process.parent());
+        let (thread, parent) = (self.id(), process.living_parent());
         writeln!(out, "State:\t{state} ({long})\nTgid:\t{id}\nNgid:\t0\nPid:\t{thread}\nPPid:\t{parent}")?;
         writeln!(out, "TracerPid:\t{}", tracees::tracer_of(thread))?;
-        writeln!(out, "Uid:\t0\t0\t0\t0\nGid:\t0\t0\t0\t0\nFDSize:\t1024\nGroups:\t0")?;
+        let who = identity::of(process);
+        for (name, ids) in [("Uid", who.user), ("Gid", who.group)] {
+            writeln!(out, "{name}:\t{}\t{}\t{}\t{1}", ids.real, ids.effective, ids.saved)?;
+        }
+        write!(out, "FDSize:\t1024\nGroups:\t")?;
+        who.groups.all().iter().try_for_each(|group| write!(out, "{group} "))?;
+        writeln!(out, "\nNoNewPrivs:\t{}", u8::from(who.never_gains))?;
         writeln!(out, "VmSize:\t{:8} kB", mappings::bytes(process) / KIB)?;
         writeln!(out, "VmRSS:\t{:8} kB\nVmData:\t{:8} kB", usage.resident * PAGE / KIB, usage.heap_bytes / KIB)?;
         writeln!(out, "Threads:\t{threads}\nCpus_allowed_list:\t0-{}", cpu::count() - 1)
@@ -63,9 +66,9 @@ impl Process {
             tasks.fold((0, 0), |(count, nice), task| (count + 1, if count == 0 { task.nice } else { nice }))
         });
         let start = process.start_ms() / timer::TICK_MS;
-        let name = short_name(process);
+        let name = self.linux_name();
         write!(out, "{} ({}) {} ", self.id(), name.escape_ascii(), self.state_letter())?;
-        write!(out, "{} {} {} {terminal} -1 0 ", process.parent(), process.group(), process.session())?;
+        write!(out, "{} {} {} {terminal} -1 0 ", process.living_parent(), process.group(), process.session())?;
         write!(out, "{minor} 0 {major} 0 {} {} {} {} ", own[0], own[1], children[0], children[1])?;
         write!(out, "{} {nice} {threads} 0 {start} ", 20 + nice)?;
         let (code, stack) = (process.entry() & !(PAGE - 1), process.first_stack());

@@ -2,11 +2,12 @@ use core::ffi::c_long;
 use core::sync::atomic::Ordering::*;
 
 use super::limits::{self, Limit};
-use super::{Process, Stage, end, names, rights, threads, tracees, wait, waiting_windows};
+use super::threads::NewThread;
+use super::{Process, Stage, end, identity, names, rights, threads, trace, tracees, wait, waiting_windows};
 use crate::cpu::Registers;
 use crate::files::directory;
 use crate::task::{self, Task};
-use crate::{descriptors, mappings, signals, window};
+use crate::{descriptors, mappings, signals, user, window};
 
 fn copy(child: Process, parent: Process) -> Option<()> {
     child.start_anew();
@@ -14,6 +15,7 @@ fn copy(child: Process, parent: Process) -> Option<()> {
     descriptors::fork(child, parent)?;
     rights::fork(child, parent)?;
     limits::fork(child, parent);
+    identity::fork(child, parent);
     signals::fork(child, parent);
     window::take_color(child, parent);
     names(child).fork(names(parent));
@@ -51,7 +53,12 @@ fn add_task(child: Process, start: Registers) -> Option<&'static mut Task> {
     Some(new)
 }
 
-fn fork(parent: Process, start: Registers, waits_at: Option<u64>) -> Option<c_long> {
+fn fork(
+    parent: Process,
+    start: Registers,
+    waits_at: Option<u64>,
+    prepare: impl FnOnce(Process, &mut Task),
+) -> Option<c_long> {
     let children = parent.children().filter(|child| !child.has_ended()).count() as u64;
     (children < limits::get(parent, Limit::Processes)).then_some(())?;
     let child = Process::claim()?;
@@ -63,6 +70,8 @@ fn fork(parent: Process, start: Registers, waits_at: Option<u64>) -> Option<c_lo
     let id = child.id();
     child.0.stack_of_parent.store(waits_at.unwrap_or(0), Relaxed);
     child.0.holds_parent.store(waits_at.is_some(), Release);
+    task.id = id;
+    prepare(child, task);
     child.live(task);
     waiting_windows::add(child);
     tracees::show_child(id);
@@ -75,9 +84,21 @@ fn fork(parent: Process, start: Registers, waits_at: Option<u64>) -> Option<c_lo
 }
 
 pub fn fork_here(process: Process, caller: &Registers) -> Option<c_long> {
-    fork_at(process, caller, caller.rsp, false)
+    fork(process, Registers { rax: 0, ..*caller }, None, |_, _| {})
 }
 
-pub fn fork_at(process: Process, caller: &Registers, stack: u64, waits: bool) -> Option<c_long> {
-    fork(process, Registers { rax: 0, rsp: stack, ..*caller }, waits.then_some(caller.rsp))
+pub fn fork_linux(process: Process, caller: &Registers, new: &NewThread, shares_memory: bool) -> Option<c_long> {
+    let stack = if new.stack == 0 { caller.rsp } else { new.stack };
+    let start = Registers { rax: 0, rsp: stack, ..*caller };
+    let id = fork(process, start, shares_memory.then_some(caller.rsp), |child, task| {
+        task.clear_child_tid = new.place_to_clear();
+        let for_parent = new.place_in_parent().filter(|_| shares_memory);
+        for place in [new.place_in_child(), for_parent].into_iter().flatten() {
+            trace::write_memory(child, place, &task.id.to_ne_bytes(), false);
+        }
+    })?;
+    if let Some(place) = new.place_in_parent() {
+        user::write(place, &(id as i32).to_ne_bytes());
+    }
+    Some(id)
 }

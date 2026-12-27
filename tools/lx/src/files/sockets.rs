@@ -92,7 +92,7 @@ pub fn connect(socket: &OwnedFd, to: SocketAddr) -> Result<i32, i32> {
 const GENERAL: c_int = 1;
 const ERROR: c_int = 4;
 
-fn option(socket: &impl AsRawFd, level: c_int, option: c_int) -> Result<i32, i32> {
+pub fn option(socket: &impl AsRawFd, level: c_int, option: c_int) -> Result<i32, i32> {
     let (mut value, mut len) = (-12345, 4);
     // SAFETY: the kernel writes at most four bytes.
     let answer = result(unsafe { getsockopt(socket.as_raw_fd(), level, option, (&raw mut value).cast(), &mut len) });
@@ -100,7 +100,7 @@ fn option(socket: &impl AsRawFd, level: c_int, option: c_int) -> Result<i32, i32
     answer.map(|_| value)
 }
 
-fn set_option(socket: &impl AsRawFd, level: c_int, option: c_int, value: i32) -> Result<i32, i32> {
+pub fn set_option(socket: &impl AsRawFd, level: c_int, option: c_int, value: i32) -> Result<i32, i32> {
     // SAFETY: the kernel reads four bytes.
     result(unsafe { setsockopt(socket.as_raw_fd(), level, option, (&raw const value).cast(), 4) })
 }

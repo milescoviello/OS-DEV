@@ -6,6 +6,7 @@ use net::Address;
 use super::descriptors::{length, set_flags, write_some};
 use super::errors::*;
 use super::files::{CLOSE_AT_EXEC, DO_NOT_WAIT};
+use super::permissions::{check_new, check_path, check_root, own_new};
 use super::{Arguments, calls, paths};
 use crate::descriptors::programs::{Sort, State, sort, waits};
 use crate::descriptors::socket_programs::NoPort;
@@ -13,6 +14,7 @@ use crate::descriptors::{Refusal, socket_programs as own, transfer};
 use crate::files::{self, Path};
 use crate::lock::with_interrupts;
 use crate::net::{self as network, stream::Ends};
+use crate::processes::identity::{self, WRITE};
 use crate::wait::is_interrupted;
 use crate::{log, task, user};
 use abi::{EALREADY, EINPROGRESS, SO_ERROR, SOL_SOCKET};
@@ -49,7 +51,12 @@ pub fn place([_, _, high, low, a, b, c, d]: [u8; 8]) -> Place {
 }
 
 fn open(a: &Arguments) -> Result<c_int, Errno> {
+    const KIND: c_int = 0xF;
+    const WHOLE_PACKETS: c_int = 3;
     let (family, kind) = (a.int(0), a.int(1));
+    if kind & KIND == WHOLE_PACKETS && family != c_int::from(NETLINK) {
+        check_root(a.process()?)?;
+    }
     let error = match own::open(family, kind, a.int(2)) {
         number if number >= 0 => return Ok(number),
         -2 => ESOCKTNOSUPPORT,
@@ -74,17 +81,21 @@ fn local_path(a: &Arguments) -> Result<Path, Errno> {
 
 fn bind_local(a: &Arguments) -> Result<(), Errno> {
     let path = local_path(a)?;
+    check_new(a.process()?, &path)?;
     files::make_socket(path.bytes()).map_err(|error| match error {
         files::Error::Exists => EADDRINUSE,
         files::Error::Unsupported => EPERM,
         files::Error::Full => ENOSPC,
         files::Error::Failed => ENOENT,
     })?;
+    own_new(a.process()?, &path)?;
     own::bind_local(a.int(0), path.bytes()).ok_or(EINVAL)
 }
 
 fn bind(a: &Arguments) -> Result<(), Errno> {
+    const FOR_ROOT: core::ops::Range<u16> = 1..1024;
     match family(a)? {
+        INTERNET if FOR_ROOT.contains(&place(a.read(1)?).1) && !identity::is_root(a.process()?) => Err(EACCES),
         INTERNET => match own::bind(a.int(0), place(a.read(1)?).1) {
             Err(NoPort::Taken) => Err(EADDRINUSE),
             Err(NoPort::Unavailable) => Err(EINVAL),
@@ -104,14 +115,18 @@ fn connect(a: &Arguments) -> Result<(), Errno> {
             }
             Errno(error as u16)
         }),
-        LOCAL => own::connect_local(a.int(0), local_path(a)?.bytes()).ok_or(ECONNREFUSED),
+        LOCAL => {
+            let path = local_path(a)?;
+            check_path(a.process()?, &path, WRITE)?;
+            own::connect_local(a.int(0), path.bytes()).ok_or(ECONNREFUSED)
+        }
         NETLINK if is_netlink(a.int(0)) => Ok(()),
         _ => Err(EAFNOSUPPORT),
     }
 }
 
 fn listen(a: &Arguments) -> Result<(), Errno> {
-    let is_stream = matches!(sort(a.int(0)), Some(Sort::Socket(State::Stream { .. })));
+    let is_stream = matches!(sort(a.int(0)), Some(Sort::Socket(State::Stream { .. } | State::Server { .. })));
     if is_stream { own::listen(a.int(0)) } else { own::listen_local(a.int(0)) }.ok_or(EADDRINUSE)
 }
 
@@ -187,10 +202,9 @@ fn own_address(a: &Arguments) -> Result<(), Errno> {
 }
 
 fn address_of_peer(a: &Arguments) -> Result<(), Errno> {
-    const NOWHERE: Place = (Address([0; 4]), 0);
     match sort(a.int(0)) {
         Some(Sort::Socket(State::Datagrams { .. } | State::Stream { .. })) => {
-            write_address(a, own::peer_of(a.int(0)).unwrap_or(NOWHERE))
+            write_address(a, own::peer_of(a.int(0)).ok_or(ENOTCONN)?)
         }
         Some(Sort::Socket(State::Accepted { .. })) => write_address(a, peer_of_accepted(a.int(0)).ok_or(ENOTCONN)?),
         Some(Sort::Socket(State::Local { .. } | State::LocalServer { .. })) => {

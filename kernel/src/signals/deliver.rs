@@ -226,7 +226,7 @@ pub fn is_any_deliverable() -> bool {
 }
 
 /// The end of the handler puts `before` back.
-pub fn deliver_then_mask(now: &mut Registers, before: u64) -> Option<()> {
+pub fn deliver_then_mask(now: &mut Registers, before: u64) -> Option<bool> {
     const INTERRUPTED: u64 = -4i64 as u64;
     let (process, task) = (Process::current()?, own_task()?);
     now.rax = INTERRUPTED;
@@ -236,26 +236,30 @@ pub fn deliver_then_mask(now: &mut Registers, before: u64) -> Option<()> {
     if !is_entered {
         task.sig_blocked = before;
     }
-    Some(())
+    Some(is_entered)
 }
 
 fn suspend(now: &mut Registers, mask: u64) -> Option<()> {
     let (process, task) = (Process::current()?, own_task()?);
     let before = change_mask(2, mask);
-    while !is_any_deliverable() && !process.is_killed() {
-        task::block();
-        if !process.is_used() {
-            return None;
+    loop {
+        while !is_any_deliverable() && !process.is_killed() {
+            task::block();
+            if !process.is_used() {
+                return None;
+            }
         }
+        if !process.is_linux() {
+            now.rax = u64::MAX;
+            deliver_next(process, task, now);
+            task.sig_blocked = before;
+            return Some(());
+        }
+        if deliver_then_mask(now, before)? || process.is_killed() {
+            return Some(());
+        }
+        change_mask(2, mask);
     }
-    if process.is_linux() {
-        deliver_then_mask(now, before);
-    } else {
-        now.rax = u64::MAX;
-        deliver_next(process, task, now);
-        task.sig_blocked = before;
-    }
-    Some(())
 }
 
 pub fn leave_handler(now: &mut Registers) -> Option<()> {
