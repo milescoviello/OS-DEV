@@ -8,7 +8,6 @@ pub mod window;
 
 use alloc::format;
 use alloc::string::{String, ToString};
-use alloc::vec::Vec;
 use core::fmt::{self, Write};
 
 use process::Process;
@@ -276,19 +275,16 @@ fn read_newest_log(out: &mut [u8]) -> usize {
 
 /// `dmesg` expects one record from each read, and nothing after the last one.
 fn read_log_record(offset: u64, out: &mut [u8]) -> Option<usize> {
-    let mut log = Vec::new();
-    let newest = console::recent(usize::MAX);
-    log.try_reserve_exact(newest.size_hint().1?).ok()?;
-    log.extend(newest);
+    const INFORMATION: u32 = 6;
+    const NS_PER_US: u64 = 1000;
     let mut start = 0;
-    for (number, line) in log.split(|&byte| byte == b'\n').filter(|line| !line.is_empty()).enumerate() {
-        const INFORMATION: u32 = 6;
-        let head = format!("{INFORMATION},{number},0,-;");
+    for (number, (ns, line)) in console::recent_lines().enumerate() {
+        let head = format!("{INFORMATION},{number},{},-;", ns / NS_PER_US);
+        let mut record = head.bytes().chain(line).chain(*b"\n");
         if start >= offset {
-            let record = head.bytes().chain(line.iter().copied()).chain(*b"\n");
             return Some(out.iter_mut().zip(record).map(|(place, byte)| *place = byte).count());
         }
-        start += (head.len() + line.len() + 1) as u64;
+        start += record.by_ref().count() as u64;
     }
     Some(0)
 }

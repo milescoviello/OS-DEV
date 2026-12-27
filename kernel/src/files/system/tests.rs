@@ -11,6 +11,7 @@ use crate::cpu::Registers;
 use crate::files::{FileSystem, Path};
 use crate::memory::space::WorkingSet;
 use crate::processes::Title;
+use crate::timer;
 
 const TITLES: [&CStr; 3] = [c"shell", c"a program", c"x"];
 
@@ -179,6 +180,8 @@ fn each_read_of_the_log_device_gives_one_record_until_the_end() {
     let _alone = WRITES_THE_LOG.lock().unwrap_or_else(PoisonError::into_inner);
     let device = Path::new(&[b"/dev/kmsg"]).unwrap();
     console::add_to_log(b"one");
+    console::add_to_log(b"\n");
+    timer::pass(timer::HZ);
     console::add_to_log(b"and another");
     let (mut offset, mut records) = (0, Vec::new());
     let mut out = [0; 256];
@@ -188,6 +191,10 @@ fn each_read_of_the_log_device_gives_one_record_until_the_end() {
     }
     let texts: Vec<_> = records.iter().map(|record| record.splitn(2, |&byte| byte == b';').nth(1).unwrap()).collect();
     assert_eq!(texts[texts.len() - 2..], [&b"one\n"[..], b"and another\n"]);
+    let time_us =
+        |record: &[u8]| -> u64 { str::from_utf8(record).unwrap().split(',').nth(2).unwrap().parse().unwrap() };
+    let [first, second] = [2, 1].map(|back| time_us(&records[records.len() - back]));
+    assert!(second >= first + 1_000_000, "{first} and {second}");
     assert!(
         records.iter().all(|record| record.starts_with(b"6,") && record.iter().filter(|&&b| b == b'\n').count() == 1)
     );
