@@ -469,6 +469,8 @@ impl Link {
         self.accept_all(card, ready, out)
     }
 
+    /// With keys, a frame that cannot be opened is thrown away before it changes a counter or the order of the others.
+    /// Anybody can send one.
     fn receive(&mut self, card: &mut Card, message: &[u8], out: &mut impl FnMut(Vec<u8>)) -> Result<()> {
         let Some(received) = Received::read(message) else { return Ok(()) };
         if let Some(Step::ThrownOut { why }) = joining::read(received.frame, self.own, self.other) {
@@ -478,7 +480,11 @@ impl Link {
             return self.change_groups(card, step, out);
         }
         let Some(data) = Data::read(received.frame, self.other) else { return Ok(()) };
-        let arrived = Arrived { is_opened: data.encrypted.is_some() && received.is_opened_and_right(), data };
+        let is_opened = data.encrypted.is_some() && received.is_opened_and_right();
+        if !is_opened && (data.encrypted.is_some() || self.pair.is_some()) {
+            return Ok(());
+        }
+        let arrived = Arrived { data, is_opened };
         let traffic = arrived.data.traffic.filter(|_| !arrived.data.is_to_all).map_or(WITHOUT_PRIORITY, usize::from);
         let mut ready = Vec::new();
         if let Some(Some(group)) = self.groups.get_mut(traffic) {
