@@ -30,7 +30,7 @@ use crate::lock::{Lock, TaskLock, with_interrupts};
 use crate::task::Task;
 use crate::wait::Waiters;
 use crate::{cards, log, random, task, timer};
-use datagrams::Datagram;
+use datagrams::{Datagram, Line};
 use neighbours::Neighbours;
 #[cfg(not(test))]
 use task::sleep_until_woken;
@@ -230,9 +230,12 @@ impl Network {
                     self.wire.send(packet.from, &reply);
                 }
             }
-            Content::EchoReply { sequence, .. } => push_newest(&mut self.echoes, MOST_ECHOES, (packet.from, sequence)),
+            Content::EchoReply { id, sequence, message } => {
+                push_newest(&mut self.echoes, MOST_ECHOES, (packet.from, sequence));
+                self.keep_datagram(packet.from, 0, Line::Echo(id), message, now);
+            }
             Content::Udp { from_port, to_port, data } => {
-                self.keep_datagram(packet.from, from_port, to_port, data, now);
+                self.keep_datagram(packet.from, from_port, Line::Port(to_port), data, now);
             }
             Content::Tcp(segment) => self.receive_segment(packet, &segment, now),
             Content::Other => {}

@@ -35,11 +35,12 @@ pub fn place([_, _, high, low, a, b, c, d]: [u8; 8]) -> Place {
 
 fn open(a: &Arguments) -> Result<c_int, Errno> {
     let (family, kind) = (a.int(0), a.int(1));
-    let error = match own::open(family, kind) {
+    let error = match own::open(family, kind, a.int(2)) {
         number if number >= 0 => return Ok(number),
         -2 => ESOCKTNOSUPPORT,
         -3 => EMFILE,
         -4 => ENOBUFS,
+        -5 => EPROTONOSUPPORT,
         _ => EAFNOSUPPORT,
     };
     log!("[linux] socket({family}, {kind:#x}) was refused: {error:?}");
@@ -211,8 +212,8 @@ pub fn send_to(number: c_int, to: Place, data: &[u8]) -> Result<usize, Errno> {
     if data.len() > transfer::LARGEST_DATAGRAM {
         return Err(EMSGSIZE);
     }
-    let port = own::port_to_send_from(number).ok_or(ENETUNREACH)?;
-    transfer::send_to(port, to, data).map_err(|_| ENETUNREACH)
+    let line = own::line_to_send_from(number).ok_or(ENETUNREACH)?;
+    transfer::send_to(line, to, data).map_err(|_| ENETUNREACH)
 }
 
 fn receive(a: &Arguments) -> Result<usize, Errno> {

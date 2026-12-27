@@ -12,6 +12,7 @@ use super::transfer::Slow;
 use crate::files::Path;
 use crate::ipc::socket;
 use crate::lock::Lock;
+use crate::net::datagrams::Line;
 use crate::net::stream::{self, Ends, Stream};
 use crate::net::{datagrams, own_address, server, sockets};
 use crate::processes::Process;
@@ -24,7 +25,7 @@ pub type Place = (Address, u16);
 
 #[derive(Clone, Copy)]
 pub enum State {
-    Datagrams { port: u16, peer: Option<Place> },
+    Datagrams { port: u16, peer: Option<Place>, is_echo: bool },
     Stream { socket: c_int, port: u16 },
     Server { port: u16 },
     Accepted { stream: Stream, port: u16 },
@@ -52,6 +53,10 @@ struct NextPorts {
 /// Locked from the choice of a port until its socket has it, so that no two sockets get the same.
 static NEXT_PORTS: Lock<NextPorts> =
     Lock::new(NextPorts { to_send_from: *PORTS_TO_SEND_FROM.start(), to_listen_on: *PORTS_TO_LISTEN_ON.start() });
+
+fn line(port: u16, is_echo: bool) -> Line {
+    if is_echo { Line::Echo(port) } else { Line::Port(port) }
+}
 
 fn is_port_used(port: u16, is_it: impl Fn(State) -> Option<u16>) -> bool {
     let has_port = |open: &Arc<Open>| matches!(&open.kind, Kind::Socket(socket) if is_it(socket.state()) == Some(port));
@@ -249,6 +254,18 @@ impl Socket {
         Some(self.port())
     }
 
+    pub fn line(&self) -> Option<Line> {
+        match self.state() {
+            State::Datagrams { port, is_echo, .. } => (port != 0).then(|| line(port, is_echo)),
+            _ => None,
+        }
+    }
+
+    pub fn line_to_send_from(&self) -> Option<Line> {
+        self.port_to_send_from()?;
+        self.line()
+    }
+
     pub fn listen(&self) -> Option<()> {
         self.stream()?;
         if self.port() == 0 {
@@ -312,7 +329,9 @@ pub fn note_local_ready(number: c_int) {
 impl File for Socket {
     fn read(&self, by: Caller, out: &mut [u8]) -> Step {
         match self.state() {
-            State::Datagrams { port, peer: Some(_) } => Step::Slow(Slow::Datagrams { port, to: None }),
+            State::Datagrams { port, peer: Some(_), is_echo } => {
+                Step::Slow(Slow::Datagrams { line: line(port, is_echo), to: None })
+            }
             State::Stream { socket, .. } => Step::Slow(Slow::Stream(socket)),
             State::Accepted { stream, .. } => Step::Slow(Slow::Accepted(stream)),
             State::Local { end: Some(end) } => socket::receive(end, out, by.wait),
@@ -323,8 +342,8 @@ impl File for Socket {
     fn write(&self, by: Caller, data: &[u8]) -> Step {
         match self.state() {
             State::Datagrams { peer, .. } => {
-                let place = peer.and_then(|peer| Some((self.port_to_send_from()?, peer)));
-                place.map_or(FAILED, |(port, peer)| Step::Slow(Slow::Datagrams { port, to: Some(peer) }))
+                let place = peer.and_then(|peer| Some((self.line_to_send_from()?, peer)));
+                place.map_or(FAILED, |(line, peer)| Step::Slow(Slow::Datagrams { line, to: Some(peer) }))
             }
             State::Stream { socket, .. } => Step::Slow(Slow::Stream(socket)),
             State::Accepted { stream, .. } => Step::Slow(Slow::Accepted(stream)),
@@ -342,7 +361,7 @@ impl File for Socket {
 
     fn can_read(&self, _: Process) -> bool {
         match self.state() {
-            State::Datagrams { port, .. } => port != 0 && datagrams::next_len(port).is_some(),
+            State::Datagrams { port, is_echo, .. } => port != 0 && datagrams::next_len(line(port, is_echo)).is_some(),
             State::Stream { socket, .. } => sockets::can_read(socket),
             State::Server { port } => {
                 server::announce(port);
@@ -366,7 +385,7 @@ impl File for Socket {
 
     fn unread(&self, _: Process) -> Result<usize, NoCount> {
         match self.state() {
-            State::Datagrams { port, .. } => Ok(datagrams::next_len(port).unwrap_or(0)),
+            State::Datagrams { port, is_echo, .. } => Ok(datagrams::next_len(line(port, is_echo)).unwrap_or(0)),
             State::Stream { socket, .. } => sockets::unread(socket).ok_or(NoCount::NotConnected),
             State::Accepted { stream, .. } => Ok(stream.unread()),
             State::Local { end } => end.and_then(socket::unread).ok_or(NoCount::NotConnected),

@@ -9,7 +9,7 @@ use super::sockets::Place;
 use super::{Open, epoll, get};
 use crate::ipc::socket;
 use crate::lock::with_interrupts;
-use crate::net::datagrams::Datagram;
+use crate::net::datagrams::{Datagram, Line};
 use crate::net::stream::Stream;
 use crate::net::{datagrams, sockets};
 use crate::processes::Process;
@@ -26,7 +26,7 @@ pub static LOGS_NETWORK: AtomicBool = AtomicBool::new(false);
 /// These wait inside the network. A task that is stopped there gives nothing back, so it must not hold the open file,
 /// which would then never be closed.
 pub enum Slow {
-    Datagrams { port: u16, to: Option<Place> },
+    Datagrams { line: Line, to: Option<Place> },
     Stream(c_int),
     Accepted(Stream),
 }
@@ -35,7 +35,7 @@ impl Slow {
     fn read(self, wait: Wait, out: &mut [u8]) -> Outcome {
         let most_ms = |ms| if wait == Wait::GiveUp { 0 } else { ms };
         match self {
-            Self::Datagrams { port, .. } => receive_datagram(port, wait).map(|datagram| {
+            Self::Datagrams { line, .. } => receive_datagram(line, wait).map(|datagram| {
                 let len = datagram.data.len().min(out.len());
                 out[..len].copy_from_slice(&datagram.data[..len]);
                 len
@@ -51,7 +51,7 @@ impl Slow {
 
     fn write(self, wait: Wait, data: &[u8]) -> Outcome {
         match self {
-            Self::Datagrams { port, to: Some(to) } => send_to(port, to, data),
+            Self::Datagrams { line, to: Some(to) } => send_to(line, to, data),
             Self::Datagrams { to: None, .. } => Err(Refusal::Failed),
             Self::Stream(socket) => sockets::send(socket, data, wait),
             Self::Accepted(stream) => sockets::send_on(stream, data, wait),
@@ -59,14 +59,18 @@ impl Slow {
     }
 }
 
-pub fn send_to(port: u16, (address, to_port): Place, data: &[u8]) -> Outcome {
-    let sent = (data.len() <= LARGEST_DATAGRAM).then(|| datagrams::send(address, to_port, port, data)).flatten();
+pub fn send_to(line: Line, (address, to_port): Place, data: &[u8]) -> Outcome {
+    let send = || match line {
+        Line::Port(port) => datagrams::send(address, to_port, port, data),
+        Line::Echo(id) => datagrams::send_echo(address, id, data),
+    };
+    let sent = (data.len() <= LARGEST_DATAGRAM).then(send).flatten();
     sent.map(|()| data.len()).ok_or(Refusal::Failed)
 }
 
-pub fn receive_datagram(port: u16, wait: Wait) -> Result<Datagram, Refusal> {
+pub fn receive_datagram(line: Line, wait: Wait) -> Result<Datagram, Refusal> {
     let (most_ms, or) = if wait == Wait::GiveUp { (0, Refusal::TryAgain) } else { (DATAGRAM_WAIT_MS, Refusal::Failed) };
-    datagrams::receive(port, most_ms).ok_or(or)
+    datagrams::receive(line, most_ms).ok_or(or)
 }
 
 pub fn wait_until_done(mut attempt: impl FnMut() -> Step) -> Outcome {

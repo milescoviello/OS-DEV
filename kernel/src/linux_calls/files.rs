@@ -344,7 +344,7 @@ fn open_as(a: &Arguments, directory: i32, name: &[u8], flags: u64, permissions: 
     } else {
         const USUAL: u64 = 0o644;
         let name = if name == b"/dev/fd" { b"/dev/fd/" } else { name };
-        let path = paths::translate_at(a.process()?, directory, name)?;
+        let path = paths::without_ups(paths::translate_at(a.process()?, directory, name)?)?;
         let is_new = flags & CREATE != 0 && status(&path, true).is_err();
         let number = if status(&path, true).is_ok_and(|found| found.is_pipe()) {
             open_pipe(&path, flags)?
@@ -397,7 +397,7 @@ calls! {
     lstat 6 |a| => write_status(a, || status_of(a, false))?;
     access 21 |a| => { status(&a.path(0)?, true)?; };
     getcwd 79 |a| => print_directory(a)?;
-    chdir 80 |a| => enter(a, &a.path(0)?, ENOENT)?;
+    chdir 80 |a| => enter(a, &paths::without_ups(a.path(0)?)?, ENOENT)?;
     fchdir 81 |a| => enter(a, &open_files::path_of(a.int(0)).ok_or(EBADF)?, ENOTDIR)?;
     rename 82 |a| => rename(&a.path(0)?, &a.path(1)?, 0)?;
     mkdir 83 |a| => make_directory(a.process()?, &a.path(0)?, a.word(1))?;

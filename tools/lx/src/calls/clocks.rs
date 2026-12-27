@@ -17,6 +17,7 @@ unsafe extern "C" {
     fn sched_getaffinity(id: i32, len: usize, mask: *mut u64) -> i32;
     fn getrusage(of: i32, usage: *mut [i64; 18]) -> i32;
     fn times(times: *mut [i64; 4]) -> i64;
+    fn gettimeofday(time: *mut [i64; 2], zone: usize) -> i32;
 }
 
 fn read(clock: i32) -> Result<Duration, i32> {
@@ -24,6 +25,28 @@ fn read(clock: i32) -> Result<Duration, i32> {
     // SAFETY: the kernel writes one time.
     result(unsafe { clock_gettime(clock, &mut time) })?;
     Ok(time.into())
+}
+
+fn time_of_day() -> Duration {
+    let mut time = [0; 2];
+    // SAFETY: the kernel writes one time.
+    unsafe { gettimeofday(&mut time, 0) };
+    Duration::from_micros((time[0] * 1_000_000 + time[1]) as u64)
+}
+
+fn check_time_of_day(report: &mut Report) {
+    const LONG: Duration = Duration::from_millis(1100);
+    const US: Duration = Duration::from_micros(1);
+    let (start, mut last, mut steps, mut wrong) = (Instant::now(), Duration::ZERO, 0, 0);
+    while start.elapsed() < LONG {
+        let [before, now, after] =
+            [read(REAL_TIME).expect("the clock"), time_of_day(), read(REAL_TIME).expect("the clock")];
+        steps += u32::from(now > last);
+        wrong += u32::from(now < last || now + US < before || now > after);
+        last = now;
+    }
+    report.check_eq(wrong, 0, "gettimeofday tells the time of the clock and never goes back");
+    report.check(steps > 5000, format!("...in small steps: {steps}"));
 }
 
 fn work(length: Duration) {
@@ -75,6 +98,7 @@ fn check_children(report: &mut Report) {
 }
 
 pub fn check(report: &mut Report) {
+    check_time_of_day(report);
     check_children(report);
     const LONG: Duration = Duration::from_millis(60);
     const HALF: Duration = Duration::from_millis(30);

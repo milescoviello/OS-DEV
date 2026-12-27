@@ -4,6 +4,7 @@ use std::cell::Cell;
 use net::Address;
 use net::tcp::Read;
 
+use super::datagrams::{self, Line};
 use super::stream::{self, Stream};
 use super::{timer, with};
 use crate::wait::Wait;
@@ -76,6 +77,23 @@ fn what_one_end_writes_the_other_reads_until_the_end() {
     client.close();
     assert_eq!(server.read(&mut room, 100), Read::End);
     server.close();
+}
+
+#[test]
+fn an_echo_brings_the_answer_to_the_one_who_asked() {
+    let _alone = crate::cpu::TEST_TURN.lock();
+    let here = Address([127, 0, 0, 1]);
+    let question = [&[8, 0, 0, 0, 9, 9, 0, 3][..], b"payload"].concat();
+    assert_eq!(datagrams::send_echo(here, 0x1234, &question), Some(()));
+    assert!(datagrams::receive(0x1234, 0).is_none(), "an echo does not arrive at a port");
+    assert!(datagrams::receive(Line::Echo(0x4321), 0).is_none());
+    assert_eq!(datagrams::next_len(Line::Echo(0x1234)), Some(question.len()));
+    let answer = datagrams::receive(Line::Echo(0x1234), 0).unwrap();
+    assert_eq!(
+        (answer.from, answer.data[0], &answer.data[4..]),
+        (here, 0, &[&[0x12, 0x34, 0, 3][..], b"payload"].concat()[..])
+    );
+    assert_eq!(datagrams::send_echo(here, 1, b"no question"), None);
 }
 
 #[test]
