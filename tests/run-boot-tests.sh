@@ -73,6 +73,8 @@ require_either() {
 }
 require "full bring-up complete"             "core bring-up (PMM/VMM/IDT)"
 require "TLB shootdown"                      "TLB shootdown self-test ran (M1963)"
+require "lock: a holder that can run only here goes on" "a task that waits for a lock lets its holder run"
+require "[ ok ] lock: a task that waited"    "a task that waits for a lock sleeps"
 if grep -aq "TLB shootdown timed out" "$LOG"; then
     echo "  FAIL: TLB shootdown IPI was not acknowledged -- other cores keep stale translations"
     grep -a "TLB shootdown" "$LOG" | head -2

@@ -43,12 +43,12 @@ unsafe extern "C" fn tick(registers: *mut Registers) {
     audio::tick();
     serial::fill_port();
     task::watch_stack();
+    task::sample_load();
     task::wake_sleepers();
     trial::tick(ticks * TICK_MS);
     timers::tick_alarm();
     timers::tick();
     timers::tick_limit();
-    task::sample_load();
     task::tick();
 }
 

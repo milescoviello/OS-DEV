@@ -2,13 +2,13 @@ use core::arch::asm;
 use core::cell::UnsafeCell;
 use core::hint::spin_loop;
 use core::ops::{Deref, DerefMut};
-use core::sync::atomic::{AtomicBool, Ordering::*};
+use core::sync::atomic::{AtomicBool, AtomicU8, Ordering::*};
 
 use crate::memory::flush;
+use crate::wait::Waiters;
 use crate::{cpu, task};
 
-const SPINS_PER_TURN: u32 = 1000;
-const TURNS_WITHOUT_INTERRUPTS: u32 = 50;
+const SPINS_BEFORE_SLEEP: u32 = 1000;
 
 /// Interrupts stay off while the lock is held: a task that is preempted with it would leave its CPU spinning.
 pub struct Lock<T> {
@@ -112,10 +112,15 @@ impl<T> Drop for Guard<'_, T> {
     }
 }
 
+const FREE: u8 = 0;
+const HELD: u8 = 1;
+const WANTED: u8 = 2;
+
 /// For tasks only: the holder can sleep and interrupts stay on, so an interrupt handler could wait here forever. A task
-/// that waits lets others run, so it must not hold a `Lock`.
+/// that waits sleeps, so it must not hold a `Lock`.
 pub struct TaskLock<T> {
-    held: AtomicBool,
+    state: AtomicU8,
+    waiters: Lock<Waiters>,
     value: UnsafeCell<T>,
 }
 
@@ -126,31 +131,49 @@ pub struct TaskGuard<'a, T>(&'a TaskLock<T>);
 
 impl<T> TaskLock<T> {
     pub const fn new(value: T) -> Self {
-        Self { held: AtomicBool::new(false), value: UnsafeCell::new(value) }
+        Self { state: AtomicU8::new(FREE), waiters: Lock::new(Waiters::new()), value: UnsafeCell::new(value) }
     }
 
     pub fn lock(&self) -> TaskGuard<'_, T> {
         // Counted before it is taken, or a task that is stopped in between would keep it.
         task::count_lock(1);
-        let mut turns = 0;
-        while (0..SPINS_PER_TURN).all(|_| self.is_held_by_another()) {
-            turns += 1;
-            // The holder may be asking every CPU to forget a page, and system calls have interrupts off.
-            flush::pay();
-            // System calls run with interrupts off, so nothing else would let a holder run that needs this CPU.
-            if are_interrupts_on() || turns % TURNS_WITHOUT_INTERRUPTS == 0 {
-                task::give_way();
-            }
+        if !(0..SPINS_BEFORE_SLEEP).any(|_| self.is_taken_now()) {
+            self.wait();
         }
         TaskGuard(self)
     }
 
-    fn is_held_by_another(&self) -> bool {
-        let is_held = self.held.swap(true, Acquire);
-        if is_held {
+    fn is_taken_now(&self) -> bool {
+        let is_taken = self.state.compare_exchange(FREE, HELD, Acquire, Relaxed).is_ok();
+        if !is_taken {
             spin_loop();
         }
-        is_held
+        is_taken
+    }
+
+    fn take_or_join(&self) -> bool {
+        let mut waiters = self.waiters.lock();
+        let is_taken = self.state.swap(WANTED, Acquire) == FREE;
+        if is_taken {
+            waiters.leave()
+        } else {
+            waiters.join()
+        }
+        is_taken
+    }
+
+    fn wait(&self) {
+        while !self.take_or_join() {
+            if task::can_block() {
+                task::block();
+            } else {
+                // The holder may be asking every CPU to forget a page, and system calls have interrupts off.
+                flush::pay();
+                with_interrupts(task::give_way);
+            }
+        }
+        // The wake-up can have been one for what the caller waits for itself.
+        task::look_again();
     }
 }
 
@@ -172,7 +195,9 @@ impl<T> DerefMut for TaskGuard<'_, T> {
 
 impl<T> Drop for TaskGuard<'_, T> {
     fn drop(&mut self) {
-        self.0.held.store(false, Release);
+        if self.0.state.swap(FREE, Release) == WANTED {
+            self.0.waiters.lock().wake();
+        }
         task::count_lock(-1);
     }
 }

@@ -81,6 +81,15 @@ pub fn wait_only_shortly() {
     with_current((), |task| task.wake_pending = WAITS_SHORTLY);
 }
 
+pub fn look_again() {
+    with_current((), |task| task.wake_pending = WAS_WOKEN);
+}
+
+/// The tasks that belong to one CPU must stay ready to run there.
+pub fn can_block() -> bool {
+    with_current(false, |task| task.pin_core < 0)
+}
+
 pub fn forget_wake() {
     with_current((), |task| task.wake_pending = 0);
 }

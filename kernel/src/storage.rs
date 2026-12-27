@@ -154,7 +154,7 @@ impl Device {
     fn read(&self, first: u64, out: &mut [u8]) -> Option<()> {
         if self.has_own_cache() {
             self.read_in_batches(first, out, |_, _| {})?;
-        } else {
+        } else if cache::copy_known(self.cache_owner(), first, out) * SECTOR < out.len() {
             let _turn = self.turn.lock();
             let owner = self.cache_owner();
             let known = cache::copy_known(owner, first, out);
