@@ -4,7 +4,7 @@ set -e
 
 boot nonetdemo 300 "launching the desktop" -m 256M \
     -device intel-hda -device hda-output,audiodev=out -audiodev none,id=out
-expect "HDA audio: BAR0=" "the controller is reset and the way to its output is set"
+expect "HDA audio: codec=0 pin=3 converter=2 is Line" "the way to the output is found"
 expect "STATESTS=[0-9a-fA-F]+ codec=[0-9]+ vendor=" "it lists its codec"
 expect "audio output: hda" "the system plays through it"
 expect "DMA ADVANCING" "the card reads the sound"
@@ -25,4 +25,8 @@ for card in "intel-hda -device hda-output,audiodev=out" AC97,audiodev=out; do
     guest=""
     python3 tests/check_tone.py "$RECORDING" || failed=1
 done
+boot "run=/lxprobes,lxsound lxout nonetdemo" 60 "^LXSOUND: (ALL PASSED|[0-9]+ FAILED)" -cpu max -m 1G \
+    -device intel-hda -device hda-duplex,audiodev=both -audiodev none,id=both -drive file="$EXT2",format=raw,if=ide
+expect_probes LXSOUND
+expect "LXSOUND: ok   half a second of recording" "a card with an input records while it plays"
 finish "sound"

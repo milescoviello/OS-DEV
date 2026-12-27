@@ -1,5 +1,5 @@
 use std::fs::File;
-use std::io::Write;
+use std::io::{Read, Write};
 use std::os::fd::AsRawFd;
 use std::time::Instant;
 
@@ -21,6 +21,17 @@ fn ask(output: &File, request: u64, mut value: i32) -> Result<i32, i32> {
 
 fn open() -> std::io::Result<File> {
     File::options().write(true).open(OUTPUT)
+}
+
+fn check_recording(report: &mut Report, mut input: File) {
+    const FRAMES: usize = 24_000;
+    let mut sound = vec![0; FRAMES * 4];
+    let start = Instant::now();
+    report.check(input.read_exact(&mut sound).is_ok(), "half a second of recording");
+    let ms = start.elapsed().as_millis();
+    report.check((400..800).contains(&ms), format_args!("...takes {ms} ms"));
+    let error = File::open(OUTPUT).err().and_then(|error| error.raw_os_error());
+    report.check_eq(error, Some(EBUSY), "a second program cannot record");
 }
 
 /// One side is half as loud, so that a recording can be told from noise.
@@ -49,6 +60,9 @@ pub fn lxsound(_: &[String]) -> i32 {
     };
     let tone = (0..SAMPLES_PER_SECOND).flat_map(|at| [height(at), height(at) / 2]);
     let bytes: Vec<u8> = tone.flat_map(|sample| (sample as i16).to_le_bytes()).collect();
+    if let Ok(input) = File::open(OUTPUT) {
+        check_recording(&mut report, input);
+    }
     let start = Instant::now();
     report.check(output.write_all(&bytes).is_ok(), "a second of sound");
     report.check(ask(&output, FINISH, 0).is_ok(), "...plays to its end");
