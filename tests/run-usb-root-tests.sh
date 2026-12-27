@@ -1,7 +1,7 @@
 #!/bin/sh
 set -e
 . "$(dirname "$0")/guest.sh"
-command -v mke2fs >/dev/null 2>&1 && command -v e2fsck >/dev/null 2>&1 || skip "mke2fs or e2fsck not found"
+for tool in mke2fs e2fsck sfdisk; do command -v $tool >/dev/null 2>&1 || skip "$tool not found"; done
 "$QEMU" -cpu help | grep -q "^  max" || skip "this QEMU has no -cpu max"
 
 FILES=$(mktemp -d /tmp/osdev_root.XXXXXX)
