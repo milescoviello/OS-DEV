@@ -66,12 +66,17 @@ The image also works as the second partition of the stick, and then work on it s
 
 From then on the menu starts the root on the stick. The first volume with the name `osdev-root` is the root
 (`root=NAME` on the command line). A start counts as good when a login over the network is possible. After two that were
-not, or with a damaged kernel, the menu starts the copy in memory, which has the same login. A system that ran and then
-stops answering restarts after ten minutes: `osboot --watch` moves the end of a limit in `/proc/trial` while a login is
-possible.
+not, or with a damaged kernel, the menu starts a system in memory. A system that ran and then stops answering restarts
+after ten minutes: `osboot --watch` moves the end of a limit in `/proc/trial` while a login is possible.
+
+The system in memory is the small one in `/boot/rescue.img` with the kernel `/boot/rescue.elf`, or the one on the FAT
+partition when these files are not there or cannot be read. `tools/dev-disk/build.sh SMALL PUBLIC_KEY small 1G` makes
+it, with a login and tools for repairs, and `tools/pack-image.py SMALL rescue.img` packs it. To be reached without a
+cable it needs its own `/etc/osdev/wifi.conf`. `osboot --rescue` starts it once, to see that it works. It restarts the
+machine when a login is not possible for five minutes.
 
 `osboot --install KERNEL` replaces the kernel on the stick. `nousb` leaves the USB controllers as the firmware left them,
-which is what the copy in memory should have: it has to work when the USB driver does not.
+which is what a system in memory should have: it has to work when the USB driver does not.
 
 ## Hardware
 
