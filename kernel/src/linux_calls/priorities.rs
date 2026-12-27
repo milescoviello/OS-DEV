@@ -2,6 +2,7 @@ use core::ffi::c_int;
 
 use super::errors::*;
 use super::{Arguments, calls};
+use crate::processes::capabilities::Capability::Prefer;
 use crate::processes::{Process, identity};
 use crate::task;
 
@@ -46,7 +47,7 @@ fn set_priority(a: &Arguments) -> Result<(), Errno> {
         if !who.may_signal(&identity::of(process)) {
             return Err(EPERM);
         }
-        if !who.is_root() && process.nice(thread).is_some_and(|before| nice < before) {
+        if !who.can(Prefer) && process.nice(thread).is_some_and(|before| nice < before) {
             return Err(EACCES);
         }
         process.set_nice(thread, nice);

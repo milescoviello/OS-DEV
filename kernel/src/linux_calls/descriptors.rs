@@ -7,6 +7,7 @@ use super::{Arguments, calls};
 use crate::descriptors::programs::{self as open_files, Sort, State, set_ends_at_exec, set_waits, sort};
 use crate::descriptors::{Refusal, transfer};
 use crate::ipc::file_lock::{self, Range};
+use crate::ipc::pipe::{self, NotResized};
 use crate::lock::with_interrupts;
 use crate::{storage, user};
 use abi::{EFD_CLOEXEC, EFD_NONBLOCK, EFD_SEMAPHORE, flock};
@@ -72,7 +73,7 @@ fn move_parts(a: &Arguments, mut run: impl FnMut(u64, usize, usize) -> Result<us
     Ok(total)
 }
 
-fn read_parts(a: &Arguments, offset: Option<i64>) -> Result<usize, Errno> {
+pub fn read_parts(a: &Arguments, offset: Option<i64>) -> Result<usize, Errno> {
     let number = a.int(0);
     move_parts(a, |start, len, before| {
         user::fill_in_parts(start, len, |out, done| match offset.filter(|&offset| offset >= 0) {
@@ -84,7 +85,7 @@ fn read_parts(a: &Arguments, offset: Option<i64>) -> Result<usize, Errno> {
     })
 }
 
-fn write_parts(a: &Arguments, offset: Option<i64>) -> Result<usize, Errno> {
+pub fn write_parts(a: &Arguments, offset: Option<i64>) -> Result<usize, Errno> {
     let number = a.int(0);
     move_parts(a, |start, len, before| {
         user::take_in_parts(start, len, |data, done| match offset.filter(|&offset| offset >= 0) {
@@ -109,7 +110,7 @@ fn read_at(a: &Arguments) -> Result<usize, Errno> {
     })
 }
 
-fn write_at(number: c_int, data: &[u8], offset: i64) -> Result<usize, Errno> {
+pub fn write_at(number: c_int, data: &[u8], offset: i64) -> Result<usize, Errno> {
     match sort(number).ok_or(EBADF)? {
         Sort::File => Ok(open_files::write_at(number, data, offset)?),
         Sort::Memory => {
@@ -199,6 +200,11 @@ fn flags(number: c_int) -> Result<c_int, Errno> {
     Ok((how | appends | does_not_wait | signals) as c_int)
 }
 
+fn any_end(number: c_int) -> Result<usize, Errno> {
+    let end = |writes| open_files::pipe_index(number, writes);
+    end(false).or_else(|| end(true)).ok_or_else(|| missing(number, EBADF))
+}
+
 fn control(a: &Arguments) -> Result<c_int, Errno> {
     const FLAGS: c_int = 3;
     const SET_FLAGS: c_int = 4;
@@ -208,6 +214,8 @@ fn control(a: &Arguments) -> Result<c_int, Errno> {
     const OWNER_AND_KIND: c_int = 16;
     const PROCESS: c_int = 1;
     const GROUP: c_int = 2;
+    const SET_PIPE_SIZE: c_int = 1031;
+    const PIPE_SIZE: c_int = 1032;
     const ADD_SEALS: c_int = 1033;
     const SEALS: c_int = 1034;
     let (number, command) = (a.int(0), a.int(1));
@@ -237,6 +245,15 @@ fn control(a: &Arguments) -> Result<c_int, Errno> {
             };
             open_files::set_owner(number, owner).ok_or(EBADF)?;
             Ok(0)
+        }
+        PIPE_SIZE => Ok(pipe::size(any_end(number)?) as c_int),
+        SET_PIPE_SIZE => {
+            let wanted = usize::try_from(a.int(2)).map_err(|_| EINVAL)?;
+            let size = pipe::resize(any_end(number)?, wanted).map_err(|reason| match reason {
+                NotResized::TooLarge => EPERM,
+                NotResized::HoldsMore => EBUSY,
+            })?;
+            Ok(size as c_int)
         }
         ADD_SEALS | SEALS => {
             let more = if command == ADD_SEALS { a.word(2) as u32 } else { 0 };
@@ -419,6 +436,7 @@ calls! {
     preadv 295 |a| => read_parts(a, Some(a.signed(3)))?;
     pwritev 296 |a| => write_parts(a, Some(a.signed(3)))?;
     memfd_create 319 |a| => new_memory_file(a)?;
+    sync_file_range 277 |a| => flush(a)?;
     copy_file_range 326 |a| => copy_file_range(a)?;
     preadv2 327 |a| => read_parts(a, Some(a.signed(3)))?;
     pwritev2 328 |a| => write_parts(a, Some(a.signed(3)))?;

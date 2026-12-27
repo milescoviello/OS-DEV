@@ -7,6 +7,7 @@ use super::status::Status;
 use super::{Arguments, calls, paths};
 use crate::descriptors::programs::name_of;
 use crate::files::{self, Path};
+use crate::processes::capabilities::Capability::LookIntoAnyone;
 use crate::processes::identity::{self, RUN};
 use crate::processes::{Process, exec, tracees};
 use crate::{log, task, timer, user};
@@ -14,18 +15,18 @@ use crate::{log, task, timer, user};
 pub static CLAUDE_STARTED_MS: AtomicU64 = AtomicU64::new(0);
 
 fn texts(mut address: u64) -> Result<Vec<Vec<u8>>, Errno> {
-    const MOST: usize = 512;
     const LONGEST: usize = 131_072;
-    const ROOM: usize = MOST * 256;
+    const ROOM: usize = 2 << 20;
     let mut texts = Vec::new();
     let mut room = ROOM;
-    while address != 0 && texts.len() < MOST {
+    while address != 0 {
         let mut pointer = [0];
-        if !user::read_words(address, &mut pointer) || pointer[0] == 0 {
+        user::read_words(address, &mut pointer).then_some(()).ok_or(EFAULT)?;
+        if pointer[0] == 0 {
             break;
         }
-        let Some(text) = user::text(pointer[0], LONGEST) else { break };
-        room = room.checked_sub(text.len() + 1).ok_or(E2BIG)?;
+        let text = user::text(pointer[0], LONGEST).ok_or(E2BIG)?;
+        room = room.checked_sub(text.len() + 1 + size_of::<u64>()).ok_or(E2BIG)?;
         texts.try_reserve(1).map_err(|_| ENOMEM)?;
         texts.push(text);
         address += size_of::<u64>() as u64;
@@ -63,7 +64,7 @@ fn follow_scripts(
     for _ in 0..=MOST_SCRIPTS {
         let Some(interpreter) = Interpreter::of(&path)? else { return Ok((path, arguments)) };
         let rest = arguments.into_iter().skip(1);
-        let name = paths::as_seen(path.bytes()).to_vec();
+        let name = paths::as_seen_by_caller(&path);
         path = paths::translate(process, &interpreter.path)?;
         arguments =
             [Some(interpreter.path), interpreter.argument, Some(name)].into_iter().flatten().chain(rest).collect();
@@ -87,7 +88,7 @@ fn execute(a: &mut Arguments, path: Path, arguments_at: usize) -> Result<(), Err
     let program = if paths::is_made_by_the_kernel(program.bytes()) { program } else { paths::without_links(program)? };
     let status = Status::of_path(program.bytes(), true)?;
     check(&who, &status, RUN)?;
-    let who = if tracees::is_traced() && !who.is_root() {
+    let who = if tracees::is_traced() && !who.can(LookIntoAnyone) {
         who
     } else {
         who.for_program(status.owners(), status.permissions())

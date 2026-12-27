@@ -1,9 +1,10 @@
 use alloc::vec::Vec;
 
 use super::errors::*;
-use super::permissions::check_root;
+use super::permissions::check_can;
 use super::{Arguments, calls};
 use crate::memory::frames;
+use crate::processes::capabilities::Capability::RaiseLimits;
 use crate::processes::limits::{self, NotSet};
 use crate::processes::{Process, identity};
 use crate::task::thread_pointer;
@@ -45,7 +46,7 @@ fn exchange_limit(a: &Arguments) -> Result<(), Errno> {
     let new = if a.has(2) { Some(a.read::<[u64; 2]>(2)?) } else { None };
     let before = limits::both(process, a.int(1)).ok_or(EINVAL)?;
     if let Some(new) = new {
-        if new[1] > before[1] && !who.is_root() {
+        if new[1] > before[1] && !who.can(RaiseLimits) {
             return Err(EPERM);
         }
         change_limit(process, a.int(1), new)?;
@@ -97,37 +98,6 @@ fn use_thread_register(a: &Arguments) -> Result<(), Errno> {
     }
 }
 
-/// Version 1 has one word for each of the three sets, the later ones have two.
-fn capability_bytes(a: &Arguments) -> Result<usize, Errno> {
-    const FIRST: u32 = 0x1998_0330;
-    const SECOND: u32 = 0x2007_1026;
-    const THIRD: u32 = 0x2008_0522;
-    const SET: usize = 3 * size_of::<u32>();
-    let head = a.input(0, 2 * size_of::<u32>())?;
-    match head.first_chunk().map(|version| u32::from_le_bytes(*version)) {
-        Some(FIRST) => Ok(SET),
-        Some(SECOND | THIRD) => Ok(2 * SET),
-        _ => {
-            a.write(0, THIRD as i32)?;
-            Err(EINVAL)
-        }
-    }
-}
-
-/// Nothing here asks for a capability, so no program has any, and a program can only give up what it does not have.
-fn print_capabilities(a: &Arguments) -> Result<(), Errno> {
-    let len = match capability_bytes(a) {
-        Err(EINVAL) if a.word(1) == 0 => return Ok(()),
-        len => len?,
-    };
-    if a.word(1) == 0 || user::write(a.word(1), &[0; 24][..len]) { Ok(()) } else { Err(EFAULT) }
-}
-
-fn set_capabilities(a: &Arguments) -> Result<(), Errno> {
-    let wanted = a.input(1, capability_bytes(a)?)?;
-    wanted.iter().all(|&byte| byte == 0).then_some(()).ok_or(EPERM)
-}
-
 fn change_personality(a: &Arguments) -> Result<u64, Errno> {
     const ONLY_ASKS: u32 = u32::MAX;
     let (process, wanted) = (a.process()?, a.word(0) as u32);
@@ -141,8 +111,6 @@ fn change_personality(a: &Arguments) -> Result<u64, Errno> {
 calls! {
     uname 63 |a| => describe_system(a)?;
     sysinfo 99 |a| => describe_memory(a)?;
-    capget 125 |a| => print_capabilities(a)?;
-    capset 126 |a| => set_capabilities(a)?;
     personality 135 |a| => change_personality(a)?;
     arch_prctl 158 |a| => use_thread_register(a)?;
     sched_setaffinity 203 |a| => choose_cpus(a)?;
@@ -154,7 +122,7 @@ calls! {
     setrlimit 160 |a| => {
         let (process, new) = (a.process()?, a.read::<[u64; 2]>(1)?);
         if new[1] > limits::both(process, a.int(0)).ok_or(EINVAL)?[1] {
-            check_root(process)?;
+            check_can(process, RaiseLimits)?;
         }
         change_limit(process, a.int(0), new)?;
     };

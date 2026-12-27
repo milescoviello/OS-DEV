@@ -3,6 +3,7 @@ use crate::descriptors::programs::{self as open_files, Sort};
 use crate::files;
 use crate::ipc::terminal;
 use crate::native_calls::Plain;
+use crate::processes::capabilities::Capability::IgnorePermissions;
 use crate::processes::identity::Identity;
 
 const KIND: u32 = 0o170_000;
@@ -88,7 +89,7 @@ impl Status {
     }
 
     pub fn allows(&self, who: &Identity, wanted: u32) -> bool {
-        self.is_directory() && who.is_root() || who.may(self.owners, self.mode, wanted)
+        self.is_directory() && who.can(IgnorePermissions) || who.may(self.owners, self.mode, wanted)
     }
 
     pub fn owners(&self) -> [u32; 2] {

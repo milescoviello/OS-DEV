@@ -60,6 +60,7 @@ struct Terminal {
     window_readers: Waiters,
     window_writers: Waiters,
     belongs_to: Owner,
+    marks_data: bool,
 }
 
 static ALL: Lock<[Option<Terminal>; TERMINALS]> = Lock::new([const { None }; TERMINALS]);
@@ -85,6 +86,7 @@ impl Terminal {
         Self {
             owner,
             belongs_to,
+            marks_data: false,
             window_ends: 1,
             is_window_open: true,
             program_ends: 1,
@@ -149,11 +151,21 @@ impl Terminal {
         Step::Blocked { moved: 0 }
     }
 
+    fn take_shown(&mut self, out: &mut [u8]) -> usize {
+        const DATA: u8 = 0;
+        if !self.marks_data {
+            return self.output.take(out);
+        }
+        let Some((mark, rest)) = out.split_first_mut() else { return 0 };
+        *mark = DATA;
+        1 + self.output.take(rest)
+    }
+
     fn read_shown(&mut self, out: &mut [u8], wait: Wait) -> Step {
         self.window_readers.leave();
         if !self.output.is_empty() && !self.holds_output {
             self.writers.wake();
-            return Step::Done(Ok(self.output.take(out)));
+            return Step::Done(Ok(self.take_shown(out)));
         }
         if !self.is_program_open {
             return Step::Done(Ok(0));
@@ -379,6 +391,10 @@ pub fn control(number: c_int, command: c_int, value: c_int) -> c_int {
     });
     signal(group, SIZE_CHANGED);
     result
+}
+
+pub fn mark_data(number: c_int, marks: bool) {
+    with(number, (), |terminal, _| terminal.marks_data = marks);
 }
 
 pub fn settings_of(number: c_int) -> Option<Settings> {

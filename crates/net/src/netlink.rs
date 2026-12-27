@@ -215,6 +215,7 @@ impl Link {
 
 struct Route {
     to: Option<(Address, u8)>,
+    is_for_one: bool,
     gateway: Option<Address>,
     link: u32,
     from: Address,
@@ -226,12 +227,19 @@ impl Route {
         const LINK: u16 = 4;
         const GATEWAY: u16 = 5;
         const FROM: u16 = 7;
+        const CACHE: u16 = 12;
         const TABLE: u16 = 15;
+        const USER: u16 = 25;
+        const TO_THIS_COMPUTER: u8 = 2;
+        const FOR_ONE: [u8; 4] = 0x200_u32.to_le_bytes();
         let (by, scope) = if self.gateway.is_some() { (BY_LEASE, 0) } else { (BY_KERNEL, ON_LINK) };
+        let is_inside = self.to.is_some_and(|(to, _)| to.is_loopback() || to == self.from);
+        let (by, scope) = if self.is_for_one { (0, 0) } else { (by, scope) };
+        let kind = if is_inside { TO_THIS_COMPUTER } else { UNICAST };
         let len = self.to.map_or(0, |(_, len)| len);
         let mut message = message
-            .add(&[INTERNET, len, 0, 0, MAIN_TABLE, by, scope, UNICAST])
-            .add(&[0; 4])
+            .add(&[INTERNET, len, 0, 0, MAIN_TABLE, by, scope, kind])
+            .add(if self.is_for_one { &FOR_ONE } else { &[0; 4] })
             .number(TABLE, MAIN_TABLE.into());
         if let Some((Address(to), _)) = self.to {
             message = message.attribute(TO, &to);
@@ -240,7 +248,10 @@ impl Route {
             message = message.attribute(GATEWAY, &gateway);
         }
         let Address(from) = self.from;
-        message.number(LINK, self.link).attribute(FROM, &from);
+        let message = message.number(LINK, self.link).attribute(FROM, &from);
+        if self.is_for_one {
+            message.number(USER, 0).attribute(CACHE, &[0; 32]);
+        }
     }
 }
 
@@ -249,10 +260,11 @@ impl Facts<'_> {
         let card = self.links.iter().find(|link| !link.is_loop && link.own != Address([0; 4]));
         let others = card.and_then(|card| {
             let gateway = Some(self.gateway?);
-            Some(Route { to: None, gateway, link: card.index, from: card.own })
+            Some(Route { to: None, is_for_one: false, gateway, link: card.index, from: card.own })
         });
         let near = card.map(|card| Route {
             to: Some((card.own.masked(card.prefix), card.prefix)),
+            is_for_one: false,
             gateway: None,
             link: card.index,
             from: card.own,
@@ -264,10 +276,10 @@ impl Facts<'_> {
         let has = |link: &&Link| to.masked(link.prefix) == link.own.masked(link.prefix);
         let to_one = Some((to, 32));
         if let Some(link) = self.links.iter().find(has) {
-            return Some(Route { to: to_one, gateway: None, link: link.index, from: link.own });
+            return Some(Route { to: to_one, is_for_one: true, gateway: None, link: link.index, from: link.own });
         }
         let others = self.routes().find(|route| route.to.is_none())?;
-        Some(Route { to: to_one, ..others })
+        Some(Route { to: to_one, is_for_one: true, ..others })
     }
 }
 

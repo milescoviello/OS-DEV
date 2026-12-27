@@ -11,6 +11,16 @@ use crate::processes::{Process, names};
 const ROOT: &[u8] = b"/disk2";
 pub const FROM_CURRENT_DIRECTORY: i32 = -100;
 
+/// A program that changed its root still sees what the kernel makes, as if someone had mounted it there.
+fn own_root() -> Path {
+    let root = Process::current().map(|process| names(process).root.get()).filter(|root| !root.is_empty());
+    root.or_else(|| Path::new(&[ROOT]).ok()).unwrap_or(Path::EMPTY)
+}
+
+fn has_own_root() -> bool {
+    Process::current().is_some_and(|process| !names(process).root.get().is_empty())
+}
+
 fn join(parts: &[&[u8]]) -> Result<Path, Errno> {
     const REPORTS: u32 = 8;
     const SHOWN: usize = 80;
@@ -96,7 +106,7 @@ fn into_what_the_kernel_makes(path: Path) -> Result<Path, Errno> {
     let settled = join(&parts)?;
     match (is_made_by_the_kernel(settled.bytes()), is_made_by_the_kernel(seen)) {
         (true, _) => Ok(settled),
-        (false, true) => join(&[ROOT, settled.bytes()]),
+        (false, true) => join(&[&own_root(), settled.bytes()]),
         (false, false) => Ok(path),
     }
 }
@@ -108,7 +118,7 @@ fn target_of_link(link: &[u8]) -> Option<Path> {
     let len = files::read_link(link, &mut target).ok()?;
     let target = target.get(..len)?;
     if target.starts_with(b"/") {
-        return join(&[ROOT, target]).ok();
+        return join(&[&own_root(), target]).ok();
     }
     let slash = link.iter().rposition(|&byte| byte == b'/')?;
     join(&[&link[..=slash], target]).ok()
@@ -120,13 +130,18 @@ pub fn without_ups(path: Path) -> Result<Path, Errno> {
     resolve(path, false, &|_| Ok(()))
 }
 
+/// The file systems follow a last link by themselves, but from the root of the volume.
+pub fn as_followed(path: Path) -> Result<Path, Errno> {
+    if has_own_root() && !is_made_by_the_kernel(path.bytes()) { without_links(path) } else { Ok(path) }
+}
+
 pub fn without_links(path: Path) -> Result<Path, Errno> {
     resolve(path, true, &|_| Ok(()))
 }
 
 pub fn resolve(path: Path, follows_all: bool, may_pass: &dyn Fn(&[u8]) -> Result<(), Errno>) -> Result<Path, Errno> {
     const MOST_LINKS: usize = 40;
-    let (mut path, mut links) = (path, 0);
+    let (mut path, mut links, root) = (path, 0, own_root());
     'again: loop {
         if !follows_all && !has_dots(path.bytes()) {
             return Ok(path);
@@ -161,7 +176,7 @@ pub fn resolve(path: Path, follows_all: bool, may_pass: &dyn Fn(&[u8]) -> Result
             }
             let (status, _) = files::status(&done, false).map_err(|_| ENOENT)?;
             status.is_directory().then_some(()).ok_or(ENOTDIR)?;
-            if done != ROOT {
+            if done != root.bytes() {
                 done.truncate(done.iter().rposition(|&byte| byte == b'/').unwrap_or(0));
             }
         }
@@ -193,7 +208,7 @@ fn translate_as_written(process: Process, name: &[u8]) -> Result<Path, Errno> {
         if is_made_by_the_kernel(name) {
             return join(&[name]);
         }
-        return without_slashes(join(&[ROOT, name])?.bytes());
+        return without_slashes(join(&[&own_root(), name])?.bytes());
     }
     let directory = names(process).directory.get();
     let directory = if directory.is_empty() { ROOT } else { &directory };
@@ -224,7 +239,15 @@ pub fn behind_descriptor(path: Path) -> Path {
 }
 
 pub fn as_seen(path: &[u8]) -> &[u8] {
-    match path.strip_prefix(ROOT) {
+    as_seen_from(ROOT, path)
+}
+
+pub fn as_seen_by_caller(path: &Path) -> Vec<u8> {
+    as_seen_from(&own_root(), path.bytes()).to_vec()
+}
+
+fn as_seen_from<'a>(root: &[u8], path: &'a [u8]) -> &'a [u8] {
+    match path.strip_prefix(root) {
         Some(b"") => b"/",
         Some(rest) if rest.starts_with(b"/") => rest,
         _ => path,

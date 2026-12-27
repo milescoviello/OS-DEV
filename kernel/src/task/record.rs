@@ -60,6 +60,8 @@ pub struct Task {
     pub sig_uctx: u64,
     pub sig_alt_base: u64,
     pub sig_alt_size: u64,
+    pub sig_awaited: u64,
+    pub sig_q_who: u64,
     pub sig_q_value: u64,
     pub sig_q_code: c_int,
     pub sig_in: c_int,

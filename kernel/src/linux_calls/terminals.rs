@@ -27,6 +27,7 @@ const SIGNAL_CHANGES: u64 = 0x5452;
 const KEEP_AT_EXEC: u64 = 0x5450;
 const CLOSE_AT_EXEC: u64 = 0x5451;
 const NUMBER_OF_TERMINAL: u64 = 0x8004_5430;
+const MARK_DATA: u64 = 0x5420;
 const LOCK_TERMINAL: u64 = 0x4004_5431;
 const GET_SETTINGS_AND_SPEED: u64 = 0x802C_542A;
 const SET_SETTINGS_AND_SPEED: core::ops::RangeInclusive<u64> = 0x402C_542B..=0x402C_542D;
@@ -172,6 +173,10 @@ fn control_terminal(a: &Arguments, request: u64, number: c_int) -> Result<(), Er
             Ok(())
         }
         NUMBER_OF_TERMINAL => a.write(2, open_files::terminal_number(a.int(0)).ok_or(ENOTTY)?),
+        MARK_DATA if open_files::terminal_number(a.int(0)).is_some() => {
+            terminal::mark_data(number, a.read::<c_int>(2)? != 0);
+            Ok(())
+        }
         LOCK_TERMINAL => Ok(()),
         _ => Err(ENOTTY),
     }

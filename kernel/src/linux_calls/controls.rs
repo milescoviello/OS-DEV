@@ -2,12 +2,12 @@ use core::ffi::c_int;
 
 use super::errors::*;
 use super::{Arguments, calls};
+use crate::processes::capabilities::COUNT;
 use crate::processes::identity;
 use crate::processes::names::{names, own_name, rename_own_thread};
 use crate::signals::Signal;
 
-/// No program has capabilities, so it may give up or keep all of them, but not get one. A Linux without seccomp refuses
-/// its options in the same way.
+/// A Linux without seccomp refuses its options in the same way.
 fn control(a: &Arguments) -> Result<c_int, Errno> {
     const SET_SIGNAL_WHEN_PARENT_ENDS: c_int = 1;
     const SIGNAL_WHEN_PARENT_ENDS: c_int = 2;
@@ -17,7 +17,10 @@ fn control(a: &Arguments) -> Result<c_int, Errno> {
     const KEEP_CAPABILITIES: c_int = 8;
     const HAS_CAPABILITY: c_int = 23;
     const DROP_CAPABILITY: c_int = 24;
-    const CAPABILITIES: core::ops::RangeInclusive<c_int> = 0..=40;
+    const SECURITY: c_int = 27;
+    const AMBIENT_CAPABILITIES: c_int = 47;
+    const CLEAR: c_int = 4;
+    let number = || Some(a.int(1).cast_unsigned()).filter(|&number| number < COUNT).ok_or(EINVAL);
     const SET_NAME: c_int = 15;
     const NAME: c_int = 16;
     const SET_TIMER_SLACK: c_int = 29;
@@ -34,9 +37,18 @@ fn control(a: &Arguments) -> Result<c_int, Errno> {
         SIGNAL_WHEN_PARENT_ENDS => a.write(1, process.signal_when_parent_ends())?,
         CAN_BE_TRACED => return Ok(1),
         HAS_NO_NEW_PRIVILEGES => return Ok(identity::of(process).never_gains.into()),
-        KEEPS_CAPABILITIES => {}
-        SET_CAN_BE_TRACED | KEEP_CAPABILITIES if a.word(1) <= 1 => {}
-        HAS_CAPABILITY | DROP_CAPABILITY if CAPABILITIES.contains(&a.int(1)) => {}
+        KEEPS_CAPABILITIES => return Ok(identity::of(process).capabilities.are_kept.into()),
+        KEEP_CAPABILITIES if a.word(1) <= 1 => {
+            identity::change(process, |identity| identity.capabilities.are_kept = a.word(1) == 1);
+        }
+        HAS_CAPABILITY => return Ok((identity::of(process).capabilities.bounding >> number()? & 1) as c_int),
+        DROP_CAPABILITY => {
+            let number = number()?;
+            identity::change(process, |identity| identity.capabilities.drop_for_programs(number))?;
+        }
+        SECURITY => {}
+        AMBIENT_CAPABILITIES if a.int(1) == CLEAR => {}
+        SET_CAN_BE_TRACED if a.word(1) <= 1 => {}
         SET_NAME => rename_own_thread(process, &a.text(1)?),
         NAME => a.write(1, own_name(names(process)).whole())?,
         TIMER_SLACK => return Ok(USUAL_SLACK_NS),

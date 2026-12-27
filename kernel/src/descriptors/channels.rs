@@ -13,7 +13,7 @@ pub struct Pipe {
     others_before: u32,
 }
 
-pub struct Terminal(c_int);
+pub struct Terminal(pub(super) c_int);
 
 pub struct Watches(usize);
 

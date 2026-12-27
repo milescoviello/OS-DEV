@@ -36,8 +36,7 @@ pub struct Fault {
 #[derive(Clone, Copy)]
 pub enum Details {
     Fault { address: u64 },
-    Timer { value: u64 },
-    Sender { value: u64 },
+    Sender { who: u64, value: u64 },
 }
 
 pub struct Stack {
@@ -94,7 +93,7 @@ impl Frame<'_> {
         (words[NUMBER], words[CODE]) = (self.signal.into(), self.code.cast_unsigned().into());
         match self.details {
             Details::Fault { address } => words[DETAILS] = address,
-            Details::Timer { value } | Details::Sender { value } => words[DETAILS + 1] = value,
+            Details::Sender { who, value } => (words[DETAILS], words[DETAILS + 1]) = (who, value),
         }
         words
     }
@@ -196,7 +195,7 @@ mod tests {
             has_whole_float_state: false,
             signal: 10,
             code: -2,
-            details: Details::Timer { value: 77 },
+            details: Details::Sender { who: 0, value: 77 },
         };
         let mut words = frame.words();
         assert_eq!((words[4], words[42]), (2, 77));

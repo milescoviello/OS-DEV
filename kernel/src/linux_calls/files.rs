@@ -4,14 +4,16 @@ use core::ffi::c_int;
 use super::errors::*;
 use super::owners::permit_new;
 use super::paths::{self, FROM_CURRENT_DIRECTORY};
-use super::permissions::{check, check_new, check_owner, check_path, check_removal, own_new};
+use super::permissions::{check, check_can, check_new, check_owner, check_path, check_removal, own_new};
 use super::status::{Stat, Status, Statx};
 use super::time::now_seconds;
 use super::{Arguments, calls};
 use crate::descriptors::programs::{self as open_files, Sort, set_ends_at_exec, set_waits};
 use crate::files::open_path::to_link_itself;
 use crate::files::{self, Path, binds, directory};
+use crate::processes::capabilities::Capability::{ChangeRoot, IgnorePermissions};
 use crate::processes::identity::{self, READ, RUN, WRITE};
+use crate::processes::trace::may_look_into;
 use crate::processes::{Process, enter_directory, names};
 use crate::{log, user};
 
@@ -35,7 +37,21 @@ const WITHOUT_NAME: u64 = 0o20_000_000;
 pub const CLOSE_AT_EXEC: u64 = 0o2_000_000;
 
 fn status(path: &Path, follows: bool) -> Result<Status, Errno> {
-    Status::of_path(path.bytes(), follows)
+    if follows {
+        Status::of_path(paths::as_followed(path.clone())?.bytes(), true)
+    } else {
+        Status::of_path(path.bytes(), false)
+    }
+}
+
+fn change_root(a: &Arguments) -> Result<(), Errno> {
+    let process = a.process()?;
+    check_can(process, ChangeRoot)?;
+    let path = paths::without_links(a.path(0)?)?;
+    status(&path, true)?.is_directory().then_some(()).ok_or(ENOTDIR)?;
+    check_path(process, &path, RUN)?;
+    names(process).root.set(path);
+    Ok(())
 }
 
 fn remove(process: Process, path: &Path, wants_directory: bool) -> Result<(), Errno> {
@@ -202,12 +218,12 @@ fn enter(a: &Arguments, path: &Path, error: Errno) -> Result<(), Errno> {
 fn print_directory(a: &Arguments) -> Result<usize, Errno> {
     let room = Some(a.signed(1)).filter(|&room| room > 0).ok_or(EINVAL)? as usize;
     let directory = names(a.process()?).directory.get();
-    let seen = paths::as_seen(&directory);
+    let seen = paths::as_seen_by_caller(&directory);
     let len = seen.len() + 1;
     if len > room {
         return Err(ERANGE);
     }
-    if a.write_text(0, seen) { Ok(len) } else { Err(EFAULT) }
+    if a.write_text(0, &seen) { Ok(len) } else { Err(EFAULT) }
 }
 
 fn status_at(a: &Arguments, flags_at: usize) -> Result<Status, Errno> {
@@ -215,6 +231,12 @@ fn status_at(a: &Arguments, flags_at: usize) -> Result<Status, Errno> {
     let follows = !a.flag(flags_at, NO_FOLLOW);
     if !follows && let Ok(target) = target_in_proc(a, &name) {
         return Ok(Status::of_link(target.bytes()));
+    }
+    if follows
+        && is_descriptor_of_other(a, &name)
+        && let Ok(target) = target_in_proc(a, &name)
+    {
+        return Status::of_path(target.bytes(), true);
     }
     if !name.is_empty() {
         return status(&a.path_at(0, 1)?, follows);
@@ -251,8 +273,14 @@ fn status_of(a: &Arguments, follows: bool) -> Result<Stat, Errno> {
     }
     match target_in_proc(a, &name) {
         Ok(target) if !follows => Ok(Status::of_link(target.bytes()).stat()),
+        Ok(target) if is_descriptor_of_other(a, &name) => Ok(Status::of_path(target.bytes(), true)?.stat()),
         _ => Ok(status(&a.path(0)?, follows)?.stat()),
     }
+}
+
+fn is_descriptor_of_other(a: &Arguments, name: &[u8]) -> bool {
+    let is_own = a.process().is_ok_and(|process| paths::in_own_proc(process.id(), name).is_some());
+    !is_own && paths::in_proc(name).is_some_and(|(_, file)| file.starts_with(b"fd/"))
 }
 
 fn write_status(a: &Arguments, status: impl FnOnce() -> Result<Stat, Errno>) -> Result<(), Errno> {
@@ -272,8 +300,10 @@ fn target_in_proc(a: &Arguments, name: &[u8]) -> Result<Path, Errno> {
         b"cwd" => path(&names(process).directory.get()),
         b"root" => path(b"/"),
         _ => {
-            let number = paths::own_descriptor(own.id(), name).filter(|(_, rest)| rest.is_empty());
-            number.and_then(|(number, _)| open_files::target_of(number)).ok_or(ENOENT)
+            let digits = file.strip_prefix(b"fd/").and_then(|digits| str::from_utf8(digits).ok()).ok_or(ENOENT)?;
+            let number = digits.parse().map_err(|_| ENOENT)?;
+            may_look_into(own, process).then_some(()).ok_or(EACCES)?;
+            open_files::target_of(process, number).ok_or(ENOENT)
         }
     }
 }
@@ -336,7 +366,7 @@ fn own_flags(flags: u64) -> c_int {
 }
 
 fn check_open(process: Process, path: &Path, flags: u64) -> Result<(), Errno> {
-    if flags & ONLY_THE_PLACE != 0 || identity::is_root(process) {
+    if flags & ONLY_THE_PLACE != 0 || identity::can(process, IgnorePermissions) {
         return Ok(());
     }
     if status(path, true).is_err() {
@@ -422,7 +452,7 @@ fn open_as(a: &Arguments, directory: i32, name: &[u8], flags: u64, permissions: 
         return Err(ENOENT);
     }
     let number = if name == b"/dev/tty" {
-        open_files::open_own_terminal().ok_or(ENODEV)?
+        open_files::open_own_terminal().ok_or(ENXIO)?
     } else if let Some(name) = name.strip_prefix(b"/dev/shm/").filter(|name| !name.is_empty()) {
         Errno::from_linux(open_files::open_shared(name, flags & CREATE != 0, flags & ONLY_NEW != 0))?
     } else if flags & (ONLY_THE_PLACE | REFUSE_LINKS) == ONLY_THE_PLACE | REFUSE_LINKS
@@ -435,6 +465,7 @@ fn open_as(a: &Arguments, directory: i32, name: &[u8], flags: u64, permissions: 
         const USUAL: u64 = 0o644;
         let name = if name == b"/dev/fd" { b"/dev/fd/" } else { name };
         let path = paths::without_ups(paths::translate_at(a.process()?, directory, name)?)?;
+        let path = if flags & (REFUSE_LINKS | ONLY_THE_PLACE) == 0 { paths::as_followed(path)? } else { path };
         check_open(a.process()?, &path, flags)?;
         let is_new = flags & (CREATE | ONLY_THE_PLACE) == CREATE && status(&path, true).is_err();
         let number = if flags & ONLY_THE_PLACE == 0 && status(&path, true).is_ok_and(|found| found.is_pipe()) {
@@ -506,6 +537,7 @@ calls! {
         files::resize(path.bytes(), a.word(1)).map_err(|_| ENOENT)?;
     };
     creat 85 |a| => create(a)?;
+    chroot 161 |a| => change_root(a)?;
     statfs 137 |a| => volume_status(a, &a.path(0)?)?;
     fstatfs 138 |a| => volume_status(a, &open_files::path_of(a.int(0)).ok_or(EBADF)?)?;
     getdents64 217 |a| => list(a)?;

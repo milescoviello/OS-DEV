@@ -5,6 +5,7 @@ use super::record::{self, Of};
 use super::time::shown_usage;
 use super::{Arguments, backtrace, calls};
 use crate::descriptors::programs::open_process;
+use crate::processes::capabilities::Capability::SignalAnyone;
 use crate::processes::threads::{self, NewThread};
 use crate::processes::usage::Used;
 use crate::processes::wait::{NoOutcome, Wanted, Who};
@@ -184,7 +185,7 @@ fn send_to(a: &Arguments, id: c_int, signal: c_int) -> Result<(), Errno> {
     if signal != 0 {
         Signal::new(signal).ok_or(EINVAL)?;
     }
-    if id <= 0 && !identity::is_root(a.process()?) {
+    if id <= 0 && !identity::can(a.process()?, SignalAnyone) {
         return send_to_some(a, id, signal);
     }
     if id > 0 {

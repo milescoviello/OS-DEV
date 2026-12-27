@@ -15,7 +15,6 @@ const RED_ZONE: u64 = 128;
 const STARTS_CALLS_AGAIN: u32 = 1 << 28;
 const LETS_ITSELF_IN: u32 = 1 << 30;
 const ACTS_ONCE: u32 = 1 << 31;
-const FROM_TIMER: i32 = -2;
 const STOPS_OF_THE_CPU: u64 = 1 << 8 | 1 << 10 | 1 << 16;
 const END_OF_USER_MEMORY: u64 = 1 << 47;
 
@@ -103,8 +102,7 @@ pub fn enter(process: Process, task: &mut Task, now: &mut Registers, signal: Sig
     }
     let (code, details) = match &fault {
         Some(_) => (task.lx_fault_code, Details::Fault { address: task.lx_fault_addr }),
-        None if task.sig_q_code == FROM_TIMER => (FROM_TIMER, Details::Timer { value: task.sig_q_value }),
-        None => (task.sig_q_code, Details::Sender { value: task.sig_q_value }),
+        None => (task.sig_q_code, Details::Sender { who: task.sig_q_who, value: task.sig_q_value }),
     };
     let mask = if task.lx_frame_mask_set != 0 { task.lx_frame_mask } else { task.sig_blocked } >> 1;
     let frame = Frame {

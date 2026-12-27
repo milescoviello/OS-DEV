@@ -55,6 +55,7 @@ fn check_signals(report: &mut Report) {
 
 fn check_listening(report: &mut Report) {
     const LISTEN: i64 = 50;
+    const ACCEPT: i64 = 43;
     const SOCKET: &str = "/tmp/lxasync.sock";
     let server = TcpListener::bind("127.0.0.1:0").expect("a server");
     let again = raw_call(LISTEN, [server.as_raw_fd() as usize, 511, 0, 0]);
@@ -63,6 +64,14 @@ fn check_listening(report: &mut Report) {
     let server = UnixListener::bind(SOCKET).expect(SOCKET);
     let again = raw_call(LISTEN, [server.as_raw_fd() as usize, 511, 0, 0]);
     report.check_eq(again, Ok(0), "...a local one, too");
+    let _client = UnixStream::connect(SOCKET).expect("a client");
+    let (address, mut len) = ([0xFF_u8; 16], 16_u32);
+    let place = (&raw const address).addr();
+    let accepted = raw_call(ACCEPT, [server.as_raw_fd() as usize, place, (&raw mut len).addr(), 0]);
+    // SAFETY: the kernel has written them.
+    let (address, len) = unsafe { ((&raw const address).read_volatile(), (&raw const len).read_volatile()) };
+    report.check_eq((len, &address[..2]), (2, &[1, 0][..]), "a client without a name still has a family");
+    accepted.into_iter().for_each(close);
     std::fs::remove_file(SOCKET).expect(SOCKET);
 }
 

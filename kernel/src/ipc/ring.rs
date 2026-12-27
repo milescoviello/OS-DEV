@@ -29,13 +29,18 @@ impl<const ROOM: usize> Ring<ROOM> {
         len
     }
 
-    pub fn take(&mut self, out: &mut [u8]) -> usize {
+    pub fn look(&self, out: &mut [u8]) -> usize {
         let len = out.len().min(self.len());
         let (first, second) = self.0.as_slices();
         let (start, rest) = out[..len].split_at_mut(first.len().min(len));
         start.copy_from_slice(&first[..start.len()]);
         rest.copy_from_slice(&second[..rest.len()]);
-        self.0.drain(..len);
+        len
+    }
+
+    pub fn take(&mut self, out: &mut [u8]) -> usize {
+        let len = self.look(out);
+        self.skip(len);
         len
     }
 

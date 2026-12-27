@@ -60,7 +60,8 @@ memory code.
 
 A program starts as root, like everything that runs in the kernel. A Linux program can become another user, by itself or
 through a set-user-ID program such as `sudo`. From then on `kernel/src/linux_calls/permissions.rs` checks its files, its
-signals, whom it traces and the first 1024 ports. Shared memory in `/dev/shm` has no owner yet.
+signals, whom it traces and the first 1024 ports, by the capabilities that Linux has for them. A program that changed
+its root still finds `/proc`, `/dev` and `/sys` there. Shared memory in `/dev/shm` has no owner yet.
 
 ## Desktop
 

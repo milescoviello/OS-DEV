@@ -6,6 +6,7 @@ use crate::descriptors::programs::{path_of, terminal_in_path};
 use crate::files::open_path::to_link_itself;
 use crate::files::{self, Path};
 use crate::ipc::terminal;
+use crate::processes::capabilities::Capability::ChangeOwners;
 use crate::processes::{Process, identity};
 
 const NOT_CHANGED: u32 = u32::MAX;
@@ -19,7 +20,10 @@ fn check_new_owner(process: Process, path: &Path, user: Option<u16>, group: Opti
     let who = identity::of(process);
     let is_own = |user: u16| u32::from(user) == who.user.effective;
     let is_allowed = user.is_none_or(is_own) && group.is_none_or(|group| who.is_in(group.into()));
-    if !who.is_root() && !is_allowed {
+    if who.can(ChangeOwners) {
+        return Ok(());
+    }
+    if !is_allowed {
         return Err(EPERM);
     }
     check_owner(process, path)

@@ -1,3 +1,4 @@
+use super::capabilities::{Capabilities, Capability};
 use super::{MOST, Process};
 use crate::lock::Lock;
 
@@ -27,6 +28,7 @@ pub struct Identity {
     pub group: Ids,
     pub groups: Groups,
     pub never_gains: bool,
+    pub capabilities: Capabilities,
 }
 
 #[derive(Debug, PartialEq, Eq)]
@@ -39,7 +41,7 @@ impl Ids {
         Self { real: id, effective: id, saved: id }
     }
 
-    fn has(self, id: u32) -> bool {
+    pub fn has(self, id: u32) -> bool {
         [self.real, self.effective, self.saved].contains(&id)
     }
 
@@ -101,11 +103,23 @@ impl Groups {
 }
 
 impl Identity {
-    pub const ROOT: Self =
-        Self { user: Ids::all(ROOT), group: Ids::all(ROOT), groups: Groups::NONE, never_gains: false };
+    pub const ROOT: Self = Self {
+        user: Ids::all(ROOT),
+        group: Ids::all(ROOT),
+        groups: Groups::NONE,
+        never_gains: false,
+        capabilities: Capabilities::OF_ROOT,
+    };
 
-    pub fn is_root(&self) -> bool {
-        self.user.effective == ROOT
+    pub fn can(&self, capability: Capability) -> bool {
+        self.capabilities.has(capability)
+    }
+
+    pub fn change_user<T, E>(&mut self, run: impl FnOnce(&mut Ids, bool) -> Result<T, E>) -> Result<T, E> {
+        let before = self.user;
+        let result = run(&mut self.user, self.capabilities.has(Capability::SetUsers));
+        self.capabilities.follow_user(before, self.user);
+        result
     }
 
     pub fn is_in(&self, group: u32) -> bool {
@@ -113,12 +127,14 @@ impl Identity {
     }
 
     pub fn as_real(self) -> Self {
-        Self { user: Ids::all(self.user.real), group: Ids::all(self.group.real), ..self }
+        let mut real = Self { user: Ids::all(self.user.real), group: Ids::all(self.group.real), ..self };
+        real.capabilities.follow_user(self.user, real.user);
+        real
     }
 
     pub fn may(&self, [user, group]: [u32; 2], mode: u32, wanted: u32) -> bool {
         const SOMEBODY: u32 = 0o111;
-        if self.is_root() {
+        if self.can(Capability::IgnorePermissions) {
             return wanted & RUN == 0 || mode & SOMEBODY != 0;
         }
         let granted = match () {
@@ -130,13 +146,14 @@ impl Identity {
     }
 
     pub fn may_signal(&self, other: &Self) -> bool {
-        self.is_root()
+        self.can(Capability::SignalAnyone)
             || [self.user.real, self.user.effective].iter().any(|id| [other.user.real, other.user.saved].contains(id))
     }
 
     /// Only if all of them are the same is the other one no more than this one.
     pub fn may_look_into(&self, other: &Self) -> bool {
-        self.is_root() || other.user == Ids::all(self.user.effective) && other.group == Ids::all(self.group.effective)
+        self.can(Capability::LookIntoAnyone)
+            || other.user == Ids::all(self.user.effective) && other.group == Ids::all(self.group.effective)
     }
 
     pub fn for_program(mut self, [user, group]: [u32; 2], mode: u32) -> Self {
@@ -146,6 +163,7 @@ impl Identity {
         let (as_user, as_group) = (gains(AS_USER), gains(AS_GROUP));
         self.user.start_program(as_user.then_some(user));
         self.group.start_program(as_group.then_some(group));
+        self.capabilities.start_program(self.user);
         self
     }
 
@@ -166,8 +184,8 @@ pub fn change<T>(process: Process, run: impl FnOnce(&mut Identity) -> T) -> T {
     run(&mut IDENTITIES[process.slot()].lock())
 }
 
-pub fn is_root(process: Process) -> bool {
-    IDENTITIES[process.slot()].lock().is_root()
+pub fn can(process: Process, capability: Capability) -> bool {
+    IDENTITIES[process.slot()].lock().can(capability)
 }
 
 pub fn start(process: Process) {
@@ -183,7 +201,9 @@ mod tests {
     use super::*;
 
     fn user(id: u32) -> Identity {
-        Identity { user: Ids::all(id), group: Ids::all(id), ..Identity::ROOT }
+        let mut someone = Identity { group: Ids::all(id), ..Identity::ROOT };
+        assert_eq!(someone.change_user(|own, is_allowed| own.become_one(id, is_allowed)), Ok(()));
+        someone
     }
 
     #[test]

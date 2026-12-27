@@ -108,7 +108,7 @@ impl Machine {
         let (index, other) = (a as usize, b as usize);
         let wait = if nb != 0 { Wait::GiveUp } else { Wait::Join };
         match kind {
-            0 => self.result(or_failed(pipe::new(false))),
+            0 => self.result(or_failed(new_small_pipe())),
             1 => pipe::open_end(index, nb != 0),
             2 => pipe::close_end(index, nb != 0),
             3 | 4 => {
@@ -349,6 +349,12 @@ fn code(step: Step, wait: Wait) -> i64 {
         }
         _ => std::panic::panic_any(WouldWait),
     }
+}
+
+/// Small enough to be full now and then.
+fn new_small_pipe() -> Option<usize> {
+    const PAGE: usize = 4096;
+    pipe::new(false).filter(|&index| pipe::resize(index, PAGE).is_ok())
 }
 
 fn status(done: Option<()>) -> i64 {

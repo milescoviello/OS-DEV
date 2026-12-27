@@ -6,7 +6,7 @@ use net::Address;
 use super::descriptors::{length, set_flags, write_some};
 use super::errors::*;
 use super::files::{CLOSE_AT_EXEC, DO_NOT_WAIT};
-use super::permissions::{check_new, check_path, check_root, own_new};
+use super::permissions::{check_can, check_new, check_path, own_new};
 use super::{Arguments, calls, paths};
 use crate::descriptors::programs::{Sort, State, sort, waits};
 use crate::descriptors::socket_programs::NoPort;
@@ -14,6 +14,7 @@ use crate::descriptors::{Refusal, socket_programs as own, transfer};
 use crate::files::{self, Path};
 use crate::lock::with_interrupts;
 use crate::net::{self as network, stream::Ends};
+use crate::processes::capabilities::Capability::{UseFirstPorts, UseRawPackets};
 use crate::processes::identity::{self, WRITE};
 use crate::wait::is_interrupted;
 use crate::{log, task, user};
@@ -55,7 +56,7 @@ fn open(a: &Arguments) -> Result<c_int, Errno> {
     const WHOLE_PACKETS: c_int = 3;
     let (family, kind) = (a.int(0), a.int(1));
     if kind & KIND == WHOLE_PACKETS && family != c_int::from(NETLINK) {
-        check_root(a.process()?)?;
+        check_can(a.process()?, UseRawPackets)?;
     }
     let error = match own::open(family, kind, a.int(2)) {
         number if number >= 0 => return Ok(number),
@@ -95,7 +96,9 @@ fn bind_local(a: &Arguments) -> Result<(), Errno> {
 fn bind(a: &Arguments) -> Result<(), Errno> {
     const FOR_ROOT: core::ops::Range<u16> = 1..1024;
     match family(a)? {
-        INTERNET if FOR_ROOT.contains(&place(a.read(1)?).1) && !identity::is_root(a.process()?) => Err(EACCES),
+        INTERNET if FOR_ROOT.contains(&place(a.read(1)?).1) && !identity::can(a.process()?, UseFirstPorts) => {
+            Err(EACCES)
+        }
         INTERNET => match own::bind(a.int(0), place(a.read(1)?).1) {
             Err(NoPort::Taken) => Err(EADDRINUSE),
             Err(NoPort::Unavailable) => Err(EINVAL),
@@ -151,7 +154,7 @@ fn accept(a: &Arguments, flags: u64) -> Result<c_int, Errno> {
         _ = a.write_if_wanted(1, internet_address(peer_of_accepted(number).unwrap_or((Address::THIS_COMPUTER, 0))));
         _ = a.write_if_wanted(2, INTERNET_SIZE as c_int);
     } else {
-        _ = a.write_if_wanted(2, size_of::<u16>() as c_int);
+        _ = write_local_address(a);
     }
     Ok(number)
 }

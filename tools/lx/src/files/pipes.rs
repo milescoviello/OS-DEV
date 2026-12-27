@@ -47,8 +47,26 @@ fn check_empty_and_full(report: &mut Report, what: &str, [mut reader, mut writer
     report.check_eq(reader.read(&mut byte).ok(), Some(0), format_args!("{what}: without a writer it ends"));
 }
 
+fn check_size(report: &mut Report) {
+    const GET: i32 = 1032;
+    const SET: i32 = 1031;
+    const WHOLE: usize = 4096;
+    let [mut reader, mut writer] = ends(false, O_NONBLOCK);
+    let number = writer.as_raw_fd();
+    report.check_eq(control(number, GET, 0), Ok(65536), "a pipe has room for 64 KiB");
+    report.check_eq(writer.write(&[7; 100_000]).ok(), Some(65536), "...which can be written before anyone reads");
+    reader.read_exact(&mut [0; 1000]).expect("a part");
+    let error = writer.write(&[7; WHOLE]).map_err(|error| error.kind());
+    report.check_eq(error, Err(WouldBlock), "a page goes in only as a whole");
+    report.check_eq(control(number, SET, WHOLE), Err(EBUSY), "a pipe does not shrink below what it holds");
+    report.check_eq(control(number, SET, 200_000), Ok(262_144), "...but it grows");
+    report.check_eq(writer.write(&[7; WHOLE]).ok(), Some(WHOLE), "...and takes more");
+    report.check_eq(control(number, SET, 1 << 30), Err(EPERM), "...up to a limit");
+}
+
 pub fn lxnbpipe(_: &[String]) -> i32 {
     let mut report = Report::new("LXNBPIPE");
+    check_size(&mut report);
     check_empty_and_full(&mut report, "a pipe", ends(false, O_NONBLOCK));
     let later = ends(false, 0);
     for end in &later {

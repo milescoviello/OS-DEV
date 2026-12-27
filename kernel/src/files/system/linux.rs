@@ -46,7 +46,11 @@ impl Process {
         }
         write!(out, "FDSize:\t1024\nGroups:\t")?;
         who.groups.all().iter().try_for_each(|group| write!(out, "{group} "))?;
-        writeln!(out, "\nNoNewPrivs:\t{}", u8::from(who.never_gains))?;
+        writeln!(out)?;
+        let own = who.capabilities;
+        let sets = [("Inh", own.inheritable), ("Prm", own.permitted), ("Eff", own.effective), ("Bnd", own.bounding)];
+        sets.iter().chain([&("Amb", 0)]).try_for_each(|(name, set)| writeln!(out, "Cap{name}:\t{set:016x}"))?;
+        writeln!(out, "NoNewPrivs:\t{}", u8::from(who.never_gains))?;
         writeln!(out, "VmSize:\t{:8} kB", mappings::bytes(process) / KIB)?;
         writeln!(out, "VmRSS:\t{:8} kB\nVmData:\t{:8} kB", usage.resident * PAGE / KIB, usage.heap_bytes / KIB)?;
         writeln!(out, "Threads:\t{threads}\nCpus_allowed_list:\t0-{}", cpu::count() - 1)

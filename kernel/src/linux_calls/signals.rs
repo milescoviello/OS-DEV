@@ -3,10 +3,12 @@ use core::ffi::c_int;
 use super::descriptors::set_flags;
 use super::errors::*;
 use super::files::{CLOSE_AT_EXEC, DO_NOT_WAIT};
+use super::time::{NS_PER_SECOND, Time};
 use super::{Arguments, calls};
 use crate::descriptors::programs::read_signals;
-use crate::signals::{self, Signal, settings};
-use crate::{task, user};
+use crate::processes::{Process, identity, wait};
+use crate::signals::{self, CHILD, Ended, Sent, Signal, send, settings};
+use crate::{task, timer, user};
 
 const SET: c_int = 2;
 const CHANGE_NOTHING: c_int = 3;
@@ -121,6 +123,55 @@ fn wait_with_mask(a: &mut Arguments) -> Result<(), Errno> {
     Err(EINTR)
 }
 
+const INFO_WORDS: usize = 16;
+
+fn wait_for_any(a: &Arguments) -> Result<c_int, Errno> {
+    let wanted = own_mask(a.read::<u64>(0)?);
+    let longest = if a.has(2) { Some(a.read::<Time>(2)?) } else { None };
+    if longest.is_some_and(|[seconds, ns]| seconds < 0 || !(0..NS_PER_SECOND).contains(&ns)) {
+        return Err(EINVAL);
+    }
+    let until = longest.map(|[seconds, ns]| {
+        let ns = seconds.saturating_mul(NS_PER_SECOND).saturating_add(ns);
+        timer::ns().saturating_add(ns.cast_unsigned())
+    });
+    let Sent { signal, code, value, who } = signals::wait_for_any(wanted, until).map_err(|ended| match ended {
+        Ended::TooLate => EAGAIN,
+        Ended::Interrupted => EINTR,
+    })?;
+    let mut info = [0u64; INFO_WORDS];
+    (info[0], info[1]) = (signal.number() as u64, u64::from(code.cast_unsigned()));
+    (info[2], info[3]) = if signal == CHILD { news_of_child(a.process()?) } else { (who, value) };
+    a.write_if_wanted(1, info)?;
+    Ok(signal.number())
+}
+
+fn news_of_child(process: Process) -> (u64, u64) {
+    const RETURNS_AND_KEEPS_ALL: c_int = 0x0100_000F;
+    const ANY_CHILD: c_int = 0;
+    let ended = wait::wait_for_kind(process, ANY_CHILD, 0, RETURNS_AND_KEEPS_ALL).ok().flatten();
+    let found = wait::details(ended.as_ref());
+    (found.si_pid as u64, found.si_status as u64)
+}
+
+/// Only the kernel itself may send what looks as if it came from the kernel.
+fn send_with_info(a: &Arguments, process: c_int, thread: Option<c_int>, at: usize) -> Result<(), Errno> {
+    let own = a.process()?;
+    let signal = Signal::new(a.int(at)).ok_or(EINVAL)?;
+    let info = a.read::<[u64; INFO_WORDS]>(at + 1)?;
+    let code = info[1] as u32 as c_int;
+    let to = Process::find(process).ok_or(ESRCH)?;
+    if !identity::of(own).may_signal(&identity::of(to)) || code >= 0 && to != own {
+        return Err(EPERM);
+    }
+    let sent = Sent { signal, code, who: info[2], value: info[3] };
+    let is_sent = match thread {
+        Some(thread) => send::send_to_thread_with_value(to, thread, sent),
+        None => send::send_with_value(to, sent),
+    };
+    is_sent.ok_or(EAGAIN)
+}
+
 /// The flags have the numbers of the ones of `open`.
 fn read_by_descriptor(a: &Arguments, flags: u64) -> Result<c_int, Errno> {
     let wanted = own_mask(a.read::<u64>(1)?);
@@ -136,6 +187,9 @@ calls! {
     rt_sigreturn 15 |a| => { signals::leave_handler(a.registers()); a.registers.rax };
     pause 34 waits |a| => { signals::wait_for_one(a.registers()); Err::<(), _>(EINTR)? };
     rt_sigpending 127 |a| => a.write(0, linux_mask(settings::all_pending()))?;
+    rt_sigtimedwait 128 waits |a| => wait_for_any(a)?;
+    rt_sigqueueinfo 129 |a| => send_with_info(a, a.int(0), None, 1)?;
+    rt_tgsigqueueinfo 297 |a| => send_with_info(a, a.int(0), Some(a.int(1)), 2)?;
     rt_sigsuspend 130 waits |a| => wait_with_mask(a)?;
     sigaltstack 131 |a| => change_stack(a)?;
     signalfd 282 |a| => read_by_descriptor(a, 0)?;
