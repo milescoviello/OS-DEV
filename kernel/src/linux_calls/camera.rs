@@ -40,7 +40,7 @@ struct Record {
 impl Record {
     fn read(a: &Arguments) -> Result<Self, Errno> {
         const COMES_FROM_PROGRAM: u64 = 1 << 30;
-        let (request, address) = (a.word(1), a.word(2));
+        let (request, address) = (a.request(), a.word(2));
         let len = (request >> 16 & 0x3FFF) as usize;
         let mut bytes = [0; LARGEST];
         let whole = bytes.get_mut(..len).ok_or(ENOTTY)?;
@@ -349,7 +349,7 @@ fn set_control(number: u32, value: i32) -> Result<i32, Errno> {
 
 pub fn control(a: &Arguments, handle: &Handle, waits: bool) -> Result<(), Errno> {
     const VIDEO: u64 = 0x56;
-    let request = a.word(1);
+    let request = a.request();
     if request >> 8 & 0xFF != VIDEO {
         return Err(ENOTTY);
     }

@@ -9,6 +9,7 @@ pub mod errors;
 pub mod execute;
 mod files;
 pub mod filters;
+mod futexes;
 mod identities;
 mod interfaces;
 mod local_sockets;
@@ -49,7 +50,7 @@ use crate::memory::flush;
 use crate::native_calls::Answer;
 use crate::processes::{Process, count_linux_call, tracees};
 use crate::task::Interrupted;
-use crate::{log, signals as deliver, task};
+use crate::{guests, log, signals as deliver, task};
 use arguments::Arguments;
 pub use entry::{set_up_this_cpu, use_stack};
 use errors::{EINTR, ENOSYS, Errno, START_AGAIN};
@@ -94,6 +95,7 @@ static TABLE: [Option<Call>; MOST] = {
         execute::CALLS,
         files::CALLS,
         filters::CALLS,
+        futexes::CALLS,
         identities::CALLS,
         memory::CALLS,
         messages::CALLS,
@@ -155,6 +157,12 @@ fn can_start_again(number: usize, registers: &Registers) -> bool {
     }
 }
 
+/// A program that runs a guest is told of every interruption, also of one that it asked for without a signal.
+fn runs_guest(number: usize, registers: &Registers) -> bool {
+    const IOCTL: usize = 16;
+    number == IOCTL && u64::from(registers.rsi as u32) == guests::RUN
+}
+
 fn run(registers: &mut Registers) -> u64 {
     let number = registers.rax as usize;
     let Some(call) = TABLE.get(number).and_then(Option::as_ref) else {
@@ -178,7 +186,7 @@ fn dispatch(registers: &mut Registers) {
             Verdict::IsOver => return deliver::deliver_after_call(registers, None),
         }
     }
-    let has_own_result = is_made && call != RETURN_FROM_HANDLER;
+    let has_own_result = is_made && call != RETURN_FROM_HANDLER && !runs_guest(call, registers);
     let is_interrupted = has_own_result && [EINTR, START_AGAIN].map(Errno::word).contains(&registers.rax);
     let goes_on_after_handler = registers.rax == START_AGAIN.word() || can_start_again(call, registers);
     if tracees::is_traced() {

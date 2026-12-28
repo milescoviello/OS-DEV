@@ -30,6 +30,7 @@ fn wake_threads(process: Process, signal: Signal) {
         for thread in tasks.filter(|task| !signal.is_in(task.sig_blocked) || signal.is_in(task.sig_awaited)) {
             // SAFETY: the task stays, and waking one that has ended does nothing.
             unsafe { task::wake(core::ptr::from_ref(thread).cast_mut()) };
+            task::interrupt(thread);
         }
     });
 }
@@ -223,6 +224,7 @@ fn raise_for_task(process: Process, id: c_int, signal: Signal) -> Option<Outcome
             pending_of(found).fetch_or(signal.bit(), AcqRel);
             // SAFETY: the task stays.
             unsafe { task::wake(task) };
+            task::interrupt(task);
         }
         Some((task == task::current(), waits))
     })?;

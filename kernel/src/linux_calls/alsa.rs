@@ -248,7 +248,7 @@ fn move_frames(a: &Arguments, device: &Device, waits: bool) -> Result<(), Errno>
 }
 
 pub fn control(a: &Arguments, device: &Device, waits: bool) -> Result<(), Errno> {
-    match a.word(1) {
+    match a.request() {
         GET_PROTOCOL => a.write(2, PROTOCOL),
         GET_INFO => a.write(2, info(device.records())),
         SET_CLOCK => {

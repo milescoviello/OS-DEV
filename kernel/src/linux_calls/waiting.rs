@@ -4,10 +4,9 @@ use core::sync::atomic::{AtomicBool, AtomicI32, AtomicU64, Ordering::Relaxed};
 
 use super::errors::*;
 use super::signals::with_mask;
-use super::time::{Time, ms_of, ms_rounded_up, now_ms};
+use super::time::{Time, ms_of};
 use super::{Arguments, calls};
 use crate::descriptors::{listing, programs as open_files};
-use crate::futex::{self, Ended};
 use crate::timer::Deadline;
 use crate::wait::is_interrupted;
 use crate::{log, task, timer, user};
@@ -160,46 +159,9 @@ fn new_epoll(a: &Arguments) -> Result<c_int, Errno> {
     Ok(number)
 }
 
-fn use_futex(a: &Arguments) -> Result<i64, Errno> {
-    const WAIT: c_int = 0;
-    const WAKE: c_int = 1;
-    const WAIT_UNTIL: c_int = 9;
-    const WAKE_SOME: c_int = 10;
-    const OPERATION: c_int = 0x7F;
-    const REAL_TIME: u64 = 256;
-    let (address, value) = (a.word(0), a.int(2));
-    let now = a.read::<c_int>(0)?;
-    match a.int(1) & OPERATION {
-        operation @ (WAIT | WAIT_UNTIL) => {
-            if now != value {
-                return Err(EAGAIN);
-            }
-            let most_ms = if a.has(3) {
-                let ms = ms_rounded_up(a.read::<Time>(3)?);
-                let ms = if operation == WAIT_UNTIL { ms.saturating_sub(now_ms(a.flag(1, REAL_TIME))) } else { ms };
-                Some(ms.max(0) as u64)
-            } else {
-                None
-            };
-            if !address.is_multiple_of(4) {
-                return Err(EINVAL);
-            }
-            match futex::wait(a.process()?, address, value, most_ms) {
-                Ended::Woken => Ok(0),
-                Ended::WasDifferent => Err(EAGAIN),
-                Ended::TimeIsOver => Err(ETIMEDOUT),
-                Ended::Interrupted => Err(EINTR),
-            }
-        }
-        WAKE | WAKE_SOME => Ok(futex::futex(address, WAKE, value, FOREVER).max(0)),
-        _ => Err(ENOSYS),
-    }
-}
-
 calls! {
     poll 7 waits |a| => poll(a, a.signed(2))?;
     sched_yield 24 |_a| => task::give_way();
-    futex 202 |a| => use_futex(a)?;
     epoll_create 213 |a| => { if a.int(0) <= 0 { return Err(EINVAL) }; open_files::new_epoll().ok_or(EMFILE)? };
     epoll_wait 232 waits |a| => wait_for_events(a, a.signed(3))?;
     epoll_ctl 233 |a| => change_epoll(a)?;

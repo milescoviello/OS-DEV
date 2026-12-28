@@ -5,6 +5,7 @@ use core::fmt::{self, Write};
 use super::kinds::{Caller, File, NoCount, Step};
 use crate::camera::Handle;
 use crate::console;
+use crate::guests;
 use crate::processes::Process;
 use crate::render_node::{self, Node};
 use crate::usb::xhci::programs::Device;
@@ -51,6 +52,12 @@ impl File for Console {
 
     fn print(&self, out: &mut dyn Write) -> fmt::Result {
         out.write_str("console")
+    }
+}
+
+impl File for guests::Handle {
+    fn print(&self, out: &mut dyn Write) -> fmt::Result {
+        out.write_str(self.name())
     }
 }
 

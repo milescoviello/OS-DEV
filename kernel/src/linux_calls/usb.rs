@@ -193,7 +193,7 @@ pub fn drive(a: &Arguments, device: &Device) -> Result<i32, Errno> {
     const TAKES_ANY_LENGTH: i32 = 0x04 | 0x08;
     const LETS_REAP_AFTER_LOSS: i32 = 0x10;
     const CAN_CLAIM_AT_ONCE: i32 = 0x20;
-    let (request, address) = (a.word(1), a.word(2));
+    let (request, address) = (a.request(), a.word(2));
     if request >> 8 & 0xFF != USB {
         return Err(ENOTTY);
     }

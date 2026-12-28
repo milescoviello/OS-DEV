@@ -12,6 +12,7 @@ use super::sockets::Socket;
 use super::sound::Sound;
 use super::transfer::Slow;
 use crate::camera;
+use crate::guests;
 use crate::processes::Process;
 use crate::render_node::Node;
 use crate::usb::xhci::programs;
@@ -133,6 +134,7 @@ pub enum Kind {
     Mixer(pcm::Mixer),
     Camera(camera::Handle),
     Usb(programs::Device),
+    Guests(guests::Handle),
 }
 
 impl Kind {
@@ -157,6 +159,7 @@ impl Kind {
             Self::Mixer(file) => file,
             Self::Camera(file) => file,
             Self::Usb(file) => file,
+            Self::Guests(file) => file,
         }
     }
 
@@ -181,6 +184,7 @@ impl Kind {
             Self::Mixer(_) => 23,
             Self::Camera(_) => 24,
             Self::Usb(_) => 25,
+            Self::Guests(_) => 26,
         }
     }
 }

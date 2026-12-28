@@ -6,7 +6,7 @@ pub use super::map::{ANYWHERE, At};
 use super::*;
 use crate::descriptors::{
     memory_file_of, process_of,
-    programs::{on_node, on_pcm},
+    programs::{on_guests, on_node, on_pcm},
 };
 use crate::user;
 
@@ -154,6 +154,10 @@ pub fn map_memory_file(
         let file = memory_file_of(process, number)?;
         map::map_memory_file(process, at, file.file(), len, offset, access(protection), is_shared)
     })
+}
+
+pub fn map_guests(number: c_int, at: At, len: u64, offset: u64, protection: c_int) -> Option<u64> {
+    own(|process| on_guests(number, |handle| map::map_guests(process, at, handle, len, offset, access(protection)))?)
 }
 
 pub fn map_graphics(number: c_int, at: At, len: u64, offset: u64, protection: c_int) -> Option<u64> {

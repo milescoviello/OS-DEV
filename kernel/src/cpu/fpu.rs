@@ -17,7 +17,7 @@ const AVX_STATE: u32 = 2;
 static ALL_EXCEPTIONS_MASKED: u32 = 0x1F80;
 
 const LEGACY_SIZE: usize = 512;
-const MOST_STATE: usize = 4096;
+pub const MOST_STATE: usize = 4096;
 
 #[repr(C, align(64))]
 struct Template<const SIZE: usize>(UnsafeCell<[u8; SIZE]>);

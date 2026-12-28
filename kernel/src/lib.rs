@@ -21,6 +21,7 @@ mod display;
 mod executable;
 mod files;
 mod futex;
+mod guests;
 mod input;
 mod intel;
 mod ipc;

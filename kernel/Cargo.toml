@@ -19,6 +19,7 @@ font = { path = "../crates/font" }
 image = { path = "../crates/image" }
 net = { path = "../crates/net" }
 nvidia = { path = "../crates/nvidia" }
+guests = { path = "../crates/guests" }
 intel = { path = "../crates/intel" }
 terminal = { path = "../crates/terminal" }
 tls = { path = "../crates/tls" }

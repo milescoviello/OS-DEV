@@ -3,6 +3,7 @@ use core::ffi::c_int;
 use super::errors::*;
 use super::{Arguments, alsa, calls, camera, interfaces, mounts, sound, usb};
 use crate::descriptors::programs::{self as open_files, NoCount, Sort, set_ends_at_exec, set_waits, sort};
+use crate::guests::{self, Made};
 use crate::ipc::terminal;
 use crate::ipc::terminal::settings::{SIZE as SETTINGS_SIZE, Settings};
 use crate::processes::Process;
@@ -183,8 +184,17 @@ fn control_terminal(a: &Arguments, request: u64, number: c_int) -> Result<(), Er
     }
 }
 
+fn add_made(made: Made) -> Result<c_int, Errno> {
+    let handle = match made {
+        Made::Number(number) => return Ok(number),
+        Made::Machine(machine) => guests::Handle::Machine(machine),
+        Made::Cpu(cpu) => guests::Handle::Cpu(cpu),
+    };
+    open_files::add_guests(handle).ok_or(EMFILE)
+}
+
 fn control(a: &Arguments) -> Result<c_int, Errno> {
-    let (number, request) = (a.int(0), a.word(1));
+    let (number, request) = (a.int(0), a.request());
     let sort = sort(number);
     if let Some(result) = open_files::on_node(number, |node| render_node::control(node, request, a.word(2))) {
         return result;
@@ -194,6 +204,9 @@ fn control(a: &Arguments) -> Result<c_int, Errno> {
     }
     if let Some(result) = open_files::on_pcm(number, |device| alsa::control(a, device, open_files::waits(number))) {
         return result.map(|()| 0);
+    }
+    if let Some(result) = open_files::on_guests(number, |handle| guests::control(handle, request, a.word(2))) {
+        return add_made(result?);
     }
     if let Some(result) = open_files::on_usb(number, |device| usb::drive(a, device)) {
         return result;

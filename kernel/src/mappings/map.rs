@@ -5,6 +5,7 @@ use super::layout::Layout;
 use super::unmap::drop_pages;
 use super::*;
 use crate::descriptors::pcm::Device;
+use crate::guests;
 use crate::ipc::shared_memory;
 use crate::memory::frames::Frame;
 use crate::memory::tables;
@@ -142,6 +143,11 @@ pub fn map_sound(process: Process, at: At, device: &Device, len: u64, access: u8
 pub fn map_graphics(process: Process, at: At, node: &Node, len: u64, offset: u64, access: u8) -> Option<u64> {
     let len = whole_pages(len)?.min(node.bytes_at(offset));
     space(process).map_frames(process, at, len, access, |_, at| node.page_at(offset, at / PAGE))
+}
+
+pub fn map_guests(process: Process, at: At, handle: &guests::Handle, len: u64, offset: u64, access: u8) -> Option<u64> {
+    let len = whole_pages(len)?;
+    space(process).map_frames(process, at, len, access, |_, at| handle.page((offset + at) / PAGE))
 }
 
 /// The same pages twice, one behind the other, so that a program can write over the end of its ring.

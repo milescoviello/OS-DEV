@@ -3,12 +3,13 @@ use core::fmt::{self, Write};
 use super::window::Window;
 use crate::display::virtio_gpu;
 use crate::usb::xhci;
-use crate::{audio, camera, cpu};
+use crate::{audio, camera, cpu, guests};
 use crate::{intel, nvidia};
 
 pub const GRAPHICS_NODE: &[u8] = b"renderD128";
 const GRAPHICS_NUMBER: u64 = 226 << 8 | 128;
 const SOUND_NUMBER: u64 = 14 << 8 | 3;
+const GUESTS_NUMBER: u64 = 10 << 8 | 232;
 const DEVICE: &[u8] = b"/sys/dev/char/226:128/device/";
 const ONLINE: [&[u8]; 3] =
     [b"/sys/devices/system/cpu/online", b"/sys/devices/system/cpu/possible", b"/sys/devices/system/cpu/present"];
@@ -107,6 +108,7 @@ pub fn device_number(name: &[u8]) -> Option<u64> {
             let number: u8 = str::from_utf8(&name[12..]).ok()?.parse().ok()?;
             xhci::numbers().contains(&number).then(|| USB_NUMBER + u64::from(number) - 1)
         }
+        b"kvm" => guests::are_possible().then_some(GUESTS_NUMBER),
         b"null" => Some(MEMORY_DEVICES + 3),
         b"zero" => Some(MEMORY_DEVICES + 5),
         b"full" => Some(MEMORY_DEVICES + 7),

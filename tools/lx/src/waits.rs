@@ -96,6 +96,33 @@ pub fn futex_wake(place: usize, most: u32) -> Result<i32, i32> {
     futex(place, 1, most, None)
 }
 
+pub fn futex_of_two(places: [usize; 2], command: c_int, counts: [u32; 2], code: u32) -> Result<i32, i32> {
+    let [first, second] = places;
+    // SAFETY: as in `futex`, and the kernel also changes the second word, which is atomic for the probes.
+    answer(unsafe { syscall(FUTEX, first, command | PRIVATE, counts[0], counts[1] as usize, second, code) })
+}
+
+pub fn futex_wait_bits(place: usize, value: u32, bits: u32) -> Result<i32, i32> {
+    // SAFETY: as in `futex`.
+    answer(unsafe { syscall(FUTEX, place, 9 | PRIVATE, value, null::<Time>(), 0_usize, bits) })
+}
+
+pub fn futex_wake_bits(place: usize, most: u32, bits: u32) -> Result<i32, i32> {
+    // SAFETY: as in `futex`.
+    answer(unsafe { syscall(FUTEX, place, 10 | PRIVATE, most, null::<Time>(), 0_usize, bits) })
+}
+
+pub fn futex_wait_any(words: &[(usize, u32)], end: Option<Duration>) -> Result<i32, i32> {
+    const FUTEX_WAITV: c_long = 449;
+    const OF_32_BITS: u64 = 2;
+    let words: Vec<[u64; 3]> =
+        words.iter().map(|&(place, value)| [value.into(), place as u64, OF_32_BITS | PRIVATE as u64]).collect();
+    let end = end.map(Time::from);
+    let end = end.as_ref().map_or(null(), std::ptr::from_ref);
+    // SAFETY: the kernel reads as many words as there are, and the time.
+    answer(unsafe { syscall(FUTEX_WAITV, words.as_ptr(), words.len(), 0, end, MONOTONIC) })
+}
+
 pub const POLL_IN: u32 = 1;
 pub const POLL_OUT: u32 = 4;
 pub const EDGE: u32 = 1 << 31;

@@ -162,6 +162,7 @@ pub unsafe extern "C" fn dispatch(registers: &mut Registers) {
                 local_apic::acknowledge();
                 local_apic::is_awake();
                 task::reschedule();
+                signals::deliver_pending(registers);
             }
             CPU_TIMER => cpu_tick(registers),
             FIRST_MESSAGE.. if vector < FIRST_MESSAGE + MESSAGES => {

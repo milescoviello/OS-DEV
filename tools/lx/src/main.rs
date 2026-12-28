@@ -23,7 +23,7 @@ const PROBES: &[(&str, Probe)] = probes! {
     processes: lxsigctx lxsig lxtsig lxstress lxtls lxtlsmany lxthread lxstack lxlock lxblocked lxwait lxfutex lxtime lxbox lxtrace lxstart lxusers lxqueued lxkeyed;
     files: lxfileio lxcwd lxlongname lxnbpipe lxpollout lxnread lxpty lxjobs lxsockopt lxmsg lxscm lxselect lxepoll lxasync lxsplice lxmount lxlocal lxrecv;
     calls: lxcalls lxfilter;
-    hardware: lxisa lxfault lxrelo lxwlraw lxwlcard lxdrm lxnvdrm lxsound lxusb lxi915;
+    hardware: lxisa lxfault lxrelo lxwlraw lxwlcard lxdrm lxnvdrm lxsound lxusb lxi915 lxkvm;
     network: lxtcp lxif lxnetlink lxport lxinet lxgai lxdns;
 };
 

@@ -320,8 +320,8 @@ impl<M: Memory> Client<M> {
         };
         self.objects.add(id, kind);
         match interface {
-            Interface::Drm => self.describe_render_node(host, id),
-            Interface::GraphicsBuffers => self.list_buffer_formats(host, id),
+            Interface::Drm => self.describe_render_node(host, id, version),
+            Interface::GraphicsBuffers => self.list_buffer_formats(host, id, version),
             Interface::Output => self.describe_output(host, id, version),
             Interface::Seat => {
                 const POINTER_AND_KEYBOARD: u32 = 3;
@@ -338,19 +338,23 @@ impl<M: Memory> Client<M> {
         }
     }
 
-    fn describe_render_node(&mut self, host: &mut impl Host, id: Id) {
+    fn describe_render_node(&mut self, host: &mut impl Host, id: Id, version: u32) {
         const PRIME: u32 = 1;
         self.send(host, event::drm::device(id, "/dev/dri/renderD128"));
         self.send(host, event::drm::format(id, ARGB8888));
         self.send(host, event::drm::format(id, XRGB8888));
-        self.send(host, event::drm::capabilities(id, PRIME));
+        if version >= 2 {
+            self.send(host, event::drm::capabilities(id, PRIME));
+        }
     }
 
-    fn list_buffer_formats(&mut self, host: &mut impl Host, id: Id) {
+    fn list_buffer_formats(&mut self, host: &mut impl Host, id: Id, version: u32) {
         let Some([high, low]) = host.buffer_layout() else { return };
         for format in [ARGB8888, XRGB8888] {
             self.send(host, event::graphics_buffers::format(id, format));
-            self.send(host, event::graphics_buffers::modifier(id, format, high, low));
+            if version >= 3 {
+                self.send(host, event::graphics_buffers::modifier(id, format, high, low));
+            }
         }
     }
 
@@ -395,12 +399,16 @@ impl<M: Memory> Client<M> {
         let size_mm = [width, height].map(|size| size / PIXELS_PER_MM);
         self.send(host, event::output::geometry(id, [0, 0], size_mm, 0, "OS-DEV", "Framebuffer", 0));
         self.send(host, event::output::mode(id, CURRENT_AND_PREFERRED, width, height, REFRESH_MHZ));
-        self.send(host, event::output::scale(id, 1));
+        if version >= 2 {
+            self.send(host, event::output::scale(id, 1));
+        }
         if version >= 4 {
             self.send(host, event::output::name(id, "OSDEV-1"));
             self.send(host, event::output::description(id, "OS-DEV built-in display"));
         }
-        self.send(host, event::output::done(id));
+        if version >= 2 {
+            self.send(host, event::output::done(id));
+        }
     }
 
     fn create_surface(&mut self, host: &mut impl Host, id: Id) {
