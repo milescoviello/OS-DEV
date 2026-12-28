@@ -110,6 +110,21 @@ fn check_datagrams(report: &mut Report) {
     report.check_eq(len.ok(), Some(4), "a read of a datagram waits as long as it takes");
 }
 
+fn check_large_datagrams(report: &mut Report) {
+    const LARGEST: usize = 65_507;
+    const EMSGSIZE: i32 = 90;
+    let [one, other] = udp_pair();
+    other.set_read_timeout(Some(Duration::from_secs(5))).expect("SO_RCVTIMEO");
+    let mut room = vec![0; LARGEST + 1];
+    let is_right = [1472, 1473, 9000, LARGEST].into_iter().all(|len| {
+        let data: Vec<u8> = (0..len).map(|at| (at * 31) as u8).collect();
+        one.send(&data).ok() == Some(len) && other.recv(&mut room).ok() == Some(len) && room[..len] == data
+    });
+    report.check(is_right, "datagrams of up to 65507 bytes arrive whole");
+    let error = one.send(&room).expect_err("too long").raw_os_error();
+    report.check_eq(error, Some(EMSGSIZE), "...and longer ones are refused");
+}
+
 fn check_signal(report: &mut Report) {
     let ([mut tcp, _tcp], [udp, _udp]) = (tcp_pair(), udp_pair());
     set_action(ALARM, count as *const () as usize, WITH_CONTEXT, 0).expect("SIGALRM");
@@ -135,6 +150,7 @@ pub fn lxrecv(_: &[String]) -> i32 {
     check_stream(&mut report, "a TCP socket the other way", from, to);
     check_limits(&mut report);
     check_datagrams(&mut report);
+    check_large_datagrams(&mut report);
     check_signal(&mut report);
     report.finish()
 }

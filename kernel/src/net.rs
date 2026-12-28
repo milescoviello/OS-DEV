@@ -23,8 +23,9 @@ use alloc::vec::Vec;
 use core::fmt::{self, Write};
 
 use net::netlink::Link;
+use net::parts::Parts;
 use net::tcp::{Connection, Flags, Options, Segment, Sequence};
-use net::wire::{Arp, Content, Frame, Packet, Received, Route, parse};
+use net::wire::{Arp, Content, Frame, Packet, Received, Route, message_of, parse};
 use net::{Address, Mac, dhcp};
 
 use crate::lock::{Lock, TaskLock, with_interrupts};
@@ -108,6 +109,7 @@ struct Network {
     last_id: u32,
     raw: VecDeque<Vec<u8>>,
     raw_until: u64,
+    parts: Parts,
 }
 
 static NETWORK: TaskLock<Network> = TaskLock::new(Network {
@@ -131,6 +133,7 @@ static NETWORK: TaskLock<Network> = TaskLock::new(Network {
     last_id: 0,
     raw: VecDeque::new(),
     raw_until: 0,
+    parts: Parts::new(),
 });
 
 static WAITING: Lock<Waiters> = Lock::new(Waiters::new());
@@ -241,6 +244,12 @@ impl Network {
                 self.keep_datagram(packet.from, from_port, Line::Port(to_port), data, now);
             }
             Content::Tcp(segment) => self.receive_segment(packet, &segment, now),
+            Content::Part(part) => {
+                let Some(whole) = self.parts.add(packet, &part, now) else { return };
+                if let Some(content) = message_of(packet.from, packet.to, packet.protocol, &whole) {
+                    self.receive_packet(&Packet { content, ..*packet }, now);
+                }
+            }
             Content::Other => {}
         }
     }

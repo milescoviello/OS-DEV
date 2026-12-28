@@ -1,3 +1,5 @@
+use alloc::vec::Vec;
+
 use crate::tcp::{Flags, Options, Ranges, Segment, Sequence};
 use crate::{Address, Mac, address_at, put, u16_at, u32_at};
 
@@ -23,7 +25,11 @@ pub const IS_TCP: u8 = 6;
 pub const IS_UDP: u8 = 17;
 const TIME_TO_LIVE: u8 = 64;
 const DO_NOT_SPLIT: u16 = 0x4000;
-const MORE_PARTS: u16 = 0x3FFF;
+const MORE_PARTS: u16 = 0x2000;
+const PLACE_OF_PART: u16 = 0x1FFF;
+const PLACE_STEP: usize = 8;
+const LARGEST_PART: usize = 1480;
+pub const LARGEST_DATAGRAM: usize = 65_507;
 
 const LONGEST_OPTIONS: usize = 40;
 const END_OF_OPTIONS: u8 = 0;
@@ -149,6 +155,31 @@ impl Frame {
         Some(frame)
     }
 
+    /// The ends of a UDP message are only in the first part.
+    pub fn udp_in_parts(
+        route: &Route,
+        number: u16,
+        from_port: u16,
+        to_port: u16,
+        data: &[u8],
+    ) -> Option<impl Iterator<Item = Self> + use<>> {
+        let len = UDP + data.len();
+        let mut message = Vec::new();
+        (data.len() <= LARGEST_DATAGRAM && message.try_reserve_exact(len).is_ok()).then_some(())?;
+        [from_port, to_port, len as u16, 0].iter().for_each(|word| message.extend_from_slice(&word.to_be_bytes()));
+        message.extend_from_slice(data);
+        let route = *route;
+        let mut start = 0;
+        Some(core::iter::from_fn(move || {
+            let part = message.get(start..(start + LARGEST_PART).min(len)).filter(|part| !part.is_empty())?;
+            let more = if start + part.len() < len { MORE_PARTS } else { 0 };
+            let mut frame = Self::ip(&route, IS_UDP, number, more | (start / PLACE_STEP) as u16, part.len());
+            put(frame.content(), IP, part);
+            start += part.len();
+            Some(frame)
+        }))
+    }
+
     pub fn tcp(route: &Route, number: u16, segment: &Segment) -> Self {
         let (options, options_len) = write_options(segment);
         let start = TCP + options_len;
@@ -266,7 +297,16 @@ pub enum Content<'a> {
     EchoReply { id: u16, sequence: u16, message: &'a [u8] },
     Udp { from_port: u16, to_port: u16, data: &'a [u8] },
     Tcp(Segment<'a>),
+    Part(Part<'a>),
     Other,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Part<'a> {
+    pub number: u16,
+    pub start: usize,
+    pub is_last: bool,
+    pub data: &'a [u8],
 }
 
 #[derive(Debug, PartialEq, Eq)]
@@ -307,17 +347,27 @@ fn parse_ip(from_mac: Mac, content: &[u8]) -> Option<Packet<'_>> {
     let header_len = usize::from(content.first()? & 0x0F) * 4;
     let header = content.get(..header_len).filter(|_| content[0] >> 4 == 4 && header_len >= IP)?;
     let message = content.get(header_len..u16_at(header, 2).into())?;
-    if checksum(&[header]) != 0 || u16_at(header, 6) & MORE_PARTS != 0 {
+    if checksum(&[header]) != 0 {
         return None;
     }
     let (from, to, protocol) = (address_at(header, 12), address_at(header, 16), header[9]);
-    let content = match protocol {
+    let split = u16_at(header, 6);
+    let content = if split & (MORE_PARTS | PLACE_OF_PART) == 0 {
+        message_of(from, to, protocol, message)?
+    } else {
+        let start = usize::from(split & PLACE_OF_PART) * PLACE_STEP;
+        Content::Part(Part { number: u16_at(header, 4), start, is_last: split & MORE_PARTS == 0, data: message })
+    };
+    Some(Packet { from_mac, from, to, protocol, content })
+}
+
+pub fn message_of(from: Address, to: Address, protocol: u8, message: &[u8]) -> Option<Content<'_>> {
+    Some(match protocol {
         ICMP => parse_echo(message)?,
         IS_UDP => parse_udp(from, to, message)?,
         IS_TCP => Content::Tcp(parse_tcp(from, to, message)?),
         _ => Content::Other,
-    };
-    Some(Packet { from_mac, from, to, protocol, content })
+    })
 }
 
 fn parse_echo(message: &[u8]) -> Option<Content<'_>> {
