@@ -94,7 +94,7 @@ python3 tools/osdrive.py --boot-timeout 120 --out "$TMP" -c '
     wait-text window for '"'Shell'"'; settle; key f9; settle; key ret; wait-text window for '"'Browser"'; settle;
     shot start.ppm; wheel 800 500 -2; settle; shot wheel.ppm; wheel 800 500 5; settle; press 340 236; sleep 0.3;
     move 600 236; sleep 0.3; release 640 236; sleep 1; shot selected.ppm; mclick 800 500; sleep 1; shot pasted.ppm;
-    key esc; press 1270 848; sleep 0.3; move 1100 760; sleep 0.3; release 1000 700; settle; shot small.ppm' >"$TMP/drive.log" 2>&1
+    key esc; press 1270 848; sleep 1; move 1100 760; sleep 1; release 1000 700; sleep 2; settle; shot small.ppm' >"$TMP/drive.log" 2>&1
 python3 - "$TMP" <<'EOF'
 import sys
 
