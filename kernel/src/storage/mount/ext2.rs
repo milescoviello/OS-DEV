@@ -45,7 +45,7 @@ fn status_of(node: &Node) -> Status {
     Status {
         mode: inode.mode().into(),
         links: inode.links().into(),
-        size: inode.size().into(),
+        size: inode.size(),
         modified: inode.time_modified().into(),
         inode: number.get(),
         user: inode.user(),

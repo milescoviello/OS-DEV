@@ -158,9 +158,10 @@ impl<S: System> Desktop<S> {
     }
 
     pub fn close_window(&mut self, index: usize) {
-        match self.windows.list()[index].program() {
-            Some(program) => self.system.stop(program),
-            None => self.windows.remove(index),
+        match self.windows.list()[index].content {
+            Content::Program(program) => self.system.stop(program),
+            Content::Client(client) => self.system.close_client(client),
+            _ => self.windows.remove(index),
         }
     }
 

@@ -15,7 +15,7 @@ pub const MOST_INCOMING: usize = 16 << 10;
 const MOST_INPUT_OBJECTS: usize = 8;
 const KEYMAP: &[u8] = concat!(include_str!("keymap.xkb"), "\0").as_bytes();
 
-const GLOBALS: [(&str, u32, Interface); 12] = [
+const GLOBALS: [(&str, u32, Interface); 13] = [
     ("wl_compositor", 4, Interface::Compositor),
     ("wl_subcompositor", 1, Interface::Subcompositor),
     ("wl_data_device_manager", 3, Interface::DataDeviceManager),
@@ -28,6 +28,7 @@ const GLOBALS: [(&str, u32, Interface); 12] = [
     ("zwp_linux_dmabuf_v1", 3, Interface::GraphicsBuffers),
     ("zwp_relative_pointer_manager_v1", 1, Interface::RelativePointers),
     ("zwp_pointer_constraints_v1", 1, Interface::PointerConstraints),
+    ("zxdg_decoration_manager_v1", 1, Interface::Decorations),
 ];
 const ARGB8888: u32 = u32::from_le_bytes(*b"AR24");
 const XRGB8888: u32 = u32::from_le_bytes(*b"XR24");
@@ -49,11 +50,49 @@ pub enum Wish {
     Restore,
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Closing {
+    IsAsked,
+    IsStuck,
+}
+
 #[derive(Clone, Copy, Default, PartialEq, Eq)]
 struct Shape {
     size: [u32; 2],
     is_maximized: bool,
     is_fullscreen: bool,
+}
+
+pub const WINDOWS: usize = 8;
+
+pub struct Window {
+    pub surface: Id,
+    pub changes: Changes,
+    pub wish: Option<Wish>,
+    shape: Shape,
+    was_maximized: bool,
+    is_on_output: bool,
+}
+
+impl Window {
+    const NONE: Self = Self {
+        surface: NO_OBJECT,
+        changes: Changes::NONE,
+        wish: None,
+        shape: Shape { size: [0; 2], is_maximized: false, is_fullscreen: false },
+        was_maximized: false,
+        is_on_output: false,
+    };
+}
+
+struct WaitingFrame {
+    surface: Id,
+    callback: Id,
+}
+
+struct Question {
+    serial: u32,
+    asked_at_ms: u64,
 }
 
 pub struct Client<M> {
@@ -63,23 +102,19 @@ pub struct Client<M> {
     outgoing: Vec<u8>,
     pub objects: Objects<M>,
     serial: u32,
-    pub window: Id,
+    pub windows: [Window; WINDOWS],
     output: Id,
-    window_on_output: Id,
     pub pointers: Vec<InputObject>,
     pub keyboards: Vec<InputObject>,
     pub under_pointer: Id,
     pub under_pointer_at: [i32; 2],
     pub has_pointer: bool,
-    pub has_keyboard: bool,
+    pub keyboard_on: Id,
     title: Title,
     logged_commits: u32,
-    pub changes: Changes,
-    waiting_frames: Vec<Id>,
-    shape: Shape,
-    was_maximized: bool,
-    pub wish: Option<Wish>,
+    waiting_frames: Vec<WaitingFrame>,
     popups_opened: u32,
+    unanswered: Option<Question>,
 }
 
 pub struct Tokens(pub u32);
@@ -104,23 +139,19 @@ impl<M: Memory> Client<M> {
             outgoing: Vec::new(),
             objects: Objects::new(),
             serial: 0,
-            window: NO_OBJECT,
+            windows: [const { Window::NONE }; WINDOWS],
             output: NO_OBJECT,
-            window_on_output: NO_OBJECT,
             pointers: Vec::new(),
             keyboards: Vec::new(),
             under_pointer: NO_OBJECT,
             under_pointer_at: [0, 0],
             has_pointer: false,
-            has_keyboard: false,
+            keyboard_on: NO_OBJECT,
             title: Title::EMPTY,
             logged_commits: 0,
-            changes: Changes::NONE,
             waiting_frames: Vec::new(),
-            shape: Shape::default(),
-            was_maximized: false,
-            wish: None,
             popups_opened: 0,
+            unanswered: None,
         })
     }
 
@@ -129,12 +160,37 @@ impl<M: Memory> Client<M> {
         self.serial
     }
 
-    pub fn title(&self) -> &[u8] {
-        let Some(window) = self.objects.window() else { return b"" };
+    pub fn shown(&self, index: usize) -> Option<Id> {
+        let surface = self.windows[index].surface;
+        if self.objects.surface(surface).is_some_and(|surface| surface.role == Some(Role::Toplevel)) {
+            return self.objects.has_picture(surface).then_some(surface);
+        }
+        if index == 0 && !self.objects.has_toplevel() { self.objects.window() } else { None }
+    }
+
+    fn window_with(&self, surface: Id) -> Option<(usize, [i32; 2])> {
+        (0..WINDOWS).find_map(|index| Some((index, self.objects.place_in(self.shown(index)?, surface)?)))
+    }
+
+    fn window_of_toplevel(&mut self, id: Id) -> Option<&mut Window> {
+        let is_its = |surface: Id| self.objects.surface(surface).is_some_and(|surface| surface.role_object == id);
+        let index = self.windows.iter().position(|window| is_its(window.surface))?;
+        Some(&mut self.windows[index])
+    }
+
+    fn note_change_of(&mut self, surface: Id) {
+        match self.window_with(surface) {
+            Some((index, _)) => self.windows[index].changes.add_window(),
+            None => self.windows.iter_mut().for_each(|window| window.changes.add_window()),
+        }
+    }
+
+    pub fn title(&self, index: usize) -> &[u8] {
+        let Some(window) = self.shown(index) else { return b"" };
         let role = self.objects.surface(window).map_or(NO_OBJECT, |surface| surface.role_object);
         match self.objects.get(role) {
             Some(Kind::Toplevel { title, .. }) if !title.is_empty() => title.get(),
-            _ if !self.title.is_empty() => self.title.get(),
+            None if !self.title.is_empty() => self.title.get(),
             _ => b"Wayland client",
         }
     }
@@ -174,9 +230,9 @@ impl<M: Memory> Client<M> {
         self.delete_id(host, frame);
     }
 
-    fn wait_until_shown(&mut self, host: &mut impl Host, frame: Id) {
+    fn wait_until_shown(&mut self, host: &mut impl Host, surface: Id, frame: Id) {
         if self.waiting_frames.try_reserve(1).is_ok() {
-            self.waiting_frames.push(frame);
+            self.waiting_frames.push(WaitingFrame { surface, callback: frame });
         } else {
             self.answer_frame(host, frame, host.ms());
         }
@@ -184,19 +240,26 @@ impl<M: Memory> Client<M> {
 
     /// A client that gets this answer at once draws more pictures than anybody can see.
     pub fn answer_frames(&mut self, host: &mut impl Host) {
-        if self.changes.is_empty() {
-            let ms = host.ms();
-            for frame in core::mem::take(&mut self.waiting_frames) {
-                self.answer_frame(host, frame, ms);
+        let ms = host.ms();
+        let mut index = 0;
+        while let Some(frame) = self.waiting_frames.get(index) {
+            let window = self.window_with(frame.surface).map(|(window, _)| &self.windows[window]);
+            if window.is_some_and(|window| !window.changes.is_empty()) {
+                index += 1;
+            } else {
+                let callback = self.waiting_frames.remove(index).callback;
+                self.answer_frame(host, callback, ms);
             }
         }
     }
 
     pub fn enter_output(&mut self, host: &mut impl Host) {
-        let is_new = self.window != self.window_on_output;
-        if self.window != NO_OBJECT && self.output != NO_OBJECT && is_new {
-            self.window_on_output = self.window;
-            self.send(host, event::surface::enter(self.window, self.output));
+        for index in 0..WINDOWS {
+            let Window { surface, is_on_output, .. } = self.windows[index];
+            if surface != NO_OBJECT && self.output != NO_OBJECT && !is_on_output {
+                self.windows[index].is_on_output = true;
+                self.send(host, event::surface::enter(surface, self.output));
+            }
         }
     }
 
@@ -277,24 +340,33 @@ impl<M: Memory> Client<M> {
                 self.place_popup(host, object, positioner);
             }
             Request::SetTitle(title) => self.set_title(host, object, title),
-            Request::SetMaximized => self.wish = Some(Wish::Fill),
-            Request::UnsetMaximized => self.wish = Some(Wish::Restore),
-            Request::SetFullscreen(()) => {
-                self.was_maximized = self.shape.is_maximized;
-                self.shape.is_fullscreen = true;
-                self.wish = Some(Wish::Fill);
-                self.tell_shape(host);
+            Request::SetMaximized => self.wish_for(object, Wish::Fill),
+            Request::UnsetMaximized => self.wish_for(object, Wish::Restore),
+            Request::SetFullscreen(()) => self.set_fullscreen(host, object, true),
+            Request::UnsetFullscreen => self.set_fullscreen(host, object, false),
+            Request::Pong(serial) => {
+                self.unanswered = self.unanswered.take().filter(|question| question.serial != serial);
             }
-            Request::UnsetFullscreen => {
-                self.shape.is_fullscreen = false;
-                self.wish = (!self.was_maximized).then_some(Wish::Restore);
-                self.tell_shape(host);
+            Request::GetDecoration(id, ()) => {
+                self.add_stateless(id, Interface::Decoration);
+                self.draw_frame_here(host, id);
+            }
+            Request::WishForFrame(()) | Request::ForgetWish => {
+                self.draw_frame_here(host, object);
+                (0..WINDOWS).for_each(|index| self.tell_shape(host, index));
             }
             Request::GetToken(id) => self.add_stateless(id, Interface::ActivationToken),
-            Request::Activate(()) => self.enter_keyboard(host),
+            Request::Activate(()) if self.keyboard_on == NO_OBJECT => self.enter_keyboard(host, 0),
+            Request::Activate(()) => {}
             Request::CommitToken => self.send_token(host, tokens, object),
         }
         None
+    }
+
+    /// The window manager puts a title and a border around every window, so a second one would be too much.
+    fn draw_frame_here(&mut self, host: &mut impl Host, id: Id) {
+        const BY_THE_SERVER: u32 = 2;
+        self.send(host, event::decoration::configure(id, BY_THE_SERVER));
     }
 
     fn add_stateless(&mut self, id: Id, interface: Interface) {
@@ -413,8 +485,8 @@ impl<M: Memory> Client<M> {
 
     fn create_surface(&mut self, host: &mut impl Host, id: Id) {
         self.objects.add(id, Kind::Surface(Box::new(Surface::new())));
-        if self.window == NO_OBJECT {
-            self.window = id;
+        if self.windows[0].surface == NO_OBJECT {
+            self.windows[0].surface = id;
         }
         host.log(format_args!("[wl] surface {id} created (client ep {})", self.end));
     }
@@ -443,10 +515,10 @@ impl<M: Memory> Client<M> {
 
     fn move_subsurface(&mut self, id: Id, place: [i32; 2]) {
         let Some(&Kind::Subsurface { surface }) = self.objects.get(id) else { return };
-        if let Some(surface) = self.objects.surface_mut(surface)
-            && core::mem::replace(&mut surface.place, place) != place
+        if let Some(child) = self.objects.surface_mut(surface)
+            && core::mem::replace(&mut child.place, place) != place
         {
-            self.changes.add_window();
+            self.note_change_of(surface);
         }
     }
 
@@ -542,15 +614,14 @@ impl<M: Memory> Client<M> {
             self.show_attached(host, id);
         }
         if frame != NO_OBJECT {
-            self.wait_until_shown(host, frame);
+            self.wait_until_shown(host, id, frame);
         }
         let size = self.objects.surface(id)?.size();
-        let place = self.objects.window().and_then(|window| self.objects.place_in(window, id));
         if size != size_before {
-            self.changes.add_window();
-        } else if let Some((place, [width, height])) = place.zip(size) {
+            self.note_change_of(id);
+        } else if let Some(((window, place), [width, height])) = self.window_with(id).zip(size) {
             let whole = Area { x: 0, y: 0, width: width as i32, height: height as i32 };
-            self.changes.add(damage.and(whole).moved_by(place));
+            self.windows[window].changes.add(damage.and(whole).moved_by(place));
         }
         size.map(|size| Commit { surface: id, size })
     }
@@ -628,11 +699,11 @@ impl<M: Memory> Client<M> {
         }
     }
 
-    fn configure_toplevel(&mut self, host: &mut impl Host, id: Id, xdg_surface: Id) {
+    fn configure_toplevel(&mut self, host: &mut impl Host, shape: Shape, id: Id, xdg_surface: Id) {
         const MAXIMIZED: u32 = 1;
         const FULLSCREEN: u32 = 2;
         const ACTIVATED: u32 = 4;
-        let Shape { size: [width, height], is_maximized, is_fullscreen } = self.shape;
+        let Shape { size: [width, height], is_maximized, is_fullscreen } = shape;
         let states: &[u32] = match (is_maximized, is_fullscreen) {
             (_, true) => &[FULLSCREEN, ACTIVATED],
             (true, false) => &[MAXIMIZED, ACTIVATED],
@@ -647,28 +718,83 @@ impl<M: Memory> Client<M> {
         let Some(&Kind::XdgSurface { surface }) = self.objects.get(xdg_surface) else { return };
         self.objects.add(id, Kind::Toplevel { xdg_surface, title: Title::EMPTY });
         self.give_role(host, surface, Role::Toplevel, id);
-        if surface != NO_OBJECT && self.window != surface {
-            self.window = surface;
-            self.has_pointer = false;
-            self.has_keyboard = false;
+        if surface != NO_OBJECT {
+            self.open_window(host, surface);
         }
-        self.shape = Shape::default();
-        self.configure_toplevel(host, id, xdg_surface);
+        self.configure_toplevel(host, Shape::default(), id, xdg_surface);
     }
 
-    fn tell_shape(&mut self, host: &mut impl Host) {
-        let Some(window) = self.objects.window() else { return };
-        let Some(id) = self.objects.surface(window).map(|surface| surface.role_object) else { return };
-        if let Some(&Kind::Toplevel { xdg_surface, .. }) = self.objects.get(id) {
-            self.configure_toplevel(host, id, xdg_surface);
+    fn open_window(&mut self, host: &mut impl Host, surface: Id) {
+        let is_toplevel = |id: Id| {
+            let role = self.objects.surface(id).and_then(|surface| surface.role);
+            id != surface && role == Some(Role::Toplevel)
+        };
+        let own = self.windows.iter().position(|window| window.surface == surface);
+        let free = self.windows.iter().position(|window| !is_toplevel(window.surface));
+        match own.or(free) {
+            Some(index) => self.windows[index] = Window { surface, ..Window::NONE },
+            None => host.log(format_args!("[wl] client {}: no room for another window", self.end)),
         }
     }
 
-    pub fn set_size(&mut self, host: &mut impl Host, size: [u32; 2], is_maximized: bool) {
-        let shape = Shape { size, is_maximized, ..self.shape };
-        if core::mem::replace(&mut self.shape, shape) != shape {
-            self.tell_shape(host);
+    fn wish_for(&mut self, toplevel: Id, wish: Wish) {
+        if let Some(window) = self.window_of_toplevel(toplevel) {
+            window.wish = Some(wish);
         }
+    }
+
+    fn set_fullscreen(&mut self, host: &mut impl Host, toplevel: Id, is_fullscreen: bool) {
+        let Some(window) = self.window_of_toplevel(toplevel) else { return };
+        window.shape.is_fullscreen = is_fullscreen;
+        if is_fullscreen {
+            window.was_maximized = window.shape.is_maximized;
+            window.wish = Some(Wish::Fill);
+        } else {
+            window.wish = (!window.was_maximized).then_some(Wish::Restore);
+        }
+        let shape = window.shape;
+        if let Some(&Kind::Toplevel { xdg_surface, .. }) = self.objects.get(toplevel) {
+            self.configure_toplevel(host, shape, toplevel, xdg_surface);
+        }
+    }
+
+    fn toplevel_of(&self, index: usize) -> Option<(Id, Id)> {
+        let id = self.objects.surface(self.windows[index].surface)?.role_object;
+        match self.objects.get(id) {
+            Some(&Kind::Toplevel { xdg_surface, .. }) => Some((id, xdg_surface)),
+            _ => None,
+        }
+    }
+
+    fn tell_shape(&mut self, host: &mut impl Host, index: usize) {
+        if let Some((id, xdg_surface)) = self.toplevel_of(index) {
+            self.configure_toplevel(host, self.windows[index].shape, id, xdg_surface);
+        }
+    }
+
+    pub fn set_size(&mut self, host: &mut impl Host, index: usize, size: [u32; 2], is_maximized: bool) {
+        let shape = Shape { size, is_maximized, ..self.windows[index].shape };
+        if core::mem::replace(&mut self.windows[index].shape, shape) != shape {
+            self.tell_shape(host, index);
+        }
+    }
+
+    /// A program that has not even said that it is alive since the last time will not close anything.
+    pub fn close(&mut self, host: &mut impl Host, index: usize) -> Closing {
+        const TIME_TO_ANSWER_MS: u64 = 2000;
+        let (now, is_shell) = (host.ms(), |kind: &Kind<M>| matches!(kind, Kind::Stateless(Interface::WmBase)));
+        if self.unanswered.as_ref().is_some_and(|question| now - question.asked_at_ms > TIME_TO_ANSWER_MS) {
+            return Closing::IsStuck;
+        }
+        let shell = self.objects.iter().find(|object| is_shell(&object.kind)).map(|object| object.id);
+        let Some((shell, (toplevel, _))) = shell.zip(self.toplevel_of(index)) else { return Closing::IsStuck };
+        self.send(host, event::toplevel::close(toplevel));
+        if self.unanswered.is_none() {
+            let serial = self.next_serial();
+            self.unanswered = Some(Question { serial, asked_at_ms: now });
+            self.send(host, event::wm_base::ping(shell, serial));
+        }
+        Closing::IsAsked
     }
 
     fn create_popup(&mut self, host: &mut impl Host, xdg_surface: Id, id: Id, parent: Id, positioner: Id) {
@@ -689,9 +815,8 @@ impl<M: Memory> Client<M> {
     }
 
     fn room_around(&self, parent: Id) -> Option<Area> {
-        let window = self.objects.window()?;
-        let [width, height] = self.objects.surface(window)?.size()?;
-        let [x, y] = self.objects.place_in(window, parent)?;
+        let (window, [x, y]) = self.window_with(parent)?;
+        let [width, height] = self.objects.surface(self.shown(window)?)?.size()?;
         let [left, top] = self.objects.surface(parent)?.width_of_shadow;
         let whole = Area { x: 0, y: 0, width: width as i32, height: height as i32 };
         Some(whole.moved_by([x, y].map(i32::wrapping_neg)).moved_by([left, top].map(i32::wrapping_neg)))
@@ -711,7 +836,7 @@ impl<M: Memory> Client<M> {
         if let Some(popup) = self.objects.surface_mut(surface) {
             popup.place = [x.wrapping_add(left), y.wrapping_add(top)];
         }
-        self.changes.add_window();
+        self.note_change_of(surface);
         self.send(host, event::popup::configure(id, [x, y], [width, height]));
         let serial = self.next_serial();
         self.send(host, event::xdg_surface::configure(xdg_surface, serial));
@@ -729,7 +854,9 @@ impl<M: Memory> Client<M> {
         if let Some(Kind::Toplevel { title, .. }) = self.objects.get_mut(id) {
             *title = self.title;
         }
-        self.changes.add_window();
+        if let Some(window) = self.window_of_toplevel(id) {
+            window.changes.add_window();
+        }
         host.log(format_args!("[wl] toplevel title: \"{}\"", self.title.get().escape_ascii()));
     }
 
@@ -750,41 +877,51 @@ impl<M: Memory> Client<M> {
             }
             Interface::Keyboard => {
                 self.keyboards.retain(|keyboard| keyboard.id != id);
-                self.has_keyboard &= !self.keyboards.is_empty();
+                if self.keyboards.is_empty() {
+                    self.keyboard_on = NO_OBJECT;
+                }
             }
             _ => {}
         }
-        if let Some(surface) = with_role.and_then(|surface| self.objects.surface_mut(surface)) {
+        if let Some(id_of_surface) = with_role {
+            self.note_change_of(id_of_surface);
+        }
+        if let Some((id_of_surface, surface)) = with_role.and_then(|id| Some((id, self.objects.surface_mut(id)?))) {
             if surface.role_object == NO_OBJECT || surface.role_object == id {
                 surface.role = None;
                 surface.role_object = NO_OBJECT;
             }
             surface.content = None;
             let buffer = core::mem::replace(&mut surface.shown_buffer, NO_OBJECT);
+            let has_role = surface.role.is_some();
             self.give_back(host, buffer);
-            self.changes.add_window();
+            if !has_role {
+                self.forget_window(id_of_surface);
+            }
         }
         self.objects.remove(id);
         self.delete_id(host, id);
     }
 
     fn forget_surface(&mut self, host: &mut impl Host, id: Id) {
+        self.note_change_of(id);
         if let Some(surface) = self.objects.surface_mut(id) {
             let buffer = core::mem::replace(&mut surface.shown_buffer, NO_OBJECT);
             self.give_back(host, buffer);
-            self.changes.add_window();
         }
-        if self.window == id {
-            self.window = NO_OBJECT;
-            self.has_pointer = false;
-            self.has_keyboard = false;
-        }
+        self.forget_window(id);
         if self.under_pointer == id {
             self.under_pointer = NO_OBJECT;
             self.has_pointer = false;
         }
-        if self.window_on_output == id {
-            self.window_on_output = NO_OBJECT;
+    }
+
+    fn forget_window(&mut self, surface: Id) {
+        for window in self.windows.iter_mut().filter(|window| window.surface == surface) {
+            *window = Window::NONE;
+        }
+        if self.keyboard_on == surface {
+            self.keyboard_on = NO_OBJECT;
         }
     }
 

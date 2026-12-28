@@ -3,7 +3,11 @@ use desktop::system::{Change, Client, Clients, Wish};
 use draw::Surface;
 use web::entity;
 
+use wayland::Closing;
+
 use super::Kernel;
+use crate::log;
+use crate::processes::Process;
 use crate::wayland::{pixels, with_server};
 
 const LINUX_LEFT_BUTTON: u32 = 0x110;
@@ -17,7 +21,7 @@ fn in_letters_of_the_font(title: &[u8]) -> Line {
 }
 
 impl Clients for Kernel {
-    const MOST_CLIENTS: usize = wayland::MOST_CLIENTS;
+    const MOST_CLIENTS: usize = wayland::MOST_WINDOWS;
 
     fn client(&self, index: usize) -> Option<Client> {
         with_server(|server| {
@@ -63,6 +67,17 @@ impl Clients for Kernel {
 
     fn resize_client(&mut self, index: usize, size: [i32; 2], is_filled: bool) {
         with_server(|server| server.set_size(index, size.map(|size| size.max(1).cast_unsigned()), is_filled));
+    }
+
+    fn close_client(&mut self, index: usize) {
+        let process = with_server(|server| match server.close(index) {
+            Closing::IsAsked => None,
+            Closing::IsStuck => server.process(index),
+        });
+        if let Some(process) = process.and_then(Process::find) {
+            log!("[desktop] pid {} does not answer, so it is ended", process.id());
+            process.kill();
+        }
     }
 
     fn focus_client(&mut self, index: usize) {

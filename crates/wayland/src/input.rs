@@ -1,11 +1,11 @@
 use alloc::vec::Vec;
 
-use crate::client::Client;
+use crate::client::{Client, WINDOWS};
 use crate::host::{Host, Memory};
 use crate::objects::{Input, Kind};
 use crate::protocol::{Interface, keyboard, pointer, pointer_lock, relative_pointer};
 use crate::wire::{Event, Fixed, Id, NO_OBJECT};
-use crate::{MOST_CLIENTS, Server};
+use crate::{MOST_WINDOWS, Server};
 
 const FRAMES_SINCE: u32 = 5;
 const VERTICAL: u32 = 0;
@@ -33,14 +33,14 @@ impl Modifiers {
 }
 
 impl<M: Memory> Client<M> {
-    fn surface_at(&self, [x, y]: [i32; 2]) -> Option<(Id, [i32; 2])> {
+    fn surface_at(&self, window: Id, [x, y]: [i32; 2]) -> Option<(Id, [i32; 2])> {
         let mut found = None;
-        self.objects.visit_from_back(self.window, |id, surface, [left, top]| {
+        self.objects.visit_from_back(window, |id, surface, [left, top]| {
             let Some(content) = &surface.content else { return true };
             let (right, down) = (x.wrapping_sub(left), y.wrapping_sub(top));
             let [width, height] = [content.layout.width, content.layout.height].map(|size| size as i32);
             let is_inside = (0..width).contains(&right) && (0..height).contains(&down);
-            let takes_input = id == self.window
+            let takes_input = id == window
                 || match surface.input {
                     Input::Everywhere => true,
                     Input::Nowhere => false,
@@ -70,14 +70,15 @@ impl<M: Memory> Client<M> {
         }
     }
 
-    fn enter_pointer(&mut self, host: &mut impl Host, place: [i32; 2]) {
-        if self.window == NO_OBJECT || self.pointers.is_empty() {
+    fn enter_pointer(&mut self, host: &mut impl Host, window: usize, place: [i32; 2]) {
+        let window = self.windows[window].surface;
+        if window == NO_OBJECT || self.pointers.is_empty() {
             return;
         }
-        let has_picture = self.objects.surface(self.window).is_some_and(|surface| surface.content.is_some());
-        let (surface, [left, top]) = match self.surface_at(place) {
+        let has_picture = self.objects.surface(window).is_some_and(|surface| surface.content.is_some());
+        let (surface, [left, top]) = match self.surface_at(window, place) {
             Some(found) => found,
-            None if has_picture => (self.window, [0, 0]),
+            None if has_picture => (window, [0, 0]),
             None => return,
         };
         if self.has_pointer && self.under_pointer == surface {
@@ -99,18 +100,17 @@ impl<M: Memory> Client<M> {
         if self.pointers.is_empty() || !self.has_pointer {
             return;
         }
-        let serial = self.next_serial();
-        let surface = if self.under_pointer == NO_OBJECT { self.window } else { self.under_pointer };
+        let (serial, surface) = (self.next_serial(), self.under_pointer);
         self.send_to_pointers(host, |id| pointer::leave(id, serial, surface));
         self.has_pointer = false;
         self.under_pointer = NO_OBJECT;
     }
 
-    fn move_pointer(&mut self, host: &mut impl Host, place: [i32; 2]) {
+    fn move_pointer(&mut self, host: &mut impl Host, window: usize, place: [i32; 2]) {
         if self.pointers.is_empty() {
             return;
         }
-        self.enter_pointer(host, place);
+        self.enter_pointer(host, window, place);
         let ms = host.ms() as u32;
         let [x, y] = [0, 1].map(|axis| place[axis].wrapping_sub(self.under_pointer_at[axis]));
         self.send_to_pointers(host, |id| pointer::motion(id, ms, Fixed(x), Fixed(y)));
@@ -162,22 +162,22 @@ impl<M: Memory> Client<M> {
         }
     }
 
-    fn press_button(&mut self, host: &mut impl Host, place: [i32; 2], button: u32, is_pressed: bool) {
+    fn press_button(&mut self, host: &mut impl Host, window: usize, place: [i32; 2], button: u32, is_pressed: bool) {
         if self.pointers.is_empty() {
             return;
         }
-        self.enter_pointer(host, place);
+        self.enter_pointer(host, window, place);
         let (serial, ms) = (self.next_serial(), host.ms() as u32);
         self.send_to_pointers(host, |id| pointer::button(id, serial, ms, button, is_pressed.into()));
     }
 
-    fn turn_wheel(&mut self, host: &mut impl Host, place: [i32; 2], down: i32) {
+    fn turn_wheel(&mut self, host: &mut impl Host, window: usize, place: [i32; 2], down: i32) {
         const WHEEL: u32 = 0;
         const PIXELS_PER_TURN: i32 = 10;
         if self.pointers.is_empty() {
             return;
         }
-        self.enter_pointer(host, place);
+        self.enter_pointer(host, window, place);
         let ms = host.ms() as u32;
         for index in 0..self.pointers.len() {
             let input = self.pointers[index];
@@ -192,20 +192,23 @@ impl<M: Memory> Client<M> {
         }
     }
 
-    pub fn enter_keyboard(&mut self, host: &mut impl Host) {
-        if self.has_keyboard || self.window == NO_OBJECT || self.keyboards.is_empty() {
+    pub fn enter_keyboard(&mut self, host: &mut impl Host, window: usize) {
+        let surface = self.windows[window].surface;
+        if self.keyboard_on == surface || surface == NO_OBJECT || self.keyboards.is_empty() {
             return;
         }
-        let (serial, window) = (self.next_serial(), self.window);
-        self.send_to_keyboards(host, |id| keyboard::enter(id, serial, window, &[]));
+        self.leave_keyboard(host);
+        let serial = self.next_serial();
+        self.send_to_keyboards(host, |id| keyboard::enter(id, serial, surface, &[]));
         self.send_modifiers(host, Modifiers::NONE);
-        self.has_keyboard = true;
+        self.keyboard_on = surface;
     }
 
     fn leave_keyboard(&mut self, host: &mut impl Host) {
-        if core::mem::replace(&mut self.has_keyboard, false) && self.window != NO_OBJECT {
-            let (serial, window) = (self.next_serial(), self.window);
-            self.send_to_keyboards(host, |id| keyboard::leave(id, serial, window));
+        let surface = core::mem::replace(&mut self.keyboard_on, NO_OBJECT);
+        if surface != NO_OBJECT {
+            let serial = self.next_serial();
+            self.send_to_keyboards(host, |id| keyboard::leave(id, serial, surface));
         }
     }
 
@@ -214,11 +217,11 @@ impl<M: Memory> Client<M> {
         self.send_to_keyboards(host, |id| keyboard::modifiers(id, serial, modifiers.0, 0, 0, 0));
     }
 
-    fn press_key(&mut self, host: &mut impl Host, modifiers: Modifiers, key: u32, is_pressed: bool) {
+    fn press_key(&mut self, host: &mut impl Host, window: usize, modifiers: Modifiers, key: u32, is_pressed: bool) {
         if self.keyboards.is_empty() {
             return;
         }
-        self.enter_keyboard(host);
+        self.enter_keyboard(host, window);
         self.send_modifiers(host, modifiers);
         let (serial, ms) = (self.next_serial(), host.ms() as u32);
         self.send_to_keyboards(host, |id| keyboard::key(id, serial, ms, key, is_pressed.into()));
@@ -226,41 +229,41 @@ impl<M: Memory> Client<M> {
 }
 
 impl<H: Host> Server<H> {
-    pub fn focus(&mut self, client: Option<usize>) {
-        if self.focused != client {
+    pub fn focus(&mut self, window: Option<usize>) {
+        if self.focused != window {
             while let Some(key) = self.pressed.pop() {
                 self.modifiers.change(key, false);
                 self.send_key(key, false);
             }
-            self.on_client(self.known(self.focused), |client, host| {
+            self.on_window(self.known(self.focused), |client, host, _| {
                 client.close_popups(host);
                 client.leave_keyboard(host);
             });
-            self.focused = client;
+            self.focused = window;
         }
-        self.on_client(self.known(client), |client, host| client.enter_keyboard(host));
+        self.on_window(self.known(window), |client, host, window| client.enter_keyboard(host, window));
         for (index, place) in self.clients.iter_mut().enumerate() {
             if let Some(known) = place {
-                known.hold_pointer(&mut self.host, client == Some(index));
+                known.hold_pointer(&mut self.host, window.map(|window| window / WINDOWS) == Some(index));
             }
         }
     }
 
     /// A game that turns the view with the mouse wants its movement and not its place.
-    pub fn holds_pointer(&self, client: usize) -> bool {
-        self.focused == Some(client) && self.client(client).is_some_and(Client::has_lock)
+    pub fn holds_pointer(&self, window: usize) -> bool {
+        self.focused == Some(window) && self.client_with(window).is_some_and(|(client, _)| client.has_lock())
     }
 
     pub fn move_by(&mut self, movement: [i32; 2]) {
-        self.on_client(self.with_keyboard(), |client, host| client.move_by(host, movement));
+        self.on_window(self.with_keyboard(), |client, host, _| client.move_by(host, movement));
     }
 
-    pub fn put_pointer_over(&mut self, client: Option<usize>) {
-        self.under_pointer = client;
+    pub fn put_pointer_over(&mut self, window: Option<usize>) {
+        self.under_pointer = window;
     }
 
-    fn known(&self, client: Option<usize>) -> Option<usize> {
-        client.filter(|&client| client < MOST_CLIENTS && self.clients[client].is_some())
+    fn known(&self, window: Option<usize>) -> Option<usize> {
+        window.filter(|&window| window < MOST_WINDOWS && self.client_with(window).is_some())
     }
 
     pub(crate) fn with_keyboard(&self) -> Option<usize> {
@@ -271,9 +274,10 @@ impl<H: Host> Server<H> {
         self.known(self.under_pointer).or_else(|| self.with_keyboard())
     }
 
-    fn on_client(&mut self, client: Option<usize>, run: impl FnOnce(&mut Client<H::Memory>, &mut H)) {
-        if let Some(client) = client.and_then(|client| self.clients[client].as_mut()) {
-            run(client, &mut self.host);
+    fn on_window(&mut self, window: Option<usize>, run: impl FnOnce(&mut Client<H::Memory>, &mut H, usize)) {
+        let Some(window) = window else { return };
+        if let Some(client) = &mut self.clients[window / WINDOWS] {
+            run(client, &mut self.host, window % WINDOWS);
         }
     }
 
@@ -282,20 +286,22 @@ impl<H: Host> Server<H> {
     }
 
     pub fn move_pointer(&mut self, place: [i32; 2]) {
-        self.on_client(self.with_pointer(), |client, host| client.move_pointer(host, place));
+        self.on_window(self.with_pointer(), |client, host, window| client.move_pointer(host, window, place));
     }
 
     pub fn press_button(&mut self, place: [i32; 2], button: u32, is_pressed: bool) {
         if is_pressed {
             self.latency.start(&self.host);
         }
-        self.on_client(self.with_pointer(), |client, host| client.press_button(host, place, button, is_pressed));
+        self.on_window(self.with_pointer(), |client, host, window| {
+            client.press_button(host, window, place, button, is_pressed);
+        });
     }
 
     pub fn turn_wheel(&mut self, place: [i32; 2], down: i32) {
         self.latency.start(&self.host);
         if down != 0 {
-            self.on_client(self.with_pointer(), |client, host| client.turn_wheel(host, place, down));
+            self.on_window(self.with_pointer(), |client, host, window| client.turn_wheel(host, window, place, down));
         }
     }
 
@@ -319,6 +325,8 @@ impl<H: Host> Server<H> {
 
     fn send_key(&mut self, key: u32, is_pressed: bool) {
         let modifiers = self.modifiers;
-        self.on_client(self.with_keyboard(), |client, host| client.press_key(host, modifiers, key, is_pressed));
+        self.on_window(self.with_keyboard(), |client, host, window| {
+            client.press_key(host, window, modifiers, key, is_pressed);
+        });
     }
 }

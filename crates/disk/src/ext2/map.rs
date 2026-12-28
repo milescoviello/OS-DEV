@@ -64,6 +64,13 @@ impl<D: Disk> Volume<D> {
         (self.block_size / POINTER) as u32
     }
 
+    pub(super) fn most_blocks(&self) -> u64 {
+        let per_block = u64::from(self.pointers_per_block());
+        let all: u64 =
+            (0..=DEEPEST as u32).map(|depth| if depth == 0 { DIRECT.into() } else { per_block.pow(depth) }).sum();
+        all.min(u32::MAX.into())
+    }
+
     fn route(&self, index: u32) -> Option<Route> {
         if index < DIRECT {
             return Some(Route { root: index as usize, indices: [0; DEEPEST], depth: 0 });

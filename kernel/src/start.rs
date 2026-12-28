@@ -277,7 +277,7 @@ fn show_boot_volume(options: &Options) {
     if options.fatjournaltest {
         boot_volume::test_file_journal();
     }
-    let mut found: Vec<(Vec<u8>, u32)> = Vec::new();
+    let mut found: Vec<(Vec<u8>, u64)> = Vec::new();
     let listed = files::list(b"", &mut |entry| {
         let slash: &[u8] = if entry.is_directory { b"/" } else { b"" };
         found.push(([entry.name, slash].concat(), entry.size));

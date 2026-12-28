@@ -8,7 +8,7 @@ use std::thread::sleep;
 use std::time::{Duration, Instant};
 
 use crate::linux::Ending::{Exit, Signal};
-use crate::linux::{F_SETFL, O_NONBLOCK, control, in_child, result};
+use crate::linux::{ENXIO, F_SETFL, O_NONBLOCK, control, in_child, result};
 use crate::report::Report;
 use crate::waits::{POLL_OUT, state_of};
 
@@ -60,7 +60,6 @@ fn name_of(name: *const c_char) -> Option<PathBuf> {
 }
 
 fn check_without_terminal(report: &mut Report) {
-    const ENXIO: i32 = 6;
     let child = in_child(|| {
         // SAFETY: this child is not the leader of a group yet, and starts a session of its own.
         unsafe { setsid() };

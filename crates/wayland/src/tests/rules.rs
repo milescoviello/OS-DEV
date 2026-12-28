@@ -1,7 +1,7 @@
 use std::vec::Vec;
 
 use super::machine::{FILE_BYTES, Machine};
-use crate::Server;
+use crate::{Closing, Server};
 
 pub const COMPOSITOR: u32 = 3;
 pub const SHM: u32 = 4;
@@ -45,7 +45,7 @@ pub fn open_toplevel(server: &mut Server<Machine>, surface: u32, size: [u32; 2])
 }
 
 #[test]
-fn the_first_toplevel_is_the_window_and_a_cursor_never_is() {
+fn each_toplevel_is_a_window_and_a_cursor_never_is() {
     let mut server = connected(FILE_BYTES);
     open_toplevel(&mut server, 10, [32, 16]);
     request(&mut server, COMPOSITOR, 0, &[20]);
@@ -54,11 +54,63 @@ fn the_first_toplevel_is_the_window_and_a_cursor_never_is() {
     show(&mut server, 20, 22, [24, 24]);
     assert_eq!(server.size(0), [32, 16]);
     open_toplevel(&mut server, 30, [48, 8]);
-    assert_eq!(server.size(0), [32, 16]);
+    assert_eq!([server.size(0), server.size(1)], [[32, 16], [48, 8]]);
+    request(&mut server, 32, 2, &[8, u32::from_le_bytes(*b"seco"), u32::from_le_bytes(*b"nd!\0")]);
+    assert_eq!((server.title(0), server.title(1)), (&b"Wayland client"[..], &b"second!"[..]));
+    assert!(server.has_window(1) && !server.has_window(2));
     request(&mut server, 10, 0, &[]);
-    assert_eq!(server.size(0), [48, 8]);
+    assert_eq!([server.size(0), server.size(1)], [[0, 0], [48, 8]]);
+    open_toplevel(&mut server, 40, [16, 16]);
+    assert_eq!(server.size(0), [16, 16], "the place is free again");
     request(&mut server, 32, 0, &[]);
-    assert_eq!(server.size(0), [0, 0]);
+    assert_eq!((server.size(1), server.has_window(1)), ([0, 0], false));
+}
+
+#[test]
+fn keys_and_the_pointer_go_to_the_window_in_front() {
+    const KEYBOARD: u32 = 50;
+    const POINTER: u32 = 51;
+    const FIRST: u32 = 10;
+    const SECOND: u32 = 30;
+    let mut server = connected(FILE_BYTES);
+    request(&mut server, SEAT, 0, &[POINTER]);
+    request(&mut server, SEAT, 1, &[KEYBOARD]);
+    open_toplevel(&mut server, FIRST, [32, 16]);
+    open_toplevel(&mut server, SECOND, [48, 8]);
+    let moves = |server: &mut Server<Machine>, object: u32, enters: u16| {
+        let is_move = |event: &(u32, u16, Vec<u32>)| event.0 == object && (enters..enters + 2).contains(&event.1);
+        let what = |event: (u32, u16, Vec<u32>)| (if event.1 == enters { "enter" } else { "leave" }, event.2[1]);
+        events(server).into_iter().filter(is_move).map(what).collect::<Vec<_>>()
+    };
+    server.focus(Some(0));
+    assert_eq!(moves(&mut server, KEYBOARD, 1), [("enter", FIRST)]);
+    server.focus(Some(1));
+    assert_eq!(moves(&mut server, KEYBOARD, 1), [("leave", FIRST), ("enter", SECOND)]);
+    server.put_pointer_over(Some(0));
+    server.move_pointer([3, 3]);
+    server.put_pointer_over(Some(1));
+    server.move_pointer([3, 3]);
+    assert_eq!(moves(&mut server, POINTER, 0), [("enter", FIRST), ("leave", FIRST), ("enter", SECOND)]);
+}
+
+#[test]
+fn a_client_that_does_not_answer_is_known_as_stuck() {
+    const CLOSES: u16 = 1;
+    const PONG: u32 = 3;
+    let mut server = connected(FILE_BYTES);
+    open_toplevel(&mut server, 10, [32, 16]);
+    open_toplevel(&mut server, 30, [48, 8]);
+    events(&mut server);
+    assert_eq!(server.close(1), Closing::IsAsked);
+    let asked = events(&mut server);
+    assert_eq!(asked[0], (32, CLOSES, Vec::new()), "only the second window");
+    let (shell, ping, serial) = (asked[1].0, asked[1].1, asked[1].2[0]);
+    assert_eq!((shell, ping), (SHELL, 0));
+    request(&mut server, SHELL, PONG, &[serial]);
+    server.host_mut().now += 10_000;
+    assert_eq!(server.close(1), Closing::IsAsked, "it can take its time, but it is alive");
+    server.host_mut().now += 10_000;
+    assert_eq!(server.close(1), Closing::IsStuck);
 }
 
 #[test]
@@ -239,4 +291,21 @@ fn a_client_gets_only_the_events_of_the_version_that_it_asked_for() {
         kinds.dedup();
         assert_eq!(kinds, expected, "global {name} in version {version}");
     }
+}
+
+#[test]
+fn a_client_draws_no_frame_of_its_own() {
+    const MANAGER: u32 = 60;
+    const DECORATION: u32 = 61;
+    const FOR_ITSELF: u32 = 1;
+    let mut server = connected(FILE_BYTES);
+    open_toplevel(&mut server, 10, [32, 16]);
+    request(&mut server, 2, 0, &[13, 0, 1, MANAGER]);
+    events(&mut server);
+    request(&mut server, MANAGER, 1, &[DECORATION, 12]);
+    assert_eq!(events(&mut server), [(DECORATION, 0, [2].into())]);
+    request(&mut server, DECORATION, 1, &[FOR_ITSELF]);
+    let told = events(&mut server);
+    assert_eq!(told[0], (DECORATION, 0, [2].into()), "it stays the server's");
+    assert!(told[1..].iter().any(|event| event.0 == 11), "the window has to answer once more");
 }

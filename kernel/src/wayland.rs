@@ -204,8 +204,8 @@ pub fn report_page(color: u32) -> bool {
             return false;
         };
         let [width, height] = page.size;
-        let title = server.title(page.client).escape_ascii();
-        log!("[page] client {} ('{title}') {width}x{height}, {} layer(s)", page.client, page.layers);
+        let title = server.title(page.window).escape_ascii();
+        log!("[page] window {} ('{title}') {width}x{height}, {} layer(s)", page.window, page.layers);
         let is_shown = page.percent >= MOST_OF_A_PAGE;
         let verdict = if is_shown { "the PAGE is on screen" } else { "only the CHROME" };
         log!("[page] VERDICT: {verdict} -- {}% of the content area is {color:06x}", page.percent);
@@ -218,5 +218,5 @@ pub fn counts() -> Counts {
 }
 
 pub fn largest_window() -> [i32; 2] {
-    with_server(|server| server.largest().map(|client| server.size(client))).unwrap_or([0, 0])
+    with_server(|server| server.largest().map(|window| server.size(window))).unwrap_or([0, 0])
 }

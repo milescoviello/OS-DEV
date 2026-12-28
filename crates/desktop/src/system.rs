@@ -47,7 +47,7 @@ pub struct Pointer {
 #[derive(Clone, Copy)]
 pub struct Entry {
     pub name: Path,
-    pub bytes: u32,
+    pub bytes: u64,
     pub date: u16,
     pub time: u16,
 }
@@ -121,6 +121,7 @@ pub trait Clients {
     fn take_client_change(&mut self, index: usize) -> Option<Change>;
     fn take_client_wish(&mut self, index: usize) -> Option<Wish>;
     fn resize_client(&mut self, index: usize, size: [i32; 2], is_filled: bool);
+    fn close_client(&mut self, index: usize);
     fn focus_client(&mut self, index: usize);
     fn set_client_under_pointer(&mut self, index: Option<usize>);
     fn pointer_left_client(&mut self);

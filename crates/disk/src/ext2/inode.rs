@@ -6,6 +6,7 @@ use crate::{Disk, SECTOR, put_u16, put_u32, u16_at, u32_at};
 
 const LARGEST_INODE: usize = 256;
 const MAP: usize = 40;
+const SIZE_HIGH: usize = 108;
 pub(super) const MAP_LEN: usize = 60;
 const KIND: u16 = 0xF000;
 const HAS_EXTENTS: u32 = 0x8_0000;
@@ -99,12 +100,17 @@ impl Inode {
         put_u16(&mut self.0, 24, group);
     }
 
-    pub fn size(&self) -> u32 {
-        self.u32_at(4)
+    /// The upper half means something else for whatever is not a regular file.
+    pub fn size(&self) -> u64 {
+        let high = if self.mode() & KIND == FILE { self.u32_at(SIZE_HIGH) } else { 0 };
+        u64::from(high) << 32 | u64::from(self.u32_at(4))
     }
 
-    pub(super) fn set_size(&mut self, size: u32) {
-        self.put(4, size);
+    pub(super) fn set_size(&mut self, size: u64) {
+        self.put(4, size as u32);
+        if self.mode() & KIND == FILE {
+            self.put(SIZE_HIGH, (size >> 32) as u32);
+        }
     }
 
     pub fn set_time_read(&mut self, time: u32) {

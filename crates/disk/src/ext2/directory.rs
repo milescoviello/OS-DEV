@@ -113,7 +113,7 @@ impl<D: Disk> Volume<D> {
         content: &mut Block,
         mut wanted: impl FnMut(BlockNumber, &mut [u8]) -> Result<Option<T>>,
     ) -> Result<Option<T>> {
-        for index in 0..directory.size().div_ceil(self.block_size as u32) {
+        for index in 0..directory.size().div_ceil(self.block_size as u64) as u32 {
             let Some(block) = self.block_of(directory, index)? else { continue };
             self.read_block(block, content)?;
             if let Some(found) = wanted(block, &mut content[..self.block_size])? {
@@ -164,10 +164,10 @@ impl<D: Disk> Volume<D> {
         if added.is_some() {
             return Ok(());
         }
-        let (before, block_size) = (inode.size(), self.block_size as u32);
+        let (before, block_size) = (inode.size(), self.block_size as u64);
         let size = before.checked_add(block_size).ok_or(Error::TooLarge)?;
         self.use_pointers(&mut inode)?;
-        let Mapped { block, .. } = self.block_for(&mut inode, before / block_size)?;
+        let Mapped { block, .. } = self.block_for(&mut inode, (before / block_size) as u32)?;
         let mut content = [0; LARGEST_BLOCK];
         put_entry(&mut content, (0, self.block_size), number, kind, name);
         self.write_block(block, &content)?;

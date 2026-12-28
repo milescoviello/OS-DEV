@@ -110,7 +110,7 @@ impl FileSystem for Memory {
             return Err(Error::Failed);
         }
         let files = all()?;
-        files.iter().all(|file| show(&Entry::new(file.name.bytes(), file.content.len() as u32)));
+        files.iter().all(|file| show(&Entry::new(file.name.bytes(), file.content.len() as u64)));
         Ok(())
     }
 

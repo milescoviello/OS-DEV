@@ -352,6 +352,15 @@ impl<M: Memory> Objects<M> {
         true
     }
 
+    pub fn has_toplevel(&self) -> bool {
+        self.surfaces().any(|(_, surface)| surface.role == Some(Role::Toplevel))
+    }
+
+    /// GTK gives a window no picture of its own and draws into a subsurface.
+    pub fn has_picture(&self, id: Id) -> bool {
+        self.surface(id).is_some_and(|surface| surface.content.is_some()) || self.has_content_below(id)
+    }
+
     fn has_content_below(&self, id: Id) -> bool {
         let children = |id| self.surfaces().filter(move |(_, surface)| surface.parent == id);
         children(id).any(|(child, surface)| {
@@ -359,15 +368,13 @@ impl<M: Memory> Objects<M> {
         })
     }
 
-    /// The surface that is the client's window. GTK gives a window no picture of its own and draws into a subsurface.
     pub fn window(&self) -> Option<Id> {
         let rank = |(id, surface): (Id, &Surface<M>)| {
-            let has_content = surface.content.is_some();
             let rank = match surface.role {
-                Some(Role::Toplevel) if has_content || self.has_content_below(id) => 3,
-                None if has_content => 2,
-                Some(Role::Popup | Role::Subsurface) if has_content => 1,
-                _ => return None,
+                _ if surface.content.is_none() => return None,
+                None => 2,
+                Some(Role::Popup | Role::Subsurface) => 1,
+                Some(_) => return None,
             };
             Some((rank, core::cmp::Reverse(id)))
         };

@@ -49,7 +49,7 @@ impl<D: Disk> Volume<D> {
         let place = self.place(path)?.require_free()?;
         let mut inode = Inode::new(NEW_DIRECTORY, now);
         inode.set_links(2);
-        inode.set_size(self.block_size as u32);
+        inode.set_size(self.block_size as u64);
         let number = self.create(&place, inode, DIRECTORY_ENTRY, now, |inode, number| {
             let block = self.block_for(inode, 0)?.block;
             self.write_block(block, &self.empty_directory(number, place.directory))
@@ -64,7 +64,7 @@ impl<D: Disk> Volume<D> {
         }
         let place = self.place(path)?.require_free()?;
         let mut inode = Inode::new(NEW_SYMLINK, now);
-        inode.set_size(target.len() as u32);
+        inode.set_size(target.len() as u64);
         let fill = |inode: &mut Inode, _| {
             // One byte stays free, as in Linux, or `e2fsck` calls the link damaged.
             if target.len() < MAP_LEN {

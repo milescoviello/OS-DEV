@@ -66,7 +66,7 @@ pub struct Status {
 
 pub struct Entry<'a> {
     pub name: &'a [u8],
-    pub size: u32,
+    pub size: u64,
     pub is_directory: bool,
     /// The number that Linux has for it, or 0 when a program has to look at the file itself.
     pub kind: u8,
@@ -211,7 +211,7 @@ impl Status {
 }
 
 impl<'a> Entry<'a> {
-    pub fn new(name: &'a [u8], size: u32) -> Self {
+    pub fn new(name: &'a [u8], size: u64) -> Self {
         Self { name, size, is_directory: false, kind: 0, date_and_time: (0, 0) }
     }
 }

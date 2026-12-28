@@ -59,12 +59,16 @@ fn set_priority(a: &Arguments) -> Result<(), Errno> {
 /// A real-time program that never waits would keep a whole CPU, so Linux programs only get the usual kinds.
 fn set_policy(a: &Arguments) -> Result<(), Errno> {
     const FOR_ITSELF: c_int = 0x4000_0000;
+    is_policy_possible(a.int(1) & !FOR_ITSELF, a.read(2)?)
+}
+
+fn is_policy_possible(policy: c_int, priority: c_int) -> Result<(), Errno> {
     const NORMAL: c_int = 0;
     const FIRST_IN_FIRST_OUT: c_int = 1;
     const ROUND_ROBIN: c_int = 2;
     const BATCH: c_int = 3;
-    match a.int(1) & !FOR_ITSELF {
-        NORMAL | BATCH if a.read::<c_int>(2)? == 0 => Ok(()),
+    match policy {
+        NORMAL | BATCH if priority == 0 => Ok(()),
         FIRST_IN_FIRST_OUT | ROUND_ROBIN => Err(EPERM),
         _ => Err(EINVAL),
     }
@@ -76,6 +80,25 @@ fn limits_of(policy: c_int) -> Result<[c_int; 2], Errno> {
         0 | 3 | 5 => Ok([0, 0]),
         _ => Err(EINVAL),
     }
+}
+
+fn change_policy(a: &Arguments) -> Result<(), Errno> {
+    const KEEPS_POLICY: u32 = 8;
+    let thread = if a.int(0) == 0 { task::id() } else { a.int(0) };
+    let process = Process::with_thread(thread).ok_or(ESRCH)?;
+    let [_, policy, flags, _, nice, priority]: [c_int; 6] = a.read(1)?;
+    if flags.cast_unsigned() & KEEPS_POLICY == 0 {
+        is_policy_possible(policy, priority)?;
+    }
+    let who = identity::of(a.process()?);
+    if !who.may_signal(&identity::of(process)) {
+        return Err(EPERM);
+    }
+    if !who.can(Prefer) && process.nice(Some(thread)).is_some_and(|before| nice < before) {
+        return Err(EPERM);
+    }
+    process.set_nice(Some(thread), nice);
+    Ok(())
 }
 
 fn describe_policy(a: &Arguments) -> Result<(), Errno> {
@@ -96,6 +119,7 @@ calls! {
     sched_get_priority_max 146 |a| => limits_of(a.int(0))?[1];
     sched_get_priority_min 147 |a| => limits_of(a.int(0))?[0];
     sched_rr_get_interval 148 |a| => a.write(1, [0, task::turn_ms() * 1_000_000])?;
+    sched_setattr 314 |a| => change_policy(a)?;
     sched_getattr 315 |a| => describe_policy(a)?;
     getpriority 140 |a| => priority(a)?;
     setpriority 141 |a| => set_priority(a)?;

@@ -1,6 +1,7 @@
 use core::num::NonZero;
 use core::ops::{Range, RangeInclusive};
 
+use super::features::LARGE_FILES;
 use super::{BlockNumber, Error, InodeNumber, LARGEST_BLOCK, Result, SUPERBLOCK, Volume, read_checked};
 use crate::{Disk, SECTOR, Sector, put_u16, put_u32, u16_at, u32_at};
 
@@ -112,6 +113,18 @@ impl<D: Disk> Volume<D> {
         let mut superblock = self.read_sector(at)?;
         let free = u32_at(&superblock, pool.free_in_all).wrapping_add_signed(change);
         put_u32(&mut superblock, pool.free_in_all, free);
+        self.write_sectors(at, &superblock)
+    }
+
+    pub(super) fn say_that_files_are_large(&self) -> Result<()> {
+        const FEATURES: usize = 100;
+        let at = self.start + SUPERBLOCK;
+        let mut superblock = self.read_sector(at)?;
+        let features = u32_at(&superblock, FEATURES);
+        if features & LARGE_FILES != 0 {
+            return Ok(());
+        }
+        put_u32(&mut superblock, FEATURES, features | LARGE_FILES);
         self.write_sectors(at, &superblock)
     }
 

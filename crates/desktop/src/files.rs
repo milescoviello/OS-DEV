@@ -243,7 +243,7 @@ impl Files {
             }
             draw_entry(surface, entry, x, y);
         }
-        let bytes: u64 = entries.iter().map(|entry| u64::from(entry.bytes)).sum();
+        let bytes: u64 = entries.iter().map(|entry| entry.bytes).sum();
         let line = Line::format(format_args!("{} items, {} KB", entries.len(), bytes / 1024));
         surface.label(x, area.bottom() - 18, line.get(), color::DIM_TEXT);
     }

@@ -6,7 +6,7 @@ use std::vec::Vec;
 
 use testkit::{Recording, Rng};
 
-use crate::{Area, Change, Format, MOST_CLIENTS, Server};
+use crate::{Area, Change, Format, MOST_WINDOWS, Server};
 use machine::{FILE_BYTES, FILES, Machine};
 
 const SESSIONS: u64 = 60;
@@ -394,7 +394,7 @@ impl Session<'_> {
 
     fn look(&mut self) {
         self.host().fold_sent();
-        for index in 0..MOST_CLIENTS {
+        for index in 0..MOST_WINDOWS {
             let mut layers = Vec::new();
             self.server.visit_layers(index, |layer| {
                 let layout = layer.layout;
@@ -404,7 +404,7 @@ impl Session<'_> {
                 layers.push(("size", [layout.width.into(), layout.height.into(), row]));
             });
             let [width, height] = self.server.size(index).map(i64::from);
-            let is_used = self.server.is_connected(index);
+            let is_used = self.server.process(index).is_some();
             let process = self.server.process(index).unwrap_or(0);
             let title = Vec::from(self.server.title(index));
             let state = [is_used.into(), self.server.has_window(index).into(), process.into()];
@@ -413,7 +413,7 @@ impl Session<'_> {
             host.note(&title, [width, height, layers.len() as i64 / 2]);
             layers.into_iter().for_each(|(what, numbers)| host.note(what.as_bytes(), numbers));
         }
-        for index in 0..MOST_CLIENTS {
+        for index in 0..MOST_WINDOWS {
             while let Some(change) = self.server.take_change(index) {
                 let Area { x, y, width, height } = match change {
                     Change::Window => Area::EMPTY,

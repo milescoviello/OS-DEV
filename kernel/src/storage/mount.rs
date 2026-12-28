@@ -314,7 +314,7 @@ impl FileSystem for Mount {
                 let list = |volume: iso::Volume<Source>| {
                     volume.list(path.bytes(), |name, found| {
                         let size = if found.is_directory { 0 } else { found.size };
-                        show(&Entry { is_directory: found.is_directory, ..Entry::new(name, size) })
+                        show(&Entry { is_directory: found.is_directory, ..Entry::new(name, size.into()) })
                     })
                 };
                 self.iso().and_then(list).ok_or(Error::Failed)
@@ -323,7 +323,10 @@ impl FileSystem for Mount {
                 if let Some(volume) = self.fat() {
                     volume.list(path.bytes(), |entry| {
                         let size = if entry.is_directory() { 0 } else { entry.size() };
-                        show(&Entry { is_directory: entry.is_directory(), ..Entry::new(entry.name().bytes(), size) })
+                        show(&Entry {
+                            is_directory: entry.is_directory(),
+                            ..Entry::new(entry.name().bytes(), size.into())
+                        })
                     });
                 }
                 Ok(())
@@ -443,7 +446,7 @@ pub fn log_other_volumes(mut show: impl FnMut(&[u8], Option<u64>)) -> usize {
         each(&mut |_| entries += 1);
         let noun = if entries == 1 { "entry" } else { "entries" };
         log!("    {kind} volume mounted ({access}) as /disk{}: {entries} root {noun}", mount.index + 1);
-        each(&mut |entry| show(entry.name, (!entry.is_directory).then_some(entry.size.into())));
+        each(&mut |entry| show(entry.name, (!entry.is_directory).then_some(entry.size)));
         count += 1;
     }
     count

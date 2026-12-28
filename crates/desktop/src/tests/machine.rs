@@ -373,6 +373,10 @@ impl Clients for Machine {
         self.asked_sizes.push((size, is_filled));
     }
 
+    fn close_client(&mut self, index: usize) {
+        self.note_for("close", index, [0, 0]);
+    }
+
     fn focus_client(&mut self, index: usize) {
         self.note_for("focus", index, [0, 0]);
     }
@@ -420,7 +424,7 @@ impl Files for Machine {
             let mixed = (sum + index).wrapping_mul(2_654_435_761);
             Entry {
                 name: Path::new(NAMES[mixed as usize % NAMES.len()].as_bytes()),
-                bytes: mixed >> (index % 32),
+                bytes: (mixed >> (index % 32)).into(),
                 date: if mixed.is_multiple_of(5) { 0 } else { (mixed >> 16) as u16 },
                 time: mixed as u16,
             }
