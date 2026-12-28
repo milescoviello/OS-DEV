@@ -24,11 +24,22 @@ global_asm!(
     "program_copy_failed:",
     "xor eax, eax",
     "ret",
+    ".globl exchange_program_word",
+    "exchange_program_word:",
+    "mov eax, esi",
+    ".globl program_word_exchange",
+    "program_word_exchange:",
+    "lock cmpxchg [rdi], edx",
+    "mov [rcx], eax",
+    "mov eax, 1",
+    "ret",
 );
 
 unsafe extern "sysv64" {
     fn copy_program_bytes(to: *mut u8, from: *const u8, len: usize) -> bool;
+    fn exchange_program_word(place: *mut u32, expected: u32, new: u32, seen: *mut u32) -> bool;
     fn program_byte_copy();
+    fn program_word_exchange();
     fn program_copy_failed();
 }
 
@@ -73,9 +84,9 @@ pub fn prepare_write(start: u64, len: u64) -> bool {
     has_all_pages(start, len, is_ready_for_writes)
 }
 
-/// Lets a copy that met a page which is not there, or not writable, return and say so.
 pub fn end_copy(registers: &mut Registers) -> bool {
-    let is_copy = registers.rip == program_byte_copy as *const () as u64;
+    let can_fail = [program_byte_copy as *const (), program_word_exchange as *const ()];
+    let is_copy = can_fail.iter().any(|&place| registers.rip == place as u64);
     if is_copy {
         registers.rip = program_copy_failed as *const () as u64;
     }
@@ -83,19 +94,22 @@ pub fn end_copy(registers: &mut Registers) -> bool {
 }
 
 /// The page may have been swapped out or shared since the look at it, which the next look repairs.
-fn copy(is_ready: impl Fn() -> bool, to: *mut u8, from: *const u8, len: usize) -> bool {
+fn try_when_ready(is_ready: impl Fn() -> bool, mut access: impl FnMut() -> bool) -> bool {
     const MOST_TRIES: usize = 1000;
     for _ in 0..MOST_TRIES {
         if !is_ready() {
             return false;
         }
-        // SAFETY: the callers pass one end in the kernel, and the other end is memory of the program, where a copy may
-        // fail.
-        if unsafe { copy_program_bytes(to, from, len) } {
+        if access() {
             return true;
         }
     }
     false
+}
+
+fn copy(is_ready: impl Fn() -> bool, to: *mut u8, from: *const u8, len: usize) -> bool {
+    // SAFETY: the callers pass one end in the kernel, and the other end is memory of the program, where a copy may fail.
+    try_when_ready(is_ready, || unsafe { copy_program_bytes(to, from, len) })
 }
 
 /// Copies, so that the program cannot change the bytes between their check and their use.
@@ -107,6 +121,23 @@ pub fn read(address: u64, out: &mut [u8]) -> bool {
 pub fn write(address: u64, bytes: &[u8]) -> bool {
     let to = core::ptr::with_exposed_provenance_mut(address as usize);
     copy(|| prepare_write(address, bytes.len() as u64), to, bytes.as_ptr(), bytes.len())
+}
+
+pub fn update(address: u64, change: impl Fn(u32) -> u32) -> Option<u32> {
+    let place = core::ptr::with_exposed_provenance_mut(address as usize);
+    let mut word = [0; 4];
+    read(address, &mut word).then_some(())?;
+    let mut expected = u32::from_ne_bytes(word);
+    loop {
+        let (new, mut seen) = (change(expected), expected);
+        // SAFETY: the place is memory of the program, where the exchange may fail, and `seen` is a word of this function.
+        let exchange = || unsafe { exchange_program_word(place, expected, new, &raw mut seen) };
+        try_when_ready(|| prepare_write(address, 4), exchange).then_some(())?;
+        if seen == expected {
+            return Some(seen);
+        }
+        expected = seen;
+    }
 }
 
 pub fn write_words(address: u64, words: &[u64]) -> bool {
@@ -129,7 +160,6 @@ pub fn read_words(address: u64, out: &mut [u64]) -> bool {
     })
 }
 
-/// The text up to its zero, or nothing if that does not come within `most` bytes.
 pub fn text(start: u64, most: usize) -> Option<Vec<u8>> {
     const PART: usize = 256;
     let mut text = Vec::new();

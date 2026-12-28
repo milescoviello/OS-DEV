@@ -88,7 +88,7 @@ pub fn describe_disk(a: &Arguments, name: &[u8]) -> Result<(), Errno> {
     const BLOCK_SIZE: u64 = 0x8008_1270;
     const BYTES: u64 = 0x8008_1272;
     let region = blocks::find(name).ok_or(ENXIO)?;
-    match a.word(1) {
+    match a.request() {
         BYTES => a.write(2, region.bytes()),
         SECTORS => a.write(2, region.sectors),
         SECTOR_SIZE | REAL_SECTOR_SIZE => a.write(2, SECTOR),

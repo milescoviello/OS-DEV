@@ -150,6 +150,12 @@ pub unsafe fn wake(task: *mut Task) {
     }
 }
 
+/// A thread that runs looks for its signals only when something interrupts it, which can take until the next tick.
+pub fn interrupt(task: *const Task) {
+    let runs = |cpu: &Cpu| cpu.current.load(Acquire).cast_const() == task;
+    CPUS.iter().take(cpu::count()).position(runs).map(local_apic::poke);
+}
+
 /// At most one CPU per 0.2 ms: an interrupt for every wake-up costs more than the waiting it saves.
 fn poke_the_furthest_ahead(task: *mut Task) {
     static LAST: AtomicU64 = AtomicU64::new(0);

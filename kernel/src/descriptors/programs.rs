@@ -15,6 +15,7 @@ use super::*;
 use crate::camera::Handle;
 use crate::files::open_path::OpenPath;
 use crate::files::{self, Path, shared_pages};
+use crate::guests;
 use crate::ipc::{file_lock, named_pipe, pipe, terminal};
 use crate::lock::with_interrupts;
 use crate::render_node::{self, Node};
@@ -105,6 +106,8 @@ pub fn open(path: &CStr, flags: c_int) -> Option<c_int> {
     let path = path.to_bytes();
     let kind = if path == render_node::PATH {
         Kind::Node(Node::open()?)
+    } else if path == guests::PATH {
+        Kind::Guests(guests::Handle::open()?)
     } else if path == b"/dev/dsp" {
         Kind::Sound(Sound::open(flags & NOT_TO_READ == 0, flags & O_WRONLY != 0)?)
     } else if let Some(digits) = path.strip_prefix(b"/dev/bus/usb/001/") {
@@ -278,6 +281,7 @@ pub enum Sort {
     Pcm { records: bool },
     Camera,
     Usb,
+    Guests,
     Socket(State),
     Other,
 }
@@ -293,6 +297,7 @@ pub fn sort(number: c_int) -> Option<Sort> {
         Kind::Pcm(device) => Sort::Pcm { records: device.records() },
         Kind::Camera(_) => Sort::Camera,
         Kind::Usb(_) => Sort::Usb,
+        Kind::Guests(_) => Sort::Guests,
         Kind::Socket(socket) => Sort::Socket(socket.state()),
         _ => Sort::Other,
     })
@@ -400,6 +405,7 @@ pub fn target_of(process: Process, number: c_int) -> Option<Path> {
         Kind::Sound(_) => return Path::new(&[b"/dev/dsp"]).ok(),
         Kind::Mixer(_) => return Path::new(&[b"/dev/snd/controlC0"]).ok(),
         Kind::Camera(_) => return Path::new(&[b"/dev/video0"]).ok(),
+        Kind::Guests(guests::Handle::System) => return Path::new(&[guests::PATH]).ok(),
         Kind::Usb(device) => {
             return Path::new(&[b"/dev/bus/usb/001/", alloc::format!("{:03}", device.number).as_bytes()]).ok();
         }
@@ -633,6 +639,17 @@ pub fn on_sound<T>(number: c_int, run: impl FnOnce(&Sound) -> T) -> Option<T> {
         Kind::Sound(sound) => Some(run(sound)),
         _ => None,
     }
+}
+
+pub fn on_guests<T>(number: c_int, run: impl FnOnce(&guests::Handle) -> T) -> Option<T> {
+    match &own(number)?.kind {
+        Kind::Guests(handle) => Some(run(handle)),
+        _ => None,
+    }
+}
+
+pub fn add_guests(handle: guests::Handle) -> Option<c_int> {
+    add_own(Kind::Guests(handle), true, true)
 }
 
 pub fn on_usb<T>(number: c_int, run: impl FnOnce(&usb::xhci::programs::Device) -> T) -> Option<T> {

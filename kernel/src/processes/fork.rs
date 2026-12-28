@@ -7,10 +7,11 @@ use super::{Process, Stage, end, identity, names, rights, threads, trace, tracee
 use crate::cpu::Registers;
 use crate::files::directory;
 use crate::task::{self, Task};
-use crate::{descriptors, mappings, signals, user, window};
+use crate::{descriptors, guests, mappings, signals, user, window};
 
 fn copy(child: Process, parent: Process) -> Option<()> {
     child.start_anew();
+    let _held = guests::stop_for_fork(parent);
     mappings::image::fork(child, parent)?;
     descriptors::fork(child, parent)?;
     rights::fork(child, parent)?;

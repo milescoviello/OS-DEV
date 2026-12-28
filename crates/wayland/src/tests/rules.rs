@@ -210,3 +210,33 @@ fn a_client_knows_when_it_has_the_keyboard_and_which_keys_are_down() {
     server.focus(None);
     assert_eq!(kinds(&mut server), [(KEY, Some(0)), (LEAVE, None)], "nothing stays down");
 }
+
+/// `libwayland` ends a client that gets an event without a function for it.
+#[test]
+fn a_client_gets_only_the_events_of_the_version_that_it_asked_for() {
+    const OUTPUT: u32 = 5;
+    const RENDER_NODE: u32 = 9;
+    const BUFFERS: u32 = 10;
+    let of_versions: [(u32, u32, &[u16]); 9] = [
+        (OUTPUT, 1, &[0, 1]),
+        (OUTPUT, 2, &[0, 1, 2, 3]),
+        (OUTPUT, 4, &[0, 1, 2, 3, 4, 5]),
+        (SEAT, 1, &[0]),
+        (SEAT, 2, &[0, 1]),
+        (RENDER_NODE, 1, &[0, 1]),
+        (RENDER_NODE, 2, &[0, 1, 3]),
+        (BUFFERS, 2, &[0]),
+        (BUFFERS, 3, &[0, 1]),
+    ];
+    let mut server = connected(FILE_BYTES);
+    server.host_mut().has_render_node = true;
+    for ((name, version, expected), id) in of_versions.into_iter().zip(50..) {
+        events(&mut server);
+        request(&mut server, 2, 0, &[name, 0, version, id]);
+        let mut kinds: Vec<_> =
+            events(&mut server).into_iter().filter(|event| event.0 == id).map(|event| event.1).collect();
+        kinds.sort_unstable();
+        kinds.dedup();
+        assert_eq!(kinds, expected, "global {name} in version {version}");
+    }
+}

@@ -104,6 +104,13 @@ dependencies = [
 ]
 
 [[package]]
+name = "guests"
+version = "0.0.0"
+dependencies = [
+ "testkit",
+]
+
+[[package]]
 name = "image"
 version = "0.0.0"
 dependencies = [
@@ -137,6 +144,7 @@ dependencies = [
  "draw",
  "elf",
  "font",
+ "guests",
  "image",
  "intel",
  "net",

@@ -1,4 +1,5 @@
 mod contexts;
+mod futexes;
 mod keyed;
 mod locks;
 mod queued;
@@ -10,6 +11,7 @@ mod users;
 mod waiting;
 
 pub use contexts::lxsigctx;
+pub use futexes::lxfutex;
 pub use keyed::*;
 pub use locks::*;
 pub use queued::*;

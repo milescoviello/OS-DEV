@@ -1,10 +1,11 @@
+use crate::cpu::time_stamp;
 use crate::lock::Lock;
 use crate::port::Port;
+use crate::timer;
 
 const HAS_DATA: u8 = 0x01;
 const IS_BUSY: u8 = 0x02;
 const IS_FROM_MOUSE: u8 = 0x20;
-const MOST_POLLS: u32 = 100_000;
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub enum Source {
@@ -28,7 +29,19 @@ pub struct Controller {
 
 impl Controller {
     fn wait_until(&self, is_ready: impl Fn(u8) -> bool) -> bool {
-        (0..MOST_POLLS).any(|_| is_ready(self.control.read()))
+        /// A device has 20 ms for its answer, and some never answer to commands that they do not know.
+        const MOST_MS: u64 = 25;
+        const LEAST_CYCLES_PER_MS: u64 = 1_000_000;
+        // A look takes a microsecond on a real machine and ten or more in a virtual one, so counting them says little.
+        let end = time_stamp() + MOST_MS * timer::cycles_per_ms().max(LEAST_CYCLES_PER_MS);
+        loop {
+            if is_ready(self.control.read()) {
+                return true;
+            }
+            if time_stamp() > end {
+                return false;
+            }
+        }
     }
 
     pub fn command(&mut self, byte: u8) {

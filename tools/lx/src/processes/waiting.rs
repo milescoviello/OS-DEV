@@ -196,35 +196,6 @@ pub fn lxblocked(_: &[String]) -> i32 {
     std::process::exit(0)
 }
 
-pub fn lxfutex(_: &[String]) -> i32 {
-    let mut report = Report::new("LXFUTEX");
-    let map = Map::anonymous(PAGE);
-    let place = map.address();
-    for (forks, what) in ["a wake reaches a waiting thread", "...also after a fork moved its page", "...and after two"]
-        .into_iter()
-        .enumerate()
-    {
-        let state = AtomicU32::new(0);
-        scope(|scope| {
-            scope.spawn(|| {
-                state.store(1, SeqCst);
-                futex_wait(place, 0, None).ok();
-                state.store(2, SeqCst);
-            });
-            soon(|| state.load(SeqCst) == 1);
-            sleep(Duration::from_millis(100));
-            for _ in 0..forks {
-                in_child(|| 0).wait();
-                map.set(4, 0x5AFE_u32);
-            }
-            let woken = futex_wake(place, 1);
-            report.check(soon(|| state.load(SeqCst) == 2) && woken == Ok(1), what);
-            futex_wake(place, 1).ok();
-        });
-    }
-    report.finish()
-}
-
 fn wait_with_a_deadline(report: &mut Report, what: &str, wait: impl Fn(Duration) -> Result<(), i32>) {
     const WAIT: Duration = Duration::from_millis(120);
     let start = Instant::now();

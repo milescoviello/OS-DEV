@@ -3,6 +3,7 @@ use core::sync::atomic::{AtomicBool, AtomicU64, Ordering::*};
 
 use super::tables::forget_all;
 use crate::cpu::{self, MOST_CPUS, local_apic, this, time_stamp};
+use crate::lock::NoInterrupts;
 use crate::{log, timer};
 
 /// A virtual CPU stands still while its host does something else. The clock would stand still too when this CPU counts the
@@ -36,6 +37,8 @@ fn ask_others(interrupts_them: bool, most_ms: u64) -> bool {
     if others().next().is_none() {
         return true;
     }
+    // A task that is stopped while it has its turn would keep it from the next task on this CPU for good.
+    let _interrupts = NoInterrupts::new();
     // Two CPUs that ask each other at once would both wait, so each keeps answering while it waits for its turn.
     while IS_ASKING.swap(true, Acquire) {
         pay();

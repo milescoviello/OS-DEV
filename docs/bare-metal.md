@@ -133,6 +133,14 @@ Programs that use OpenGL draw with the graphics processor of a Haswell CPU throu
 end within 3 seconds is stopped, and its program gets an error. `nogpu` on the command line leaves the graphics processor
 alone. `lxprobes lxi915` tests it.
 
+### Virtual machines
+
+A program can run virtual machines on an Intel CPU through `/dev/kvm`, with the interface of Linux, so QEMU with
+`-accel kvm` works. The CPU needs EPT and "unrestricted guest", which it has since Westmere (2010), and the firmware must
+not have turned VT-x off; `dmesg` says why there is no `/dev/kvm`. A guest can have 16 CPUs. The interrupt controllers and
+the timer of a PC are in the kernel. Not here: AMD, guests inside guests, `irqfd` and `ioeventfd`, machine checks, moving a
+running guest, and debugging one from outside. `lxprobes lxkvm` tests it, also on Linux.
+
 ### Wi-Fi
 
 The Intel 7260 needs its firmware, `/lib/firmware/iwlwifi-7260-17.ucode` on the Linux root. The repository does not

@@ -68,6 +68,17 @@ signals, whom it traces and the first 1024 ports, by the capabilities that Linux
 its root still finds `/proc`, `/dev` and `/sys` there. Shared memory in `/dev/shm` has no owner yet. A program can also
 give up calls with seccomp (`kernel/src/linux_calls/filters.rs`), as browsers do for their sandbox.
 
+## Virtual machines
+
+`kernel/src/guests.rs` is the interface of Linux's KVM for Intel CPUs. The parts that need no hardware are in
+`crates/guests`: the decoder and emulator for accesses to devices, the page walk, the CPU features that a guest sees, the
+interrupt controllers and the timer.
+
+The CPU's unit for guests is on only while one runs, with interrupts off (`guests/session.rs`): every session turns it on,
+loads the virtual CPU, and leaves nothing behind. An interrupt for the kernel ends the session, so the scheduler sees a
+guest as part of its program. The second page tables hold a share of each frame. A fork takes all of them away first,
+because it makes the program's pages copies.
+
 ## Desktop
 
 The window manager (`crates/desktop`, run by `kernel/src/desktop.rs`) owns the screen. A native program draws into a

@@ -38,6 +38,11 @@ impl<'a> Arguments<'a> {
         self.word(at) & flag != 0
     }
 
+    /// Some programs keep the number of a request for `ioctl` in an `int`, which fills the upper half with its sign.
+    pub fn request(&self) -> u64 {
+        (self.word(1) as u32).into()
+    }
+
     pub fn text(&self, at: usize) -> Result<Vec<u8>, Errno> {
         let start = self.word(at);
         user::text(start, LONGEST_NAME)

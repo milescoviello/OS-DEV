@@ -14,13 +14,10 @@ struct Gone {
 
 impl Gone {
     fn release(&self, address: u64) {
-        let mut word = [0; 4];
-        if !address.is_multiple_of(4) || !user::read(address, &mut word) {
-            return;
-        }
-        let value = u32::from_ne_bytes(word);
-        let left = if self.process.is_linux() { value & WANTED } else { value };
-        if value & OWNER == self.id.cast_unsigned() && user::write(address, &(left | OWNER_DIED).to_ne_bytes()) {
+        let is_held = |value: u32| value & OWNER == self.id.cast_unsigned();
+        let without_owner = |value| if self.process.is_linux() { value & WANTED } else { value };
+        let release = |value| if is_held(value) { without_owner(value) | OWNER_DIED } else { value };
+        if address.is_multiple_of(4) && user::update(address, release).is_some_and(is_held) {
             futex::wake(self.process, address, 1);
         }
     }

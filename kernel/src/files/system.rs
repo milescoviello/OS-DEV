@@ -31,6 +31,7 @@ use crate::audio;
 use crate::camera;
 use crate::cpu::{self, interrupt};
 use crate::descriptors;
+use crate::guests;
 use crate::ipc::{board, file_lock, queue, shared_memory, socket, system_v};
 use crate::lock::Lock;
 use crate::memory::{frames, heap, swap};
@@ -565,7 +566,14 @@ impl FileSystem for System {
                 let graphics = hardware::has_graphics().then_some(&b"dri"[..]);
                 let sound = [&b"dsp"[..], b"snd"].into_iter().filter(|_| audio::is_there());
                 let camera = camera::is_there().then_some(&b"video0"[..]);
-                add(&mut graphics.into_iter().chain(sound).chain(camera).chain([&b"bus"[..]]).chain(DEVICES));
+                let guests = guests::are_possible().then_some(&b"kvm"[..]);
+                add(&mut graphics
+                    .into_iter()
+                    .chain(sound)
+                    .chain(camera)
+                    .chain(guests)
+                    .chain([&b"bus"[..]])
+                    .chain(DEVICES));
             }
             b"/dev/snd" => add(&mut hardware::alsa_devices()),
             b"/dev/bus" => add(&mut [&b"usb"[..]].into_iter()),
