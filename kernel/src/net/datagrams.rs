@@ -49,8 +49,12 @@ impl Network {
 pub fn send(to: Address, to_port: u16, from_port: u16, data: &[u8]) -> Option<()> {
     let route = route_to(to)?;
     with(|network, _| {
-        let frame = Frame::udp(&route, network.wire.next_number(), from_port, to_port, data)?;
-        network.wire.send(to, &frame);
+        let number = network.wire.next_number();
+        match Frame::udp(&route, number, from_port, to_port, data) {
+            Some(frame) => network.wire.send(to, &frame),
+            None => Frame::udp_in_parts(&route, number, from_port, to_port, data)?
+                .for_each(|frame| network.wire.send(to, &frame)),
+        }
         Some(())
     })
 }

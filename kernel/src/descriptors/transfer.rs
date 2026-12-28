@@ -19,7 +19,8 @@ use crate::timer::Deadline;
 use crate::wait::Wait;
 use crate::{ipc, log, task, timer};
 
-pub const LARGEST_DATAGRAM: usize = 1472;
+pub use net::wire::LARGEST_DATAGRAM;
+
 const DATAGRAM_WAIT_MS: u64 = 2000;
 const STREAM_WAIT_MS: u64 = 300_000;
 
@@ -86,8 +87,10 @@ pub fn send_to(line: Line, (address, to_port): Place, data: &[u8]) -> Outcome {
         Line::Port(port) => datagrams::send(address, to_port, port, data),
         Line::Echo(id) => datagrams::send_echo(address, id, data),
     };
-    let sent = (data.len() <= LARGEST_DATAGRAM).then(send).flatten();
-    sent.map(|()| data.len()).ok_or(Refusal::Failed)
+    if data.len() > LARGEST_DATAGRAM {
+        return Err(Refusal::TooLong);
+    }
+    send().map(|()| data.len()).ok_or(Refusal::Failed)
 }
 
 pub fn wait_until_done(mut attempt: impl FnMut() -> Step) -> Outcome {

@@ -7,11 +7,10 @@ use wayland::{Counts, End, Host, Layer, Layout, Memory, Received, Server};
 
 use crate::descriptors::Step;
 use crate::descriptors::socket_programs::{receive_graphics_buffer, receive_shared_memory_file, send_memory_file};
-use crate::display::virtio_gpu;
 use crate::ipc::socket;
 use crate::lock::TaskLock;
 use crate::memory_files::{self, Shared};
-use crate::render_node::Buffer;
+use crate::render_node::{self, Buffer};
 use crate::task::new::{Plan, create};
 use crate::wait::Wait;
 use crate::{cpu, desktop, display, log, task, timer};
@@ -145,8 +144,8 @@ impl Host for Kernel {
         display::size().map(|size| size as u32)
     }
 
-    fn has_render_node(&self) -> bool {
-        virtio_gpu::has_3d()
+    fn buffer_layout(&self) -> Option<[u32; 2]> {
+        render_node::buffer_layout()
     }
 
     fn log(&self, line: fmt::Arguments) {

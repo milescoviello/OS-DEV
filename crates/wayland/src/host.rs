@@ -39,6 +39,7 @@ pub trait Host {
     fn ms(&self) -> u64;
     fn cycles(&self) -> u64;
     fn screen_size(&self) -> [u32; 2];
-    fn has_render_node(&self) -> bool;
+    /// How the pixels of a graphics buffer lie, as `drm_fourcc.h` numbers it. None without a graphics card.
+    fn buffer_layout(&self) -> Option<[u32; 2]>;
     fn log(&self, line: fmt::Arguments);
 }

@@ -80,7 +80,7 @@ impl File for Buffer {
     }
 
     fn print(&self, out: &mut dyn Write) -> fmt::Result {
-        write!(out, "graphics buffer {}", self.0.resource())
+        write!(out, "graphics buffer of {} bytes", self.0.bytes())
     }
 }
 

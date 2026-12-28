@@ -8,6 +8,7 @@ pub mod dhcp;
 pub mod dns;
 pub mod filter;
 pub mod netlink;
+pub mod parts;
 pub mod tcp;
 #[cfg(test)]
 mod tests;

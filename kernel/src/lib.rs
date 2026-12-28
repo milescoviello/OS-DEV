@@ -22,6 +22,7 @@ mod executable;
 mod files;
 mod futex;
 mod input;
+mod intel;
 mod ipc;
 mod linux_calls;
 mod lock;

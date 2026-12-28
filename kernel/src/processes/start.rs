@@ -8,10 +8,9 @@ use super::identity::Identity;
 use super::load::{self, File, Loaded, copy};
 use super::names::ROOM_FOR_ARGUMENT;
 use super::{Process, Stage, end, names, rights, threads, waiting_windows};
-use crate::display::virtio_gpu;
 use crate::files::{Path, directory};
 use crate::lock::Lock;
-use crate::{descriptors, log, measure};
+use crate::{descriptors, log, measure, render_node};
 
 const DISK: &[u8] = b"/disk2";
 
@@ -162,7 +161,7 @@ fn start_linux(path: &[u8], arguments: &[&[u8]], argument: &[u8], caller: Caller
     let only = [argument];
     let rest = if arguments.is_empty() && !argument.is_empty() { &only } else { arguments };
     let arguments: Vec<&[u8]> = [name].into_iter().chain(rest.iter().copied()).collect();
-    let graphics = if virtio_gpu::has_3d() { WITH_GRAPHICS_CARD } else { WITHOUT_GRAPHICS_CARD };
+    let graphics = if render_node::buffer_layout().is_some() { WITH_GRAPHICS_CARD } else { WITHOUT_GRAPHICS_CARD };
     let wishes = for_all.iter().chain(&for_next).map(Vec::as_slice);
     let variables: Vec<&[u8]> = VARIABLES.into_iter().chain(graphics).chain(wishes).collect();
 

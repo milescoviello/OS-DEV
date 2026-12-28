@@ -84,6 +84,15 @@ pub unsafe fn read_register(_: u32) -> u64 {
 #[cfg(test)]
 pub unsafe fn write_register(_: u32, _: u64) {}
 
+/// Firmware leaves the memory of a display uncached, and each pixel crosses the bus alone then: a whole picture took 63 ms
+/// on a Haswell laptop.
+pub fn allow_combined_writes() {
+    const MEMORY_TYPES: u32 = 0x277;
+    const USUAL_BUT_THE_SECOND: u64 = 0x0007_0406_0007_0106;
+    // SAFETY: no page has the bit of the second type yet, and the others stay as they are.
+    unsafe { write_register(MEMORY_TYPES, USUAL_BUT_THE_SECOND) };
+}
+
 pub fn enable_interrupts() {
     // SAFETY: the vectors are filled in before the first caller.
     unsafe { asm!("sti", options(nomem, nostack)) };

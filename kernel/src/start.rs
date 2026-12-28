@@ -26,8 +26,9 @@ use crate::timer::{self, clock_chip, hpet};
 use crate::usb::{ehci, keyboard as usb_keyboard, tablet, uhci, xhci};
 use crate::virtio::{block, console as virtio_console, entropy};
 use crate::{
-    acpi, audio, bpf, cards, console, descriptors, desktop, ipc, linux_calls, log, mappings, measure, memory_files,
-    module, native_calls, net, nvidia, pci, processes, random, serial, speaker, storage, text_screen, wifi, window,
+    acpi, audio, bpf, cards, console, descriptors, desktop, intel, ipc, linux_calls, log, mappings, measure,
+    memory_files, module, native_calls, net, nvidia, pci, processes, random, serial, speaker, storage, text_screen,
+    wifi, window,
 };
 use loader::{Framebuffer, Report};
 use options::Options;
@@ -100,6 +101,7 @@ fn set_switches(options: &Options) {
         (options.polltrace, &linux_calls::waiting::LOGS_POLLS, true),
         (options.unixverbose, &ipc::socket::LOGS_SOCKETS, true),
         (options.lxhist, &processes::report::LOGS_CALL_COUNTS, true),
+        (options.nogpu, &intel::IS_LEFT_ALONE, true),
     ];
     for (_, switch, value) in switches.into_iter().filter(|(is_set, ..)| *is_set) {
         switch.store(value, Relaxed);
@@ -116,6 +118,7 @@ fn start_machine(report: &Report) {
     fpu::start();
     task::use_whole_float_state();
     cpu::turn_on_guards();
+    cpu::allow_combined_writes();
     log!("[ ok ] CPU hardening: {}", cpu::Guards);
     timer::start();
     keyboard::start();
@@ -330,6 +333,7 @@ fn start_graphics(options: &Options) {
     linux::run_graphics_programs(options);
     vmware::start();
     vmware::test();
+    _ = intel::started();
 }
 
 fn start_usb(options: &Options) {

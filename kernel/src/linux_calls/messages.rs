@@ -183,8 +183,9 @@ fn send_one(number: c_int, header: &Header, flags: u64) -> Result<usize, Errno> 
     if own::mailbox(number).is_some() {
         return send_message(number, header, waits);
     }
-    let has_name = header.name != 0 && header.name_len >= ADDRESS_LEAST;
-    let data = gather(header, LARGEST, has_name || has_datagrams(number))?;
+    let is_datagram = has_datagrams(number) || header.name != 0 && header.name_len >= ADDRESS_LEAST;
+    let most = if is_datagram { transfer::LARGEST_DATAGRAM } else { LARGEST };
+    let data = gather(header, most, is_datagram)?;
     send_files(number, header, data.len(), waits)?;
     match header.receiver() {
         _ if is_netlink(number) => write_some(number, &data, waits),

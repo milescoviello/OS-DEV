@@ -9,7 +9,8 @@ use crate::lock::Lock;
 pub const PRESENT: u64 = 1 << 0;
 pub const WRITABLE: u64 = 1 << 1;
 pub const USER: u64 = 1 << 2;
-const WRITE_THROUGH: u64 = 1 << 3;
+/// `cpu::allow_combined_writes` gives this bit its meaning.
+pub const COMBINES_WRITES: u64 = 1 << 3;
 pub const UNCACHED: u64 = 1 << 4;
 pub const ACCESSED: u64 = 1 << 5;
 pub const DIRTY: u64 = 1 << 6;
@@ -101,7 +102,7 @@ pub fn translate(root: u64, address: u64) -> Option<u64> {
 fn split(entry: &AtomicU64, address: u64) -> Option<()> {
     let value = entry.load(Relaxed);
     let start = value & ADDRESS & !HUGE_OFFSET;
-    let flags = PRESENT | value & (WRITABLE | USER | WRITE_THROUGH | UNCACHED | NO_EXECUTE);
+    let flags = PRESENT | value & (WRITABLE | USER | COMBINES_WRITES | UNCACHED | NO_EXECUTE);
     let pages = Frame::new()?;
     for (page, entry) in (start..).step_by(PAGE as usize).zip(table(pages.address())) {
         entry.store(page | flags, Relaxed);

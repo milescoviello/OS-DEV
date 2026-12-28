@@ -174,8 +174,8 @@ impl Host for Machine {
         [1920, 1080]
     }
 
-    fn has_render_node(&self) -> bool {
-        self.has_render_node
+    fn buffer_layout(&self) -> Option<[u32; 2]> {
+        self.has_render_node.then_some([0x00FF_FFFF, 0xFFFF_FFFF])
     }
 
     fn log(&self, _: fmt::Arguments) {}

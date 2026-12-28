@@ -62,7 +62,6 @@ pub struct Client<M> {
     pub filled: usize,
     outgoing: Vec<u8>,
     pub objects: Objects<M>,
-    registry: Id,
     serial: u32,
     pub window: Id,
     output: Id,
@@ -104,7 +103,6 @@ impl<M: Memory> Client<M> {
             filled: 0,
             outgoing: Vec::new(),
             objects: Objects::new(),
-            registry: NO_OBJECT,
             serial: 0,
             window: NO_OBJECT,
             output: NO_OBJECT,
@@ -212,7 +210,6 @@ impl<M: Memory> Client<M> {
     ) -> Option<Commit> {
         let interface = match object {
             DISPLAY => Interface::Display,
-            _ if object == self.registry && object != NO_OBJECT && opcode == 0 => Interface::Registry,
             _ => self.objects.get(object).map_or(Interface::Unknown, Kind::interface),
         };
         let Some(request) = Request::read(interface, opcode, arguments) else {
@@ -305,10 +302,10 @@ impl<M: Memory> Client<M> {
     }
 
     fn list_globals(&mut self, host: &mut impl Host, registry: Id) {
-        self.registry = registry;
+        self.objects.add(registry, Kind::Stateless(Interface::Registry));
         for ((interface, version, kind), name) in GLOBALS.into_iter().zip(1..) {
             let needs_card = matches!(kind, Interface::Drm | Interface::GraphicsBuffers);
-            if !needs_card || host.has_render_node() {
+            if !needs_card || host.buffer_layout().is_some() {
                 self.send(host, event::registry::global(registry, name, interface, version));
             }
         }
@@ -350,8 +347,7 @@ impl<M: Memory> Client<M> {
     }
 
     fn list_buffer_formats(&mut self, host: &mut impl Host, id: Id) {
-        const ANY_LAYOUT_OF_THE_DRIVER: [u32; 2] = [0x00FF_FFFF, 0xFFFF_FFFF];
-        let [high, low] = ANY_LAYOUT_OF_THE_DRIVER;
+        let Some([high, low]) = host.buffer_layout() else { return };
         for format in [ARGB8888, XRGB8888] {
             self.send(host, event::graphics_buffers::format(id, format));
             self.send(host, event::graphics_buffers::modifier(id, format, high, low));

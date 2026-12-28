@@ -4,16 +4,16 @@ use disk::sparse::Table;
 
 use crate::lock::Lock;
 use crate::log;
+use crate::once::Once;
 use core::ops::Range;
 use core::sync::atomic::{AtomicBool, AtomicU8, Ordering::Relaxed};
 
 const WORD: u64 = 64;
 
-const COUNTED: usize = 1 << 22;
 const PINNED: u8 = u8::MAX;
 
 static FRAMES: Lock<Frames> = Lock::new(Frames { used: &mut [], total: 0, free: 0, ram: 0, next: 0 });
-static SHARERS: [AtomicU8; COUNTED] = [const { AtomicU8::new(0) }; COUNTED];
+static SHARERS: Once<&[AtomicU8]> = Once::new();
 
 struct Frames {
     used: &'static mut [u64],
@@ -132,7 +132,7 @@ impl Drop for Frame {
 }
 
 fn sharers(address: u64) -> Option<&'static AtomicU8> {
-    SHARERS.get((address / PAGE) as usize)
+    SHARERS.done()?.get((address / PAGE) as usize)
 }
 
 pub fn is_counted(address: u64) -> bool {
@@ -235,13 +235,21 @@ pub unsafe fn start(memory: &[Range<u64>], kept: &[Range<u64>], firmware: &Range
     }
     let total = memory.iter().chain([firmware]).map(|range| range.end / PAGE).max().unwrap_or(0);
     let words = total.div_ceil(WORD) as usize;
-    let len = (words * size_of::<u64>()) as u64;
+    let map_len = (words * size_of::<u64>()) as u64;
+    let len = map_len + total;
     let start = place_outside(kept, end_of_image(), len);
     let end = start + len;
     assert!(end <= MAPPED, "the boot loader's images leave no room for the map of the memory");
     let map = (&raw mut kernel_end).with_addr(super::KERNEL_IMAGE + start as usize);
     // SAFETY: this memory is mapped and free, and the map marks it as used below.
     let used = unsafe { core::slice::from_raw_parts_mut(map.cast::<u64>(), words) };
+    // SAFETY: as above, and one byte for each frame comes behind the map.
+    let sharers = unsafe {
+        let first = map.wrapping_add(map_len as usize);
+        first.write_bytes(0, total as usize);
+        core::slice::from_raw_parts(first.cast::<AtomicU8>(), total as usize)
+    };
+    SHARERS.get(|| sharers);
     let mut frames = Frames::new(used, total);
     for range in memory {
         for frame in range.start.div_ceil(PAGE)..range.end / PAGE {
