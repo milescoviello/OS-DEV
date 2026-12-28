@@ -193,7 +193,9 @@ pub fn start_others() {
         }
         let before = count();
         if !local_apic::start_cpu(id, CODE_PAGE, || count() > before) {
-            log!("[smp] AP apic={id} did not come up");
+            // It can still come, and would find the stack of the next one then.
+            log!("[smp] AP apic={id} did not come up, so no more of them are started");
+            break;
         }
     }
     log!("[smp] {} of {found} CPUs online (BSP apic={this})", count());
