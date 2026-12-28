@@ -2,9 +2,9 @@ use core::fmt::{self, Write};
 
 use super::window::Window;
 use crate::display::virtio_gpu;
-use crate::nvidia;
 use crate::usb::xhci;
 use crate::{audio, camera, cpu};
+use crate::{intel, nvidia};
 
 pub const GRAPHICS_NODE: &[u8] = b"renderD128";
 const GRAPHICS_NUMBER: u64 = 226 << 8 | 128;
@@ -57,9 +57,12 @@ fn card() -> Option<Card> {
     if virtio_gpu::has_3d() {
         return Some(VIRTIO);
     }
-    let &nvidia::Started { device, ids, .. } = nvidia::started()?;
-    let [class, subsystem] = [0x08, 0x2C].map(|register| device.read(register));
-    Some(Card { is_virtio: false, ids, subsystem, class, place: device.place(), driver: Some("nouveau") })
+    let (device, driver) = match nvidia::started() {
+        Some(card) => (card.device, "nouveau"),
+        None => (intel::device()?, "i915"),
+    };
+    let [ids, class, subsystem] = [0x00, 0x08, 0x2C].map(|register| device.read(register));
+    Some(Card { is_virtio: false, ids, subsystem, class, place: device.place(), driver: Some(driver) })
 }
 
 pub fn has_graphics() -> bool {

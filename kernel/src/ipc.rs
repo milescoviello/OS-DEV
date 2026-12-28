@@ -57,6 +57,7 @@ pub fn forget(task: *mut Task) {
     board::forget(task);
     crate::descriptors::forget(task);
     crate::futex::forget(task);
+    crate::intel::forget(task);
     crate::mappings::forget(task);
     crate::processes::trace::forget(task);
     crate::processes::tracees::forget(task);

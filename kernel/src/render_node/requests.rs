@@ -4,7 +4,7 @@ use core::sync::atomic::{AtomicU64, Ordering::Relaxed};
 
 use nvidia::nouveau::{self, Refusal};
 
-use super::{Buffer, Card, Node, PLACE_BYTES};
+use super::{Buffer, Card, Node, PLACE_BYTES, i915};
 use crate::descriptors;
 use crate::display::virtio_gpu::{self, Transfer};
 use crate::linux_calls::errors::*;
@@ -27,6 +27,8 @@ macro_rules! structures {
         unsafe impl Plain for $name {}
     )*};
 }
+
+pub(super) use structures;
 
 structures! {
     Version { numbers: [c_int; 4], texts: [Text; 3] }
@@ -75,14 +77,14 @@ const WAIT: u64 = request::<Wait>(0x48, IN_AND_OUT);
 const GET_CAPSET: u64 = request::<Capset>(0x49, IN_AND_OUT);
 const START_CONTEXT: u64 = request::<[u64; 2]>(0x4B, IN_AND_OUT);
 
-struct Argument(u64);
+pub struct Argument(u64);
 
 impl Argument {
-    fn read<T: Plain>(&self) -> Result<T, Errno> {
+    pub fn read<T: Plain>(&self) -> Result<T, Errno> {
         read_plain(self.0).ok_or(EFAULT)
     }
 
-    fn write<T: Plain>(&self, value: T) -> Result<(), Errno> {
+    pub fn write<T: Plain>(&self, value: T) -> Result<(), Errno> {
         write_plain(self.0, value).ok_or(EFAULT)
     }
 }
@@ -92,6 +94,7 @@ pub fn control(node: &Node, request: u64, argument: u64) -> Result<c_int, Errno>
     let result = match node.card {
         Card::Virtio => answer(node, request, &argument),
         Card::Nvidia(card) => answer_as_nouveau(card, request, &argument),
+        Card::Intel(card) => i915::answer(node, card, request, &argument),
     };
     report_first(request, result);
     result.map(|()| 0)
@@ -159,7 +162,7 @@ fn use_object(card: &Started, size: usize, argument: &Argument) -> Result<(), Er
     user::write(argument.0, data).then_some(()).ok_or(EFAULT)
 }
 
-fn tell_version(argument: &Argument, driver: [&[u8]; 3], numbers: [c_int; 3]) -> Result<(), Errno> {
+pub fn tell_version(argument: &Argument, driver: [&[u8]; 3], numbers: [c_int; 3]) -> Result<(), Errno> {
     let mut version: Version = argument.read()?;
     version.numbers[..3].copy_from_slice(&numbers);
     for (text, bytes) in version.texts.iter_mut().zip(driver) {
@@ -174,7 +177,7 @@ fn tell_version(argument: &Argument, driver: [&[u8]; 3], numbers: [c_int; 3]) ->
     argument.write(version)
 }
 
-fn tell_capability(argument: &Argument) -> Result<(), Errno> {
+pub fn tell_capability(argument: &Argument) -> Result<(), Errno> {
     const SHARES_BUFFERS: u64 = 5;
     const IMPORT_AND_EXPORT: u64 = 3;
     let capability: Capability = argument.read()?;
@@ -217,8 +220,9 @@ fn create(node: &Node, argument: &Argument) -> Result<(), Errno> {
     if wanted.size > 0 {
         buffer.add_pages(wanted.size).ok_or(ENOSPC)?;
     }
-    virtio_gpu::attach_to_context(context, buffer.resource).ok_or(EINVAL)?;
-    wanted.resource = buffer.resource;
+    let resource = buffer.resource.ok_or(EINVAL)?;
+    virtio_gpu::attach_to_context(context, resource).ok_or(EINVAL)?;
+    wanted.resource = resource;
     wanted.handle = objects.add(Arc::new(buffer)).ok_or(ENOSPC)?;
     argument.write(wanted)
 }
@@ -227,7 +231,8 @@ fn describe(node: &Node, argument: &Argument) -> Result<(), Errno> {
     let mut information: Information = argument.read()?;
     let objects = node.objects.lock();
     let buffer = objects.get(information.handle).ok_or(EINVAL)?;
-    (information.resource, information.size, information.blob) = (buffer.resource, buffer.bytes() as u32, 0);
+    (information.resource, information.size, information.blob) =
+        (buffer.resource.ok_or(EINVAL)?, buffer.bytes() as u32, 0);
     argument.write(information)
 }
 
@@ -237,7 +242,7 @@ fn place(node: &Node, argument: &Argument) -> Result<(), Errno> {
     argument.write(Place { offset: u64::from(place.handle) * PLACE_BYTES, ..place })
 }
 
-fn close(node: &Node, argument: &Argument) -> Result<(), Errno> {
+pub fn close(node: &Node, argument: &Argument) -> Result<(), Errno> {
     let Close { handle, .. } = argument.read()?;
     node.objects.lock().remove(handle).ok_or(EINVAL)
 }
@@ -248,22 +253,24 @@ fn wait(node: &Node, argument: &Argument) -> Result<(), Errno> {
     node.objects.lock().get(handle).map(|_| ()).ok_or(EINVAL)
 }
 
-fn share(node: &Node, argument: &Argument) -> Result<(), Errno> {
+pub fn share(node: &Node, argument: &Argument) -> Result<(), Errno> {
     let shared: Shared = argument.read()?;
     let buffer = node.objects.lock().get(shared.handle).ok_or(EINVAL)?.clone();
     let descriptor = descriptors::programs::add_graphics_buffer(buffer).ok_or(EMFILE)?;
     argument.write(Shared { descriptor, ..shared })
 }
 
-fn find_shared(node: &Node, argument: &Argument) -> Result<(), Errno> {
+pub fn find_shared(node: &Node, argument: &Argument) -> Result<(), Errno> {
     let shared: Shared = argument.read()?;
     let buffer = descriptors::programs::graphics_buffer(shared.descriptor).ok_or(EINVAL)?;
     let mut objects = node.objects.lock();
-    let handle = match objects.handle_of(buffer.resource) {
+    let handle = match objects.handle_of(&buffer) {
         Some(handle) => handle,
         None => {
-            let context = node.context(&mut objects).ok_or(ENODEV)?;
-            virtio_gpu::attach_to_context(context, buffer.resource).ok_or(EINVAL)?;
+            if let Some(resource) = buffer.resource {
+                let context = node.context(&mut objects).ok_or(ENODEV)?;
+                virtio_gpu::attach_to_context(context, resource).ok_or(EINVAL)?;
+            }
             objects.add(buffer).ok_or(ENOSPC)?
         }
     };
@@ -285,7 +292,7 @@ fn run(node: &Node, argument: &Argument) -> Result<(), Errno> {
 fn copy(node: &Node, argument: &Argument, is_to_host: bool) -> Result<(), Errno> {
     let Copy3d { handle, corner_and_size, level, offset, row_bytes, layer_bytes } = argument.read()?;
     let mut objects = node.objects.lock();
-    let resource = objects.get(handle).ok_or(EINVAL)?.resource;
+    let resource = objects.get(handle).and_then(|buffer| buffer.resource).ok_or(EINVAL)?;
     let context = node.context(&mut objects).ok_or(ENODEV)?;
     let transfer = Transfer { is_to_host, corner_and_size, offset: offset.into(), level, row_bytes, layer_bytes };
     virtio_gpu::transfer_3d(context, resource, &transfer).ok_or(EINVAL)

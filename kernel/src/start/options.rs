@@ -38,7 +38,7 @@ macro_rules! options {
 }
 
 options! {
-    fatjournaltest faultvaddr featuretest gdbstub journalguest kstackover netcon nodisk nodma nonetdemo nousb
+    fatjournaltest faultvaddr featuretest gdbstub journalguest kstackover netcon nodisk nodma nogpu nonetdemo nousb
     nvexec polltrace probes readers selftest smeptest smpschedtest smpthreadtest unixverbose ustackover
     stucktest watchdog wxtest lxabitest lxask lxbash lxbuildtest lxclaudetest lxdesktop lxdns lxdrm lxedit
     lxgcctest lxgl lxgtk3 lxhist lxinettest lxjava lxmapcmp lxnettrace lxnodetest lxnvdrm lxout lxport

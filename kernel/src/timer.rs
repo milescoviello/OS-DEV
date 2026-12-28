@@ -12,7 +12,7 @@ use crate::memory::{flush, time_page};
 use crate::port::Port;
 use crate::signals::timers;
 use crate::start::trial;
-use crate::{audio, log, profile, serial, task};
+use crate::{audio, intel, log, profile, serial, task};
 
 pub const HZ: u64 = 100;
 pub const TICK_MS: u64 = 1000 / HZ;
@@ -49,6 +49,7 @@ unsafe extern "C" fn tick(registers: *mut Registers) {
     task::wake_sleepers();
     trial::tick(ticks * TICK_MS);
     hardware_watch::feed();
+    intel::rest();
     timers::tick_alarm();
     timers::tick();
     timers::tick_limit();

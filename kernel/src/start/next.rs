@@ -12,7 +12,7 @@ use crate::once::Once;
 use crate::storage::boot_volume;
 use crate::storage::memory::{LOWEST_NEW_PAGE, is_table, sparse_disks};
 use crate::storage::mount::ext2;
-use crate::{files, log, pci, serial, storage, task};
+use crate::{files, intel, log, pci, serial, storage, task};
 
 // The first megabyte belongs to the kernel, and these places in it have no other use.
 const REPORT: u64 = 0x1_0000;
@@ -379,6 +379,7 @@ fn quiet_devices() {
     const DISPLAY: u8 = 0x03;
     let others = pci::found().iter().filter(|found| ![BRIDGE, DISPLAY].contains(&found.class_id));
     others.for_each(|found| pci::of(found).keep_from_memory());
+    intel::stop();
 }
 
 fn read_file(path: &[u8]) -> Result<Vec<u8>, Refused> {

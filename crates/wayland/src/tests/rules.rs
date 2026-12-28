@@ -62,6 +62,16 @@ fn the_first_toplevel_is_the_window_and_a_cursor_never_is() {
 }
 
 #[test]
+fn an_older_registry_still_gives_objects() {
+    let mut server = connected(FILE_BYTES);
+    request(&mut server, 1, 1, &[40]);
+    server.host_mut().ends[0].sent.clear();
+    request(&mut server, 2, 0, &[6, 0, 1, 41]);
+    let capabilities = 41_u32.to_le_bytes();
+    assert!(server.host_mut().ends[0].sent.starts_with(&capabilities), "the seat says nothing");
+}
+
+#[test]
 fn a_full_queue_loses_whole_events() {
     const LONGEST_EVENT: usize = 48;
     let mut server = connected(0);

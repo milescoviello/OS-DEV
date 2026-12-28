@@ -132,6 +132,7 @@ unsafe extern "C" fn run() -> ! {
     fpu::turn_on();
     linux_calls::set_up_this_cpu();
     super::turn_on_guards();
+    super::allow_combined_writes();
     task::use_whole_float_state();
     local_apic::start_timer();
     COUNT.fetch_add(1, SeqCst);

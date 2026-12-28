@@ -122,8 +122,16 @@ which is what the copy in memory should have: it has to work when the USB driver
 - **Wi-Fi:** Intel 7260, see below.
 - **Input:** PS/2, and USB behind a UHCI controller. Keyboards behind xHCI, as in most recent laptops, do not work.
 - **Screen:** the framebuffer that UEFI provides.
+- **Graphics processor:** Intel Haswell, see below. Others are not used, so programs draw with the CPU.
 - **Disk:** IDE, AHCI, NVMe and USB storage behind UHCI, EHCI and xHCI, one disk for each kind of controller. It has to
   be in a socket of the machine, not in a hub.
+
+### Graphics processor
+
+Programs that use OpenGL draw with the graphics processor of a Haswell CPU through Mesa's driver `crocus`, which finds it as
+`/dev/dri/renderD128`. The window manager still copies the finished pictures to the screen with the CPU. A batch that does not
+end within 3 seconds is stopped, and its program gets an error. `nogpu` on the command line leaves the graphics processor
+alone. `lxprobes lxi915` tests it.
 
 ### Wi-Fi
 
