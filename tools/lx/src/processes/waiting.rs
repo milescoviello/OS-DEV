@@ -237,8 +237,32 @@ fn wait_with_a_deadline(report: &mut Report, what: &str, wait: impl Fn(Duration)
     );
 }
 
+/// The clock that a kernel counts waits with can move in steps longer than these waits.
+fn check_short_waits(report: &mut Report) {
+    const WAIT: Duration = Duration::from_millis(3);
+    const TRIES: usize = 30;
+    let word = AtomicU32::new(0);
+    let least = |wait: &dyn Fn()| {
+        let spent = (0..TRIES).map(|_| {
+            let start = Instant::now();
+            wait();
+            start.elapsed()
+        });
+        spent.min().unwrap_or_default()
+    };
+    let shortest = [
+        least(&|| _ = poll(&mut [], Some(3))),
+        least(&|| _ = futex_wait(word.as_ptr().addr(), 0, Some(WAIT))),
+        least(&|| _ = sleep_until(MONOTONIC, now(MONOTONIC) + WAIT)),
+        least(&|| sleep(WAIT)),
+    ];
+    let is_right = shortest.iter().all(|spent| *spent >= WAIT);
+    report.check(is_right, format_args!("poll, a futex and two ways to sleep never end early: {shortest:?}"));
+}
+
 pub fn lxtime(_: &[String]) -> i32 {
     let mut report = Report::new("LXTIME");
+    check_short_waits(&mut report);
     let word = AtomicU32::new(0);
     let place = word.as_ptr().addr();
     wait_with_a_deadline(&mut report, "FUTEX_WAIT", |wait| futex_wait(place, 0, Some(wait)).map(drop));

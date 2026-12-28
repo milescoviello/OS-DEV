@@ -4,8 +4,9 @@ use core::ptr::null_mut;
 use core::sync::atomic::Ordering::*;
 
 use super::usage::Used;
-use super::{Process, TASKS_STAY, next_id, tracees};
+use super::{Process, TASKS_STAY, held_locks, next_id, tracees};
 use crate::cpu::Registers;
+use crate::linux_calls::filters;
 use crate::lock::{TaskLock, with_interrupts};
 use crate::task::new::{Plan, create, free};
 use crate::task::thread_pointer;
@@ -14,10 +15,6 @@ use crate::{futex, log, signals, user};
 
 const STACK_SIZE: u64 = 256 * 1024;
 const INTERRUPTS_ON: u64 = 1 << 9;
-
-const OWNER_DIED: u32 = 0x4000_0000;
-const OWNER: u32 = 0x3FFF_FFFF;
-const MOST_HELD: usize = 8;
 
 /// From the search for a place to its use, so that two threads that start others at once never choose the same one.
 static ADDING: TaskLock<()> = TaskLock::new(());
@@ -89,6 +86,14 @@ pub fn add_task(process: Process, start: Registers) -> Option<&'static mut Task>
         drop(unsafe { Box::from_raw(start) });
     }
     let new = new?;
+    if filters::inherit(task::current(), new).is_none() {
+        // SAFETY: the task has not started, and nobody else knows it or the box.
+        unsafe {
+            free(new);
+            drop(Box::from_raw(start));
+        }
+        return None;
+    }
     new.set_nice(task::nice());
     Some(new)
 }
@@ -149,6 +154,20 @@ pub fn are_others_gone(process: Process) -> bool {
     are_gone
 }
 
+pub fn for_each(process: Process, run: impl FnMut(*mut Task) -> Option<()>) -> Option<()> {
+    let _turn = ADDING.lock();
+    process.tasks().try_for_each(run)
+}
+
+pub fn release_all_locks(process: Process) {
+    let _turn = ADDING.lock();
+    for task in process.tasks() {
+        // SAFETY: as in `stop_others`.
+        let (id, list) = unsafe { ((*task).id, core::mem::take(&mut (*task).robust)) };
+        held_locks::release(process, id, list);
+    }
+}
+
 /// The others are gone.
 pub fn free_others(process: Process) {
     let _turn = ADDING.lock();
@@ -175,30 +194,13 @@ pub fn become_main(process: Process) {
         set_place(process, place, null_mut());
         process.0.main.store(own, Release);
         running().id = process.id();
+        running().clear_child_tid = 0;
     }
-}
-
-fn release_held_locks(process: Process, own: &Task) -> Option<()> {
-    let mut list = [0; 1 + MOST_HELD];
-    (own.robust != 0 && user::read_words(own.robust, &mut list)).then_some(())?;
-    let [count, held @ ..] = list;
-    let count = (count as u32).cast_signed().clamp(0, MOST_HELD as i32) as usize;
-    for &address in &held[..count] {
-        let mut word = [0; 4];
-        if !user::read(address, &mut word) {
-            continue;
-        }
-        let value = u32::from_ne_bytes(word);
-        if value & OWNER == own.id.cast_unsigned() && user::write(address, &(value | OWNER_DIED).to_ne_bytes()) {
-            futex::wake(process, address, 1);
-        }
-    }
-    Some(())
 }
 
 fn let_go(process: Process) {
     let own = running();
-    release_held_locks(process, own);
+    held_locks::release(process, own.id, own.robust);
     if own.clear_child_tid != 0 {
         futex::clear_and_wake(process, own.clear_child_tid);
     }

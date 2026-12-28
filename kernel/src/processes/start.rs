@@ -86,6 +86,7 @@ fn set_up(process: Process, loaded: Loaded, plan: &Plan) -> Option<()> {
     names(process).change(plan.title, plan.title, plan.argument);
     process.0.is_linux.store(is_linux, Relaxed);
     process.0.runs_program_of_parent.store(false, Relaxed);
+    process.0.has_filters.store(false, Relaxed);
     process.0.parent.store(plan.caller.parent, Relaxed);
     process.0.shown_in.store(super::pointer(plan.caller.shown_in), Relaxed);
     process.0.entry.store(loaded.entry, Relaxed);
@@ -99,6 +100,7 @@ fn set_up(process: Process, loaded: Loaded, plan: &Plan) -> Option<()> {
         names(process).directory.set(Path::new(&[path]).ok()?);
     }
     let start = first_registers(&loaded);
+    process.start_heap(loaded.heap_start);
     loaded.memory.give_to(process);
     let task = threads::add_task(process, start)?;
     LAST.store(process.id(), Relaxed);

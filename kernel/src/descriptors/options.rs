@@ -7,6 +7,7 @@ use crate::processes::{Process, identity};
 
 const ERR_FAULT: c_int = -14;
 const ERR_INVALID: c_int = -22;
+const ERR_DOMAIN: c_int = -33;
 const ERR_NO_SUCH_OPTION: c_int = -92;
 
 const IP: c_int = 0;
@@ -74,11 +75,12 @@ pub struct Options {
     flags: u32,
     send_buffer: Option<c_int>,
     receive_buffer: Option<c_int>,
+    waits_ms: [u64; 2],
 }
 
 impl Default for Options {
     fn default() -> Self {
-        Self { kept: USUALLY_KEPT, flags: 0, send_buffer: None, receive_buffer: None }
+        Self { kept: USUALLY_KEPT, flags: 0, send_buffer: None, receive_buffer: None, waits_ms: [0; 2] }
     }
 }
 
@@ -102,7 +104,21 @@ fn refuse(level: c_int, option: c_int) -> c_int {
     ERR_NO_SUCH_OPTION
 }
 
+fn wait_ms(value: &[u8]) -> Result<u64, c_int> {
+    const US_PER_SECOND: i64 = 1_000_000;
+    let ([seconds, us], _) = value.as_chunks::<8>().0.split_first_chunk().ok_or(ERR_INVALID)?;
+    let [seconds, us] = [seconds, us].map(|bytes| i64::from_ne_bytes(*bytes));
+    if !(0..US_PER_SECOND).contains(&us) {
+        return Err(ERR_DOMAIN);
+    }
+    Ok(seconds.max(0).cast_unsigned().saturating_mul(1000).saturating_add(us.cast_unsigned().div_ceil(1000)))
+}
+
 impl Options {
+    pub fn longest_wait_ms(&self, is_write: bool) -> Option<u64> {
+        Some(self.waits_ms[usize::from(is_write)]).filter(|&ms| ms != 0)
+    }
+
     fn set_flag(&mut self, flag: u32, is_on: bool) {
         self.flags = if is_on { self.flags | flag } else { self.flags & !flag };
     }
@@ -119,7 +135,12 @@ impl Socket {
             (SOCKET, RECEIVE_BUFFER) => options.receive_buffer.unwrap_or(room),
             (SOCKET, PEER) => self.program_of_peer().unwrap_or(0).max(0),
             (SOCKET, LEAST_TO_RECEIVE | LEAST_TO_SEND) => 1,
-            (SOCKET, LINGER | RECEIVE_TIMEOUT | SEND_TIMEOUT) => 0,
+            (SOCKET, LINGER) => 0,
+            (SOCKET, RECEIVE_TIMEOUT | SEND_TIMEOUT) => {
+                let ms = options.waits_ms[usize::from(option == SEND_TIMEOUT)];
+                let [seconds, us] = [ms / 1000, ms % 1000 * 1000];
+                return Ok([seconds as c_int, (seconds >> 32) as c_int, us as c_int, 0]);
+            }
             (SOCKET, IS_LISTENING) => self.is_listening().into(),
             (SOCKET, FAMILY) => self.family_number(),
             (IP, TIME_TO_LIVE) => USUAL_TIME_TO_LIVE,
@@ -153,6 +174,7 @@ impl Socket {
     }
 
     pub fn set_option(&self, level: c_int, option: c_int, value: &[u8]) -> Result<(), c_int> {
+        let bytes = value;
         let value = value.first_chunk().map(|value| c_int::from_ne_bytes(*value));
         match (level, option) {
             (SOCKET, SEND_BUFFER | RECEIVE_BUFFER | RECEIVE_BUFFER_WITHOUT_LIMIT) => {
@@ -165,7 +187,10 @@ impl Socket {
                 let place = if option == SEND_BUFFER { &mut options.send_buffer } else { &mut options.receive_buffer };
                 *place = Some(size);
             }
-            (SOCKET, LINGER | RECEIVE_TIMEOUT | SEND_TIMEOUT) => {}
+            (SOCKET, RECEIVE_TIMEOUT | SEND_TIMEOUT) => {
+                self.options.lock().waits_ms[usize::from(option == SEND_TIMEOUT)] = wait_ms(bytes)?;
+            }
+            (SOCKET, LINGER) => {}
             // Nothing comes to a netlink socket that its program did not ask for, so there is nothing to filter.
             (SOCKET, FILTER | NO_FILTER) if self.is_netlink() => {}
             (IP, TYPE_OF_SERVICE | TIME_TO_LIVE | PATH_MTU) => {}

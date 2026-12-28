@@ -8,7 +8,7 @@ use crate::memory::{flush, frames};
 use crate::processes::{end, start};
 use crate::{files, log, net, task};
 
-const PROBES: [&str; 52] = [
+const PROBES: [&str; 57] = [
     "lxzero",
     "lxnone",
     "lxsigctx",
@@ -36,6 +36,7 @@ const PROBES: [&str; 52] = [
     "lxpty",
     "lxjobs",
     "lxshcow",
+    "lxshfile",
     "lxwait",
     "lxtrace",
     "lxepoll",
@@ -49,6 +50,8 @@ const PROBES: [&str; 52] = [
     "lxfmap",
     "lxvmagap",
     "lxscm",
+    "lxlocal",
+    "lxrecv",
     "lxmemfd",
     "lxtcp",
     "lxif",
@@ -61,6 +64,8 @@ const PROBES: [&str; 52] = [
     "lxqueued",
     "lxsplice",
     "lxkeyed",
+    "lxmount",
+    "lxfilter",
 ];
 
 /// The same program with and without shared libraries, at any address and at a fixed one.

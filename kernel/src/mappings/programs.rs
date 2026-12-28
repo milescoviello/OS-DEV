@@ -134,18 +134,8 @@ pub fn uffd_read() -> c_long {
     supply::next_wanted().map_or(-1, |address| address as c_long)
 }
 
-pub fn heap_base() -> u64 {
-    heap::HEAP.start
-}
-
 pub fn sbrk(more: c_long) -> u64 {
     own(|process| heap::grow(process, more)).unwrap_or(NO_ADDRESS)
-}
-
-pub fn set_break(end: u64) {
-    if let Some(process) = Process::current() {
-        heap::shrink(process, end);
-    }
 }
 
 pub fn mmap(len: u64) -> u64 {

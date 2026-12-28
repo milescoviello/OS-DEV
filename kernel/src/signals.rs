@@ -17,8 +17,8 @@ use crate::processes::{MOST as MOST_PROCESSES, Process};
 use crate::task::Task;
 pub use awaited::{Ended, wait_for_any};
 pub use deliver::{
-    deliver_after_call, deliver_for_fault, deliver_pending, deliver_then_mask, give, is_any_deliverable, leave_handler,
-    no_handler_yet, show_fault, wait_for_one, wait_with_mask,
+    deliver_after_call, deliver_for_call, deliver_for_fault, deliver_pending, deliver_then_mask, give,
+    is_any_deliverable, leave_handler, no_handler_yet, show_fault, wait_for_one, wait_with_mask,
 };
 pub use groups::{foreground, send_to_group};
 pub use send::{

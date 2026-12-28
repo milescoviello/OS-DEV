@@ -1,4 +1,4 @@
-use crate::files::open_path::OpenPath;
+use crate::files::{open_path::OpenPath, shared_pages::SharedPages};
 use alloc::sync::Arc;
 use alloc::vec::Vec;
 use core::ops::Range;
@@ -21,6 +21,7 @@ pub enum Content {
         path: Arc<OpenPath>,
         offset: u64,
         filled: Option<u64>,
+        shared: Option<Arc<SharedPages>>,
     },
     MemoryFile {
         file: Shared,
@@ -63,8 +64,8 @@ impl Content {
         match (self, next) {
             (Self::Zeros, Self::Zeros) => true,
             (
-                Self::File { path, offset, filled: None },
-                Self::File { path: next_path, offset: next_offset, filled: None },
+                Self::File { path, offset, filled: None, .. },
+                Self::File { path: next_path, offset: next_offset, filled: None, .. },
             ) => Arc::ptr_eq(path, next_path) && offset + after == *next_offset,
             (Self::MemoryFile { file, offset }, Self::MemoryFile { file: next_file, offset: next_offset }) => {
                 file == next_file && offset + after == *next_offset

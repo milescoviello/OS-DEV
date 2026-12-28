@@ -1,13 +1,13 @@
 use core::ffi::c_int;
 
 use super::errors::*;
-use super::{Arguments, calls};
+use super::{Arguments, calls, filters};
 use crate::processes::capabilities::COUNT;
 use crate::processes::identity;
 use crate::processes::names::{names, own_name, rename_own_thread};
 use crate::signals::Signal;
+use crate::task;
 
-/// A Linux without seccomp refuses its options in the same way.
 fn control(a: &Arguments) -> Result<c_int, Errno> {
     const SET_SIGNAL_WHEN_PARENT_ENDS: c_int = 1;
     const SIGNAL_WHEN_PARENT_ENDS: c_int = 2;
@@ -15,6 +15,9 @@ fn control(a: &Arguments) -> Result<c_int, Errno> {
     const SET_CAN_BE_TRACED: c_int = 4;
     const KEEPS_CAPABILITIES: c_int = 7;
     const KEEP_CAPABILITIES: c_int = 8;
+    const MODE_OF_FILTERS: c_int = 21;
+    const SET_FILTERS: c_int = 22;
+    const PASS_CALLS_BACK: c_int = 59;
     const HAS_CAPABILITY: c_int = 23;
     const DROP_CAPABILITY: c_int = 24;
     const SECURITY: c_int = 27;
@@ -54,6 +57,9 @@ fn control(a: &Arguments) -> Result<c_int, Errno> {
         TIMER_SLACK => return Ok(USUAL_SLACK_NS),
         SET_NO_NEW_PRIVILEGES if a.word(1) == 1 => identity::change(process, |identity| identity.never_gains = true),
         SET_TIMER_SLACK | SET_TRACER => {}
+        MODE_OF_FILTERS => return Ok(filters::mode_of(task::current()) as c_int),
+        SET_FILTERS => filters::restrict_by_option(a)?,
+        PASS_CALLS_BACK => filters::pass_back(a)?,
         _ => return Err(EINVAL),
     }
     Ok(0)

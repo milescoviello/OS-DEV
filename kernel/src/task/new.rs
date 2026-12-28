@@ -77,6 +77,7 @@ fn give_stack(task: &mut Task, size: u64, entry: Entry, argument: *mut c_void) -
 /// `task` is allocated, off every CPU and off the ring, and nobody uses it any more.
 pub unsafe fn free(task: *mut Task) {
     crate::futex::forget(task);
+    crate::linux_calls::filters::forget(task);
     crate::ipc::forget(task);
     crate::net::forget(task);
     crate::user_files::forget(task);

@@ -6,7 +6,7 @@ use super::kinds::{Caller, FAILED, File, Step};
 use crate::lock::Lock;
 use crate::processes::Process;
 use crate::task::Task;
-use crate::timer;
+use crate::timer::{self, Deadline};
 use crate::wait::Waiters;
 
 const WORD: usize = size_of::<u64>();
@@ -98,7 +98,8 @@ impl Timer {
     pub fn set(&self, delay_ms: i64, interval_ms: i64) {
         const LONGEST_INTERVAL: i64 = c_int::MAX as i64;
         let mut due = self.0.lock();
-        due.at_ms = u64::try_from(delay_ms).ok().filter(|&delay| delay > 0).map(|delay| timer::ms() + delay);
+        due.at_ms =
+            u64::try_from(delay_ms).ok().filter(|&delay| delay > 0).map(|delay| Deadline::after_ms(delay).at_ms());
         due.interval_ms = if due.at_ms.is_some() { interval_ms.clamp(0, LONGEST_INTERVAL) as u64 } else { 0 };
     }
 

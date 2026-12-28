@@ -89,7 +89,8 @@ fn crash_report_is_limited() -> Outcome {
     };
     let len = expect(crash(NO_LIMIT)?, "report without a limit")?;
     check(crash(len)? == Some(len), "it does not fit into its own length")?;
-    check(crash(len / 2)?.is_none(), "the report is longer than it may be")
+    check(crash(len / 2)?.is_none_or(|less| less <= len / 2), "the report is longer than it may be")?;
+    check(crash(1)?.is_none(), "there is a report without room for one")
 }
 
 fn limit_shows() -> Outcome {

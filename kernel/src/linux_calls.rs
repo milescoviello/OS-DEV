@@ -8,10 +8,13 @@ mod entry;
 pub mod errors;
 pub mod execute;
 mod files;
+pub mod filters;
 mod identities;
 mod interfaces;
+mod local_sockets;
 mod memory;
 mod messages;
+mod mounts;
 mod names;
 mod owners;
 mod paths;
@@ -35,6 +38,8 @@ mod tracing;
 mod usb;
 pub mod waiting;
 
+pub use system::host_name;
+
 use core::arch::x86_64::_rdtsc;
 use core::sync::atomic::{AtomicU64, Ordering::Relaxed};
 
@@ -48,6 +53,7 @@ use crate::{log, signals as deliver, task};
 use arguments::Arguments;
 pub use entry::{set_up_this_cpu, use_stack};
 use errors::{EINTR, ENOSYS, Errno, START_AGAIN};
+use filters::Verdict;
 pub use names::name;
 
 const MOST: usize = 512;
@@ -87,9 +93,11 @@ static TABLE: [Option<Call>; MOST] = {
         descriptors::CALLS,
         execute::CALLS,
         files::CALLS,
+        filters::CALLS,
         identities::CALLS,
         memory::CALLS,
         messages::CALLS,
+        mounts::CALLS,
         owners::CALLS,
         priorities::CALLS,
         processes::CALLS,
@@ -123,7 +131,7 @@ static TABLE: [Option<Call>; MOST] = {
 
 fn path_argument(number: usize) -> Option<usize> {
     match number {
-        2 | 4 | 6 | 21 | 59 | 80 | 83 | 84 | 87 | 89 | 90 => Some(0),
+        2 | 4 | 6 | 21 | 59 | 80 | 83 | 84 | 87 | 89 | 90 | 166 => Some(0),
         257 | 258 | 262 | 263 | 267 | 269 | 332 => Some(1),
         _ => None,
     }
@@ -164,7 +172,11 @@ fn dispatch(registers: &mut Registers) {
     let call = registers.rax as usize;
     if is_made {
         deliver::no_handler_yet();
-        make_call(process, registers);
+        match filters::judge(process, registers) {
+            Verdict::Runs => make_call(process, registers),
+            Verdict::Answers(answer) => registers.rax = answer,
+            Verdict::IsOver => return deliver::deliver_after_call(registers, None),
+        }
     }
     let has_own_result = is_made && call != RETURN_FROM_HANDLER;
     let is_interrupted = has_own_result && [EINTR, START_AGAIN].map(Errno::word).contains(&registers.rax);

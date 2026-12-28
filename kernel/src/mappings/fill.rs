@@ -1,7 +1,7 @@
 use alloc::vec::Vec;
 
 use super::*;
-use crate::files::{self, Path};
+use crate::files::{self, Path, shared_pages};
 use crate::lock::with_interrupts;
 use crate::memory::frames::Frame;
 use crate::memory::{tables, window};
@@ -13,7 +13,7 @@ const TRIES: usize = 3;
 fn read_part(path: &Path, offset: u64, out: &mut [u8]) -> files::Result<usize> {
     let mut len = 0;
     while len < out.len() {
-        match files::read_at(path.bytes(), offset + len as u64, &mut out[len..]) {
+        match shared_pages::read_at(path.bytes(), offset + len as u64, &mut out[len..]) {
             Ok(0) => break,
             Ok(more) => len += more,
             Err(error) if len == 0 => return Err(error),
@@ -78,7 +78,7 @@ fn block_around(mapping: &Mapping, page: u64) -> Option<(u64, u64)> {
 }
 
 fn read_block(process: Process, mapping: &Mapping, page: u64) -> Option<()> {
-    let Content::File { path, offset, filled } = &mapping.content else { return None };
+    let Content::File { path, offset, filled, .. } = &mapping.content else { return None };
     let (start, end) = block_around(mapping, page)?;
     let at = start - mapping.start;
     let len = filled_at(*filled, at, end - start) as usize;
@@ -106,9 +106,14 @@ pub fn from_file(process: Process, mapping: &Mapping, page: u64) -> Option<()> {
 }
 
 pub fn one_page(process: Process, mapping: &Mapping, page: u64) -> Option<()> {
-    let Content::File { path, offset, filled } = &mapping.content else { return None };
-    let frame = Frame::zeroed()?;
+    let Content::File { path, offset, filled, shared } = &mapping.content else { return None };
     let at = page - mapping.start;
+    if let Some(shared) = shared {
+        let read = |out: &mut [u8]| read_page(mapping, path, offset + at, out);
+        let frame = with_interrupts(|| shared.page((offset + at) / PAGE, read))?;
+        return space(process).put_page(root_of(process), page, (mapping, path), frame);
+    }
+    let frame = Frame::zeroed()?;
     let len = filled_at(*filled, at, PAGE) as usize;
     // SAFETY: nobody else knows the frame yet, and it has room for a page.
     let out = unsafe { core::slice::from_raw_parts_mut(window::<u8>(frame.address()), len) };

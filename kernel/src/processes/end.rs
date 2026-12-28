@@ -15,6 +15,7 @@ fn end(process: Process, code: c_int, signal: c_int) -> ! {
         process.0.end_signal.store(signal, Relaxed);
         descriptors::end(process);
         threads::stop_others(process);
+        threads::release_all_locks(process);
         process.release_parent();
         wait::child_changed(process);
     }

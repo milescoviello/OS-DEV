@@ -252,7 +252,11 @@ pub enum UserPage {
 }
 
 pub fn user_page(address: u64) -> UserPage {
-    let mut level = table(root());
+    user_page_in(root(), address)
+}
+
+pub fn user_page_in(root: u64, address: u64) -> UserPage {
+    let mut level = table(root);
     for shift in [39, 30, DIRECTORY, 12] {
         let value = level[index(address, shift)].load(Acquire);
         if value & PRESENT == 0 {

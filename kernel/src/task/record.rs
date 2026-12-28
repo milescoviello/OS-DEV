@@ -9,6 +9,14 @@ pub struct Interrupted {
     pub goes_on_after_handler: bool,
 }
 
+#[derive(Clone, Copy, Debug, Default)]
+pub struct PassesBack {
+    pub is_on: bool,
+    pub start: u64,
+    pub len: u64,
+    pub selector: u64,
+}
+
 #[repr(C)]
 #[derive(Clone, Copy, Debug)]
 pub struct Task {
@@ -76,6 +84,8 @@ pub struct Task {
     pub lx_fault_code: c_int,
     pub lx_fault_signo: c_int,
     pub lx_fault_valid: c_int,
+    pub lx_fault_number: u32,
+    pub passes_back: PassesBack,
     pub lx_frame_mask: u64,
     pub lx_frame_mask_set: c_int,
     pub interrupted_call: Option<Interrupted>,

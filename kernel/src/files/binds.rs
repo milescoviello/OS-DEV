@@ -1,10 +1,11 @@
+use alloc::vec::Vec;
 use core::fmt::{self, Write};
 
 use super::{Error, Path, Result};
 use crate::lock::Lock;
 use crate::processes::Process;
 
-const MOST_BINDS: usize = 8;
+const MOST_BINDS: usize = 32;
 const MOST_NAMESPACES: usize = 8;
 const LONGEST: usize = 63;
 
@@ -12,6 +13,22 @@ const LONGEST: usize = 63;
 struct Bind {
     from: Path,
     to: Path,
+    mounted: Option<Facts>,
+}
+
+#[derive(Clone)]
+struct Facts {
+    source: Path,
+    kind: &'static str,
+    is_read_only: bool,
+}
+
+pub struct Mounted {
+    pub from: Path,
+    pub to: Path,
+    pub source: Path,
+    pub kind: &'static str,
+    pub is_read_only: bool,
 }
 
 #[derive(Clone)]
@@ -48,12 +65,63 @@ pub fn add(from: &[u8], to: &[u8]) -> Result<()> {
     if ![from, to].iter().all(|path| path.starts_with(b"/") && path.len() <= LONGEST) {
         return Err(Error::Failed);
     }
-    let bind = Bind { from: Path::new(&[from])?, to: Path::new(&[to])? };
+    let bind = Bind { from: Path::new(&[from])?, to: Path::new(&[to])?, mounted: None };
+    insert(bind)
+}
+
+fn insert(bind: Bind) -> Result<()> {
     let index = own_index();
     let mut namespaces = NAMESPACES.lock();
     let place = namespaces[index].binds.iter_mut().find(|place| place.is_none()).ok_or(Error::Failed)?;
     *place = Some(bind);
     Ok(())
+}
+
+/// What is there goes away with the bind that it is replaced by, as only one can be seen.
+pub fn mount(Mounted { from, to, source, kind, is_read_only }: Mounted) -> Result<()> {
+    _ = unmount(to.bytes());
+    insert(Bind { from, to, mounted: Some(Facts { source, kind, is_read_only }) })
+}
+
+fn on_mounted<T>(to: &[u8], run: impl FnOnce(&mut Option<Bind>) -> T) -> Result<T> {
+    let index = own_index();
+    let mut namespaces = NAMESPACES.lock();
+    let is_it =
+        |place: &&mut Option<Bind>| place.as_ref().is_some_and(|bind| bind.mounted.is_some() && bind.to.bytes() == to);
+    namespaces[index].binds.iter_mut().find(is_it).map(run).ok_or(Error::Failed)
+}
+
+pub fn unmount(to: &[u8]) -> Result<()> {
+    let before = on_mounted(to, Option::take)?;
+    drop(before);
+    Ok(())
+}
+
+pub fn set_read_only(to: &[u8], is_read_only: bool) -> Result<()> {
+    on_mounted(to, |place| {
+        if let Some(Bind { mounted: Some(facts), .. }) = place {
+            facts.is_read_only = is_read_only;
+        }
+    })
+}
+
+pub fn is_read_only(name: &[u8]) -> bool {
+    let index = own_index();
+    let namespaces = NAMESPACES.lock();
+    let inside =
+        namespaces[index].binds.iter().flatten().filter_map(|bind| Some((bind, rest_below(name, bind.to.bytes())?)));
+    let nearest = inside.min_by_key(|(_, rest)| rest.len());
+    nearest.is_some_and(|(bind, _)| bind.mounted.as_ref().is_some_and(|facts| facts.is_read_only))
+}
+
+pub fn mounted() -> Vec<Mounted> {
+    let index = own_index();
+    let binds = NAMESPACES.lock()[index].binds.clone();
+    let shown = |Bind { from, to, mounted }| {
+        let Facts { source, kind, is_read_only } = mounted?;
+        Some(Mounted { from, to, source, kind, is_read_only })
+    };
+    binds.into_iter().flatten().filter_map(shown).collect()
 }
 
 pub fn unshare() -> Result<()> {
@@ -71,7 +139,7 @@ pub fn print(out: &mut impl Write) -> fmt::Result {
     let index = own_index();
     let binds = NAMESPACES.lock()[index].binds.clone();
     writeln!(out, "  TO                    FROM")?;
-    for Bind { from, to } in binds.iter().flatten() {
+    for Bind { from, to, .. } in binds.iter().flatten() {
         let padding = 22usize.saturating_sub(to.bytes().len());
         writeln!(out, "  {}{:padding$}{}", to.bytes().escape_ascii(), "", from.bytes().escape_ascii())?;
     }
@@ -87,8 +155,9 @@ mod tests {
 
     #[test]
     fn the_longest_bind_wins_and_only_whole_names_count() {
-        let bind =
-            |from: &[u8], to: &[u8]| Some(Bind { from: Path::new(&[from]).unwrap(), to: Path::new(&[to]).unwrap() });
+        let bind = |from: &[u8], to: &[u8]| {
+            Some(Bind { from: Path::new(&[from]).unwrap(), to: Path::new(&[to]).unwrap(), mounted: None })
+        };
         let binds = [bind(b"/disk2", b"/data"), None, bind(b"/tmp", b"/data/new")];
         for (name, expected) in [
             (&b"/data"[..], &b"/disk2"[..]),

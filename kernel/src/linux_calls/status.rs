@@ -11,6 +11,7 @@ const DIRECTORY: u32 = 0o040_000;
 const LINK: u32 = 0o120_000;
 const REGULAR: u32 = 0o100_000;
 const CHARACTERS: u32 = 0o020_000;
+const DISK_NODE: u32 = 0o060_000;
 const PIPE: u32 = 0o010_000;
 const PERMISSIONS: u32 = 0o7777;
 
@@ -125,7 +126,7 @@ impl Status {
         Ok(Self {
             mode: if found.mode & PERMISSIONS == 0 { usual } else { found.mode },
             links: u64::from(found.links).max(if is_directory { 2 } else { 0 }),
-            size: found.size,
+            size: if found.mode & KIND == DISK_NODE { 0 } else { found.size },
             inode: files::inode_of(&found, &name).into(),
             modified: found.modified,
             device: found.device,

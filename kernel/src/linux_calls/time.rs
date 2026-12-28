@@ -9,7 +9,7 @@ use crate::processes::capabilities::Capability::SetClock;
 use crate::processes::usage::Used;
 use crate::signals::timers;
 use crate::task;
-use crate::timer::{self, clock_chip};
+use crate::timer::{self, Deadline, clock_chip};
 use crate::wait::is_interrupted;
 
 const REAL_TIME: i32 = 0;
@@ -89,9 +89,9 @@ fn sleep(a: &Arguments, clock: i32, is_absolute: bool, times_at: usize) -> Resul
     const LONGEST_WAIT_MS: u64 = 60_000;
     let asked = ms_rounded_up(a.read::<Time>(times_at)?);
     let ms = if is_absolute { asked.saturating_sub(now_ms(clock == REAL_TIME)) } else { asked };
-    let end = timer::ms().saturating_add(ms.max(0) as u64);
+    let end = Deadline::after_ms(ms.max(0) as u64);
     loop {
-        let left = end.saturating_sub(timer::ms());
+        let left = end.left_ms();
         if left == 0 {
             return Ok(());
         }

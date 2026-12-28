@@ -1,6 +1,7 @@
 pub mod board;
 pub mod file_lock;
 pub mod keyed;
+pub mod mailbox;
 pub mod named_pipe;
 pub mod pipe;
 pub mod queue;
@@ -62,6 +63,7 @@ pub fn forget(task: *mut Task) {
     crate::processes::wait::forget(task);
     file_lock::forget(task);
     keyed::forget(task);
+    mailbox::forget(task);
     pipe::forget(task);
     queue::forget(task);
     semaphore::forget(task);

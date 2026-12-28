@@ -6,6 +6,7 @@ use super::{MOST_CPUS, fault, io_apic, local_apic, pic, this, vectors};
 use crate::cpu::Registers;
 use crate::lock::NoInterrupts;
 use crate::memory::flush;
+use crate::processes::Process;
 use crate::signals::{self, timers};
 use crate::timer::pit;
 use crate::{acpi, native_calls, serial, task, timer};
@@ -148,6 +149,9 @@ pub unsafe extern "C" fn dispatch(registers: &mut Registers) {
             task.uframe = registers;
         }
         match vector {
+            SYSTEM_CALL if Process::current().is_some_and(Process::is_linux) => {
+                fault::refuse_instruction(registers, SYSTEM_CALL)
+            }
             SYSTEM_CALL => native_calls::handle(registers),
             WAKE => local_apic::acknowledge(),
             FLUSH_MAPPINGS => {

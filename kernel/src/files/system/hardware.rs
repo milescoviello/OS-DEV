@@ -111,6 +111,7 @@ pub fn device_number(name: &[u8]) -> Option<u64> {
         b"urandom" => Some(MEMORY_DEVICES + 9),
         b"kmsg" => Some(MEMORY_DEVICES + 11),
         b"tty" => Some(OWN_TERMINAL),
+        b"ptmx" => Some(OWN_TERMINAL + 2),
         _ => None,
     }
 }

@@ -5,6 +5,7 @@ pub mod embedded;
 pub mod end;
 pub mod exec;
 pub mod fork;
+mod held_locks;
 pub mod identity;
 pub mod limits;
 pub mod load;
@@ -78,6 +79,7 @@ struct Place {
     is_linux: AtomicBool,
     is_traced: AtomicBool,
     runs_program_of_parent: AtomicBool,
+    has_filters: AtomicBool,
     holds_parent: AtomicBool,
     id: AtomicI32,
     parent: AtomicI32,
@@ -95,6 +97,7 @@ struct Place {
     root: AtomicU64,
     visitors: AtomicU32,
     start_ms: AtomicU64,
+    heap_start: AtomicU64,
     heap_end: AtomicU64,
     entry: AtomicU64,
     first_stack: AtomicU64,
@@ -148,6 +151,7 @@ impl Place {
         is_linux: AtomicBool::new(false),
         is_traced: AtomicBool::new(false),
         runs_program_of_parent: AtomicBool::new(false),
+        has_filters: AtomicBool::new(false),
         holds_parent: AtomicBool::new(false),
         id: AtomicI32::new(0),
         parent: AtomicI32::new(0),
@@ -165,6 +169,7 @@ impl Place {
         root: AtomicU64::new(0),
         visitors: AtomicU32::new(0),
         start_ms: AtomicU64::new(0),
+        heap_start: AtomicU64::new(0),
         heap_end: AtomicU64::new(0),
         entry: AtomicU64::new(0),
         first_stack: AtomicU64::new(0),
@@ -195,7 +200,8 @@ impl Place {
         for number in [&self.id, &self.group, &self.session] {
             number.store(id, Relaxed);
         }
-        for number in [&self.root, &self.heap_end, &self.entry, &self.first_stack, &self.stack_of_parent] {
+        let places = [&self.root, &self.heap_start, &self.heap_end, &self.entry, &self.first_stack];
+        for number in places.into_iter().chain([&self.stack_of_parent]) {
             number.store(0, Relaxed);
         }
         self.shown_in.store(null_mut(), Relaxed);
@@ -410,6 +416,14 @@ impl Process {
         self.0.is_linux.load(Relaxed)
     }
 
+    pub fn has_filters(self) -> bool {
+        self.0.has_filters.load(Relaxed)
+    }
+
+    pub fn set_has_filters(self) {
+        self.0.has_filters.store(true, Relaxed);
+    }
+
     pub fn runs_program_of_parent(self) -> bool {
         self.0.runs_program_of_parent.load(Relaxed)
     }
@@ -437,6 +451,15 @@ impl Process {
         while self.0.visitors.load(SeqCst) != 0 {
             with_interrupts(task::give_way);
         }
+    }
+
+    pub fn heap_start(self) -> u64 {
+        self.0.heap_start.load(Relaxed)
+    }
+
+    fn start_heap(self, start: u64) {
+        self.0.heap_start.store(start, Relaxed);
+        self.0.heap_end.store(0, Relaxed);
     }
 
     pub fn heap_end(self) -> u64 {

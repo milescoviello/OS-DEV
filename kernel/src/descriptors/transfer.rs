@@ -4,16 +4,18 @@ use core::sync::atomic::{AtomicBool, AtomicU64, Ordering::Relaxed};
 
 use net::tcp::Read;
 
-use super::kinds::{Caller, Kind, Outcome, Refusal, Step};
-use super::sockets::Place;
+use super::kinds::{Caller, FAILED, Kind, Outcome, Refusal, Step};
+use super::sockets::{self, Place};
 use super::{Open, epoll, get};
+use crate::ipc::mailbox::Message;
 use crate::ipc::socket;
 use crate::lock::with_interrupts;
 use crate::net::datagrams::{Datagram, Line};
 use crate::net::stream::Stream;
-use crate::net::{datagrams, sockets};
+use crate::net::{datagrams, sockets as streams};
 use crate::processes::Process;
 use crate::signals::is_any_deliverable;
+use crate::timer::Deadline;
 use crate::wait::Wait;
 use crate::{ipc, log, task, timer};
 
@@ -26,23 +28,42 @@ pub static LOGS_NETWORK: AtomicBool = AtomicBool::new(false);
 
 /// These wait inside the network. A task that is stopped there gives nothing back, so it must not hold the open file,
 /// which would then never be closed.
+#[derive(Clone, Copy)]
 pub enum Slow {
     Datagrams { line: Line, to: Option<Place> },
     Stream(c_int),
     Accepted(Stream),
 }
 
+/// A system call of Linux waits as long as its socket says. The programs of this system have limits of their own.
+#[derive(Clone, Copy)]
+struct Patience {
+    wait: Wait,
+    limit_ms: Option<u64>,
+}
+
+impl Patience {
+    fn ms(self, usual: u64) -> u64 {
+        if self.wait == Wait::GiveUp { 0 } else { self.limit_ms.unwrap_or(usual) }
+    }
+
+    fn datagram(self, line: Line, stays: bool) -> Result<Datagram, Refusal> {
+        let is_usual = self.wait != Wait::GiveUp && self.limit_ms.is_none();
+        let or = if is_usual { Refusal::Failed } else { Refusal::TryAgain };
+        datagrams::take(line, self.ms(DATAGRAM_WAIT_MS), stays).ok_or(or)
+    }
+}
+
 impl Slow {
-    fn read(self, wait: Wait, out: &mut [u8]) -> Outcome {
-        let most_ms = |ms| if wait == Wait::GiveUp { 0 } else { ms };
+    fn read(self, by: Patience, stays: bool, out: &mut [u8]) -> Outcome {
         match self {
-            Self::Datagrams { line, .. } => receive_datagram(line, wait).map(|datagram| {
+            Self::Datagrams { line, .. } => by.datagram(line, stays).map(|datagram| {
                 let len = datagram.data.len().min(out.len());
                 out[..len].copy_from_slice(&datagram.data[..len]);
                 len
             }),
-            Self::Stream(socket) => sockets::receive(socket, out, wait),
-            Self::Accepted(stream) => match stream.read(out, most_ms(STREAM_WAIT_MS)) {
+            Self::Stream(socket) => streams::receive(socket, out, by.wait, by.limit_ms, stays),
+            Self::Accepted(stream) => match stream.take(out, by.ms(STREAM_WAIT_MS), stays) {
                 Read::Data(len) => Ok(len),
                 Read::End => Ok(0),
                 Read::Nothing => Err(Refusal::TryAgain),
@@ -54,8 +75,8 @@ impl Slow {
         match self {
             Self::Datagrams { line, to: Some(to) } => send_to(line, to, data),
             Self::Datagrams { to: None, .. } => Err(Refusal::Failed),
-            Self::Stream(socket) => sockets::send(socket, data, wait),
-            Self::Accepted(stream) => sockets::send_on(stream, data, wait),
+            Self::Stream(socket) => streams::send(socket, data, wait),
+            Self::Accepted(stream) => streams::send_on(stream, data, wait),
         }
     }
 }
@@ -69,11 +90,6 @@ pub fn send_to(line: Line, (address, to_port): Place, data: &[u8]) -> Outcome {
     sent.map(|()| data.len()).ok_or(Refusal::Failed)
 }
 
-pub fn receive_datagram(line: Line, wait: Wait) -> Result<Datagram, Refusal> {
-    let (most_ms, or) = if wait == Wait::GiveUp { (0, Refusal::TryAgain) } else { (DATAGRAM_WAIT_MS, Refusal::Failed) };
-    datagrams::receive(line, most_ms).ok_or(or)
-}
-
 pub fn wait_until_done(mut attempt: impl FnMut() -> Step) -> Outcome {
     loop {
         if let Step::Done(outcome) = attempt() {
@@ -83,16 +99,27 @@ pub fn wait_until_done(mut attempt: impl FnMut() -> Step) -> Outcome {
     }
 }
 
+fn limit_of(open: &Open, is_write: bool) -> Option<u64> {
+    match &open.kind {
+        Kind::Socket(socket) => socket.options.lock().longest_wait_ms(is_write),
+        _ => None,
+    }
+}
+
 /// The file is looked up again after each wait instead of being held: a task that is stopped while it waits would keep
 /// it open forever.
 fn run(
     number: c_int,
     gives_up: bool,
+    is_write: bool,
     mut attempt: impl FnMut(&Open, Caller, usize) -> Step,
-    slow: impl FnOnce(Slow, Wait) -> Outcome,
+    mut slow: impl FnMut(Slow, Patience) -> Outcome,
 ) -> Outcome {
+    const TURN_MS: u64 = 60_000;
     let process = Process::current().ok_or(Refusal::Failed)?;
-    let id = get(process, number).ok_or(Refusal::Failed)?.id;
+    let first = get(process, number).ok_or(Refusal::Failed)?;
+    let (id, end) = (first.id, limit_of(&first, is_write).map(Deadline::after_ms));
+    drop(first);
     let mut done = 0;
     let after = |done: usize, or| if done > 0 { Ok(done) } else { Err(or) };
     loop {
@@ -100,18 +127,27 @@ fn run(
         let wait = if gives_up { Wait::GiveUp } else { open.wait() };
         let step = attempt(&open, Caller { process, wait }, done);
         drop(open);
+        let left_ms = end.map(Deadline::left_ms);
         match step {
             Step::Done(Ok(len)) => return Ok(done + len),
             Step::Done(Err(refusal)) => return after(done, refusal),
-            Step::Slow(place) => return with_interrupts(|| slow(place, wait)),
+            Step::Slow(place) => {
+                let limit_ms = process.is_linux().then(|| left_ms.unwrap_or(TURN_MS).min(TURN_MS));
+                let outcome = with_interrupts(|| slow(place, Patience { wait, limit_ms }));
+                if outcome != Err(Refusal::TryAgain) || limit_ms.is_none() {
+                    return outcome;
+                }
+            }
             Step::Blocked { moved } => done += moved,
             Step::LookAgain { .. } => {}
         }
-        if wait == Wait::GiveUp {
+        if wait == Wait::GiveUp || left_ms == Some(0) {
             return after(done, Refusal::TryAgain);
         }
-        match step {
-            Step::LookAgain { after_ms } => task::sleep_ms(after_ms),
+        match (step, left_ms) {
+            (Step::Slow(_), _) => {}
+            (Step::LookAgain { after_ms }, _) => task::sleep_ms(after_ms),
+            (_, Some(left_ms)) => task::sleep_until_woken(left_ms),
             _ => task::block(),
         }
         if process.is_ending() {
@@ -168,10 +204,37 @@ fn read_unless(number: c_int, out: &mut [u8], gives_up: bool) -> Outcome {
     let outcome = run(
         number,
         gives_up,
+        false,
         |open, by, _| open.kind.file().read(by, &mut slice.borrow_mut()),
-        |slow, wait| slow.read(wait, &mut slice.borrow_mut()),
+        |slow, by| slow.read(by, false, &mut slice.borrow_mut()),
     );
     note(number, outcome, false)
+}
+
+pub fn look(number: c_int, out: &mut [u8], waits: bool) -> Outcome {
+    let slice = core::cell::RefCell::new(out);
+    let attempt = |open: &Open, by: Caller, _| match &open.kind {
+        Kind::Socket(socket) => socket.look(by, &mut slice.borrow_mut()),
+        _ => FAILED,
+    };
+    run(number, !waits, false, attempt, |slow, by| slow.read(by, true, &mut slice.borrow_mut()))
+}
+
+pub fn receive_datagram(number: c_int, waits: bool, stays: bool) -> Result<Datagram, Refusal> {
+    let mut found = None;
+    let attempt = |open: &Open, _: Caller, _| match &open.kind {
+        Kind::Socket(socket) => socket.line().map_or(FAILED, |line| Step::Slow(Slow::Datagrams { line, to: None })),
+        _ => FAILED,
+    };
+    let slow = |slow, by: Patience| {
+        let Slow::Datagrams { line, .. } = slow else { return Err(Refusal::Failed) };
+        let datagram = by.datagram(line, stays)?;
+        let len = datagram.data.len();
+        found = Some(datagram);
+        Ok(len)
+    };
+    run(number, !waits, false, attempt, slow)?;
+    found.ok_or(Refusal::Failed)
 }
 
 pub fn write(number: c_int, data: &[u8]) -> Outcome {
@@ -186,16 +249,42 @@ pub fn wait_for_room(number: c_int, len: usize, files: usize, waits: bool) -> Ou
         },
         _ => Step::Done(Ok(0)),
     };
-    run(number, !waits, attempt, |_, _| Ok(0))
+    run(number, !waits, true, attempt, |_, _| Ok(0))
 }
 
 pub fn write_part(number: c_int, data: &[u8], waits: bool) -> Outcome {
     let outcome = run(
         number,
         !waits,
+        true,
         |open, by, done| open.kind.file().write(by, &data[done..]),
-        |slow, wait| slow.write(wait, data),
+        |slow, by| slow.write(by.wait, data),
     );
+    note(number, outcome, true)
+}
+
+fn on_mailbox(open: &Open, run: impl FnOnce(u32) -> Step) -> Step {
+    match &open.kind {
+        Kind::Socket(socket) => socket.mailbox().map_or(FAILED, run),
+        _ => FAILED,
+    }
+}
+
+pub fn receive_message(number: c_int, stays: bool, waits: bool) -> Result<Message, Refusal> {
+    let mut message = None;
+    let attempt = |open: &Open, by: Caller, _| {
+        on_mailbox(open, |mailbox| sockets::receive_message(mailbox, stays, by.wait, &mut message))
+    };
+    let outcome = run(number, !waits, false, attempt, |_, _| Err(Refusal::Failed));
+    note(number, outcome, false)?;
+    Ok(message.unwrap_or_default())
+}
+
+pub fn send_message(number: c_int, to: Option<&[u8]>, message: Message, waits: bool) -> Outcome {
+    let mut message = Some(message);
+    let attempt =
+        |open: &Open, by: Caller, _| on_mailbox(open, |mailbox| sockets::send_message(mailbox, to, &mut message, by));
+    let outcome = run(number, !waits, true, attempt, |_, _| Err(Refusal::Failed));
     note(number, outcome, true)
 }
 

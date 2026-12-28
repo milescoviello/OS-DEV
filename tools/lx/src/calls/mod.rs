@@ -1,12 +1,17 @@
 mod clocks;
 mod contested;
 mod everyday;
+mod filters;
 mod interrupted;
 mod names;
+mod newer;
+mod older;
 mod passed;
 mod places;
 
 use std::fs;
+
+pub use filters::lxfilter;
 
 use crate::report::Report;
 
@@ -23,6 +28,8 @@ pub fn lxcalls(_: &[String]) -> i32 {
     contested::check(&mut report);
     passed::check(&mut report);
     clocks::check(&mut report);
+    newer::check(&mut report);
+    older::check(&mut report);
     fs::remove_dir_all(FOLDER).expect(FOLDER);
     report.finish()
 }

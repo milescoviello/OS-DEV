@@ -377,6 +377,14 @@ impl Connection {
         len
     }
 
+    pub fn look(&self, out: &mut [u8]) -> Read {
+        match self.receiver.look(out) {
+            0 if self.is_readable() => Read::End,
+            0 => Read::Nothing,
+            len => Read::Data(len),
+        }
+    }
+
     pub fn read(&mut self, out: &mut [u8], send: &mut impl FnMut(&Segment)) -> Read {
         let len = self.receiver.read(out);
         if len == 0 {

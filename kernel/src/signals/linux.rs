@@ -11,6 +11,7 @@ use crate::processes::Process;
 use crate::task::{Interrupted, Task, float_state};
 use crate::user;
 
+const BAD_CALL: Signal = Signal(31);
 const RED_ZONE: u64 = 128;
 const STARTS_CALLS_AGAIN: u32 = 1 << 28;
 const LETS_ITSELF_IN: u32 = 1 << 30;
@@ -101,6 +102,10 @@ pub fn enter(process: Process, task: &mut Task, now: &mut Registers, signal: Sig
         start_again(now, call);
     }
     let (code, details) = match &fault {
+        Some(_) if signal == BAD_CALL => {
+            let (address, number) = (task.lx_fault_addr, task.lx_fault_number);
+            (task.lx_fault_code, Details::Call { address, call: now.rax as u32, number })
+        }
         Some(_) => (task.lx_fault_code, Details::Fault { address: task.lx_fault_addr }),
         None => (task.sig_q_code, Details::Sender { who: task.sig_q_who, value: task.sig_q_value }),
     };

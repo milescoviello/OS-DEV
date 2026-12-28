@@ -3,20 +3,24 @@ use core::ffi::c_int;
 
 use super::descriptors::write_some;
 use super::errors::*;
+use super::local_sockets::{read_name, write_name};
 use super::sockets::{
-    INTERNET_SIZE, JUST_TRIES, NETLINK_SIZE, Place, WHOLE_LENGTH, internet_address, is_netlink, netlink_address,
+    INTERNET_SIZE, JUST_TRIES, NETLINK_SIZE, PEEKS, Place, WHOLE_LENGTH, internet_address, is_netlink, netlink_address,
     next_answer, place, send_to,
 };
 use super::{Arguments, calls};
 use crate::descriptors::programs::{Sort, State, set_ends_at_exec, sort};
-use crate::descriptors::{Refusal, socket_programs as own, transfer};
+use crate::descriptors::{socket_programs as own, transfer};
+use crate::ipc::mailbox::{self, Message};
+use crate::processes::Process;
 use crate::user;
 
 const HEADER: u64 = 56;
 const HEADER_AND_LENGTH: u64 = 64;
 const LARGEST: usize = 8192;
 const MOST_PARTS: u64 = 1024;
-const MOST_FILES: usize = 64;
+const MOST_FILES: usize = 253;
+const CLOSE_AT_EXEC: u64 = 0x4000_0000;
 const ADDRESS_LEAST: u32 = 8;
 const CONTROL_HEADER: u64 = 16;
 const SOL_SOCKET: u64 = 1;
@@ -59,6 +63,21 @@ impl Header {
         })
     }
 
+    fn len(&self) -> Result<usize, Errno> {
+        self.all_parts().try_fold(0, |sum: usize, part| Ok(sum.saturating_add(part?[1] as usize)))
+    }
+
+    fn scatter(&self, data: &[u8]) -> Result<usize, Errno> {
+        let mut rest = data;
+        for part in self.all_parts() {
+            let [start, len] = part?;
+            let (now, later) = rest.split_at((len as usize).min(rest.len()));
+            write(start, now)?;
+            rest = later;
+        }
+        Ok(data.len() - rest.len())
+    }
+
     fn receiver(&self) -> Option<Place> {
         if self.name == 0 || self.name_len < ADDRESS_LEAST {
             return None;
@@ -77,13 +96,13 @@ fn has_datagrams(number: c_int) -> bool {
 }
 
 /// A stream may take less than it was offered, but a datagram is sent whole or not at all.
-fn gather(header: &Header, is_datagram: bool) -> Result<Vec<u8>, Errno> {
+fn gather(header: &Header, most: usize, is_datagram: bool) -> Result<Vec<u8>, Errno> {
     let mut data = Vec::new();
-    data.try_reserve_exact(LARGEST).map_err(|_| ENOMEM)?;
+    data.try_reserve_exact(header.len()?.min(most)).map_err(|_| ENOMEM)?;
     for part in header.all_parts() {
         let [start, len] = part?;
         let before = data.len();
-        let room = LARGEST - before;
+        let room = most - before;
         if len as usize > room && is_datagram {
             return Err(EMSGSIZE);
         }
@@ -96,33 +115,76 @@ fn gather(header: &Header, is_datagram: bool) -> Result<Vec<u8>, Errno> {
     Ok(data)
 }
 
-fn send_files(number: c_int, header: &Header, len: usize, waits: bool) -> Result<(), Errno> {
-    if header.control == 0 || header.control_len < CONTROL_HEADER {
-        return Ok(());
-    }
+fn files_to_send(header: &Header) -> Result<Vec<c_int>, Errno> {
     let mut control = [0; 2];
-    if !user::is_range_ready(header.control, header.control_len) || !user::read_words(header.control, &mut control) {
-        return Ok(());
-    }
+    let has_control = header.control != 0
+        && header.control_len >= CONTROL_HEADER
+        && user::is_range_ready(header.control, header.control_len)
+        && user::read_words(header.control, &mut control);
     let [control_len, kind] = control;
-    if kind != FILES || !(CONTROL_HEADER..=header.control_len).contains(&control_len) {
-        return Ok(());
+    if !has_control || kind != FILES || !(CONTROL_HEADER..=header.control_len).contains(&control_len) {
+        return Ok(Vec::new());
     }
     let count = ((control_len - CONTROL_HEADER) / size_of::<c_int>() as u64) as usize;
     if count > MOST_FILES {
         return Err(EINVAL);
     }
-    transfer::wait_for_room(number, len, count, waits)?;
     let mut files = [[0; 4]; MOST_FILES];
     user::read(header.control + CONTROL_HEADER, files[..count].as_flattened_mut()).then_some(()).ok_or(EFAULT)?;
-    let is_sent = |file: &[u8; 4]| own::pass_file(number, c_int::from_le_bytes(*file)).is_some();
-    if files[..count].iter().all(is_sent) { Ok(()) } else { Err(EBADF) }
+    let mut numbers = Vec::new();
+    numbers.try_reserve_exact(count).map_err(|_| ENOMEM)?;
+    numbers.extend(files[..count].iter().map(|&file| c_int::from_le_bytes(file)));
+    Ok(numbers)
+}
+
+fn send_files(number: c_int, header: &Header, len: usize, waits: bool) -> Result<(), Errno> {
+    let files = files_to_send(header)?;
+    if files.is_empty() {
+        return Ok(());
+    }
+    transfer::wait_for_room(number, len, files.len(), waits)?;
+    if files.iter().all(|&file| own::pass_file(number, file).is_some()) { Ok(()) } else { Err(EBADF) }
+}
+
+fn send_message(number: c_int, header: &Header, waits: bool) -> Result<usize, Errno> {
+    let process = Process::current().ok_or(ESRCH)?;
+    let data = gather(header, mailbox::ROOM, true)?;
+    let files = own::files_of(&files_to_send(header)?).ok_or(EBADF)?;
+    let has_name = header.name != 0 && header.name_len != 0;
+    let to = if has_name { Some(read_name(process, header.name, header.name_len as usize)?) } else { None };
+    to.as_ref().map_or(Ok(()), |to| to.check_reachable(process))?;
+    let message = Message { data, files, from: None };
+    Ok(transfer::send_message(number, to.as_ref().map(|to| &to.bytes[..]), message, waits)?)
+}
+
+fn receive_message(number: c_int, header: &Header, flags: u64) -> Result<usize, Errno> {
+    let message = transfer::receive_message(number, flags & PEEKS != 0, flags & JUST_TRIES == 0)?;
+    let len = header.scatter(&message.data)?;
+    if header.name != 0 {
+        let name_len = write_name(header.name, header.name_len as usize, message.from.as_ref())?;
+        header.write(8, &name_len.to_le_bytes())?;
+    }
+    let mut files = message.files.into_iter();
+    header.put_files(flags, || files.next().and_then(own::keep_file))?;
+    let are_files_cut = files.next().is_some();
+    header.write(48, &flags_of(flags, len < message.data.len(), are_files_cut).to_le_bytes())?;
+    Ok(if flags & WHOLE_LENGTH != 0 { message.data.len() } else { len })
+}
+
+fn flags_of(asked: u64, is_cut: bool, are_files_cut: bool) -> u32 {
+    const FILES_WERE_CUT: u32 = 0x8;
+    const DATA_WAS_CUT: u32 = 0x20;
+    let flag = |is_set, flag| if is_set { flag } else { 0 };
+    (asked & CLOSE_AT_EXEC) as u32 | flag(is_cut, DATA_WAS_CUT) | flag(are_files_cut, FILES_WERE_CUT)
 }
 
 fn send_one(number: c_int, header: &Header, flags: u64) -> Result<usize, Errno> {
     let waits = flags & JUST_TRIES == 0;
+    if own::mailbox(number).is_some() {
+        return send_message(number, header, waits);
+    }
     let has_name = header.name != 0 && header.name_len >= ADDRESS_LEAST;
-    let data = gather(header, has_name || has_datagrams(number))?;
+    let data = gather(header, LARGEST, has_name || has_datagrams(number))?;
     send_files(number, header, data.len(), waits)?;
     match header.receiver() {
         _ if is_netlink(number) => write_some(number, &data, waits),
@@ -131,118 +193,95 @@ fn send_one(number: c_int, header: &Header, flags: u64) -> Result<usize, Errno> 
     }
 }
 
-fn read_parts(number: c_int, header: &Header, waits: bool) -> Result<usize, Errno> {
-    let mut total = 0;
-    for part in header.all_parts() {
-        let [start, len] = part?;
-        if len == 0 {
-            continue;
-        }
-        let read = user::fill_in_parts(start, len as usize, |out, done| {
-            Ok(transfer::read_part(number, out, waits && total + done == 0)?)
+fn read_stream(number: c_int, header: &Header, waits: bool, stays: bool) -> Result<usize, Errno> {
+    const MOST: usize = 64 * 1024;
+    let len = header.len()?;
+    if let Some(Ok([start, only])) = header.all_parts().next().filter(|_| header.part_count == 1 && !stays) {
+        return user::fill_in_parts(start, only as usize, |out, done| {
+            Ok(transfer::read_part(number, out, waits && done == 0)?)
         });
-        match read {
-            Ok(moved) => {
-                total += moved;
-                if (moved as u64) < len || own::has_read_file(number) {
-                    break;
-                }
-            }
-            Err(error) if total == 0 => return Err(error),
-            Err(_) => break,
-        }
     }
-    Ok(total)
+    let mut data = Vec::new();
+    data.try_reserve_exact(len.min(MOST)).map_err(|_| ENOMEM)?;
+    data.resize(len.min(MOST), 0);
+    let read = if stays { transfer::look } else { transfer::read_part };
+    let len = read(number, &mut data, waits)?;
+    header.scatter(&data[..len])
 }
 
-fn read_datagram(number: c_int, header: &Header, waits: bool) -> Result<(usize, Place, bool), Errno> {
-    let datagram = own::receive_datagram(number, waits).ok_or(EBADF)?.map_err(|refusal| match refusal {
-        Refusal::TryAgain => EAGAIN,
-        _ => EBADF,
-    })?;
-    let mut rest = &datagram.data[..];
-    for part in header.all_parts() {
-        let [start, len] = part?;
-        let (now, later) = rest.split_at((len as usize).min(rest.len()));
-        write(start, now)?;
-        rest = later;
+fn read_datagram(number: c_int, header: &Header, waits: bool, stays: bool) -> Result<(usize, Place, bool), Errno> {
+    let datagram = transfer::receive_datagram(number, waits, stays)?;
+    let len = header.scatter(&datagram.data)?;
+    Ok((len, (datagram.from, datagram.from_port), len < datagram.data.len()))
+}
+
+impl Header {
+    fn put_files(&self, flags: u64, mut next: impl FnMut() -> Option<c_int>) -> Result<(), Errno> {
+        const NUMBER: u64 = size_of::<c_int>() as u64;
+        let has_room = self.control != 0
+            && self.control_len >= CONTROL_HEADER + NUMBER
+            && user::prepare_write(self.control, self.control_len);
+        let most = if has_room { (self.control_len - CONTROL_HEADER) / NUMBER } else { 0 };
+        let mut count = 0;
+        while count < most
+            && let Some(file) = next()
+        {
+            if flags & CLOSE_AT_EXEC != 0 {
+                set_ends_at_exec(file, true);
+            }
+            write(self.control + CONTROL_HEADER + count * NUMBER, &file.to_le_bytes())?;
+            count += 1;
+        }
+        let len = if count > 0 { CONTROL_HEADER + count * NUMBER } else { 0 };
+        if count > 0 {
+            user::write_words(self.control, &[len, FILES]).then_some(()).ok_or(EFAULT)?;
+        }
+        self.write(40, &len.to_le_bytes())
     }
-    Ok((datagram.data.len() - rest.len(), (datagram.from, datagram.from_port), !rest.is_empty()))
 }
 
 fn receive_files(number: c_int, header: &Header, flags: u64) -> Result<bool, Errno> {
-    const CLOSE_AT_EXEC: u64 = 0x4000_0000;
-    const NUMBER: u64 = size_of::<c_int>() as u64;
-    let has_room = header.control != 0
-        && header.control_len >= CONTROL_HEADER + NUMBER
-        && user::prepare_write(header.control, header.control_len);
-    let most = if has_room { (header.control_len - CONTROL_HEADER) / NUMBER } else { 0 };
-    let mut count = 0;
-    while count < most
-        && let Some(file) = own::take_read_file(number)
-    {
-        if flags & CLOSE_AT_EXEC != 0 {
-            set_ends_at_exec(file, true);
-        }
-        write(header.control + CONTROL_HEADER + count * NUMBER, &file.to_le_bytes())?;
-        count += 1;
-    }
-    let len = if count > 0 { CONTROL_HEADER + count * NUMBER } else { 0 };
-    if count > 0 {
-        user::write_words(header.control, &[len, FILES]).then_some(()).ok_or(EFAULT)?;
-    }
-    header.write(40, &len.to_le_bytes())?;
+    header.put_files(flags, || own::take_read_file(number))?;
     let are_cut = own::has_read_file(number);
     own::drop_read_files(number);
     Ok(are_cut)
 }
 
 fn receive_answer(number: c_int, header: &Header, flags: u64, waits: bool) -> Result<usize, Errno> {
-    const WAS_CUT: u32 = 0x20;
     let answer = next_answer(number, flags, waits)?;
-    let mut rest = &answer[..];
-    for part in header.all_parts() {
-        let [start, len] = part?;
-        let (now, later) = rest.split_at((len as usize).min(rest.len()));
-        write(start, now)?;
-        rest = later;
-    }
+    let len = header.scatter(&answer)?;
     if header.name != 0 && header.name_len >= NETLINK_SIZE {
         write(header.name, &netlink_address(0))?;
         header.write(8, &NETLINK_SIZE.to_le_bytes())?;
     }
     header.write(40, &0u64.to_le_bytes())?;
-    header.write(48, &(if rest.is_empty() { 0 } else { WAS_CUT }).to_le_bytes())?;
-    Ok(if flags & WHOLE_LENGTH != 0 { answer.len() } else { answer.len() - rest.len() })
+    header.write(48, &flags_of(flags, len < answer.len(), false).to_le_bytes())?;
+    Ok(if flags & WHOLE_LENGTH != 0 { answer.len() } else { len })
 }
 
 fn receive_one(number: c_int, header: &Header, flags: u64) -> Result<usize, Errno> {
-    const FILES_WERE_CUT: u32 = 0x8;
-    const DATA_WAS_CUT: u32 = 0x20;
     const NOWHERE: Place = (net::Address([0; 4]), 0);
     if is_netlink(number) {
         return receive_answer(number, header, flags, flags & JUST_TRIES == 0);
     }
-    let mut has_room = false;
-    for part in header.all_parts() {
-        has_room |= part?[1] > 0;
+    if own::mailbox(number).is_some() {
+        return receive_message(number, header, flags);
     }
-    if !has_room {
+    if header.len()? == 0 {
         return Err(EINVAL);
     }
-    let waits = flags & JUST_TRIES == 0;
+    let (waits, stays) = (flags & JUST_TRIES == 0, flags & PEEKS != 0);
     let (len, from, is_cut) = if has_datagrams(number) {
-        read_datagram(number, header, waits)?
+        read_datagram(number, header, waits, stays)?
     } else {
         own::drop_read_files(number);
-        (read_parts(number, header, waits)?, NOWHERE, false)
+        (read_stream(number, header, waits, stays)?, NOWHERE, false)
     };
     if header.name != 0 && user::write(header.name, &internet_address(from)) {
         header.write(8, &INTERNET_SIZE.to_le_bytes())?;
     }
     let are_files_cut = receive_files(number, header, flags)?;
-    let cut = if is_cut { DATA_WAS_CUT } else { 0 } | if are_files_cut { FILES_WERE_CUT } else { 0 };
-    header.write(48, &cut.to_le_bytes())?;
+    header.write(48, &flags_of(flags, is_cut, are_files_cut).to_le_bytes())?;
     Ok(len)
 }
 

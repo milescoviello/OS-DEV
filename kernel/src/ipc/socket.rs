@@ -176,6 +176,10 @@ pub fn listen(path: &[u8]) -> Option<usize> {
     Some(slot)
 }
 
+pub fn is_listened_on(path: &[u8]) -> bool {
+    ALL.lock().listeners.iter().flatten().any(|listener| listener.path.as_bytes() == path)
+}
+
 pub fn stop_listening(index: usize) -> Option<()> {
     let mut all = ALL.lock();
     let mut listener = all.listeners.get_mut(index)?.take()?;
@@ -243,12 +247,23 @@ pub fn send(number: c_int, bytes: &[u8], wait: Wait) -> Step {
 }
 
 pub fn receive(number: c_int, out: &mut [u8], wait: Wait) -> Step {
+    take(number, out, wait, false)
+}
+
+pub fn look(number: c_int, out: &mut [u8], wait: Wait) -> Step {
+    take(number, out, wait, true)
+}
+
+fn take(number: c_int, out: &mut [u8], wait: Wait, stays: bool) -> Step {
     with(number, FAILED, |own, peer| {
         own.readers.leave();
         if own.is_closed {
             return FAILED;
         }
         if !own.incoming.is_empty() {
+            if stays {
+                return Step::Done(Ok(own.incoming.look(out)));
+            }
             let len = own.take(out);
             if len > 0 {
                 peer.writers.wake();

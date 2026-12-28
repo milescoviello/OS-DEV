@@ -1,5 +1,6 @@
 pub mod ahci;
 pub mod ata;
+pub mod blocks;
 pub mod boot_volume;
 pub mod cache;
 pub mod cd;

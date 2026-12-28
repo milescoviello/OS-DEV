@@ -80,7 +80,8 @@ fn send(id: u8, command: u32) {
 }
 
 pub fn start_cpu(id: u8, page: u32, is_up: impl Fn() -> bool) -> bool {
-    const TRIES: u32 = 100;
+    /// The host of a virtual machine can have much else to do.
+    const TRIES: u32 = 5000;
     let send = |command| {
         send(id, command);
         wait_until_sent(u32::MAX);

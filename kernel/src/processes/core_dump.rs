@@ -4,7 +4,7 @@ use core::ops::Range;
 use super::Process;
 use super::limits::{self, Limit};
 use crate::cpu::Registers;
-use crate::mappings::{self, STACK, heap::HEAP};
+use crate::mappings::{self, heap, layout::Layout};
 use crate::memory::{PAGE, tables, window};
 use crate::{files, log};
 
@@ -100,13 +100,14 @@ fn build(regions: &[Region], registers: &Registers, root: u64) -> Option<Vec<u8>
 
 pub fn write(process: Process, registers: &Registers) -> Option<()> {
     let stack = registers.rsp & !(PAGE - 1);
-    let stack = STACK.contains(&stack).then_some(stack..STACK.end);
-    let heap = Some(HEAP.start..process.heap_end()).filter(|heap| !heap.is_empty());
+    let whole_stack = &Layout::of(process).stack;
+    let stack = whole_stack.contains(&stack).then_some(stack..whole_stack.end);
+    let heap = Some(heap::range(process)).filter(|heap| !heap.is_empty() && !process.is_linux());
     let mut regions = Vec::new();
     regions.try_reserve_exact(2 + mappings::count(process)).ok()?;
     regions.extend(stack.into_iter().chain(heap));
     mappings::for_each_range(process, |range| {
-        if regions.len() < regions.capacity() {
+        if regions.len() < regions.capacity() && !whole_stack.contains(&range.start) {
             regions.push(range);
         }
     });

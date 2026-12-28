@@ -15,7 +15,7 @@ use core::sync::atomic::Ordering::Relaxed;
 
 use alloc::vec::Vec;
 
-use crate::cpu::{self, fault, fpu, gdb, interrupt, io_apic, lockup, segments, start as other_cpus};
+use crate::cpu::{self, fault, fpu, gdb, hardware_watch, interrupt, io_apic, lockup, segments, start as other_cpus};
 use crate::display::{self, virtio_gpu, vmware};
 use crate::files;
 use crate::input::{keyboard, mouse};
@@ -150,6 +150,7 @@ fn stop_for_debugging(options: &Options) {
         trial::begin(seconds);
     }
     if options.watchdog {
+        hardware_watch::start();
         fault::restart_after_panic();
     }
     if gdb::is_armed() {

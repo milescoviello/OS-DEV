@@ -10,11 +10,12 @@ use super::time::now_seconds;
 use super::{Arguments, calls};
 use crate::descriptors::programs::{self as open_files, Sort, set_ends_at_exec, set_waits};
 use crate::files::open_path::to_link_itself;
-use crate::files::{self, Path, binds, directory};
+use crate::files::{self, Path, binds, directory, shared_pages};
 use crate::processes::capabilities::Capability::{ChangeRoot, IgnorePermissions};
 use crate::processes::identity::{self, READ, RUN, WRITE};
 use crate::processes::trace::may_look_into;
 use crate::processes::{Process, enter_directory, names};
+use crate::storage::blocks;
 use crate::{log, user};
 
 const NO_FOLLOW: u64 = 0x100;
@@ -200,6 +201,39 @@ fn change_times(a: &Arguments) -> Result<(), Errno> {
     files::set_times(path.bytes(), read, modified).map_err(|_| ENOENT)
 }
 
+fn change_times_as_before(a: &Arguments, path: &Path, times_at: usize, parts: i64) -> Result<(), Errno> {
+    let now = now_seconds();
+    let [read, modified] = match a.has(times_at) {
+        false => [now; 2],
+        true if parts == 0 => a.read::<[i64; 2]>(times_at)?,
+        true => {
+            let times = a.read::<[[i64; 2]; 2]>(times_at)?;
+            times.iter().all(|[_, part]| (0..parts).contains(part)).then_some(()).ok_or(EINVAL)?;
+            times.map(|[seconds, _]| seconds)
+        }
+    };
+    if a.has(times_at) || check_path(a.process()?, path, WRITE).is_err() {
+        check_owner(a.process()?, path)?;
+    }
+    files::set_times(path.bytes(), u32::try_from(read).ok(), u32::try_from(modified).ok()).map_err(|_| ENOENT)
+}
+
+fn list_as_before(a: &Arguments) -> Result<usize, Errno> {
+    const LENGTH: usize = 16;
+    const KIND: usize = 18;
+    let room = a.word(2) as u32 as usize;
+    a.can_fill(1, room)?;
+    let mut records = open_files::next_records(a.int(0), room).ok_or(EBADF)?.ok_or(ENOTDIR)?;
+    let mut rest = &mut records[..];
+    while rest.len() > KIND {
+        let len = usize::from(u16::from_le_bytes([rest[LENGTH], rest[LENGTH + 1]]));
+        let (record, after) = rest.split_at_mut_checked(len).ok_or(EIO)?;
+        record[KIND..].rotate_left(1);
+        rest = after;
+    }
+    if user::write(a.word(1), &records) { Ok(records.len()) } else { Err(EFAULT) }
+}
+
 fn enter(a: &Arguments, path: &Path, error: Errno) -> Result<(), Errno> {
     let resolved = binds::resolve(path.bytes()).map_err(|_| error)?;
     if status(path, true).is_ok_and(|status| status.is_directory()) {
@@ -366,14 +400,18 @@ fn own_flags(flags: u64) -> c_int {
 }
 
 fn check_open(process: Process, path: &Path, flags: u64) -> Result<(), Errno> {
-    if flags & ONLY_THE_PLACE != 0 || identity::can(process, IgnorePermissions) {
+    let changes = flags & (WRITE_ONLY | READ_AND_WRITE | TRUNCATE) != 0;
+    if flags & ONLY_THE_PLACE != 0 || identity::can(process, IgnorePermissions) && !changes {
         return Ok(());
     }
     if status(path, true).is_err() {
         return if flags & CREATE != 0 { check_new(process, path) } else { Err(ENOENT) };
     }
+    if changes && path.bytes().strip_prefix(b"/dev/").is_some_and(blocks::is_name) {
+        return Err(EPERM);
+    }
     let reads = if flags & (WRITE_ONLY | READ_AND_WRITE) == WRITE_ONLY { 0 } else { READ };
-    let writes = if flags & (WRITE_ONLY | READ_AND_WRITE | TRUNCATE) == 0 { 0 } else { WRITE };
+    let writes = if changes { WRITE } else { 0 };
     check_path(process, path, reads | writes)
 }
 
@@ -442,6 +480,34 @@ fn create(a: &Arguments) -> Result<c_int, Errno> {
 
 fn open(a: &Arguments, directory: i32, name_at: usize) -> Result<c_int, Errno> {
     open_as(a, directory, &a.text(name_at)?, a.word(name_at + 1), a.word(name_at + 2))
+}
+
+fn open_in_a_way(a: &Arguments) -> Result<c_int, Errno> {
+    const LEN: u64 = 24;
+    const NO_LINKS: u64 = 4;
+    const STAYS_BELOW: u64 = 8;
+    if a.word(3) < LEN {
+        return Err(EINVAL);
+    }
+    let [flags, permissions, way] = a.read::<[u64; 3]>(2)?;
+    let (directory, name) = (a.int(0), a.text(1)?);
+    if way & !(NO_LINKS | STAYS_BELOW) != 0 || permissions & !0o7777 != 0 {
+        return Err(EINVAL);
+    }
+    if way != 0 {
+        let process = a.process()?;
+        let path = paths::translate_at(process, directory, &name)?;
+        let (named, settled) = (paths::without_ups(path.clone())?, paths::without_links(path)?);
+        if way & NO_LINKS != 0 && named.bytes() != settled.bytes() {
+            return Err(ELOOP);
+        }
+        let start = paths::without_links(paths::translate_at(process, directory, b".")?)?;
+        let is_below = settled.bytes().strip_prefix(start.bytes()).is_some_and(|rest| matches!(rest, [] | [b'/', ..]));
+        if way & STAYS_BELOW != 0 && (name.starts_with(b"/") || !is_below) {
+            return Err(EXDEV);
+        }
+    }
+    open_as(a, directory, &name, flags, permissions)
 }
 
 fn open_as(a: &Arguments, directory: i32, name: &[u8], flags: u64, permissions: u64) -> Result<c_int, Errno> {
@@ -534,14 +600,19 @@ calls! {
     truncate 76 |a| => {
         let path = a.path(0)?;
         check_path(a.process()?, &path, WRITE)?;
-        files::resize(path.bytes(), a.word(1)).map_err(|_| ENOENT)?;
+        shared_pages::resize(path.bytes(), a.word(1)).map_err(|_| ENOENT)?;
     };
     creat 85 |a| => create(a)?;
     chroot 161 |a| => change_root(a)?;
     statfs 137 |a| => volume_status(a, &a.path(0)?)?;
     fstatfs 138 |a| => volume_status(a, &open_files::path_of(a.int(0)).ok_or(EBADF)?)?;
+    getdents 78 |a| => list_as_before(a)?;
+    utime 132 |a| => change_times_as_before(a, &paths::behind_descriptor(a.path(0)?), 1, 0)?;
+    utimes 235 |a| => change_times_as_before(a, &paths::behind_descriptor(a.path(0)?), 1, 1_000_000)?;
+    futimesat 261 |a| => change_times_as_before(a, &paths::behind_descriptor(a.path_at(0, 1)?), 2, 1_000_000)?;
     getdents64 217 |a| => list(a)?;
     openat 257 |a| => open(a, a.int(0), 1)?;
+    openat2 437 |a| => open_in_a_way(a)?;
     mkdirat 258 |a| => make_directory(a.process()?, &a.path_at(0, 1)?, a.word(2))?;
     newfstatat 262 |a| => { a.can_write::<Stat>(2)?; a.write(2, status_at(a, 3)?.stat())? };
     unlinkat 263 |a| => unlink_at(a)?;

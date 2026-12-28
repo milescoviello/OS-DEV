@@ -3,18 +3,77 @@ use alloc::vec::Vec;
 use super::errors::*;
 use super::permissions::check_can;
 use super::{Arguments, calls};
+use crate::files;
+use crate::lock::Lock;
 use crate::memory::frames;
-use crate::processes::capabilities::Capability::RaiseLimits;
+use crate::processes::capabilities::Capability::{Administer, RaiseLimits};
 use crate::processes::limits::{self, NotSet};
 use crate::processes::{Process, identity};
 use crate::task::thread_pointer;
 use crate::{cpu, random, task, timer, user};
 
+const LONGEST_NAME: usize = 64;
+
+static NAME: Lock<Name> = Lock::new(Name::of(b"osdev"));
+static DOMAIN: Lock<Name> = Lock::new(Name::of(b"(none)"));
+
+#[derive(Clone, Copy)]
+struct Name {
+    bytes: [u8; LONGEST_NAME],
+    len: usize,
+}
+
+const HEAD_OF_LOCKS: u64 = 24;
+
+impl Name {
+    const fn of(text: &[u8]) -> Self {
+        let mut bytes = [0; LONGEST_NAME];
+        bytes.split_at_mut(text.len()).0.copy_from_slice(text);
+        Self { bytes, len: text.len() }
+    }
+}
+
+pub fn host_name() -> Vec<u8> {
+    let name = *NAME.lock();
+    name.bytes[..name.len].to_vec()
+}
+
+fn rename_machine(a: &Arguments, name: &Lock<Name>) -> Result<(), Errno> {
+    check_can(a.process()?, Administer)?;
+    let len = usize::try_from(a.int(1)).ok().filter(|&len| len <= LONGEST_NAME).ok_or(EINVAL)?;
+    *name.lock() = Name::of(&a.input(0, len)?);
+    Ok(())
+}
+
+fn read_log(a: &Arguments) -> Result<usize, Errno> {
+    const READ_ALL: i32 = 3;
+    const SIZE: i32 = 10;
+    const MOST: usize = 1 << 18;
+    match a.int(0) {
+        READ_ALL => {
+            let mut text = Vec::new();
+            text.try_reserve_exact(a.len(2).min(MOST)).map_err(|_| ENOMEM)?;
+            text.resize(a.len(2).min(MOST), 0);
+            let len = files::read_once(b"/proc/kmsg", &mut text).map_err(|_| EIO)?;
+            if user::write(a.word(1), &text[..len]) { Ok(len) } else { Err(EFAULT) }
+        }
+        SIZE => Ok(MOST),
+        _ => Err(EINVAL),
+    }
+}
+
 fn describe_system(a: &Arguments) -> Result<(), Errno> {
     const FIELD: usize = 65;
-    const FIELDS: [&[u8]; 6] =
-        [b"Linux", b"osdev", b"6.1.0", b"OS-DEV (from-scratch kernel, Linux ABI layer)", b"x86_64", b"(none)"];
-    let fields = FIELDS.map(|text| {
+    let (name, domain) = (*NAME.lock(), *DOMAIN.lock());
+    let fields: [&[u8]; 6] = [
+        b"Linux",
+        &name.bytes[..name.len],
+        b"6.1.0",
+        b"OS-DEV (from-scratch kernel, Linux ABI layer)",
+        b"x86_64",
+        &domain.bytes[..domain.len],
+    ];
+    let fields = fields.map(|text| {
         let mut field = [0u8; FIELD];
         field[..text.len()].copy_from_slice(text);
         field
@@ -108,8 +167,19 @@ fn change_personality(a: &Arguments) -> Result<u64, Errno> {
     Ok(before.into())
 }
 
+fn list_of_locks(a: &Arguments) -> Result<u64, Errno> {
+    let (process, id) = (a.process()?, a.int(0));
+    let id = if id == 0 { task::id() } else { id };
+    process
+        .with_tasks(|mut tasks| Iterator::find(&mut tasks, |task| task.id == id).map(|task| task.robust))
+        .ok_or(ESRCH)
+}
+
 calls! {
     uname 63 |a| => describe_system(a)?;
+    syslog 103 |a| => read_log(a)?;
+    sethostname 170 |a| => rename_machine(a, &NAME)?;
+    setdomainname 171 |a| => rename_machine(a, &DOMAIN)?;
     sysinfo 99 |a| => describe_memory(a)?;
     personality 135 |a| => change_personality(a)?;
     arch_prctl 158 |a| => use_thread_register(a)?;
@@ -117,7 +187,11 @@ calls! {
     sched_getaffinity 204 |a| => cpus(a)?;
     ioprio_set 251 |_a| => ();
     ioprio_get 252 |_a| => 2 << 13 | 4;
-    set_robust_list 273 |_a| => ();
+    set_robust_list 273 |a| => {
+        if a.word(1) != HEAD_OF_LOCKS { return Err(EINVAL) };
+        task::set_robust_list(a.word(0));
+    };
+    get_robust_list 274 |a| => { a.write(1, list_of_locks(a)?)?; a.write(2, HEAD_OF_LOCKS)? };
     getrlimit 97 |a| => a.write(1, limits::both(a.process()?, a.int(0)).ok_or(EINVAL)?)?;
     setrlimit 160 |a| => {
         let (process, new) = (a.process()?, a.read::<[u64; 2]>(1)?);

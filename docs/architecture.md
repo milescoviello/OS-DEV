@@ -35,19 +35,23 @@ self-test), `gdbstub` (wait for GDB).
 
 | Address | Use |
 |---|---|
-| `0x40000000` | Program image |
-| `0x48000000` | Program heap |
-| `0x50000000` | Program stack, with a guard page |
-| `0xB0000000` | Linux dynamic linker |
-| `0x100000000` | `mmap` area |
+| `0x40000000` | Native program |
+| `0x48000000` | Its heap |
+| `0x50000000` | Its stack, with a guard page |
+| `0x80000000` | The time, for native programs |
+| `0x100000000` | Its `mmap` area |
+| `0x555555554000` | Linux program, with its heap behind it |
+| `0x7F0010000000` | Linux dynamic linker |
+| `0x7F001E000000` | Linux stack |
+| `0x7F0020000000` | Linux `mmap` area |
 | `0xFFFF800000000000` | All physical memory |
 | `0xFFFF900000000000` | Kernel heap |
 | `0xFFFF903000000000` | Memory files |
 | `0xFFFF904000000000` | Kernel stacks, with guard pages |
 | `0xFFFFFFFF80000000` | Kernel image |
 
-Fixed-address Linux programs load where they ask to, below 1 GiB. `mmap` with a fixed address reaches everything below
-2 GiB that is not in this table.
+Linux programs that cannot move load where they ask to. With a fixed address they can map anything above 64 KiB, which
+the sanitizers of compilers need.
 
 ## Tasks and system calls
 
@@ -56,12 +60,13 @@ tasks go first. Each task has its own kernel stack, 16 KiB unless it asks for mo
 
 Programs written for this system use `int 0x80` (`kernel/src/native_calls.rs`). Linux programs use the `syscall`
 instruction (`kernel/src/linux_calls.rs`), so the two number spaces never mix. Both end up in the same process, file and
-memory code.
+memory code. For a Linux program `int 0x80` is a bad instruction: the native calls do not know users.
 
 A program starts as root, like everything that runs in the kernel. A Linux program can become another user, by itself or
 through a set-user-ID program such as `sudo`. From then on `kernel/src/linux_calls/permissions.rs` checks its files, its
 signals, whom it traces and the first 1024 ports, by the capabilities that Linux has for them. A program that changed
-its root still finds `/proc`, `/dev` and `/sys` there. Shared memory in `/dev/shm` has no owner yet.
+its root still finds `/proc`, `/dev` and `/sys` there. Shared memory in `/dev/shm` has no owner yet. A program can also
+give up calls with seccomp (`kernel/src/linux_calls/filters.rs`), as browsers do for their sandbox.
 
 ## Desktop
 

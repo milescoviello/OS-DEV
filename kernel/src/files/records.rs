@@ -10,6 +10,7 @@ const ALIGN: usize = 8;
 const DIRECTORY: u8 = 4;
 pub const FILE: u8 = 8;
 pub const DEVICE: u8 = 2;
+pub const BLOCKS: u8 = 6;
 pub const LINK: u8 = 10;
 
 fn add_record(records: &mut Vec<u8>, [inode, next]: [u64; 2], kind: u8, name: &[u8], room: usize) -> Option<()> {

@@ -112,6 +112,13 @@ fn read_some(file: &mut File) -> Vec<u8> {
     bytes[..len].to_vec()
 }
 
+fn check_names(report: &mut Report) {
+    let kinds = ["/dev/ptmx", "/dev/tty", "/dev/null"].map(|path| {
+        std::fs::metadata(path).is_ok_and(|found| std::os::unix::fs::FileTypeExt::is_char_device(&found.file_type()))
+    });
+    report.check_eq(kinds, [true; 3], "the devices that programs open have a status");
+}
+
 fn check_lines(report: &mut Report) {
     const LEAST: usize = 17 + 6;
     const TIME: usize = 17 + 5;
@@ -158,6 +165,7 @@ fn check_lines(report: &mut Report) {
 
 pub fn lxpty(_: &[String]) -> i32 {
     let mut report = Report::new("LXPTY");
+    check_names(&mut report);
     check_lines(&mut report);
     let [mut master, mut slave] = open_terminal();
     let mut bytes = [0; 8];

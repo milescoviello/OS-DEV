@@ -2,7 +2,7 @@ use alloc::vec::Vec;
 use core::sync::atomic::{AtomicU64, Ordering::*};
 
 use super::*;
-use crate::files::{self, Error, Path};
+use crate::files::{self, Error, Path, shared_pages};
 use crate::lock::with_interrupts;
 use crate::memory::tables::{self, DIRTY, PRESENT};
 use crate::memory::window;
@@ -31,7 +31,7 @@ impl Changed<'_> {
         // SAFETY: the page stays mapped while the space is locked, and programs change it only byte by byte.
         let data = unsafe { core::slice::from_raw_parts(window::<u8>(frame), len as usize) };
         if self.whole.is_none() {
-            match files::write_at(self.path.bytes(), offset, data) {
+            match shared_pages::save_at(self.path.bytes(), offset, data) {
                 Err(Error::Unsupported) if self.size <= LARGEST_REWRITTEN => {
                     self.whole = Some(read_whole(self.path, self.size)?);
                 }

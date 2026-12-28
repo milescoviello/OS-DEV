@@ -4,10 +4,11 @@ use core::fmt::{self, Write};
 use core::ops::Range;
 use core::sync::atomic::Ordering::Relaxed;
 
+use super::super::binds;
 use super::kernel::{Text, WaitsIn};
 use super::window::Window;
 use crate::cpu::Registers;
-use crate::mappings::STACK;
+use crate::mappings::layout::Layout;
 use crate::memory::space;
 use crate::memory::space::WorkingSet;
 use crate::processes::identity::{self, Identity};
@@ -68,6 +69,33 @@ pub fn print_mounts(out: &mut impl Write, mounts: &str) -> fmt::Result {
     let Some((name, (major, minor))) = storage::names::of_volume(ROOT) else { return out.write_str(mounts) };
     let mounts = mounts.replace("/dev/sda2", &format!("/dev/{name}"));
     out.write_str(&mounts.replace(" 8:1 ", &format!(" {major}:{minor} ")))
+}
+
+pub fn print_all_mounts(out: &mut impl Write) -> fmt::Result {
+    print_mounts(out, MOUNTS)?;
+    print_mounted(out)
+}
+
+fn seen(path: &[u8]) -> Text<'_> {
+    Text(path.strip_prefix(b"/disk2").filter(|rest| rest.starts_with(b"/")).unwrap_or(path))
+}
+
+fn print_mounted(out: &mut impl Write) -> fmt::Result {
+    binds::mounted().iter().try_for_each(|mounted| {
+        let how = if mounted.is_read_only { "ro" } else { "rw" };
+        let (source, target) = (seen(mounted.source.bytes()), seen(mounted.to.bytes()));
+        writeln!(out, "{source} {target} {} {how},relatime 0 0", mounted.kind)
+    })
+}
+
+fn print_mounted_with_numbers(out: &mut impl Write) -> fmt::Result {
+    const FIRST: usize = 20;
+    (FIRST..).zip(binds::mounted()).try_for_each(|(number, mounted)| {
+        let how = if mounted.is_read_only { "ro" } else { "rw" };
+        let (source, target) = (seen(mounted.source.bytes()), seen(mounted.to.bytes()));
+        write!(out, "{number} 15 0:{number} / {target} {how},relatime - ")?;
+        writeln!(out, "{} {source} {how}", mounted.kind)
+    })
 }
 
 pub fn has(file: &[u8]) -> bool {
@@ -347,7 +375,7 @@ impl Process {
         let arguments = self.process.first_stack() + WORD;
         let variables = arguments + (word(arguments - WORD).min(PAGE) + 1) * WORD;
         let first = [arguments, variables].map(word);
-        if !first.into_iter().all(|text| STACK.contains(&text)) {
+        if !first.into_iter().all(|text| Layout::of(self.process).stack.contains(&text)) {
             return Ok(());
         }
         choose(first).map_while(byte).try_for_each(|byte| out.add(&[byte]))
@@ -367,8 +395,11 @@ impl Process {
             b"cwd" => writeln!(out, "{}", Text(&names(process).directory.get())),
             b"exe" => writeln!(out, "{}", Text(&names(process).path.get())),
             b"root" => writeln!(out, "/"),
-            b"mountinfo" => print_mounts(out, MOUNTS_WITH_NUMBERS),
-            b"mounts" => print_mounts(out, MOUNTS),
+            b"mountinfo" => {
+                print_mounts(out, MOUNTS_WITH_NUMBERS)?;
+                print_mounted_with_numbers(out)
+            }
+            b"mounts" => print_all_mounts(out),
             b"cgroup" => writeln!(out, "0::/"),
             b"wss" => working_set(out, self.id, &self.pages()),
             b"oom_score" => writeln!(out, "{}", memory_use::score(process).unwrap_or(0).max(0)),
@@ -384,7 +415,9 @@ impl Process {
             b"smaps" => mappings::print_usage(process, out),
             b"pagemap" => mappings::print_pages(process, out),
             b"fd" => descriptors::print_all(process, out),
-            b"cmdline" if process.is_linux() => self.texts_at_start(out, |[arguments, _]| arguments..STACK.end),
+            b"cmdline" if process.is_linux() => {
+                self.texts_at_start(out, |[arguments, _]| arguments..Layout::of(process).stack.end)
+            }
             b"cmdline" => self.command(out),
             b"environ" if process.is_linux() => self.texts_at_start(out, |[arguments, variables]| variables..arguments),
             b"environ" => Ok(()),

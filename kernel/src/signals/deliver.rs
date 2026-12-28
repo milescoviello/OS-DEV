@@ -355,6 +355,16 @@ pub fn wait_for_one(now: &mut Registers) -> i64 {
     wait_with_mask(now, own_task().map_or(0, |task| task.sig_blocked))
 }
 
+pub fn deliver_for_call(now: &mut Registers, signal: i32, code: i32, number: u32) -> bool {
+    let (Some(process), Some(task), Some(signal)) = (Process::current(), own_task(), Signal::new(signal)) else {
+        return false;
+    };
+    (task.lx_fault_addr, task.lx_fault_code, task.lx_fault_signo) = (now.rip, code, signal.number());
+    (task.lx_fault_err, task.lx_fault_trapno, task.lx_fault_cr2) = (0, 0, 0);
+    (task.lx_fault_number, task.lx_fault_valid) = (number, 1);
+    enter_handler(process, task, now, signal)
+}
+
 pub fn deliver_for_fault(now: &mut Registers, page_address: u64) -> bool {
     let signal = signal_of_fault(now, page_address).unwrap_or(BAD_ACCESS);
     let (Some(process), Some(task)) = (Process::current(), own_task()) else { return false };

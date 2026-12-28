@@ -23,6 +23,7 @@ fn copy(child: Process, parent: Process) -> Option<()> {
     let (own, of) = (child.0, parent.0);
     own.is_linux.store(of.is_linux.load(Relaxed), Relaxed);
     own.runs_program_of_parent.store(true, Relaxed);
+    own.has_filters.store(of.has_filters.load(Relaxed), Relaxed);
     for (number, from) in [
         (&own.group, &of.group),
         (&own.session, &of.session),
@@ -33,8 +34,12 @@ fn copy(child: Process, parent: Process) -> Option<()> {
     }
     own.umask.store(of.umask.load(Relaxed), Relaxed);
     child.set_personality(parent.personality());
-    for (number, from) in [(&own.heap_end, &of.heap_end), (&own.entry, &of.entry), (&own.first_stack, &of.first_stack)]
-    {
+    for (number, from) in [
+        (&own.heap_start, &of.heap_start),
+        (&own.heap_end, &of.heap_end),
+        (&own.entry, &of.entry),
+        (&own.first_stack, &of.first_stack),
+    ] {
         number.store(from.load(Relaxed), Relaxed);
     }
     own.shown_in.store(of.shown_in.load(Relaxed), Relaxed);
@@ -46,7 +51,8 @@ fn add_task(child: Process, start: Registers) -> Option<&'static mut Task> {
     let new = threads::add_task(child, start)?;
     // SAFETY: the running task stays while it runs.
     let own = unsafe { &*task::current() };
-    (new.sig_blocked, new.robust) = (own.sig_blocked, own.robust);
+    new.sig_blocked = own.sig_blocked;
+    new.robust = if child.is_linux() { 0 } else { own.robust };
     (new.fs_base, new.gs_base) = (own.fs_base, own.gs_base);
     (new.sig_alt_base, new.sig_alt_size) = (own.sig_alt_base, own.sig_alt_size);
     task::float_state::copy_own(new);

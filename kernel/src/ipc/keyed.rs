@@ -7,7 +7,7 @@ use crate::processes::Process;
 use crate::processes::capabilities::Capability::ActAsOwner;
 use crate::processes::identity::{self, Identity, READ, WRITE};
 use crate::task::{self, Task};
-use crate::timer::{self, clock_chip};
+use crate::timer::{Deadline, clock_chip};
 use crate::wait::{Wait, Waiters, is_interrupted, wait_until_signal};
 
 pub const CREATES: c_int = 0o1000;
@@ -430,7 +430,7 @@ pub fn set(key: c_int, count: usize, flags: c_int) -> Result<c_int> {
     SETS.lock().find_or_add(key, flags, |known| count <= known.semaphores.len(), make)
 }
 
-fn change_until(id: c_int, wanted: u32, changes: &[Change], end_ms: u64) -> Result<()> {
+fn change_until(id: c_int, wanted: u32, changes: &[Change], end: Deadline) -> Result<()> {
     const LOOK_AGAIN_MS: u64 = 1;
     loop {
         match SETS.lock().get(id, wanted).map(|set| set.content.apply(changes)) {
@@ -439,7 +439,7 @@ fn change_until(id: c_int, wanted: u32, changes: &[Change], end_ms: u64) -> Resu
             Err(Refused::Wrong) => return Err(Refused::Removed),
             Err(refused) => return Err(refused),
         }
-        if timer::ms() >= end_ms {
+        if end.is_over() {
             return Err(Refused::TryAgain);
         }
         if is_interrupted() {
@@ -449,14 +449,14 @@ fn change_until(id: c_int, wanted: u32, changes: &[Change], end_ms: u64) -> Resu
     }
 }
 
-pub fn change(id: c_int, changes: &[Change], end_ms: Option<u64>) -> Result<()> {
+pub fn change(id: c_int, changes: &[Change], end: Option<Deadline>) -> Result<()> {
     let wanted = if changes.iter().any(|change| change.by != 0) { WRITE } else { READ };
     let highest = changes.iter().map(|change| change.place).max().ok_or(Refused::Wrong)?;
     if highest >= SETS.lock().get(id, wanted)?.content.semaphores.len() {
         return Err(Refused::TooLarge);
     }
-    if let Some(end_ms) = end_ms {
-        return change_until(id, wanted, changes, end_ms);
+    if let Some(end) = end {
+        return change_until(id, wanted, changes, end);
     }
     wait_for(&SETS, id, wanted, true, |set, wait| {
         set.waiting.leave();

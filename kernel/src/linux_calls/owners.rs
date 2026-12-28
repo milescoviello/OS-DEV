@@ -87,6 +87,9 @@ calls! {
     listxattr 194 |_a| => no_attributes()?;
     llistxattr 195 |_a| => no_attributes()?;
     flistxattr 196 |_a| => no_attributes()?;
+    removexattr 197 |_a| => no_attributes()?;
+    lremovexattr 198 |_a| => no_attributes()?;
+    fremovexattr 199 |_a| => no_attributes()?;
     chmod 90 |a| => change_permissions(a.process()?, &behind_descriptor(a.path(0)?), a.word(1))?;
     fchmod 91 |a| => change_permissions(a.process()?, &path_of(a.int(0)).ok_or(EBADF)?, a.word(1))?;
     chown 92 |a| => change_owner(a.process()?, &behind_descriptor(a.path(0)?), a.word(1), a.word(2))?;

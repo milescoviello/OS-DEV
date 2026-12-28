@@ -31,21 +31,23 @@ fn end_others(process: Process) {
     let id = task::id();
     threads::stop_others(process);
     wait::wait_for_threads(process);
+    threads::release_all_locks(process);
     threads::free_others(process);
     threads::become_main(process);
     tracees::threads_end(process, id);
 }
 
 /// The new program is complete, so nothing can fail once the old one is gone.
-fn replace(process: Process, loaded: Loaded, caller: &mut Registers) -> Option<()> {
+fn replace(process: Process, loaded: Loaded, caller: &mut Registers, is_linux: bool) -> Option<()> {
     *NEXT[process.slot()].lock() = Some(loaded);
     end_others(process);
     let loaded = NEXT[process.slot()].lock().take()?;
     *caller = first_registers(&loaded);
     process.0.entry.store(loaded.entry, Relaxed);
     process.0.first_stack.store(loaded.stack, Relaxed);
+    process.0.is_linux.store(is_linux, Relaxed);
+    process.start_heap(loaded.heap_start);
     let old_root = loaded.memory.give_to(process);
-    process.set_heap_end(0);
     task::change_tables(process.root());
     process.wait_for_visitors();
     space::destroy(old_root);
@@ -62,7 +64,7 @@ fn replace(process: Process, loaded: Loaded, caller: &mut Registers) -> Option<(
 
 pub fn native(process: Process, name: &[u8], argument: &[u8], caller: &mut Registers) -> Option<()> {
     let program = embedded::find(name).filter(|_| argument.len() < ROOM_FOR_ARGUMENT)?;
-    replace(process, load::native(program.image())?, caller)?;
+    replace(process, load::native(program.image())?, caller, false)?;
     names(process).change(program.title(), name, argument);
     Some(())
 }
@@ -78,11 +80,10 @@ pub fn linux(
 ) -> Option<()> {
     let loaded = load::linux(&File::open(path)?, &who, &slices(&arguments)?, &slices(&variables)?)?;
     drop((arguments, variables));
-    replace(process, loaded, caller)?;
+    replace(process, loaded, caller, true)?;
     identity::set(process, who);
     names(process).change(title, path, b"");
     task::rename(b"");
-    process.0.is_linux.store(true, Relaxed);
     process.0.runs_program_of_parent.store(false, Relaxed);
     Some(())
 }

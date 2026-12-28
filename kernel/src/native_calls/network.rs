@@ -47,14 +47,16 @@ fn receive_datagram(a: &Arguments) -> Option<usize> {
 }
 
 fn receive_from(a: &Arguments) -> Option<i64> {
-    let mut out = a.output(1, a.small_len(2)?)?;
+    let room = a.small_len(2)?;
+    a.can_fill(1, room)?;
     if a.has(3) {
         a.can_write::<Place>(3)?;
     }
-    match sockets::receive_from(a.int(0), &mut out, true)? {
-        Ok((len, from)) => {
-            out.give(len)?;
-            a.write_if_wanted(3, packed(from))?;
+    match transfer::receive_datagram(a.int(0), true, false) {
+        Ok(datagram) => {
+            let len = datagram.data.len().min(room);
+            user::write(a.word(1), &datagram.data[..len]).then_some(())?;
+            a.write_if_wanted(3, packed((datagram.from, datagram.from_port)))?;
             Some(len as i64)
         }
         Err(refusal) => Some(code(Err(refusal))),

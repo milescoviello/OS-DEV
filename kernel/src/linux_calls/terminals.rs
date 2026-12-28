@@ -1,12 +1,13 @@
 use core::ffi::c_int;
 
 use super::errors::*;
-use super::{Arguments, alsa, calls, camera, interfaces, sound, usb};
+use super::{Arguments, alsa, calls, camera, interfaces, mounts, sound, usb};
 use crate::descriptors::programs::{self as open_files, NoCount, Sort, set_ends_at_exec, set_waits, sort};
 use crate::ipc::terminal;
 use crate::ipc::terminal::settings::{SIZE as SETTINGS_SIZE, Settings};
 use crate::processes::Process;
 use crate::render_node;
+use crate::storage::blocks;
 use crate::window::console::{shown_size, waiting_keys};
 use crate::window::settings;
 
@@ -203,6 +204,12 @@ fn control(a: &Arguments) -> Result<c_int, Errno> {
     }
     if matches!(sort, Some(Sort::Mixer)) {
         return alsa::control_mixer(a);
+    }
+    if matches!(sort, Some(Sort::File))
+        && let Some(path) = open_files::path_of(number)
+        && let Some(name) = path.bytes().strip_prefix(b"/dev/").filter(|name| blocks::is_name(name))
+    {
+        return mounts::describe_disk(a, name).map(|()| 0);
     }
     match request {
         UNREAD => unread(a)?,

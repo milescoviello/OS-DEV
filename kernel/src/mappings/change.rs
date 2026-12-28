@@ -1,5 +1,6 @@
 use core::sync::atomic::{AtomicU32, Ordering::*};
 
+use super::layout::Layout;
 use super::unmap::drop_pages;
 use super::*;
 use crate::memory::space::swapped;
@@ -26,7 +27,7 @@ pub fn protect(process: Process, start: u64, len: u64, access: u8) -> Option<()>
     let range = aligned_range("mprotect", start, len)?;
     let mut space = space(process);
     let is_free = !space.ranges.within(&range).iter().any(|mapping| mapping.is_sealed) && !space.cuts_huge(&range);
-    (is_free && (space.ranges.is_covered(&range) || range.end <= AREA.end)).then_some(())?;
+    (is_free && (space.ranges.is_covered(&range) || range.end <= Layout::of(process).area.end)).then_some(())?;
     space.ranges.split_around(&range).ok()?;
     space.ranges.within_mut(&range).iter_mut().for_each(|mapping| mapping.access = access);
     let flags = page_flags(access);
@@ -226,7 +227,7 @@ pub fn resize(process: Process, start: u64, old_len: u64, new_len: u64, may_move
         return Some(start);
     }
     space.may_grow(process, new_len - old_len).then_some(())?;
-    if old.end == mapping.end && new_end <= AREA.end && space.ranges.grow(start, new_end).is_ok() {
+    if old.end == mapping.end && new_end <= Layout::of(process).area.end && space.ranges.grow(start, new_end).is_ok() {
         return Some(start);
     }
     may_move.then_some(())?;

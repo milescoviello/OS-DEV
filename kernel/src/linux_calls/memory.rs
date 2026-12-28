@@ -1,8 +1,10 @@
 use super::errors::*;
 use super::{Arguments, calls};
 use crate::descriptors::programs::{self as open_files, Sort};
+use crate::mappings::heap;
 use crate::mappings::programs::{self as mappings, ANYWHERE, At};
 use crate::memory::{PAGE, flush};
+use crate::user;
 
 const SHARED: u64 = 0x1;
 const FIXED: u64 = 0x10;
@@ -57,16 +59,6 @@ fn done(result: i32) -> Result<(), Errno> {
     if result < 0 { Err(EINVAL) } else { Ok(()) }
 }
 
-fn change_end(a: &Arguments) -> u64 {
-    let (now, wanted) = (mappings::sbrk(0), a.word(0));
-    if wanted > now {
-        mappings::sbrk((wanted - now).cast_signed());
-    } else if wanted != 0 {
-        mappings::set_break(wanted.max(mappings::heap_base()));
-    }
-    mappings::sbrk(0)
-}
-
 fn resize(a: &Arguments) -> Result<u64, Errno> {
     Some(mappings::mremap(a.word(0), a.word(1), a.word(2), a.int(3))).filter(|&start| start != u64::MAX).ok_or(ENOMEM)
 }
@@ -86,12 +78,53 @@ fn order_memory(command: u64) -> Result<i32, Errno> {
     }
 }
 
+fn lock(a: &Arguments, flags: u64) -> Result<(), Errno> {
+    const ONLY_THOSE_THERE: u64 = 1;
+    if flags & !ONLY_THOSE_THERE != 0 {
+        return Err(EINVAL);
+    }
+    let (start, len) = (a.word(0), a.word(1));
+    if len == 0 {
+        return Ok(());
+    }
+    (mappings::mlock(start, len) >= 0).then_some(()).ok_or(ENOMEM)?;
+    if flags & ONLY_THOSE_THERE == 0 {
+        crate::mappings::bring_in(a.process()?, start, len).ok_or(ENOMEM)?;
+    }
+    Ok(())
+}
+
+fn lock_all(a: &Arguments) -> Result<(), Errno> {
+    const NOW: u64 = 1;
+    const LATER: u64 = 2;
+    const ONLY_THOSE_THERE: u64 = 4;
+    if a.word(0) == 0 || a.word(0) & !(NOW | LATER | ONLY_THOSE_THERE) != 0 {
+        return Err(EINVAL);
+    }
+    (mappings::mlockall((a.word(0) & (NOW | LATER)) as i32) >= 0).then_some(()).ok_or(ENOMEM)
+}
+
+fn show_present(a: &Arguments) -> Result<(), Errno> {
+    let (start, len) = (a.word(0), a.word(1));
+    if !start.is_multiple_of(PAGE) {
+        return Err(EINVAL);
+    }
+    user::prepare_write(a.word(2), len.div_ceil(PAGE)).then_some(()).ok_or(EFAULT)?;
+    mappings::report_residency(a.process()?, start, len, a.word(2)).ok_or(ENOMEM)
+}
+
 calls! {
+    mincore 27 |a| => show_present(a)?;
+    mlock 149 |a| => lock(a, 0)?;
+    munlock 150 |a| => done(mappings::munlock(a.word(0), a.word(1)))?;
+    mlockall 151 |a| => lock_all(a)?;
+    munlockall 152 |_a| => done(mappings::munlockall())?;
+    mlock2 325 |a| => lock(a, a.word(2))?;
     membarrier 324 |a| => order_memory(a.word(0))?;
     mmap 9 |a| => map(a)?;
     mprotect 10 |a| => done(mappings::mprotect(a.word(0), a.word(1), a.int(2)))?;
     munmap 11 |a| => done(mappings::munmap(a.word(0), a.word(1)))?;
-    brk 12 |a| => change_end(a);
+    brk 12 |a| => heap::move_end(a.process()?, a.word(0));
     mremap 25 |a| => resize(a)?;
     msync 26 |a| => done(mappings::msync(a.word(0), a.word(1)))?;
     madvise 28 |a| => done(mappings::madvise(a.word(0), a.word(1), a.int(2)))?;

@@ -30,6 +30,10 @@ pub enum Refusal {
     HungUp,
     Interrupted,
     StopsFirst,
+    TooLong,
+    IsTaken,
+    NotConnected,
+    NobodyThere,
 }
 
 pub enum Step {
@@ -73,6 +77,10 @@ impl Refusal {
             Self::PeerIsGone => -32,
             Self::HungUp => -5,
             Self::Interrupted | Self::StopsFirst => -4,
+            Self::TooLong => -90,
+            Self::IsTaken => -98,
+            Self::NotConnected => -107,
+            Self::NobodyThere => -111,
         }
     }
 }

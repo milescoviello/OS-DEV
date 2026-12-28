@@ -44,14 +44,14 @@ fn program(can_move: bool) -> Vec<u8> {
 
 fn fold_image(fold: &mut Fold, bytes: &[u8], file_size: u64) {
     let whole = Image::parse(bytes, file_size);
-    let segments = whole.and_then(|image| image.segments(image.usual_base()).collect::<Result<Vec<_>, _>>());
+    let segments = whole.and_then(|image| image.segments(image.base(USUAL_BASE)).collect::<Result<Vec<_>, _>>());
     match (whole, &segments) {
         (Ok(image), Ok(segments)) => {
             fold.number(segments.len() as i64);
             fold.number(image.entry(0) as i64);
-            fold.number(image.usual_base() as i64);
+            fold.number(image.base(USUAL_BASE) as i64);
             for segment in segments {
-                fold.number((segment.address - image.usual_base()) as i64);
+                fold.number((segment.address - image.base(USUAL_BASE)) as i64);
                 fold.number(segment.size as i64);
                 fold.number(segment.offset as i64);
                 fold.number(segment.size_in_file as i64);
@@ -130,7 +130,7 @@ fn damaged_headers_never_reach_outside() {
     let look = |bytes: &[u8]| {
         let Ok(image) = Image::parse(bytes, bytes.len() as u64) else { return };
         image.relocations(USUAL_BASE).for_each(drop);
-        for segment in image.segments(image.usual_base()).flatten() {
+        for segment in image.segments(image.base(USUAL_BASE)).flatten() {
             assert!(segment.offset + segment.size_in_file <= bytes.len() as u64);
             assert!(segment.address >= PAGE && segment.address + segment.size <= END_OF_PROGRAMS);
             assert!(segment.pages_with_data().end <= segment.pages().end);
@@ -156,7 +156,7 @@ fn shipped_programs_can_be_loaded() {
     for path in files.filter(is_program) {
         let bytes = std::fs::read(&path).unwrap();
         let image = Image::parse(&bytes, bytes.len() as u64).unwrap();
-        let base = image.usual_base();
+        let base = image.base(USUAL_BASE);
         let segments = image.segments(base).collect::<Result<Vec<_>, _>>().unwrap();
         assert!(segments.iter().any(|segment| segment.pages().contains(&image.entry(base))), "{}", path.display());
     }

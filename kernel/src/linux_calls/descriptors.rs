@@ -26,6 +26,10 @@ impl From<Refusal> for Errno {
             Refusal::HungUp => EIO,
             Refusal::Interrupted => EINTR,
             Refusal::StopsFirst => START_AGAIN,
+            Refusal::TooLong => EMSGSIZE,
+            Refusal::IsTaken => EADDRINUSE,
+            Refusal::NotConnected => ENOTCONN,
+            Refusal::NobodyThere => ECONNREFUSED,
         }
     }
 }

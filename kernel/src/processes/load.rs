@@ -2,13 +2,14 @@ use crate::files::open_path::OpenPath;
 use alloc::sync::Arc;
 use alloc::vec::Vec;
 
-use elf::{Image, LINKER_BASE, Segment};
+use elf::{Image, Segment, USUAL_BASE};
 
 use super::identity::Identity;
 use super::stack::{self, Facts};
 use crate::files::{self, Path};
 use crate::mappings::image::{Fresh, Source};
-use crate::mappings::{EXECUTE, READ, STACK, WRITE};
+use crate::mappings::layout::{LINUX, LINUX_IMAGE, LINUX_LINKER, Layout, NATIVE};
+use crate::mappings::{EXECUTE, READ, WRITE};
 use crate::memory::PAGE;
 use crate::{log, random};
 
@@ -19,6 +20,7 @@ pub struct Loaded {
     pub memory: Fresh,
     pub entry: u64,
     pub stack: u64,
+    pub heap_start: u64,
 }
 
 pub struct File {
@@ -110,13 +112,14 @@ fn map_in(memory: &mut Fresh, file: &File, base: u64) -> Option<()> {
     Some(())
 }
 
-fn add_stack(memory: &mut Fresh, content: &[u8]) -> Option<u64> {
+fn add_stack(memory: &mut Fresh, layout: &Layout, content: &[u8]) -> Option<u64> {
     const READY: u64 = 64 * PAGE;
-    let start = STACK.end.checked_sub(content.len() as u64)?;
-    let ready = (start & !(PAGE - 1)).min(STACK.end - READY);
-    (ready > STACK.start).then_some(())?;
-    memory.add_pages(ready..STACK.end, READ | WRITE)?;
-    memory.add_zeros(STACK.start..ready, READ | WRITE)?;
+    let stack = &layout.stack;
+    let start = stack.end.checked_sub(content.len() as u64)?;
+    let ready = (start & !(PAGE - 1)).min(stack.end - READY);
+    (ready > stack.start).then_some(())?;
+    memory.add_zeros(stack.clone(), READ | WRITE)?;
+    memory.add_pages(ready..stack.end, READ | WRITE)?;
     memory.write(start, content)?;
     Some(start)
 }
@@ -124,10 +127,11 @@ fn add_stack(memory: &mut Fresh, content: &[u8]) -> Option<u64> {
 pub fn native(bytes: &[u8]) -> Option<Loaded> {
     let image = Image::parse(bytes, bytes.len() as u64).ok()?;
     let mut memory = Fresh::new()?;
-    copy_in(&mut memory, &image, bytes, image.usual_base())?;
-    let stack = add_stack(&mut memory, &[])?;
+    let base = image.base(USUAL_BASE);
+    copy_in(&mut memory, &image, bytes, base)?;
+    let stack = add_stack(&mut memory, &NATIVE, &[])?;
     memory.add_time_page()?;
-    Some(Loaded { memory, entry: image.entry(image.usual_base()), stack })
+    Some(Loaded { memory, entry: image.entry(base), stack, heap_start: 0 })
 }
 
 fn find_linker(program: &[u8], linker: &[u8]) -> Option<File> {
@@ -145,15 +149,15 @@ fn find_linker(program: &[u8], linker: &[u8]) -> Option<File> {
 
 pub fn linux(file: &File, who: &Identity, arguments: &[&[u8]], variables: &[&[u8]]) -> Option<Loaded> {
     let image = file.image()?;
-    let own_base = image.usual_base();
+    let own_base = image.base(LINUX_IMAGE);
     let own_entry = image.entry(own_base);
     let mut memory = Fresh::new()?;
     let (entry, base) = match image.interpreter() {
         Some(linker) => {
             let linker = find_linker(file.path.bytes(), linker)?;
             map_in(&mut memory, file, own_base)?;
-            map_in(&mut memory, &linker, LINKER_BASE)?;
-            (linker.image()?.entry(LINKER_BASE), LINKER_BASE)
+            map_in(&mut memory, &linker, LINUX_LINKER)?;
+            (linker.image()?.entry(LINUX_LINKER), LINUX_LINKER)
         }
         None => {
             map_in(&mut memory, file, own_base)?;
@@ -171,7 +175,7 @@ pub fn linux(file: &File, who: &Identity, arguments: &[&[u8]], variables: &[&[u8
         random,
         who,
     };
-    let stack = add_stack(&mut memory, &stack::build(STACK.end, arguments, variables, &facts)?)?;
-    memory.add_time_page()?;
-    Some(Loaded { memory, entry, stack })
+    let stack = add_stack(&mut memory, &LINUX, &stack::build(LINUX.stack.end, arguments, variables, &facts)?)?;
+    let ends = image.segments(own_base).filter_map(|segment| Some(segment.ok()?.pages().end));
+    Some(Loaded { memory, entry, stack, heap_start: ends.max()? })
 }
