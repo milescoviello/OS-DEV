@@ -8,7 +8,7 @@ const SAMPLES: u32 = 32;
 const RGB: u32 = 0xFF_FFFF;
 
 pub struct Page {
-    pub client: usize,
+    pub window: usize,
     pub size: [u32; 2],
     pub layers: usize,
     pub percent: u32,
@@ -29,10 +29,10 @@ impl<H: Host> Server<H> {
     pub fn page_with(&self, color: u32) -> Option<Page> {
         const BARS: u32 = 92;
         const LEAST_WITH_BARS: u32 = 200;
-        let client = self.largest()?;
-        let size = self.size(client).map(i32::cast_unsigned);
+        let window = self.largest()?;
+        let size = self.size(window).map(i32::cast_unsigned);
         let mut layers = Vec::new();
-        self.visit_layers(client, |layer| layers.push(layer));
+        self.visit_layers(window, |layer| layers.push(layer));
         let top = if size[1] > LEAST_WITH_BARS { BARS } else { 0 };
         let places = (0..SAMPLES * SAMPLES).map(|index| {
             let x = index % SAMPLES * size[0] / SAMPLES;
@@ -40,6 +40,6 @@ impl<H: Host> Server<H> {
             (x as i32, y as i32)
         });
         let hits = places.filter(|&(x, y)| color_at(&layers, x, y) == Some(color & RGB)).count() as u32;
-        Some(Page { client, size, layers: layers.len(), percent: hits * 100 / (SAMPLES * SAMPLES) })
+        Some(Page { window, size, layers: layers.len(), percent: hits * 100 / (SAMPLES * SAMPLES) })
     }
 }

@@ -168,6 +168,29 @@ fn start_of(number: c_int, path: &[u8], lock: &flock) -> Result<i64, Errno> {
     base.and_then(|base| base.checked_add(lock.l_start)).filter(|&start| start >= 0).ok_or(EINVAL)
 }
 
+fn resize(a: &Arguments) -> Result<(), Errno> {
+    let has_size = matches!(sort(a.int(0)).ok_or(EBADF)?, Sort::File | Sort::Memory);
+    if !has_size || a.signed(1) < 0 {
+        return Err(EINVAL);
+    }
+    open_files::resize(a.int(0), a.signed(1)).ok_or(EFBIG)
+}
+
+fn seek(a: &Arguments) -> Result<i64, Errno> {
+    const LAST_ORDINARY: c_int = 2;
+    const TO_DATA: c_int = 3;
+    const TO_HOLE: c_int = 4;
+    let (number, offset, from) = (a.int(0), a.signed(1), a.int(2));
+    let has_places = matches!(sort(number).ok_or(EBADF)?, Sort::File | Sort::Memory);
+    match from {
+        _ if !has_places => Err(ESPIPE),
+        0..=LAST_ORDINARY => open_files::seek(number, offset, from).ok_or(EINVAL),
+        // Programs that copy only the parts with data take this error for the end of the file.
+        TO_DATA | TO_HOLE => open_files::seek(number, offset, from).ok_or(ENXIO),
+        _ => Err(EINVAL),
+    }
+}
+
 fn missing(number: c_int, otherwise: Errno) -> Errno {
     if sort(number).is_some() { otherwise } else { EBADF }
 }
@@ -410,7 +433,7 @@ calls! {
     read 0 |a| => read_all(a)?;
     write 1 |a| => user::take_in_parts(a.word(1), length(a, 2)?, |data, _| write(a.int(0), data))?;
     close 3 |a| => close(a)?;
-    lseek 8 |a| => open_files::seek(a.int(0), a.signed(1), a.int(2)).ok_or_else(|| missing(a.int(0), ESPIPE))?;
+    lseek 8 |a| => seek(a)?;
     pread64 17 |a| => read_at(a)?;
     pwrite64 18 |a| => user::take_in_parts(a.word(1), length(a, 2)?, |data, done| write_at(a.int(0), data, a.signed(3) + done as i64))?;
     readv 19 |a| => read_parts(a, None)?;
@@ -423,7 +446,7 @@ calls! {
     flock 73 |a| => lock_file(a)?;
     fsync 74 |a| => flush(a)?;
     fdatasync 75 |a| => flush(a)?;
-    ftruncate 77 |a| => open_files::resize(a.int(0), a.signed(1)).ok_or(EINVAL)?;
+    ftruncate 77 |a| => resize(a)?;
     sync 162 |_a| => { storage::flush_all(); };
     syncfs 306 |a| => flush(a)?;
     readahead 187 |_a| => ();

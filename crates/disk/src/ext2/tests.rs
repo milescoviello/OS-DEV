@@ -178,7 +178,7 @@ fn show_node(fold: &mut Fold, volume: &Volume<impl Disk>, path: &str) -> Option<
     show(fold, volume.find(path.as_bytes()), |fold, node| {
         let Node { number, inode } = node;
         fold.number(0);
-        fold.number(inode.size());
+        fold.number(inode.size() as i64);
         fold.number(inode.is_directory());
         fold.number(number.get());
         fold.number(inode.time_modified());
@@ -201,7 +201,7 @@ fn show_list(fold: &mut Fold, volume: &Volume<impl Disk>, path: &str) -> Option<
         for (name, is_directory, size) in &entries {
             fold.bytes(name);
             fold.number(*is_directory);
-            fold.number(*size);
+            fold.number(*size as i64);
         }
     })
 }
@@ -437,6 +437,12 @@ fn damaged_volumes_read_as_in_the_c_or_not_at_all() {
             }
         }
         let volume = Volume::open(&disk, 0);
+        // The C did not look at the upper half of a size, where some of the damage is.
+        let is_beyond_the_c = |volume: &Volume<&TestDisk>, path: &str| {
+            volume.find(path.as_bytes()).is_ok_and(|node| node.inode.size() > u32::MAX.into())
+        };
+        const FILES: [&str; 4] = ["a", "sub/b.txt", "/sub/deep/c", "link/e1"];
+        let has_large = volume.as_ref().is_ok_and(|volume| FILES.iter().any(|path| is_beyond_the_c(volume, path)));
         let mut check = |name: &str, look: &dyn Fn(&mut Fold, &Volume<&TestDisk>) -> Option<Error>| {
             let mut fold = Fold::default();
             let error = match &volume {
@@ -449,10 +455,10 @@ fn damaged_volumes_read_as_in_the_c_or_not_at_all() {
             let recorded = recording.read(&format!("image {image} {name}"));
             let is_same = recorded == fold.value().to_le_bytes();
             let is_refused = volume.is_err() || error.is_some_and(Error::is_of_the_disk);
-            assert!(is_same || is_refused, "image {image} {name}: {error:?}");
+            assert!(is_same || is_refused || has_large, "image {image} {name}: {error:?}");
             refused += usize::from(!is_same);
         };
-        for (i, path) in ["a", "sub/b.txt", "/sub/deep/c", "link/e1"].into_iter().enumerate() {
+        for (i, path) in FILES.into_iter().enumerate() {
             check(&format!("file {i}"), &|fold, volume| show_file(fold, volume, path, 0, 40_000));
             check(&format!("stat {i}"), &|fold, volume| show_node(fold, volume, path));
         }
@@ -531,4 +537,39 @@ fn a_shared_attribute_block_stays_with_its_other_users() {
     volume.remove(b"b", NOW).unwrap();
     assert_eq!(read(b"a").unwrap(), value);
     assert_eq!(u32_at(&volume.read_sector(volume.sector_of(shared)).unwrap(), 4), 1);
+}
+
+#[test]
+fn a_file_can_be_larger_than_four_gigabytes() {
+    const GB: u64 = 1 << 30;
+    const FEATURES: usize = 100;
+    let shape = Shape {
+        block_size: 4096,
+        inode_size: 256,
+        has_extents: false,
+        blocks: 4096,
+        blocks_per_group: 32768,
+        inodes_per_group: 128,
+        full_groups: 0,
+    };
+    let disk = SparseDisk::default();
+    shape.format(&disk);
+    let volume = Volume::open(disk, 0).unwrap();
+    let features = |volume: &Volume<SparseDisk>| u32_at(&volume.disk.sector(SUPERBLOCK).unwrap(), FEATURES);
+    let size = |volume: &Volume<SparseDisk>| volume.find(b"/large").unwrap().inode.size();
+    volume.write_file(b"/large", b"start", NOW).unwrap();
+    let before = features(&volume);
+    volume.resize(b"/large", 5 * GB, NOW).unwrap();
+    assert_eq!((size(&volume), features(&volume)), (5 * GB, before | 2), "the volume says that it has large files");
+    volume.write_at(b"/large", 6 * GB - 2, b"end", NOW).unwrap();
+    assert_eq!(size(&volume), 6 * GB + 1);
+    let mut out = [0; 8];
+    let file = volume.find(b"/large").unwrap();
+    assert_eq!(volume.read_file(&file, 6 * GB - 4, &mut out), Ok(5));
+    assert_eq!(&out[..5], b"\0\0end");
+    assert_eq!(volume.read_file(&file, 0, &mut out).map(|_| out), Ok(*b"start\0\0\0"));
+    volume.resize(b"/large", 3, NOW).unwrap();
+    assert_eq!(size(&volume), 3);
+    let largest = (u64::from(u32::MAX)) * SECTOR as u64;
+    assert_eq!(volume.resize(b"/large", largest + 1, NOW), Err(Error::TooLarge));
 }

@@ -5,7 +5,7 @@ use super::extents::LONGEST;
 use super::inode::FILE;
 use super::map::Mapped;
 use super::{BlockNumber, Error, Inode, LARGEST_BLOCK, MOST_BLOCKS_AT_ONCE, Node, Result, Volume};
-use crate::Disk;
+use crate::{Disk, SECTOR};
 
 const NEW_FILE: u16 = FILE | 0o644;
 
@@ -16,20 +16,32 @@ pub struct Run {
     pub bytes: u64,
 }
 
-fn size_after(offset: u64, len: usize) -> Result<u32> {
-    offset.checked_add(len as u64).and_then(|end| u32::try_from(end).ok()).ok_or(Error::TooLarge)
-}
-
 impl<D: Disk> Volume<D> {
-    fn blocks_in(&self, size: u32) -> u32 {
-        size.div_ceil(self.block_size as u32)
+    fn blocks_in(&self, size: u64) -> u32 {
+        size.div_ceil(self.block_size as u64) as u32
+    }
+
+    fn check_size(&self, size: u64) -> Result<u64> {
+        // An inode counts its sectors in 32 bits.
+        const MOST_BYTES: u64 = (u32::MAX as u64) * SECTOR as u64;
+        let most = self.most_blocks() * self.block_size as u64;
+        if size <= most.min(MOST_BYTES) { Ok(size) } else { Err(Error::TooLarge) }
+    }
+
+    fn size_after(&self, offset: u64, len: usize) -> Result<u64> {
+        self.check_size(offset.checked_add(len as u64).ok_or(Error::TooLarge)?)
+    }
+
+    /// Older systems take such a size for a negative one, so the volume says that it has a file like this.
+    fn note_large_file(&self, size: u64) -> Result<()> {
+        if size > i32::MAX as u64 { self.say_that_files_are_large() } else { Ok(()) }
     }
 
     pub fn read_file(&self, file: &Node, offset: u64, out: &mut [u8]) -> Result<usize> {
         if file.inode.is_directory() {
             return Err(Error::IsDirectory);
         }
-        let len = u64::from(file.inode.size()).saturating_sub(offset).min(out.len() as u64) as usize;
+        let len = file.inode.size().saturating_sub(offset).min(out.len() as u64) as usize;
         let out = &mut out[..len];
         let mut done = 0;
         while done < len {
@@ -101,7 +113,8 @@ impl<D: Disk> Volume<D> {
         if data.is_empty() {
             return Ok(());
         }
-        let end = size_after(offset, data.len())?;
+        let end = self.size_after(offset, data.len())?;
+        self.note_large_file(end)?;
         let mut place = self.place_to_write(path)?;
         let Some(Node { number, mut inode, .. }) = place.existing.take() else {
             let mut inode = Inode::new(NEW_FILE, now);
@@ -122,7 +135,8 @@ impl<D: Disk> Volume<D> {
     }
 
     pub fn write_file(&self, path: &[u8], data: &[u8], now: u32) -> Result<()> {
-        let size = size_after(0, data.len())?;
+        let size = self.size_after(0, data.len())?;
+        self.note_large_file(size)?;
         let mut place = self.place_to_write(path)?;
         let Some(Node { number, mut inode, .. }) = place.existing.take() else {
             let mut inode = Inode::new(NEW_FILE, now);
@@ -148,7 +162,7 @@ impl<D: Disk> Volume<D> {
     }
 
     fn write_new_content(&self, inode: &mut Inode, data: &[u8]) -> Result<()> {
-        let count = self.blocks_in(data.len() as u32);
+        let count = self.blocks_in(data.len() as u64);
         if !self.features.has_extents || !(1..=LONGEST).contains(&count) {
             return self.write_content(inode, 0, data);
         }
@@ -182,7 +196,8 @@ impl<D: Disk> Volume<D> {
     }
 
     pub fn resize(&self, path: &[u8], size: u64, now: u32) -> Result<()> {
-        let size = u32::try_from(size).map_err(|_| Error::TooLarge)?;
+        let size = self.check_size(size)?;
+        self.note_large_file(size)?;
         let Node { number, mut inode, .. } = self.file_to_change(path)?;
         let before = inode.size();
         if size == before {
@@ -208,9 +223,8 @@ impl<D: Disk> Volume<D> {
     }
 
     /// A file that grows later shows zeros after its old end, so nothing may stay there.
-    fn cut(&self, inode: &mut Inode, size: u32, before: u32) -> Result<()> {
+    fn cut(&self, inode: &mut Inode, size: u64, before: u64) -> Result<()> {
         self.free_range(inode, self.blocks_in(size)..self.blocks_in(before))?;
-        let size = u64::from(size);
         self.clear_in_block(inode, size..size.next_multiple_of(self.block_size as u64))
     }
 
@@ -238,7 +252,7 @@ impl<D: Disk> Volume<D> {
         if file.inode.is_directory() {
             return Err(Error::IsDirectory);
         }
-        let size = u64::from(file.inode.size());
+        let size = file.inode.size();
         if from >= size {
             return Ok(None);
         }

@@ -122,7 +122,7 @@ requests! { 'a
     }
     WmBase {
         destroy 0;
-        ignore 3;
+        3 Pong(u32);
         1 CreatePositioner(Id);
         2 GetXdgSurface(Id, Id);
     }
@@ -165,6 +165,15 @@ requests! { 'a
         destroy 4;
         ignore 0 1 2;
         3 CommitToken;
+    }
+    Decorations {
+        destroy 0;
+        1 GetDecoration(Id, ());
+    }
+    Decoration {
+        destroy 0;
+        1 WishForFrame(());
+        2 ForgetWish;
     }
     Drm {}
     GraphicsBuffers {
@@ -252,8 +261,12 @@ events! {
     xdg_surface {
         0 configure(serial: u32);
     }
+    wm_base {
+        0 ping(serial: u32);
+    }
     toplevel {
         0 configure(width: u32, height: u32, states: &[u32]);
+        1 close();
     }
     popup {
         0 configure(place: [i32; 2], size: [i32; 2]);
@@ -262,6 +275,9 @@ events! {
     }
     activation_token {
         0 done(token: Token);
+    }
+    decoration {
+        0 configure(mode: u32);
     }
     drm {
         0 device(path: &str);

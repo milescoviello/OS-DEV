@@ -41,8 +41,12 @@ impl Waiting {
 }
 
 /// A program that was started from a remote login writes to that, and its window would stay empty.
+fn needs_window(process: &Process) -> bool {
+    !process.is_linux() || descriptors::has_console(*process)
+}
+
 pub fn add(process: Process) {
-    if !process.is_linux() || descriptors::has_console(process) {
+    if needs_window(&process) {
         WAITING.lock().add(process);
     }
 }
@@ -54,8 +58,9 @@ pub fn open_page(address: &[u8]) {
     }
 }
 
+/// A shell sends the output of a new program elsewhere only after it has made the program.
 pub fn next() -> Option<Process> {
-    WAITING.lock().take()
+    core::iter::from_fn(|| WAITING.lock().take()).find(needs_window)
 }
 
 pub fn next_page() -> Option<Vec<u8>> {
@@ -66,6 +71,16 @@ pub fn next_page() -> Option<Vec<u8>> {
 mod test {
     use super::*;
     use crate::processes::tests;
+
+    #[test]
+    fn a_program_that_gave_its_output_away_gets_no_window() {
+        let _turn = tests::take_turn();
+        let (linux, own) = (tests::start(200), tests::start(201));
+        linux.follow_linux();
+        [linux, own].into_iter().for_each(|process| WAITING.lock().add(process));
+        assert!(next() == Some(own) && next().is_none());
+        [linux, own].into_iter().for_each(tests::end);
+    }
 
     #[test]
     fn programs_that_ended_do_not_keep_others_from_a_window() {

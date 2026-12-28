@@ -5,7 +5,7 @@ use std::thread::sleep;
 use std::time::Duration;
 
 use super::{FILE, FOLDER};
-use crate::linux::Ending::Signal;
+use crate::linux::Ending::{Exit, Signal};
 use crate::linux::*;
 use crate::memory::PAGE;
 use crate::report::Report;
@@ -77,11 +77,21 @@ fn check_policies(report: &mut Report) {
     const HIGHEST: i64 = 146;
     const LOWEST: i64 = 147;
     const ATTRIBUTES: i64 = 315;
+    const SET_ATTRIBUTES: i64 = 314;
+    const NICE_AT: usize = 16;
     let ask = |policy: usize| [HIGHEST, LOWEST].map(|call| raw_call(call, [policy, 0, 0, 0]));
     report.check_eq((ask(0), ask(1)), ([Ok(0); 2], [Ok(99), Ok(1)]), "each policy has its priorities");
     let attributes = Map::anonymous(PAGE);
     let answer = raw_call(ATTRIBUTES, [0, attributes.address(), PAGE, 0]);
     report.check(answer == Ok(0) && attributes.get::<u32>(0) >= 48, "sched_getattr describes a thread");
+    let child = in_child(|| {
+        attributes.set(NICE_AT, 7_i32);
+        let is_set = raw_call(SET_ATTRIBUTES, [0, attributes.address(), 0, 0]) == Ok(0);
+        attributes.set(NICE_AT, 0_i32);
+        let is_read = raw_call(ATTRIBUTES, [0, attributes.address(), PAGE, 0]) == Ok(0);
+        i32::from(!is_set || !is_read || attributes.get::<i32>(NICE_AT) != 7)
+    });
+    report.check_eq(child.wait(), Exit(0), "...and sched_setattr changes one");
 }
 
 pub fn check(report: &mut Report) {

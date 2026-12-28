@@ -20,6 +20,7 @@ pub const ECHILD: i32 = 10;
 pub const ESRCH: i32 = 3;
 pub const EBADF: i32 = 9;
 pub const ENOENT: i32 = 2;
+pub const ENXIO: i32 = 6;
 pub const EACCES: i32 = 13;
 pub const EFAULT: i32 = 14;
 pub const ENOTDIR: i32 = 20;

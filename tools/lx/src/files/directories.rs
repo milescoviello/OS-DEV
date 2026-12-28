@@ -3,16 +3,51 @@ use std::ffi::{CStr, CString, c_char, c_int, c_uint};
 use std::fs;
 use std::io::{Read, Write};
 use std::os::fd::{AsRawFd, FromRawFd};
-use std::os::unix::fs::{MetadataExt, OpenOptionsExt, PermissionsExt, symlink};
+use std::os::unix::fs::{FileExt, MetadataExt, OpenOptionsExt, PermissionsExt, symlink};
 use std::path::Path;
 use std::time::{Duration, SystemTime};
 
 use crate::linux::Ending::Exit;
-use crate::linux::{EACCES, EBADF, ENOENT, ENOTDIR, in_child, result};
+use crate::linux::{EACCES, EBADF, EINVAL, ENOENT, ENOTDIR, ENXIO, in_child, last_error, result};
 use crate::report::Report;
+
+/// `cp` goes from one part with data to the next in this way.
+fn check_holes(report: &mut Report) {
+    const TO_DATA: i32 = 3;
+    const TO_HOLE: i32 = 4;
+    const LEN: i64 = 1 << 20;
+    const LARGE: u64 = 5 << 30;
+    let file = fs::File::create("/tmp/lxholes").expect("a file");
+    file.write_all_at(b"end", LEN as u64 - 3).expect("a write behind a hole");
+    let to = |offset: i64, from: i32| {
+        // SAFETY: only the place in the file changes.
+        let place = unsafe { lseek(file.as_raw_fd(), offset, from) };
+        if place < 0 { Err(last_error()) } else { Ok(place) }
+    };
+    let data = to(0, TO_DATA);
+    report.check(data.is_ok_and(|place| place < LEN), format_args!("a file with a hole has data at {data:?}"));
+    report.check_eq(to(LEN - 1, TO_HOLE), Ok(LEN), "...a hole at its end");
+    report.check_eq([to(LEN, TO_DATA), to(LEN, TO_HOLE)], [Err(ENXIO); 2], "...and nothing behind that");
+    report.check_eq([to(0, 9), to(-1, 0)], [Err(EINVAL); 2], "other seeks are refused");
+    let open = |path: &str| fs::File::options().read(true).write(true).create(true).truncate(true).open(path);
+    let large = open("/root/lxlarge").or_else(|_| open("/lxlarge")).expect("a file on the disk");
+    let is_written = large.write_all_at(b"far", LARGE).is_ok();
+    let mut far = [0; 3];
+    let is_read = large.read_exact_at(&mut far, LARGE).is_ok();
+    let len = large.metadata().map_or(0, |data| data.len());
+    report.check_eq(
+        (is_written, is_read, far, len),
+        (true, true, *b"far", LARGE + 3),
+        "a file can be larger than 4 GB",
+    );
+    drop(large);
+    fs::remove_file("/root/lxlarge").or_else(|_| fs::remove_file("/lxlarge")).expect("the large file goes");
+    fs::remove_file("/tmp/lxholes").ok();
+}
 
 pub fn lxfileio(_: &[String]) -> i32 {
     let mut report = Report::new("LXFILEIO");
+    check_holes(&mut report);
     let path = "/tmp/lxio.txt";
     let text: String = (0..200).map(|line| format!("line {line}\n")).collect();
     fs::write(path, &text).expect(path);
@@ -57,6 +92,7 @@ unsafe extern "C" {
     fn statx(folder: c_int, path: *const c_char, flags: c_int, mask: c_uint, out: *mut [u32; 64]) -> c_int;
     fn openat(folder: c_int, path: *const c_char, flags: c_int) -> c_int;
     fn access(path: *const c_char, how: c_int) -> c_int;
+    fn lseek(file: c_int, offset: i64, from: c_int) -> i64;
     fn readlinkat(folder: c_int, path: *const c_char, target: *mut c_char, room: usize) -> isize;
     #[link_name = "gnu_dev_makedev"]
     fn makedev(major: c_uint, minor: c_uint) -> u64;

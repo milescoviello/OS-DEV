@@ -183,7 +183,7 @@ impl FileSystem for Boot {
             let name = entry.name();
             let slash: &[u8] = if entry.is_directory() { b"/" } else { b"" };
             let Ok(name) = Path::new(&[name.bytes(), slash]) else { return true };
-            show(&Entry { date_and_time: entry.date_and_time(), ..Entry::new(name.bytes(), entry.size()) })
+            show(&Entry { date_and_time: entry.date_and_time(), ..Entry::new(name.bytes(), entry.size().into()) })
         });
         Ok(())
     }

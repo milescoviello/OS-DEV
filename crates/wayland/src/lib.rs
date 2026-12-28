@@ -23,8 +23,8 @@ use alloc::boxed::Box;
 use alloc::vec::Vec;
 
 pub use changes::Change;
-pub use client::Wish;
-use client::{Client, Commit, MOST_INCOMING, Tokens};
+use client::{Client, Commit, MOST_INCOMING, Tokens, WINDOWS};
+pub use client::{Closing, Wish};
 pub use host::{End, Host, Memory, Received};
 use input::Modifiers;
 pub use objects::{Area, Format, Layout};
@@ -33,7 +33,8 @@ use protocol::Interface;
 use statistics::{FrameRate, Latency};
 use wire::HEADER;
 
-pub const MOST_CLIENTS: usize = 8;
+const MOST_CLIENTS: usize = 8;
+pub const MOST_WINDOWS: usize = MOST_CLIENTS * WINDOWS;
 const MOST_LAYERS: usize = 24;
 
 pub struct Layer<'a, M> {
@@ -87,18 +88,23 @@ impl<H: Host> Server<H> {
         self.counts
     }
 
-    pub fn take_change(&mut self, index: usize) -> Option<Change> {
-        self.clients.get_mut(index)?.as_mut()?.changes.take()
+    pub fn take_change(&mut self, window: usize) -> Option<Change> {
+        self.clients.get_mut(window / WINDOWS)?.as_mut()?.windows[window % WINDOWS].changes.take()
     }
 
-    pub fn take_wish(&mut self, index: usize) -> Option<Wish> {
-        self.clients.get_mut(index)?.as_mut()?.wish.take()
+    pub fn take_wish(&mut self, window: usize) -> Option<Wish> {
+        self.clients.get_mut(window / WINDOWS)?.as_mut()?.windows[window % WINDOWS].wish.take()
     }
 
-    pub fn set_size(&mut self, index: usize, size: [u32; 2], is_maximized: bool) {
-        if let Some(client) = self.clients.get_mut(index).and_then(Option::as_mut) {
-            client.set_size(&mut self.host, size, is_maximized);
+    pub fn set_size(&mut self, window: usize, size: [u32; 2], is_maximized: bool) {
+        if let Some(client) = self.clients.get_mut(window / WINDOWS).and_then(Option::as_mut) {
+            client.set_size(&mut self.host, window % WINDOWS, size, is_maximized);
         }
+    }
+
+    pub fn close(&mut self, window: usize) -> Closing {
+        let client = self.clients.get_mut(window / WINDOWS).and_then(Option::as_mut);
+        client.map_or(Closing::IsAsked, |client| client.close(&mut self.host, window % WINDOWS))
     }
 
     pub fn poll(&mut self) {
@@ -166,7 +172,8 @@ impl<H: Host> Server<H> {
 
     fn handle(&mut self, index: usize, object: u32, opcode: u16, arguments: &[u8]) {
         self.counts.messages += 1;
-        let is_focused = self.latency.is_waiting() && self.with_keyboard() == Some(index);
+        let has_keyboard = |window: usize| window / WINDOWS == index;
+        let is_focused = self.latency.is_waiting() && self.with_keyboard().is_some_and(has_keyboard);
         if is_focused {
             self.latency.note_answer(&self.host);
         }
@@ -182,41 +189,40 @@ impl<H: Host> Server<H> {
     }
 
     pub fn tick(&mut self) {
-        if let Some(client) = self.with_keyboard().and_then(|client| self.clients[client].as_mut()) {
-            client.enter_keyboard(&mut self.host);
+        if let Some(window) = self.with_keyboard()
+            && let Some(client) = &mut self.clients[window / WINDOWS]
+        {
+            client.enter_keyboard(&mut self.host, window % WINDOWS);
         }
         self.clients.iter_mut().flatten().for_each(|client| client.enter_output(&mut self.host));
         self.clients.iter_mut().flatten().for_each(|client| client.answer_frames(&mut self.host));
     }
 
-    fn client(&self, index: usize) -> Option<&Client<H::Memory>> {
-        self.clients.get(index)?.as_deref()
+    fn client_with(&self, window: usize) -> Option<(&Client<H::Memory>, usize)> {
+        Some((self.clients.get(window / WINDOWS)?.as_deref()?, window % WINDOWS))
     }
 
-    pub fn is_connected(&self, index: usize) -> bool {
-        self.client(index).is_some()
+    pub fn process(&self, window: usize) -> Option<i32> {
+        self.client_with(window).map(|(client, _)| self.host.process(client.end))
     }
 
-    pub fn process(&self, index: usize) -> Option<i32> {
-        self.client(index).map(|client| self.host.process(client.end))
+    pub fn title(&self, window: usize) -> &[u8] {
+        self.client_with(window).map_or(b"", |(client, index)| client.title(index))
     }
 
-    pub fn title(&self, index: usize) -> &[u8] {
-        self.client(index).map_or(b"", |client| client.title())
-    }
-
-    pub fn has_window(&self, index: usize) -> bool {
-        let Some(client) = self.client(index) else { return false };
+    pub fn has_window(&self, window: usize) -> bool {
+        let Some((client, index)) = self.client_with(window) else { return false };
         let has_shell = |client: &Client<H::Memory>| {
             client.objects.iter().any(|object| matches!(object.kind, Kind::Stateless(Interface::WmBase)))
         };
-        client.objects.surfaces().any(|(_, surface)| surface.role == Some(Role::Toplevel))
-            || !self.clients.iter().flatten().any(|client| has_shell(client))
+        let surface = client.objects.surface(client.windows[index].surface);
+        surface.is_some_and(|surface| surface.role == Some(Role::Toplevel))
+            || index == 0 && !self.clients.iter().flatten().any(|client| has_shell(client))
     }
 
-    pub fn visit_layers<'a>(&'a self, index: usize, mut visit: impl FnMut(Layer<'a, H::Memory>)) {
-        let Some(client) = self.client(index) else { return };
-        let Some(window) = client.objects.window() else { return };
+    pub fn visit_layers<'a>(&'a self, window: usize, mut visit: impl FnMut(Layer<'a, H::Memory>)) {
+        let Some((client, index)) = self.client_with(window) else { return };
+        let Some(window) = client.shown(index) else { return };
         let mut left = MOST_LAYERS;
         client.objects.visit_from_back(window, |_, surface, [x, y]| {
             if let Some(Content { memory, layout }) = &surface.content {
@@ -227,10 +233,10 @@ impl<H: Host> Server<H> {
         });
     }
 
-    pub fn size(&self, index: usize) -> [i32; 2] {
+    pub fn size(&self, window: usize) -> [i32; 2] {
         let mut whole = [0, 0];
-        let Some(client) = self.client(index) else { return whole };
-        let Some(window) = client.objects.window() else { return whole };
+        let Some((client, index)) = self.client_with(window) else { return whole };
+        let Some(window) = client.shown(index) else { return whole };
         client.objects.visit_without_popups(window, [0, 0], |_, surface, [x, y]| {
             if let Some([width, height]) = surface.size() {
                 whole = [whole[0].max(x.wrapping_add(width as i32)), whole[1].max(y.wrapping_add(height as i32))];
@@ -242,7 +248,7 @@ impl<H: Host> Server<H> {
 
     pub fn largest(&self) -> Option<usize> {
         let area = |index: usize| self.size(index).map(i64::from).into_iter().product::<i64>();
-        let largest = (0..MOST_CLIENTS).rev().max_by_key(|&index| area(index))?;
+        let largest = (0..MOST_WINDOWS).rev().max_by_key(|&index| area(index))?;
         (area(largest) > 0).then_some(largest)
     }
 }
