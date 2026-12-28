@@ -80,6 +80,12 @@ fn named(device: &'static Device, index: u8) -> Named {
     }
 }
 
+impl Named {
+    pub fn device(&self) -> usize {
+        self.device
+    }
+}
+
 pub fn all() -> Vec<Named> {
     find_all_once();
     let mut disks: Vec<Named> = Vec::new();

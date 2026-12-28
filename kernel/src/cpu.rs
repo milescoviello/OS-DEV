@@ -3,6 +3,7 @@ pub mod fpu;
 pub mod gdb;
 mod gfni;
 mod guards;
+pub mod hardware_watch;
 pub mod interrupt;
 pub mod io_apic;
 pub mod local_apic;

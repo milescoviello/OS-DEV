@@ -3,7 +3,7 @@ use core::sync::atomic::{AtomicU64, Ordering::*};
 use super::frames::{self, Frame};
 use super::tables::{
     ACCESSED, ADDRESS, COPY_ON_WRITE, DIRTY, ENTRIES, HUGE, HUGE_PAGE, NO_EXECUTE, PRESENT, SWAPPED, Table, USER,
-    WRITABLE, forget_all, map, map_window, root, store, table, translate,
+    UserPage, WRITABLE, forget_all, map, map_window, root, store, table, user_page_in,
 };
 use super::{PAGE, swap, window};
 
@@ -32,21 +32,13 @@ fn children(owner: &'static Table) -> impl Iterator<Item = (u64, u64)> {
     owner.iter().enumerate().filter_map(|(at, entry)| Some((at as u64, below(entry)?)))
 }
 
-/// Every address space holds the kernel's own tables too, and those stay when a program ends.
-fn own_tables(root: u64) -> impl Iterator<Item = (u64, u64)> {
-    let of_program = children(table(root)).take_while(|(at, _)| *at < USER_HALF as u64);
-    of_program.filter(|(at, tables)| below(&kernel_root()[*at as usize]) != Some(*tables))
-}
-
-fn own_directories(at: u64, tables: u64) -> impl Iterator<Item = (u64, u64)> {
-    let kernel = below(&kernel_root()[at as usize]).map(table);
-    children(table(tables))
-        .filter(move |(at, directory)| kernel.is_none_or(|kernel| below(&kernel[*at as usize]) != Some(*directory)))
+fn user_tables(root: u64) -> impl Iterator<Item = (u64, u64)> {
+    children(table(root)).take_while(|(at, _)| *at < USER_HALF as u64)
 }
 
 fn user_entries(root: u64) -> impl Iterator<Item = (u64, &'static AtomicU64)> {
-    let directories = own_tables(root).flat_map(|(top, tables)| {
-        own_directories(top, tables).map(move |(middle, directory)| (top << 39 | middle << 30, directory))
+    let directories = user_tables(root).flat_map(|(top, tables)| {
+        children(table(tables)).map(move |(middle, directory)| (top << 39 | middle << 30, directory))
     });
     let pages = directories.flat_map(|(start, directory)| {
         children(table(directory)).map(move |(at, pages)| (start + at * HUGE_PAGE, pages))
@@ -67,15 +59,10 @@ pub fn swapped(slot: usize) -> u64 {
 }
 
 pub fn create() -> Option<u64> {
-    let (space, tables) = (Frame::zeroed()?, Frame::zeroed()?);
-    let kernel = kernel_root();
-    for (entry, shared) in table(space.address()).iter().zip(kernel).skip(USER_HALF) {
+    let space = Frame::zeroed()?;
+    for (entry, shared) in table(space.address()).iter().zip(kernel_root()).skip(USER_HALF) {
         entry.store(shared.load(Relaxed), Relaxed);
     }
-    for (entry, shared) in table(tables.address()).iter().zip(table(below(&kernel[0])?)).skip(1) {
-        entry.store(shared.load(Relaxed), Relaxed);
-    }
-    table(space.address())[0].store(tables.into_address() | PRESENT | WRITABLE | USER, Release);
     Some(space.into_address())
 }
 
@@ -83,8 +70,8 @@ pub fn destroy(space: u64) {
     if space == 0 || space == KERNEL_ROOT.load(Relaxed) || space == root() {
         return;
     }
-    for (top, tables) in own_tables(space) {
-        for (_, directory) in own_directories(top, tables) {
+    for (_, tables) in user_tables(space) {
+        for (_, directory) in children(table(tables)) {
             for entry in table(directory) {
                 let value = entry.load(Relaxed);
                 match (value & PRESENT != 0, value & HUGE != 0) {
@@ -164,10 +151,10 @@ pub fn fork(child: u64) -> Option<()> {
     is_shared
 }
 
-/// Only programs of this system live there. What is not mapped has no byte.
 pub fn user_byte(space: u64, address: u64) -> Option<u8> {
-    const PROGRAMS: core::ops::Range<u64> = 0x4000_0000..0x8000_1000;
-    let physical = PROGRAMS.contains(&address).then(|| translate(space & ADDRESS, address))??;
+    let UserPage::Mapped(entry) = user_page_in(space & ADDRESS, address) else { return None };
+    let size = if entry & HUGE != 0 { HUGE_PAGE } else { PAGE };
+    let physical = entry & ADDRESS & !(size - 1) | (address % size);
     // SAFETY: the window maps all of physical memory. The program can change the byte at any time.
     Some(unsafe { window::<u8>(physical).read_volatile() })
 }

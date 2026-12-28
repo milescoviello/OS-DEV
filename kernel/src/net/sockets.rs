@@ -102,15 +102,16 @@ pub fn connect(index: c_int, to: Address, port: u16, wait: Wait) -> Result<(), u
     }
 }
 
-pub fn receive(index: c_int, out: &mut [u8], wait: Wait) -> Outcome {
+pub fn receive(index: c_int, out: &mut [u8], wait: Wait, limit_ms: Option<u64>, stays: bool) -> Outcome {
     let Socket { stream, options: [wait_ms, ..], .. } = on(index, |socket| *socket).ok_or(Refusal::Failed)?;
     let Some(stream) = stream else { return Ok(0) };
     let most_ms = match u64::try_from(wait_ms) {
         _ if wait == Wait::GiveUp => 0,
+        _ if let Some(limit_ms) = limit_ms => limit_ms,
         Ok(ms @ 1..) => ms,
         _ => LONGEST_WAIT_MS,
     };
-    match stream.read(out, most_ms) {
+    match stream.take(out, most_ms, stays) {
         Read::Data(len) => Ok(len),
         Read::End => Ok(0),
         Read::Nothing => Err(Refusal::TryAgain),

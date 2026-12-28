@@ -4,7 +4,7 @@ use net::Address;
 use net::tcp::{End, Read};
 
 use super::neighbours::route_to;
-use super::{ABANDONED_MS, Entry, Network, Wire, copy, server, wait, with, zeroed};
+use super::{ABANDONED_MS, Entry, Network, Wire, copy, is_called_away, server, wait, wait_unless, with, zeroed};
 use crate::descriptors::is_listened_on;
 use crate::wait::Wait;
 
@@ -58,6 +58,10 @@ impl Network {
     fn room_to_write(&mut self, stream: Stream) -> Option<usize> {
         let connection = &self.entry(stream)?.0.connection;
         connection.takes_data().then(|| connection.room_to_write())
+    }
+
+    fn look(&mut self, stream: Stream, out: &mut [u8]) -> Read {
+        self.entry(stream).map_or(Read::End, |(entry, _)| entry.connection.look(out))
     }
 
     fn read(&mut self, stream: Stream, out: &mut [u8]) -> Read {
@@ -142,11 +146,15 @@ impl Stream {
     /// The copy is because a program that unmaps `out` meanwhile would end here with the network locked. It is made
     /// after the wait, because a task that is stopped while it waits never gives back what it holds.
     pub fn read(self, out: &mut [u8], most_ms: u64) -> Read {
-        if wait(most_ms, |network, _| network.is_readable(self).then_some(())).is_none() {
+        self.take(out, most_ms, false)
+    }
+
+    pub fn take(self, out: &mut [u8], most_ms: u64, stays: bool) -> Read {
+        if wait_unless(is_called_away, most_ms, |network, _| network.is_readable(self).then_some(())).is_none() {
             return Read::Nothing;
         }
         let Some(mut part) = zeroed(out.len().min(self.unread()).min(LARGEST_COPY)) else { return Read::Nothing };
-        let read = with(|network, _| network.read(self, &mut part));
+        let read = with(|network, _| if stays { network.look(self, &mut part) } else { network.read(self, &mut part) });
         if let Read::Data(len) = read {
             out[..len].copy_from_slice(&part[..len]);
         }
@@ -162,13 +170,13 @@ impl Stream {
         let most_ms = if how == Wait::GiveUp { 0 } else { NO_PROGRESS_MS };
         let mut done = 0;
         while done < data.len() {
-            let room = wait(most_ms, |network, _| match network.room_to_write(self) {
+            let room = wait_unless(is_called_away, most_ms, |network, _| match network.room_to_write(self) {
                 Some(0) => None,
                 room => Some(room),
             });
             let room = match room {
                 Some(room) => room?,
-                None if how == Wait::GiveUp => break,
+                None if how == Wait::GiveUp || is_called_away() => break,
                 None => return None,
             };
             let rest = &data[done..];

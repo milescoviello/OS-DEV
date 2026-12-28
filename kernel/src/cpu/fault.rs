@@ -239,6 +239,16 @@ pub fn in_kernel(registers: &Registers) -> ! {
     halt()
 }
 
+/// A Linux program may not make this system's own calls. Linux without 32-bit programs refuses `int 0x80` like this.
+pub fn refuse_instruction(registers: &mut Registers, vector: usize) {
+    const GENERAL_PROTECTION: u64 = 13;
+    const IN_THE_VECTORS: u64 = 2;
+    const LEN: u64 = 2;
+    registers.rip = registers.rip.wrapping_sub(LEN);
+    (registers.int_no, registers.err_code) = (GENERAL_PROTECTION, (vector as u64 * 8) | IN_THE_VECTORS);
+    handle(registers);
+}
+
 pub fn handle(registers: &mut Registers) {
     let is_from_program = is_from_ring_3(registers);
     match registers.int_no as usize {

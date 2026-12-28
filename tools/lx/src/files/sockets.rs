@@ -172,11 +172,11 @@ fn send_parts(socket: RawFd, parts: &mut [Part], files: Option<&mut Files>, flag
     usize::try_from(len).map_err(|_| last_error())
 }
 
-pub fn send(socket: &UnixStream, bytes: &[u8], file: Option<BorrowedFd>) -> Result<usize, i32> {
+pub fn send(socket: &impl AsRawFd, bytes: &[u8], file: Option<BorrowedFd>) -> Result<usize, i32> {
     send_with(socket, bytes, file, 0)
 }
 
-fn send_with(socket: &UnixStream, bytes: &[u8], file: Option<BorrowedFd>, flags: c_int) -> Result<usize, i32> {
+fn send_with(socket: &impl AsRawFd, bytes: &[u8], file: Option<BorrowedFd>, flags: c_int) -> Result<usize, i32> {
     const RIGHTS: c_int = 1;
     let mut files = Files { len: HEADER + 4, level: GENERAL, kind: RIGHTS, numbers: [0; MOST_FILES] };
     let files = file.map(|file| {
@@ -191,15 +191,26 @@ fn send_with(socket: &UnixStream, bytes: &[u8], file: Option<BorrowedFd>, flags:
     )
 }
 
-pub fn receive(socket: &UnixStream, room: &mut [u8], flags: c_int) -> Result<(usize, Vec<OwnedFd>), i32> {
+pub struct Found {
+    pub len: usize,
+    pub flags: c_int,
+    pub files: Vec<OwnedFd>,
+}
+
+pub fn receive_in_parts(socket: &impl AsRawFd, rooms: [&mut [u8]; 2], flags: c_int) -> Result<Found, i32> {
     let mut files = Files { len: size_of::<Files>(), level: 0, kind: 0, numbers: [0; MOST_FILES] };
-    let mut parts = [Part { start: room.as_mut_ptr().cast(), len: room.len() }];
+    let mut parts = rooms.map(|room| Part { start: room.as_mut_ptr().cast(), len: room.len() });
     let mut message = message(&mut parts, Some(&mut files));
     // SAFETY: the kernel writes at most as much as fits.
     let len = usize::try_from(unsafe { recvmsg(socket.as_raw_fd(), &mut message, flags) }).map_err(|_| last_error())?;
     let count = if message.control_len > 0 { (files.len - HEADER) / 4 } else { 0 };
     // SAFETY: nobody else owns the new descriptors.
-    Ok((len, files.numbers[..count].iter().map(|&number| unsafe { OwnedFd::from_raw_fd(number) }).collect()))
+    let files = files.numbers[..count].iter().map(|&number| unsafe { OwnedFd::from_raw_fd(number) }).collect();
+    Ok(Found { len, flags: message.flags, files })
+}
+
+pub fn receive(socket: &UnixStream, room: &mut [u8], flags: c_int) -> Result<(usize, Vec<OwnedFd>), i32> {
+    receive_in_parts(socket, [room, &mut []], flags).map(|found| (found.len, found.files))
 }
 
 pub fn lxmsg(_: &[String]) -> i32 {

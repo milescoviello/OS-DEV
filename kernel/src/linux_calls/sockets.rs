@@ -6,16 +6,17 @@ use net::Address;
 use super::descriptors::{length, set_flags, write_some};
 use super::errors::*;
 use super::files::{CLOSE_AT_EXEC, DO_NOT_WAIT};
-use super::permissions::{check_can, check_new, check_path, own_new};
-use super::{Arguments, calls, paths};
+use super::local_sockets::{self, read_name, write_name_if_wanted};
+use super::permissions::check_can;
+use super::{Arguments, calls};
 use crate::descriptors::programs::{Sort, State, sort, waits};
 use crate::descriptors::socket_programs::NoPort;
 use crate::descriptors::{Refusal, socket_programs as own, transfer};
-use crate::files::{self, Path};
+use crate::ipc::mailbox::{self, Message};
 use crate::lock::with_interrupts;
 use crate::net::{self as network, stream::Ends};
 use crate::processes::capabilities::Capability::{UseFirstPorts, UseRawPackets};
-use crate::processes::identity::{self, WRITE};
+use crate::processes::identity;
 use crate::wait::is_interrupted;
 use crate::{log, task, user};
 use abi::{EALREADY, EINPROGRESS, SO_ERROR, SOL_SOCKET};
@@ -74,25 +75,6 @@ fn family(a: &Arguments) -> Result<u16, Errno> {
     a.read(1).map(u16::from_le_bytes)
 }
 
-fn local_path(a: &Arguments) -> Result<Path, Errno> {
-    const LONGEST: usize = 4096;
-    let name = user::text(a.word(1) + size_of::<u16>() as u64, LONGEST).ok_or(EFAULT)?;
-    paths::translate(a.process()?, &name)
-}
-
-fn bind_local(a: &Arguments) -> Result<(), Errno> {
-    let path = local_path(a)?;
-    check_new(a.process()?, &path)?;
-    files::make_socket(path.bytes()).map_err(|error| match error {
-        files::Error::Exists => EADDRINUSE,
-        files::Error::Unsupported => EPERM,
-        files::Error::Full => ENOSPC,
-        files::Error::Failed => ENOENT,
-    })?;
-    own_new(a.process()?, &path)?;
-    own::bind_local(a.int(0), path.bytes()).ok_or(EINVAL)
-}
-
 fn bind(a: &Arguments) -> Result<(), Errno> {
     const FOR_ROOT: core::ops::Range<u16> = 1..1024;
     match family(a)? {
@@ -104,7 +86,7 @@ fn bind(a: &Arguments) -> Result<(), Errno> {
             Err(NoPort::Unavailable) => Err(EINVAL),
             Ok(_) => Ok(()),
         },
-        LOCAL => bind_local(a),
+        LOCAL => local_sockets::bind(a),
         NETLINK if is_netlink(a.int(0)) => Ok(()),
         _ => Err(EAFNOSUPPORT),
     }
@@ -118,11 +100,7 @@ fn connect(a: &Arguments) -> Result<(), Errno> {
             }
             Errno(error as u16)
         }),
-        LOCAL => {
-            let path = local_path(a)?;
-            check_path(a.process()?, &path, WRITE)?;
-            own::connect_local(a.int(0), path.bytes()).ok_or(ECONNREFUSED)
-        }
+        LOCAL => local_sockets::connect(a),
         NETLINK if is_netlink(a.int(0)) => Ok(()),
         _ => Err(EAFNOSUPPORT),
     }
@@ -135,9 +113,15 @@ fn listen(a: &Arguments) -> Result<(), Errno> {
 
 fn accept(a: &Arguments, flags: u64) -> Result<c_int, Errno> {
     let is_server = matches!(sort(a.int(0)), Some(Sort::Socket(State::Server { .. })));
+    let is_mailbox = own::mailbox(a.int(0)).is_some();
+    let take = match () {
+        () if is_server => own::accept,
+        () if is_mailbox => own::accept_mailbox,
+        () => own::accept_local,
+    };
     let number = loop {
         const LOOK_AGAIN_MS: u64 = 5;
-        match if is_server { own::accept(a.int(0)) } else { own::accept_local(a.int(0)) } {
+        match take(a.int(0)) {
             Err(Refusal::TryAgain) if waits(a.int(0)) => {}
             answer => break answer?,
         }
@@ -154,7 +138,7 @@ fn accept(a: &Arguments, flags: u64) -> Result<c_int, Errno> {
         _ = a.write_if_wanted(1, internet_address(peer_of_accepted(number).unwrap_or((Address::THIS_COMPUTER, 0))));
         _ = a.write_if_wanted(2, INTERNET_SIZE as c_int);
     } else {
-        _ = write_local_address(a);
+        _ = write_name_if_wanted(a, 1, None);
     }
     Ok(number)
 }
@@ -164,7 +148,13 @@ fn new_pair(a: &Arguments) -> Result<(), Errno> {
         return Err(EAFNOSUPPORT);
     }
     a.can_write::<[c_int; 2]>(3)?;
-    let ends = own::local_pair().ok_or(EMFILE)?;
+    const KIND: c_int = 0xF;
+    let ends = match a.int(1) & KIND {
+        1 => own::local_pair(),
+        2 | 5 => own::pair_of_mailboxes(a.int(1)),
+        _ => return Err(ESOCKTNOSUPPORT),
+    };
+    let ends = ends.ok_or(EMFILE)?;
     for end in ends {
         set_flags(end, a.word(1));
     }
@@ -174,11 +164,6 @@ fn new_pair(a: &Arguments) -> Result<(), Errno> {
 fn write_address(a: &Arguments, address: Place) -> Result<(), Errno> {
     a.write(1, internet_address(address))?;
     a.write_if_wanted(2, INTERNET_SIZE as c_int)
-}
-
-fn write_local_address(a: &Arguments) -> Result<(), Errno> {
-    a.write_if_wanted(1, LOCAL.to_le_bytes())?;
-    a.write_if_wanted(2, size_of::<u16>() as c_int)
 }
 
 fn peer_of_accepted(number: c_int) -> Option<Place> {
@@ -200,7 +185,7 @@ fn own_address(a: &Arguments) -> Result<(), Errno> {
             a.write(1, netlink_address(number))?;
             a.write_if_wanted(2, NETLINK_SIZE as c_int)
         }
-        _ => write_local_address(a),
+        _ => write_name_if_wanted(a, 1, own::own_name(a.int(0)).as_ref()),
     }
 }
 
@@ -210,9 +195,9 @@ fn address_of_peer(a: &Arguments) -> Result<(), Errno> {
             write_address(a, own::peer_of(a.int(0)).ok_or(ENOTCONN)?)
         }
         Some(Sort::Socket(State::Accepted { .. })) => write_address(a, peer_of_accepted(a.int(0)).ok_or(ENOTCONN)?),
-        Some(Sort::Socket(State::Local { .. } | State::LocalServer { .. })) => {
-            a.write(1, [0u8; INTERNET_SIZE as usize])?;
-            write_local_address(a)
+        Some(Sort::Socket(State::Local { .. } | State::LocalServer { .. } | State::Mailbox { .. })) => {
+            own::has_local_peer(a.int(0)).then_some(()).ok_or(ENOTCONN)?;
+            write_name_if_wanted(a, 1, own::name_of_peer(a.int(0)).as_ref())
         }
         _ => Err(ENOTSOCK),
     }
@@ -233,8 +218,30 @@ fn option(a: &Arguments) -> Result<(), Errno> {
     a.write(4, len)
 }
 
+fn send_message(a: &Arguments, len: usize) -> Result<usize, Errno> {
+    let process = a.process()?;
+    if len > mailbox::ROOM {
+        return Err(EMSGSIZE);
+    }
+    let message = Message::with(&a.input(1, len)?).ok_or(ENOMEM)?;
+    let to = if a.has(4) { Some(read_name(process, a.word(4), a.len(5))?) } else { None };
+    to.as_ref().map_or(Ok(()), |to| to.check_reachable(process))?;
+    Ok(transfer::send_message(a.int(0), to.as_ref().map(|to| &to.bytes[..]), message, !a.flag(3, JUST_TRIES))?)
+}
+
+fn receive_message(a: &Arguments, room: usize) -> Result<usize, Errno> {
+    let message = transfer::receive_message(a.int(0), a.flag(3, PEEKS), !a.flag(3, JUST_TRIES))?;
+    let len = message.data.len().min(room);
+    user::write(a.word(1), &message.data[..len]).then_some(()).ok_or(EFAULT)?;
+    write_name_if_wanted(a, 4, message.from.as_ref())?;
+    Ok(if a.flag(3, WHOLE_LENGTH) { message.data.len() } else { len })
+}
+
 fn send(a: &Arguments) -> Result<usize, Errno> {
     let len = length(a, 2)?;
+    if own::mailbox(a.int(0)).is_some() {
+        return send_message(a, len);
+    }
     if !a.has(4) {
         return user::take_in_parts(a.word(1), len, |data, _| write_some(a.int(0), data, !a.flag(3, JUST_TRIES)));
     }
@@ -259,6 +266,9 @@ pub fn send_to(number: c_int, to: Place, data: &[u8]) -> Result<usize, Errno> {
 
 fn receive(a: &Arguments) -> Result<usize, Errno> {
     let (room, waits) = (length(a, 2)?, !a.flag(3, JUST_TRIES));
+    if own::mailbox(a.int(0)).is_some() {
+        return receive_message(a, room);
+    }
     if is_netlink(a.int(0)) {
         let answer = next_answer(a.int(0), a.word(3), waits)?;
         let len = answer.len().min(room);
@@ -270,19 +280,42 @@ fn receive(a: &Arguments) -> Result<usize, Errno> {
         return Ok(if a.flag(3, WHOLE_LENGTH) { answer.len() } else { len });
     }
     if !matches!(sort(a.int(0)), Some(Sort::Socket(State::Datagrams { .. }))) {
-        return user::fill_in_parts(a.word(1), room, |out, done| {
-            Ok(transfer::read_part(a.int(0), out, waits && done == 0)?)
-        });
+        return receive_from_stream(a, room, waits);
     }
-    let mut out = a.output(1, room)?;
-    let (len, from) = own::receive_from(a.int(0), &mut out, waits).ok_or(EAGAIN)?.map_err(|_| EAGAIN)?;
-    out.give(len).ok_or(EFAULT)?;
-    let room = if a.has(4) { a.read::<c_int>(5).unwrap_or(0) } else { 0 };
-    if room >= INTERNET_SIZE as c_int {
-        a.write(4, internet_address(from))?;
+    let datagram = transfer::receive_datagram(a.int(0), waits, a.flag(3, PEEKS))?;
+    let len = datagram.data.len().min(room);
+    user::write(a.word(1), &datagram.data[..len]).then_some(()).ok_or(EFAULT)?;
+    if a.has(4) && a.read::<c_int>(5).unwrap_or(0) >= INTERNET_SIZE as c_int {
+        a.write(4, internet_address((datagram.from, datagram.from_port)))?;
         a.write(5, INTERNET_SIZE as c_int)?;
     }
-    Ok(len)
+    Ok(if a.flag(3, WHOLE_LENGTH) { datagram.data.len() } else { len })
+}
+
+fn receive_from_stream(a: &Arguments, room: usize, waits: bool) -> Result<usize, Errno> {
+    const WAITS_FOR_ALL: u64 = 0x100;
+    const MOST_SHOWN: usize = 64 * 1024;
+    if a.flag(3, PEEKS) {
+        let mut out = a.output(1, room.min(MOST_SHOWN))?;
+        let len = transfer::look(a.int(0), &mut out, waits)?;
+        out.give(len).ok_or(EFAULT)?;
+        return Ok(len);
+    }
+    let mut total = 0;
+    loop {
+        let read = user::fill_in_parts(a.word(1) + total as u64, room - total, |out, done| {
+            Ok(transfer::read_part(a.int(0), out, waits && done == 0)?)
+        });
+        match read {
+            Ok(len) => {
+                total += len;
+                if len == 0 || total == room || !waits || !a.flag(3, WAITS_FOR_ALL) {
+                    return Ok(total);
+                }
+            }
+            Err(error) => return if total > 0 { Ok(total) } else { Err(error) },
+        }
+    }
 }
 
 pub fn next_answer(number: c_int, flags: u64, waits: bool) -> Result<Vec<u8>, Errno> {
@@ -309,6 +342,7 @@ fn shut_down(a: &Arguments) -> Result<(), Errno> {
         _ => return Err(EINVAL),
     };
     match sort(a.int(0)) {
+        Some(Sort::Socket(State::Mailbox { .. })) => own::stop_mailbox(a.int(0), ends).ok_or(ENOTCONN),
         Some(Sort::Socket(State::Local { .. })) => own::stop_local(a.int(0), a.int(1)).then_some(()).ok_or(ENOTCONN),
         Some(Sort::Socket(_)) => own::shut_down(a.int(0), ends).ok_or(ENOTCONN),
         Some(_) => Err(ENOTSOCK),

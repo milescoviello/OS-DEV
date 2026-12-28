@@ -36,6 +36,7 @@ pub struct Fault {
 #[derive(Clone, Copy)]
 pub enum Details {
     Fault { address: u64 },
+    Call { address: u64, call: u32, number: u32 },
     Sender { who: u64, value: u64 },
 }
 
@@ -93,6 +94,11 @@ impl Frame<'_> {
         (words[NUMBER], words[CODE]) = (self.signal.into(), self.code.cast_unsigned().into());
         match self.details {
             Details::Fault { address } => words[DETAILS] = address,
+            Details::Call { address, call, number } => {
+                const X86_64: u64 = 0xC000_003E;
+                words[NUMBER] |= u64::from(number) << 32;
+                (words[DETAILS], words[DETAILS + 1]) = (address, X86_64 << 32 | u64::from(call));
+            }
             Details::Sender { who, value } => (words[DETAILS], words[DETAILS + 1]) = (who, value),
         }
         words

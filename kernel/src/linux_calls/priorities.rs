@@ -70,7 +70,33 @@ fn set_policy(a: &Arguments) -> Result<(), Errno> {
     }
 }
 
+fn limits_of(policy: c_int) -> Result<[c_int; 2], Errno> {
+    match policy {
+        1 | 2 => Ok([1, 99]),
+        0 | 3 | 5 => Ok([0, 0]),
+        _ => Err(EINVAL),
+    }
+}
+
+fn describe_policy(a: &Arguments) -> Result<(), Errno> {
+    const SIZE: usize = 48;
+    const NICE: usize = 16;
+    let thread = if a.int(0) == 0 { task::id() } else { a.int(0) };
+    let process = Process::with_thread(thread).ok_or(ESRCH)?;
+    if a.word(2) < SIZE as u64 {
+        return Err(EINVAL);
+    }
+    let mut bytes = [0; SIZE];
+    bytes[..4].copy_from_slice(&(SIZE as u32).to_le_bytes());
+    bytes[NICE..NICE + 4].copy_from_slice(&process.nice(Some(thread)).unwrap_or(0).to_le_bytes());
+    a.write(1, bytes)
+}
+
 calls! {
+    sched_get_priority_max 146 |a| => limits_of(a.int(0))?[1];
+    sched_get_priority_min 147 |a| => limits_of(a.int(0))?[0];
+    sched_rr_get_interval 148 |a| => a.write(1, [0, task::turn_ms() * 1_000_000])?;
+    sched_getattr 315 |a| => describe_policy(a)?;
     getpriority 140 |a| => priority(a)?;
     setpriority 141 |a| => set_priority(a)?;
     sched_setparam 142 |a| => if a.read::<c_int>(1)? != 0 { Err(EINVAL)? };

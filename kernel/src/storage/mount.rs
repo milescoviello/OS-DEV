@@ -165,7 +165,17 @@ pub fn place_of(index: usize) -> Option<(usize, u64)> {
     if let Source::Device(device) = mount.source { Some((device.index, mount.start)) } else { None }
 }
 
+pub fn at(device: usize, start: u64) -> Option<usize> {
+    let is_it =
+        |mount: &&Mount| mount.start == start && matches!(mount.source, Source::Device(own) if own.index == device);
+    mounts().find(is_it).map(|mount| mount.index)
+}
+
 impl Mount {
+    pub fn kind(&self) -> &'static str {
+        self.format.name()
+    }
+
     fn is_at(&self, device: &Device, start: u64) -> bool {
         self.start == start && matches!(self.source, Source::Device(own) if own.index == device.index)
     }

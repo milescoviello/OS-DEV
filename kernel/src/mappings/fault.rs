@@ -219,6 +219,14 @@ fn prepare_for_other(process: Process, address: u64, access: u8) -> Option<()> {
     })?
 }
 
+pub fn bring_in(process: Process, start: u64, len: u64) -> Option<()> {
+    pages_around(start, len)?.step_by(PAGE as usize).try_for_each(|page| {
+        let access = space(process).ranges.find(page).map(|mapping| mapping.access & (READ | WRITE))?;
+        let access = if access & WRITE != 0 { WRITE } else { access };
+        prepare_for_other(process, page, access)
+    })
+}
+
 /// A debugger changes code, which the program itself may not and other programs share.
 fn take_own_copy(process: Process, page: u64) -> Option<()> {
     let _space = space(process);

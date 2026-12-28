@@ -7,11 +7,19 @@ failed=0
 expect "lockup watch: a restart after 15 s without a tick" "the watch runs"
 expect "LOCKUP: no tick for 15 s" "a CPU that waits with interrupts off is noticed"
 expect "lock_up" "...and the report says where it is"
-left=300
-while readlink "/proc/$guest/exe" >/dev/null && [ $left -gt 0 ]; do left=$((left - 1)); sleep 0.2; done
-[ $left -gt 0 ] && echo "  ok: the machine restarts" || { echo "  FAIL: it did not restart"; failed=1; }
+expect_restart() {
+	left=300
+	while readlink "/proc/$guest/exe" >/dev/null && [ $left -gt 0 ]; do left=$((left - 1)); sleep 0.2; done
+	[ $left -gt 0 ] && echo "  ok: $1" || { echo "  FAIL: it did not restart"; failed=1; }
+}
+expect_restart "the machine restarts"
 
-boot "watchdog nonetdemo netcon" 60 "launching the desktop" -machine q35
-sleep 20
+boot "watchdog stucktest nonetdemo" 60 "a lockup stays" -machine q35,hpet=off -global ICH9-LPC.noreboot=false \
+	-action shutdown=poweroff
+expect "hardware watch: a restart after 30 s" "the timer of the chipset runs"
+expect_restart "it restarts a machine that nothing else can"
+
+boot "watchdog nonetdemo netcon" 60 "launching the desktop" -machine q35 -global ICH9-LPC.noreboot=false
+sleep 40
 expect_no "LOCKUP|PANIC" "a machine that works goes on"
 finish "a machine that stands still"

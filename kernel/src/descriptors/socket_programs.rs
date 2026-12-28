@@ -8,9 +8,10 @@ use super::programs::add_own;
 pub use super::sockets::NoPort;
 use super::sockets::{Place, Socket, State};
 use super::*;
-use crate::ipc::socket;
+use crate::ipc::mailbox::Name;
+use crate::ipc::{mailbox, socket};
 use crate::memory_files;
-use crate::net::datagrams::{Datagram, Line};
+use crate::net::datagrams::Line;
 use crate::net::stream::{Ends, Stream};
 use crate::net::{server, sockets};
 use crate::render_node::Buffer;
@@ -34,6 +35,11 @@ fn local_end(number: c_int) -> Option<c_int> {
     on_socket(number, Socket::local_end)?
 }
 
+fn kind_of_mailbox(kind: c_int) -> mailbox::Kind {
+    const DATAGRAMS: c_int = 2;
+    if kind & 0xF == DATAGRAMS { mailbox::Kind::Datagrams } else { mailbox::Kind::Packets }
+}
+
 pub fn open(family: c_int, kind: c_int, protocol: c_int) -> c_int {
     const LOCAL: c_int = 1;
     const INTERNET: c_int = 2;
@@ -48,7 +54,14 @@ pub fn open(family: c_int, kind: c_int, protocol: c_int) -> c_int {
     const ROUTES: c_int = 0;
     const EVENTS: c_int = 15;
     let state = match (family, kind & 0xF) {
-        (LOCAL, STREAM | DATAGRAMS) => State::Local { end: None },
+        (LOCAL, STREAM) => State::Local { end: None },
+        (LOCAL, DATAGRAMS | SEQUENCED) => {
+            let kind = kind_of_mailbox(kind);
+            match mailbox::new(kind) {
+                Some(number) => State::Mailbox { number, kind },
+                None => return -4,
+            }
+        }
         (INTERNET, STREAM) if matches!(protocol, ANY | TCP) => match sockets::open() {
             Some(socket) => State::Stream { socket, port: 0 },
             None => return -4,
@@ -95,6 +108,37 @@ pub fn connect(number: c_int, to: (Address, u16)) -> Result<(), u32> {
 pub fn local_pair() -> Option<[c_int; 2]> {
     let ends = socket::pair()?.map(|end| Kind::Socket(Socket::new(State::Local { end: Some(end) })));
     add_pair(Process::current()?, ends, true, false)
+}
+
+pub fn pair_of_mailboxes(kind: c_int) -> Option<[c_int; 2]> {
+    let kind = kind_of_mailbox(kind);
+    let ends = mailbox::pair(kind)?.map(|number| Kind::Socket(Socket::new(State::Mailbox { number, kind })));
+    add_pair(Process::current()?, ends, true, false)
+}
+
+pub fn mailbox(number: c_int) -> Option<u32> {
+    on_socket(number, Socket::mailbox)?
+}
+
+pub fn accept_mailbox(number: c_int) -> Result<c_int, Refusal> {
+    let State::Mailbox { number, kind } = on_socket(number, Socket::state).ok_or(Refusal::Failed)? else {
+        return Err(Refusal::Failed);
+    };
+    let number = mailbox::accept(number).ok_or(Refusal::TryAgain)?;
+    add_own(Kind::Socket(Socket::new(State::Mailbox { number, kind })), true, false).ok_or(Refusal::Failed)
+}
+
+pub fn files_of(numbers: &[c_int]) -> Option<Vec<Arc<Open>>> {
+    let mut files = Vec::new();
+    files.try_reserve_exact(numbers.len()).ok()?;
+    for &number in numbers {
+        files.push(own(number)?);
+    }
+    Some(files)
+}
+
+pub fn keep_file(file: Arc<Open>) -> Option<c_int> {
+    add(Process::current()?, file, false)
 }
 
 pub fn send_file(end: c_int, number: c_int) -> Option<()> {
@@ -146,30 +190,28 @@ pub fn next_answer(number: c_int, stays: bool) -> Option<Vec<u8>> {
     on_socket(number, |socket| socket.next_answer(stays))?
 }
 
-pub fn receive_from(number: c_int, out: &mut [u8], waits: bool) -> Option<Result<(usize, Place), Refusal>> {
-    Some(receive_datagram(number, waits)?.map(|datagram| {
-        let len = datagram.data.len().min(out.len());
-        out[..len].copy_from_slice(&datagram.data[..len]);
-        (len, (datagram.from, datagram.from_port))
-    }))
+pub fn bind_local(number: c_int, name: &Name) -> Result<(), Refusal> {
+    on_socket(number, |socket| socket.bind_local(name)).unwrap_or(Err(Refusal::Failed))
 }
 
-pub fn receive_datagram(number: c_int, waits: bool) -> Option<Result<Datagram, Refusal>> {
-    let open = own(number)?;
-    let (wait, line) = match &open.kind {
-        Kind::Socket(socket) => (open.wait(), socket.line()?),
-        _ => return None,
-    };
-    drop(open);
-    Some(transfer::receive_datagram(line, if waits { wait } else { Wait::GiveUp }))
+pub fn connect_local(number: c_int, name: &Name) -> Result<(), Refusal> {
+    on_socket(number, |socket| socket.connect_local(name)).unwrap_or(Err(Refusal::Failed))
 }
 
-pub fn bind_local(number: c_int, path: &[u8]) -> Option<()> {
-    on_socket(number, |socket| socket.bind_local(path))?
+pub fn own_name(number: c_int) -> Option<Name> {
+    on_socket(number, Socket::own_name)?
 }
 
-pub fn connect_local(number: c_int, path: &[u8]) -> Option<()> {
-    on_socket(number, |socket| socket.connect_local(path))?
+pub fn name_of_peer(number: c_int) -> Option<Name> {
+    on_socket(number, Socket::name_of_peer)?
+}
+
+pub fn has_local_peer(number: c_int) -> bool {
+    on_socket(number, Socket::has_local_peer).unwrap_or(false)
+}
+
+pub fn stop_mailbox(number: c_int, ends: Ends) -> Option<()> {
+    mailbox::shut_down(mailbox(number)?, !matches!(ends, Ends::Write), !matches!(ends, Ends::Read))
 }
 
 pub fn own_place_of(number: c_int) -> Option<Place> {

@@ -1,7 +1,7 @@
-use crate::files::open_path::OpenPath;
+use crate::files::{open_path::OpenPath, shared_pages::SharedPages};
 use alloc::sync::Arc;
 
-use super::heap::HEAP;
+use super::layout::Layout;
 use super::unmap::drop_pages;
 use super::*;
 use crate::descriptors::pcm::Device;
@@ -23,24 +23,15 @@ pub enum At {
 
 pub const ANYWHERE: At = At::Anywhere { align: PAGE };
 
-/// The heap, the stack and the page with the time have fixed places, and above those the first tables can be the
-/// kernel's.
-const LOW: Range<u64> = 0x1_0000..0x8000_0000;
-const FIXED: Range<u64> = HEAP.start..STACK.end;
-
-fn is_open(range: &Range<u64>) -> bool {
-    let is_in = |area: &Range<u64>| area.start <= range.start && range.end <= area.end;
-    is_in(&AREA) || is_in(&LOW) && (range.end <= FIXED.start || range.start >= FIXED.end)
-}
-
 impl Space {
     pub fn may_grow(&self, process: Process, more: u64) -> bool {
         self.ranges.total().saturating_add(more) <= limits::get(process, Limit::Memory)
     }
 
-    fn choose(&self, len: u64, align: u64) -> Option<u64> {
-        let find = |start| self.ranges.find_gap(start..AREA.end, len, align);
-        find(self.first_choice).or_else(|| find(AREA.start))
+    fn choose(&self, layout: &Layout, len: u64, align: u64) -> Option<u64> {
+        let find = |area| self.ranges.find_gap(area, len, align);
+        let area = &layout.area;
+        find(self.first_choice..area.end).or_else(|| find(area.clone())).or_else(|| find(layout.more_area.clone()))
     }
 
     /// `prepare` gets the finished mapping before it can be found by anyone else.
@@ -55,17 +46,18 @@ impl Space {
         if !self.may_grow(process, len) {
             return None;
         }
+        let layout = Layout::of(process);
         let start = match at {
-            At::Anywhere { align } => self.choose(len, align)?,
+            At::Anywhere { align } => self.choose(layout, len, align)?,
             At::IfFree(start) | At::Exactly(start) => start,
         };
         let range = start..start.checked_add(len)?;
-        if start % PAGE != 0 || !is_open(&range) {
+        if start % PAGE != 0 || !layout.allows(&range) {
             return None;
         }
         if let At::Exactly(_) = at {
             self.unmap(process, &range).ok()?;
-            if range.end <= LOW.end {
+            if range.end <= AREA.start {
                 drop_pages(process, range.clone());
             }
         }
@@ -119,7 +111,8 @@ pub fn map_huge_zeros(process: Process, len: u64) -> Option<u64> {
 
 pub fn map_file(process: Process, at: At, path: Arc<OpenPath>, len: u64, offset: u64, is_shared: bool) -> Option<u64> {
     let len = whole_pages(len).filter(|_| offset.is_multiple_of(PAGE))?;
-    let content = Content::File { path, offset, filled: None };
+    let shared = if is_shared { Some(SharedPages::of(&path)?) } else { None };
+    let content = Content::File { path, offset, filled: None, shared };
     space(process).map(process, at, len, content, |mapping| mapping.is_shared = is_shared)
 }
 

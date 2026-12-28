@@ -16,6 +16,7 @@ pub enum Capability {
     UseRawPackets = 13,
     ChangeRoot = 18,
     LookIntoAnyone = 19,
+    Administer = 21,
     Restart = 22,
     Prefer = 23,
     RaiseLimits = 24,

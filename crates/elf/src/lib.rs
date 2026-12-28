@@ -18,12 +18,9 @@ const INTERPRETER: u32 = 3;
 const CAN_MOVE: u16 = 3;
 
 const PAGE: u64 = 4096;
-/// The dynamic linker and what programs map come after this.
 pub const END_OF_PROGRAMS: u64 = 0xC000_0000;
-/// Where a program goes that runs at any address.
 pub const USUAL_BASE: u64 = 0x4000_0000;
-/// Clear of the program, its heap and its stack.
-pub const LINKER_BASE: u64 = 0xB000_0000;
+const LARGEST: u64 = END_OF_PROGRAMS - USUAL_BASE;
 
 pub const EXECUTE: u32 = 1;
 pub const WRITE: u32 = 2;
@@ -97,7 +94,8 @@ impl Part {
     fn segment(&self, base: u64, file_size: u64) -> Result<Segment, Invalid> {
         let address = base.checked_add(self.address).filter(|&address| address >= PAGE).ok_or(Invalid)?;
         let is_in_file = self.offset.checked_add(self.size_in_file).is_some_and(|end| end <= file_size);
-        let is_in_range = address.checked_add(self.size).is_some_and(|end| end <= END_OF_PROGRAMS);
+        let most = if base == 0 { END_OF_PROGRAMS } else { base.checked_add(LARGEST).ok_or(Invalid)? };
+        let is_in_range = address.checked_add(self.size).is_some_and(|end| end <= most);
         if !is_in_file || !is_in_range || self.size < self.size_in_file {
             return Err(Invalid);
         }
@@ -165,8 +163,8 @@ impl<'a> Image<'a> {
         headers.chunks(usize::from(self.part_size)).take(usize::from(self.parts)).filter_map(Part::read)
     }
 
-    pub fn usual_base(&self) -> u64 {
-        if self.can_move { USUAL_BASE } else { 0 }
+    pub fn base(&self, wanted: u64) -> u64 {
+        if self.can_move { wanted } else { 0 }
     }
 
     pub fn entry(&self, base: u64) -> u64 {

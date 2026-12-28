@@ -23,7 +23,7 @@ fn mapping(range: Range<u64>, access: u8) -> Mapping {
 
 fn file(range: Range<u64>, offset: u64, filled: Option<u64>) -> Mapping {
     let path = Arc::new(OpenPath::without_inode(b"/a").unwrap());
-    Mapping::new(pages(range), Content::File { path, offset, filled }, READ)
+    Mapping::new(pages(range), Content::File { path, offset, filled, shared: None }, READ)
 }
 
 fn shown(ranges: &Ranges) -> Vec<(u64, u64, u8)> {

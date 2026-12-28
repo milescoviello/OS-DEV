@@ -8,6 +8,7 @@ use super::time::{Time, ms_of, ms_rounded_up, now_ms};
 use super::{Arguments, calls};
 use crate::descriptors::{listing, programs as open_files};
 use crate::futex::{self, Ended};
+use crate::timer::Deadline;
 use crate::wait::is_interrupted;
 use crate::{log, task, timer, user};
 use abi::epoll_event;
@@ -61,7 +62,7 @@ fn nap(looks: u32) {
 
 pub fn look_until<T>(most_ms: i64, mut look: impl FnMut() -> Option<T>, report: impl Fn()) -> Result<Option<T>, Errno> {
     const LONG_MS: i64 = 3000;
-    let start = timer::ms();
+    let (start, end) = (timer::ms(), u64::try_from(most_ms).ok().map(Deadline::after_ms));
     let mut looks = 0;
     let mut is_reported = !LOGS_POLLS.load(Relaxed);
     loop {
@@ -69,7 +70,7 @@ pub fn look_until<T>(most_ms: i64, mut look: impl FnMut() -> Option<T>, report: 
             return Ok(Some(found));
         }
         let waited = (timer::ms() - start).cast_signed();
-        if most_ms >= 0 && waited >= most_ms {
+        if end.is_some_and(Deadline::is_over) {
             return Ok(None);
         }
         if is_interrupted() {

@@ -1,5 +1,6 @@
 use alloc::sync::Arc;
 
+use super::layout::Layout;
 use super::*;
 use crate::files::open_path::OpenPath;
 use crate::memory::frames::Frame;
@@ -39,7 +40,12 @@ impl Fresh {
     }
 
     pub fn add_file(&mut self, range: Range<u64>, access: u8, source: &Source) -> Option<()> {
-        let content = Content::File { path: source.path.clone(), offset: source.offset, filled: Some(source.filled) };
+        let content = Content::File {
+            path: source.path.clone(),
+            offset: source.offset,
+            filled: Some(source.filled),
+            shared: None,
+        };
         self.ranges.insert(Mapping::new(range, content, access)).ok()
     }
 
@@ -80,8 +86,9 @@ impl Fresh {
         let mut space = space(process);
         space.write_back(process, &(0..u64::MAX));
         let ranges = core::mem::replace(&mut self.ranges, Ranges::new());
-        let first_choice =
-            if process.personality() & HAS_SAME_ADDRESSES != 0 { AREA.start } else { choose_first_address() };
+        let start = Layout::of(process).area.start;
+        let has_same = process.personality() & HAS_SAME_ADDRESSES != 0;
+        let first_choice = if has_same { start } else { start + random_distance() };
         let before = core::mem::replace(&mut *space, Space { ranges, first_choice, ..Space::EMPTY });
         let root = process.replace_root(core::mem::take(&mut self.root));
         drop(space);
@@ -91,11 +98,11 @@ impl Fresh {
 }
 
 /// Two programs seldom get the same addresses.
-fn choose_first_address() -> u64 {
+fn random_distance() -> u64 {
     const PLACES: u64 = 1 << 14;
     let mut number = [0; 2];
     random::fill(&mut number);
-    AREA.start + u64::from(u16::from_ne_bytes(number)) % PLACES * PAGE
+    u64::from(u16::from_ne_bytes(number)) % PLACES * PAGE
 }
 
 pub fn first_address(process: Process) -> u64 {

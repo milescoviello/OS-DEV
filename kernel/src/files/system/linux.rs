@@ -2,6 +2,7 @@ use core::ffi::c_char;
 use core::fmt::{self, Write};
 
 use super::process::{Process, Usage};
+use crate::linux_calls::filters;
 use crate::memory::PAGE;
 use crate::processes::names::LinuxName;
 use crate::processes::{activity, identity, names, tracees};
@@ -50,7 +51,8 @@ impl Process {
         let own = who.capabilities;
         let sets = [("Inh", own.inheritable), ("Prm", own.permitted), ("Eff", own.effective), ("Bnd", own.bounding)];
         sets.iter().chain([&("Amb", 0)]).try_for_each(|(name, set)| writeln!(out, "Cap{name}:\t{set:016x}"))?;
-        writeln!(out, "NoNewPrivs:\t{}", u8::from(who.never_gains))?;
+        let filters = filters::mode_of(self.process().main_task());
+        writeln!(out, "NoNewPrivs:\t{}\nSeccomp:\t{filters}", u8::from(who.never_gains))?;
         writeln!(out, "VmSize:\t{:8} kB", mappings::bytes(process) / KIB)?;
         writeln!(out, "VmRSS:\t{:8} kB\nVmData:\t{:8} kB", usage.resident * PAGE / KIB, usage.heap_bytes / KIB)?;
         writeln!(out, "Threads:\t{threads}\nCpus_allowed_list:\t0-{}", cpu::count() - 1)

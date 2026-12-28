@@ -25,7 +25,7 @@ use crate::processes::{self, memory_use, names};
 use crate::signals;
 use crate::start::{next, trial};
 
-use super::records::{DEVICE, FILE, LINK};
+use super::records::{BLOCKS, DEVICE, FILE, LINK};
 use super::{Entry, Error, FileSystem, Kind, Path, Result, Status, binds};
 use crate::audio;
 use crate::camera;
@@ -35,6 +35,7 @@ use crate::ipc::{board, file_lock, queue, shared_memory, socket, system_v};
 use crate::lock::Lock;
 use crate::memory::{frames, heap, swap};
 use crate::native_calls;
+use crate::storage::blocks::{self, Region};
 use crate::task::{account, new};
 use crate::text::Hex;
 use crate::timer::{self, clock_chip};
@@ -50,12 +51,13 @@ const LINKS: [(&[u8], &[u8]); 4] = [
     (b"/dev/stdout", b"/proc/self/fd/1"),
     (b"/dev/stderr", b"/proc/self/fd/2"),
 ];
-const DEVICES: [&[u8]; 8] = [b"null", b"zero", b"random", b"urandom", b"full", b"clipboard", b"kmsg", b"tty"];
+const DEVICES: [&[u8]; 9] = [b"null", b"zero", b"random", b"urandom", b"full", b"clipboard", b"kmsg", b"tty", b"ptmx"];
 const VERSION: &str = "OS-DEV version 1.0 (x86_64) - a from-scratch kernel\n";
 
 type Print = fn(&mut Window) -> fmt::Result;
 
-const FILES: [(&[u8], Print); 46] = [
+const FILES: [(&[u8], Print); 47] = [
+    (b"sys/kernel/hostname", |out| writeln!(out, "{}", kernel::Text(&crate::linux_calls::host_name()))),
     (b"cmdline", |out| writeln!(out, "{}", next::command_line(b"").escape_ascii())),
     (b"trial", |out| writeln!(out, "{}", trial::seconds_left().unwrap_or(0))),
     (b"meminfo", |out| kernel::memory(out, frames::bytes_of_ram(), frames::bytes_free())),
@@ -74,8 +76,12 @@ const FILES: [(&[u8], Print); 46] = [
     (b"partitions", |out| storage::list::print_all(out)),
     (b"diskstats", |out| kernel::disks(out, storage::uses())),
     (b"modules", |out| module::print(out)),
-    (b"filesystems", |out| out.write_str("nodev\tprocfs\nnodev\tdevfs\n      \tfat32\n")),
-    (b"mounts", |out| process::print_mounts(out, process::MOUNTS)),
+    (b"filesystems", |out| {
+        const FOR_LINUX: &str = "nodev\tproc\nnodev\tsysfs\nnodev\ttmpfs\nnodev\tdevtmpfs\n\text2\n\tvfat\n\tiso9660\n";
+        const USUAL: &str = "nodev\tprocfs\nnodev\tdevfs\n      \tfat32\n";
+        out.write_str(if process::is_asked_by_linux() { FOR_LINUX } else { USUAL })
+    }),
+    (b"mounts", |out| process::print_all_mounts(out)),
     (b"interrupts", |out| kernel::interrupts(out, interrupt::count_of_line)),
     (b"kmsg", print_log),
     (b"sched", print_schedule),
@@ -113,6 +119,7 @@ enum Node<'a> {
     Directory,
     Link(Cow<'static, [u8]>),
     Device { number: u64 },
+    Disk { region: Region },
     Kernel(Print),
     Hardware(&'a [u8]),
     Tree { path: &'a [u8], is_setting: bool },
@@ -273,6 +280,9 @@ fn find(path: &[u8]) -> Option<Node<'_>> {
         return Some(Node::Link(Cow::Borrowed(*target)));
     }
     if let Some(name) = path.strip_prefix(b"/dev/") {
+        if let Some(region) = blocks::find(name) {
+            return Some(Node::Disk { region });
+        }
         let number = hardware::device_number(name);
         return (number.is_some() || DEVICES.contains(&name)).then(|| Node::Device { number: number.unwrap_or(0) });
     }
@@ -448,6 +458,7 @@ impl FileSystem for System {
                 b"mem" => read_memory_of(process.process(), offset, out),
                 _ => Some(Window::fill(offset, out, |out| process.print(file, out))),
             }),
+            Node::Disk { region } => region.read(offset, out),
             Node::Directory | Node::Link(_) => None,
         };
         len.ok_or(Error::Failed)
@@ -479,6 +490,11 @@ impl FileSystem for System {
             }
             Node::Directory => Status::new(Kind::Directory, 0o755),
             Node::Link(target) => Status { size: target.len() as u64, ..Status::new(Kind::Link, 0o777) },
+            Node::Disk { region } => {
+                const DISK: u16 = 6;
+                let device = u64::from(region.number.0) << 8 | u64::from(region.number.1);
+                Status { device, group: DISK, size: region.bytes(), ..Status::new(Kind::Disk, 0o660) }
+            }
             Node::Device { number } => {
                 let (mode, group) = hardware::rights(path.strip_prefix(b"/dev/").unwrap_or_default());
                 Status { device: number, group, ..Status::new(Kind::Device, mode) }
@@ -523,6 +539,14 @@ impl FileSystem for System {
                 show(&Entry { is_directory, kind, ..Entry::new(item.name.as_bytes(), 0) })
             });
             return Ok(());
+        }
+        if without_last_slash(path.bytes()) == b"/dev" {
+            for disk in storage::names::all() {
+                let names = [&disk.name].into_iter().chain(disk.parts.iter().map(|part| &part.name));
+                if !names.into_iter().all(|name| show(&Entry { kind: BLOCKS, ..Entry::new(name.as_bytes(), 0) })) {
+                    return Ok(());
+                }
+            }
         }
         if without_last_slash(path.bytes()) == b"/dev/bus/usb/001" {
             let numbers = xhci::numbers();

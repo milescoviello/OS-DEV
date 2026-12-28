@@ -8,7 +8,8 @@ use crate::ipc::keyed::{self, Change, DOES_NOT_WAIT, Message, Owner, QUEUES, Ref
 use crate::mappings::programs::{self as mappings, ANYWHERE, At};
 use crate::memory::PAGE;
 use crate::processes::identity::{READ, WRITE};
-use crate::{timer, user};
+use crate::timer::Deadline;
+use crate::user;
 
 const REMOVE: c_int = 0;
 const CHANGE: c_int = 1;
@@ -151,8 +152,8 @@ fn change_semaphores(a: &Arguments, longest_at: Option<usize>) -> Result<(), Err
     if count == 0 {
         return Err(EINVAL);
     }
-    let end_ms = match longest_at.filter(|&at| a.has(at)) {
-        Some(at) => Some(timer::ms().saturating_add(ms_rounded_up(a.read::<Time>(at)?).max(0).cast_unsigned())),
+    let end = match longest_at.filter(|&at| a.has(at)) {
+        Some(at) => Some(Deadline::after_ms(ms_rounded_up(a.read::<Time>(at)?).max(0).cast_unsigned())),
         None => None,
     };
     let bytes = a.input(1, count * SIZE)?;
@@ -167,7 +168,7 @@ fn change_semaphores(a: &Arguments, longest_at: Option<usize>) -> Result<(), Err
             is_undone: flags & UNDO != 0,
         }
     }));
-    Ok(keyed::change(a.int(0), &changes, end_ms)?)
+    Ok(keyed::change(a.int(0), &changes, end)?)
 }
 
 fn all_semaphores(id: c_int, wanted: u32) -> Result<(Owner, Vec<Semaphore>, u32), Errno> {

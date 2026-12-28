@@ -1,10 +1,9 @@
 use core::fmt::{self, Display, Formatter, Write};
 use core::sync::atomic::Ordering::Relaxed;
 
+use super::layout::Layout;
 use super::*;
 use crate::memory::tables::{self, ACCESSED, COPY_ON_WRITE, DIRTY, HUGE, PRESENT, SWAPPED};
-
-pub const STACK: Range<u64> = 0x5000_1000..0x5100_1000;
 
 struct Access(u8);
 
@@ -38,8 +37,8 @@ impl Display for Name<'_> {
     }
 }
 
-fn heap_of(process: Process) -> Option<Range<u64>> {
-    Some(heap::HEAP.start..heap::end(process)).filter(|heap| !heap.is_empty())
+fn heap_beside_the_mappings(process: Process) -> Option<Range<u64>> {
+    Some(heap::range(process)).filter(|heap| !heap.is_empty() && !process.is_linux())
 }
 
 fn print_line(out: &mut impl Write, range: &Range<u64>, access: u8, offset: u64, name: &[u8]) -> fmt::Result {
@@ -50,12 +49,12 @@ fn print_line(out: &mut impl Write, range: &Range<u64>, access: u8, offset: u64,
     writeln!(out)
 }
 
-/// Garbage collectors look for `[stack]` as one line, so the part of it that is mapped later is not shown apart.
 pub fn print_maps(process: Process, out: &mut impl Write) -> fmt::Result {
-    if let Some(heap) = heap_of(process) {
+    let (stack, own_heap) = (&Layout::of(process).stack, heap::range(process));
+    if let Some(heap) = heap_beside_the_mappings(process) {
         print_line(out, &heap, READ | WRITE, 0, b"[heap]")?;
     }
-    for mapping in each(process).filter(|mapping| !STACK.contains(&mapping.start)) {
+    for mapping in each(process) {
         let file_name;
         let (offset, name) = match &mapping.content {
             Content::File { path, offset, .. } => {
@@ -64,11 +63,13 @@ pub fn print_maps(process: Process, out: &mut impl Write) -> fmt::Result {
             }
             Content::MemoryFile { offset, .. } => (*offset, &[][..]),
             Content::HugeZeros => (0, &b"[mmap-huge]"[..]),
+            Content::Zeros if stack.contains(&mapping.start) => (0, &b"[stack]"[..]),
+            Content::Zeros if own_heap.start < mapping.end && mapping.start < own_heap.end => (0, &b"[heap]"[..]),
             Content::Zeros => (0, &[][..]),
         };
         print_line(out, &(mapping.start..mapping.end), mapping.access, offset, name)?;
     }
-    print_line(out, &STACK, READ | WRITE, 0, b"[stack]")
+    Ok(())
 }
 
 fn usage(process: Process, range: Range<u64>) -> Usage {
@@ -91,7 +92,7 @@ fn usage(process: Process, range: Range<u64>) -> Usage {
 
 /// Every part of the address space with a name, the heap first.
 fn for_each_part(process: Process, mut show: impl FnMut(Range<u64>, &dyn Display) -> fmt::Result) -> fmt::Result {
-    if let Some(heap) = heap_of(process) {
+    if let Some(heap) = heap_beside_the_mappings(process) {
         show(heap, &"[heap]")?;
     }
     each(process).try_for_each(|mapping| show(mapping.start..mapping.end, &Name(&mapping)))

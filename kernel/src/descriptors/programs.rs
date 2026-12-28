@@ -14,7 +14,7 @@ use super::sound::Sound;
 use super::*;
 use crate::camera::Handle;
 use crate::files::open_path::OpenPath;
-use crate::files::{self, Path};
+use crate::files::{self, Path, shared_pages};
 use crate::ipc::{file_lock, named_pipe, pipe, terminal};
 use crate::lock::with_interrupts;
 use crate::render_node::{self, Node};
@@ -59,7 +59,7 @@ fn open_file(path: &[u8], flags: c_int) -> Option<RegularFile> {
         Some(size) if flags & O_TRUNC == 0 || !may_write => size,
         None if flags & O_CREAT == 0 => return None,
         _ => {
-            files::write(path, &[]).ok()?;
+            shared_pages::write(path, &[]).ok()?;
             0
         }
     };

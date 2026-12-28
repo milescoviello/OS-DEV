@@ -5,9 +5,10 @@ use super::errors::*;
 use super::files::{CLOSE_AT_EXEC, DO_NOT_WAIT};
 use super::time::{NS_PER_SECOND, Time};
 use super::{Arguments, calls};
+use crate::descriptors::process_of;
 use crate::descriptors::programs::read_signals;
 use crate::processes::{Process, identity, wait};
-use crate::signals::{self, CHILD, Ended, Sent, Signal, send, settings};
+use crate::signals::{self, CHILD, Ended, Outcome, Sent, Signal, send, settings};
 use crate::{task, timer, user};
 
 const SET: c_int = 2;
@@ -172,6 +173,30 @@ fn send_with_info(a: &Arguments, process: c_int, thread: Option<c_int>, at: usiz
     is_sent.ok_or(EAGAIN)
 }
 
+fn send_by_descriptor(a: &Arguments) -> Result<(), Errno> {
+    if a.has(3) {
+        return Err(EINVAL);
+    }
+    let id = process_of(a.int(0)).ok_or(EBADF)?;
+    let to = Process::find(id).filter(|process| !process.has_ended()).ok_or(ESRCH)?;
+    if !identity::of(a.process()?).may_signal(&identity::of(to)) {
+        return Err(EPERM);
+    }
+    if a.has(2) {
+        return send_with_info(a, id, None, 1);
+    }
+    match a.int(1) {
+        0 => Ok(()),
+        number => {
+            let signal = Signal::new(number).ok_or(EINVAL)?;
+            if send::raise(to, signal) == Outcome::EndsTheCaller {
+                to.end_by_signal(number);
+            }
+            Ok(())
+        }
+    }
+}
+
 /// The flags have the numbers of the ones of `open`.
 fn read_by_descriptor(a: &Arguments, flags: u64) -> Result<c_int, Errno> {
     let wanted = own_mask(a.read::<u64>(1)?);
@@ -192,6 +217,7 @@ calls! {
     rt_tgsigqueueinfo 297 |a| => send_with_info(a, a.int(0), Some(a.int(1)), 2)?;
     rt_sigsuspend 130 waits |a| => wait_with_mask(a)?;
     sigaltstack 131 |a| => change_stack(a)?;
+    pidfd_send_signal 424 |a| => send_by_descriptor(a)?;
     signalfd 282 |a| => read_by_descriptor(a, 0)?;
     signalfd4 289 |a| => read_by_descriptor(a, a.word(3))?;
 }

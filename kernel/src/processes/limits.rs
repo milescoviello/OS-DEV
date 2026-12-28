@@ -92,7 +92,7 @@ fn of_this_kernel(place: usize) -> u64 {
     const PROCESSES: usize = Limit::Processes as usize;
     const FILES: usize = Limit::Files as usize;
     match place {
-        STACK => mappings::STACK.end - mappings::STACK.start,
+        STACK => mappings::layout::STACK_SIZE,
         PROCESSES => MOST as u64,
         FILES => descriptors::MOST as u64,
         _ => UNLIMITED,

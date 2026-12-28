@@ -7,6 +7,7 @@ pub mod overlay;
 mod path;
 pub mod records;
 mod services;
+pub mod shared_pages;
 mod snapshots;
 pub mod system;
 
@@ -46,6 +47,7 @@ pub enum Kind {
     Directory,
     Link,
     Device,
+    Disk,
 }
 
 #[derive(Clone, Copy)]
@@ -181,6 +183,7 @@ impl Status {
             Kind::Directory => 0x4000,
             Kind::Link => 0xA000,
             Kind::Device => 0x2000,
+            Kind::Disk => 0x6000,
         };
         let mode = kind | permissions;
         Self { mode, links: 1, size: 0, modified: 0, inode: 0, device: 0, user: 0, group: 0, sectors: None }

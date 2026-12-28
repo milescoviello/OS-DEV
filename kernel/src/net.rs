@@ -28,8 +28,10 @@ use net::wire::{Arp, Content, Frame, Packet, Received, Route, parse};
 use net::{Address, Mac, dhcp};
 
 use crate::lock::{Lock, TaskLock, with_interrupts};
+use crate::processes::Process;
 use crate::task::Task;
-use crate::wait::Waiters;
+use crate::timer::Deadline;
+use crate::wait::{Waiters, is_interrupted};
 use crate::{cards, log, random, task, timer};
 use datagrams::{Datagram, Line};
 use neighbours::Neighbours;
@@ -393,18 +395,30 @@ fn with<T>(run: impl FnOnce(&mut Network, u64) -> T) -> T {
 
 /// A signal can end a sleep here too, and forgetting its wake-up is safe: signals are looked for on the way back to
 /// the program.
-fn wait<T>(most_ms: u64, mut look: impl FnMut(&mut Network, u64) -> Option<T>) -> Option<T> {
-    let end = timer::ms() + most_ms;
+fn wait<T>(most_ms: u64, look: impl FnMut(&mut Network, u64) -> Option<T>) -> Option<T> {
+    wait_unless(|| false, most_ms, look)
+}
+
+fn is_called_away() -> bool {
+    Process::current().is_some_and(|process| process.is_linux() && is_interrupted())
+}
+
+fn wait_unless<T>(
+    gives_up: impl Fn() -> bool,
+    most_ms: u64,
+    mut look: impl FnMut(&mut Network, u64) -> Option<T>,
+) -> Option<T> {
+    let end = Deadline::after_ms(most_ms);
     loop {
         join_waiting();
         let found = with(&mut look);
-        let now = timer::ms();
-        if found.is_some() || now >= end {
+        let left_ms = end.left_ms();
+        if found.is_some() || left_ms == 0 || gives_up() {
             WAITING.lock().leave();
             task::forget_wake();
             return found;
         }
-        with_interrupts(|| sleep_until_woken(cards::poll_ms().min(end - now)));
+        with_interrupts(|| sleep_until_woken(cards::poll_ms().min(left_ms)));
     }
 }
 

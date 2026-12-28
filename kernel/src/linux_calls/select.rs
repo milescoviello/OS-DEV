@@ -7,7 +7,8 @@ use super::time::{MS_PER_SECOND, NS_PER_MS, Time, ms_rounded_up};
 use super::waiting::{FOREVER, look_until};
 use super::{Arguments, calls};
 use crate::descriptors::{listing, programs as open_files};
-use crate::{timer, user};
+use crate::timer::Deadline;
+use crate::user;
 
 const MOST: usize = 1024;
 const WORD_BITS: usize = 64;
@@ -90,9 +91,9 @@ fn with_time(a: &Arguments, units_per_ms: i64) -> Result<usize, Errno> {
     let [seconds, part] = a.read::<Time>(4)?;
     let ns = part.checked_mul(NS_PER_MS / units_per_ms).filter(|_| seconds >= 0 && part >= 0).ok_or(EINVAL)?;
     let most_ms = ms_rounded_up([seconds, ns]);
-    let start = timer::ms();
+    let end = Deadline::after_ms(most_ms.max(0).cast_unsigned());
     let result = select(a, most_ms);
-    let left = (most_ms - (timer::ms() - start).cast_signed()).max(0);
+    let left = end.left_ms().cast_signed();
     a.write(4, [left / MS_PER_SECOND, left % MS_PER_SECOND * units_per_ms])?;
     result
 }

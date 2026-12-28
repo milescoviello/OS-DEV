@@ -104,8 +104,12 @@ impl Receiver {
         usize::try_from(sequence.since(self.next)).is_ok_and(|distance| distance <= self.window())
     }
 
+    pub fn look(&self, out: &mut [u8]) -> usize {
+        copy_out(&self.ready, 0, out)
+    }
+
     pub fn read(&mut self, out: &mut [u8]) -> usize {
-        let len = copy_out(&self.ready, 0, out);
+        let len = self.look(out);
         self.ready.drain(..len);
         len
     }

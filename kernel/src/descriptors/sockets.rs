@@ -11,14 +11,15 @@ use super::epoll;
 use super::kinds::{Caller, FAILED, File, Kind, NoCount, Outcome, Refusal, Step};
 use super::options::Options;
 use super::transfer::Slow;
-use crate::files::Path;
-use crate::ipc::socket;
+use crate::ipc::mailbox::{Message, Name, Received, Sent};
+use crate::ipc::{mailbox, socket};
 use crate::lock::Lock;
 use crate::net::datagrams::Line;
 use crate::net::stream::{self, Ends, Stream};
 use crate::net::{datagrams, own_address, server, sockets};
 use crate::processes::Process;
 use crate::signals::{self, BROKEN_PIPE};
+use crate::wait::Wait;
 
 const PORTS_TO_SEND_FROM: core::ops::RangeInclusive<u16> = 49_152..=65_472;
 const PORTS_TO_LISTEN_ON: core::ops::RangeInclusive<u16> = 45_000..=60_000;
@@ -35,12 +36,14 @@ pub enum State {
     Accepted { stream: Stream, port: u16 },
     Local { end: Option<c_int> },
     LocalServer { listener: usize },
+    Mailbox { number: u32, kind: mailbox::Kind },
     Netlink { number: u32 },
 }
 
 pub struct Socket {
     state: Lock<State>,
-    local_path: Lock<Path>,
+    own_name: Lock<Option<Name>>,
+    peer_name: Lock<Option<Name>>,
     pub options: Lock<Options>,
     answers: Lock<VecDeque<Vec<u8>>>,
 }
@@ -62,6 +65,17 @@ static NEXT_PORTS: Lock<NextPorts> =
 
 fn line(port: u16, is_echo: bool) -> Line {
     if is_echo { Line::Echo(port) } else { Line::Port(port) }
+}
+
+/// The name of a socket with a connection is that of the server that accepted it.
+fn is_name_used(name: &Name) -> bool {
+    let has_name = |open: &Arc<Open>| match &open.kind {
+        Kind::Socket(socket) if matches!(socket.state(), State::Local { end: None } | State::LocalServer { .. }) => {
+            socket.own_name.lock().as_ref() == Some(name)
+        }
+        _ => false,
+    };
+    Process::all().any(|process| super::count(process, has_name) > 0)
 }
 
 fn is_port_used(port: u16, is_it: impl Fn(State) -> Option<u16>) -> bool {
@@ -102,7 +116,8 @@ impl Socket {
     pub fn new(state: State) -> Self {
         Self {
             state: Lock::new(state),
-            local_path: Lock::new(Path::EMPTY),
+            own_name: Lock::new(None),
+            peer_name: Lock::new(None),
             options: Lock::new(Options::default()),
             answers: Lock::new(VecDeque::new()),
         }
@@ -121,6 +136,7 @@ impl Socket {
             State::Server { .. } => 15,
             State::Accepted { .. } => 16,
             State::Netlink { .. } => 21,
+            State::Mailbox { .. } => 22,
         }
     }
 
@@ -146,7 +162,8 @@ impl Socket {
     pub fn type_number(&self) -> c_int {
         const RAW: c_int = 3;
         match self.state() {
-            State::Datagrams { .. } => 2,
+            State::Datagrams { .. } | State::Mailbox { kind: mailbox::Kind::Datagrams, .. } => 2,
+            State::Mailbox { kind: mailbox::Kind::Packets, .. } => 5,
             State::Netlink { .. } => RAW,
             _ => 1,
         }
@@ -154,7 +171,7 @@ impl Socket {
 
     pub fn family_number(&self) -> c_int {
         match self.state() {
-            State::Local { .. } | State::LocalServer { .. } => 1,
+            State::Local { .. } | State::LocalServer { .. } | State::Mailbox { .. } => 1,
             State::Netlink { .. } => netlink::FAMILY.into(),
             _ => 2,
         }
@@ -166,6 +183,7 @@ impl Socket {
             State::Datagrams { .. } => DATAGRAM_ROOM,
             State::Stream { .. } | State::Server { .. } | State::Accepted { .. } => sockets::ROOM_TO_RECEIVE,
             State::Local { .. } | State::LocalServer { .. } => socket::ROOM,
+            State::Mailbox { .. } => mailbox::ROOM,
             State::Netlink { .. } => netlink::LARGEST_ANSWER,
         }
     }
@@ -173,6 +191,13 @@ impl Socket {
     pub fn local_end(&self) -> Option<c_int> {
         match self.state() {
             State::Local { end } => end,
+            _ => None,
+        }
+    }
+
+    pub fn mailbox(&self) -> Option<u32> {
+        match self.state() {
+            State::Mailbox { number, .. } => Some(number),
             _ => None,
         }
     }
@@ -190,7 +215,7 @@ impl Socket {
             | State::Stream { port, .. }
             | State::Server { port }
             | State::Accepted { port, .. } => port,
-            State::Local { .. } | State::LocalServer { .. } | State::Netlink { .. } => 0,
+            State::Local { .. } | State::LocalServer { .. } | State::Mailbox { .. } | State::Netlink { .. } => 0,
         }
     }
 
@@ -216,13 +241,34 @@ impl Socket {
     }
 
     pub fn program_of_peer(&self) -> Option<c_int> {
-        socket::program_of_peer(self.local_end()?)
+        match self.mailbox() {
+            Some(number) => mailbox::program_of_peer(number),
+            None => socket::program_of_peer(self.local_end()?),
+        }
     }
 
-    pub fn bind_local(&self, path: &[u8]) -> Option<()> {
-        self.is_unconnected_local().then_some(())?;
-        *self.local_path.lock() = Path::new(&[path]).ok()?;
-        Some(())
+    pub fn bind_local(&self, name: &Name) -> Result<(), Refusal> {
+        if let Some(number) = self.mailbox() {
+            return mailbox::bind(number, name);
+        }
+        self.is_unconnected_local().then_some(()).ok_or(Refusal::Failed)?;
+        if name.starts_with(&[0]) && is_name_used(name) {
+            return Err(Refusal::IsTaken);
+        }
+        *self.own_name.lock() = Some(name.clone());
+        Ok(())
+    }
+
+    pub fn own_name(&self) -> Option<Name> {
+        self.mailbox().map_or_else(|| self.own_name.lock().clone(), mailbox::name)
+    }
+
+    pub fn has_local_peer(&self) -> bool {
+        self.mailbox().map_or_else(|| self.local_end().is_some(), mailbox::has_peer)
+    }
+
+    pub fn name_of_peer(&self) -> Option<Name> {
+        self.mailbox().map_or_else(|| self.peer_name.lock().clone(), mailbox::name_of_peer)
     }
 
     pub fn shut_down(&self, ends: Ends) -> Option<()> {
@@ -241,26 +287,32 @@ impl Socket {
     }
 
     pub fn listen_local(&self) -> Option<()> {
+        if let Some(number) = self.mailbox() {
+            return mailbox::listen(number);
+        }
         if matches!(self.state(), State::LocalServer { .. }) {
             return Some(());
         }
-        let path = self.local_path.lock().clone();
-        if !self.is_unconnected_local() || path.bytes().is_empty() {
-            return None;
-        }
-        self.replace(State::LocalServer { listener: socket::listen(path.bytes())? });
+        let name = self.own_name.lock().clone().filter(|_| self.is_unconnected_local())?;
+        self.replace(State::LocalServer { listener: socket::listen(&name)? });
         Some(())
     }
 
     pub fn accept_local(&self) -> Option<Self> {
         let State::LocalServer { listener } = self.state() else { return None };
-        Some(Self::new(State::Local { end: Some(socket::accept_pending(listener)?) }))
+        let accepted = Self::new(State::Local { end: Some(socket::accept_pending(listener)?) });
+        *accepted.own_name.lock() = self.own_name.lock().clone();
+        Some(accepted)
     }
 
-    pub fn connect_local(&self, path: &[u8]) -> Option<()> {
-        self.is_unconnected_local().then_some(())?;
-        self.replace(State::Local { end: Some(socket::connect(path)?) });
-        Some(())
+    pub fn connect_local(&self, name: &Name) -> Result<(), Refusal> {
+        if let Some(number) = self.mailbox() {
+            return mailbox::connect(number, name);
+        }
+        self.is_unconnected_local().then_some(()).ok_or(Refusal::Failed)?;
+        self.replace(State::Local { end: Some(socket::connect(name).ok_or(Refusal::NobodyThere)?) });
+        *self.peer_name.lock() = Some(name.clone());
+        Ok(())
     }
 
     fn replace(&self, state: State) {
@@ -365,6 +417,7 @@ impl State {
                 socket::stop_listening(listener);
             }
             Self::Server { port } => stream::stop_listening(port),
+            Self::Mailbox { number, .. } => mailbox::close(number),
             Self::Datagrams { .. } | Self::Local { end: None } | Self::Netlink { .. } => {}
         }
     }
@@ -378,6 +431,47 @@ impl Drop for Socket {
 
 pub fn note_local_ready(number: c_int) {
     epoll::note_other_side_ready(|kind| matches!(kind, Kind::Socket(other) if other.local_end() == Some(number)));
+}
+
+pub fn receive_message(number: u32, stays: bool, wait: Wait, out: &mut Option<Message>) -> Step {
+    match mailbox::receive(number, stays, wait) {
+        Received::Message(message) => {
+            let len = message.data.len();
+            *out = Some(message);
+            Step::Done(Ok(len))
+        }
+        Received::End => Step::Done(Ok(0)),
+        Received::Nothing => Step::Blocked { moved: 0 },
+        Received::NotConnected => Step::Done(Err(Refusal::NotConnected)),
+    }
+}
+
+pub fn send_message(number: u32, to: Option<&[u8]>, message: &mut Option<Message>, by: Caller) -> Step {
+    let len = message.as_ref().map_or(0, |message| message.data.len());
+    match mailbox::send(number, to, message, by.wait) {
+        Sent::To(receiver) => {
+            epoll::note_other_side_ready(
+                |kind| matches!(kind, Kind::Socket(other) if other.mailbox() == Some(receiver)),
+            );
+            Step::Done(Ok(len))
+        }
+        Sent::Blocked => Step::Blocked { moved: 0 },
+        Sent::Refused(refusal) => {
+            if refusal == Refusal::PeerIsGone {
+                signals::send(by.process, BROKEN_PIPE);
+            }
+            Step::Done(Err(refusal))
+        }
+    }
+}
+
+impl Socket {
+    pub fn look(&self, by: Caller, out: &mut [u8]) -> Step {
+        match self.state() {
+            State::Local { end: Some(end) } => socket::look(end, out, by.wait),
+            _ => self.read(by, out),
+        }
+    }
 }
 
 impl File for Socket {
@@ -397,6 +491,17 @@ impl File for Socket {
                 }
                 None => Step::LookAgain { after_ms: LOOK_AGAIN_MS },
             },
+            State::Mailbox { number, .. } => {
+                let mut message = None;
+                match receive_message(number, false, by.wait, &mut message) {
+                    Step::Done(Ok(len)) => {
+                        let len = len.min(out.len());
+                        out[..len].copy_from_slice(&message.unwrap_or_default().data[..len]);
+                        Step::Done(Ok(len))
+                    }
+                    step => step,
+                }
+            }
             _ => FAILED,
         }
     }
@@ -418,6 +523,10 @@ impl File for Socket {
                 step
             }
             State::Netlink { number } => Step::Done(self.ask_kernel(number, data)),
+            State::Mailbox { number, .. } => match Message::with(data) {
+                Some(message) => send_message(number, None, &mut Some(message), by),
+                None => Step::Done(Err(Refusal::IsFull)),
+            },
             _ => FAILED,
         }
     }
@@ -433,6 +542,7 @@ impl File for Socket {
             State::Accepted { stream, .. } => stream.is_readable(),
             State::Local { end } => end.is_some_and(socket::can_read),
             State::LocalServer { listener } => socket::has_pending(listener),
+            State::Mailbox { number, .. } => mailbox::can_read(number),
             State::Netlink { .. } => !self.answers.lock().is_empty(),
         }
     }
@@ -443,6 +553,7 @@ impl File for Socket {
             State::Accepted { stream, .. } => stream.is_writable(),
             State::Stream { socket, .. } => sockets::can_write(socket),
             State::Local { end } => end.is_some_and(socket::can_write),
+            State::Mailbox { number, .. } => mailbox::can_write(number),
             State::Server { .. } | State::LocalServer { .. } => false,
         }
     }
@@ -453,6 +564,7 @@ impl File for Socket {
             State::Stream { socket, .. } => sockets::unread(socket).ok_or(NoCount::NotConnected),
             State::Accepted { stream, .. } => Ok(stream.unread()),
             State::Local { end } => end.and_then(socket::unread).ok_or(NoCount::NotConnected),
+            State::Mailbox { number, .. } => Ok(mailbox::next_len(number)),
             State::Netlink { .. } => Ok(self.answers.lock().front().map_or(0, Vec::len)),
             State::Server { .. } | State::LocalServer { .. } => Err(NoCount::NotConnected),
         }
@@ -472,6 +584,7 @@ impl File for Socket {
                 write!(out, "local socket end={end} unread={unread:?} room_to_write={room:?}")
             }
             State::LocalServer { listener } => write!(out, "local listener {listener}"),
+            State::Mailbox { number, kind } => write!(out, "mailbox {number} for {kind:?}"),
             State::Netlink { number } => write!(out, "netlink socket {number}"),
         }
     }

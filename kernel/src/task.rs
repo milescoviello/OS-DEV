@@ -20,7 +20,7 @@ use core::sync::atomic::{AtomicBool, AtomicI32, AtomicPtr, AtomicU64, Ordering::
 pub use account::{count_tick, sample_load, watch_stack};
 pub use float_state::use_whole as use_whole_float_state;
 pub use new::adopt_this_cpu;
-pub use record::{Interrupted, Task};
+pub use record::{Interrupted, PassesBack, Task};
 #[cfg(test)]
 pub use sleep::WouldWait;
 pub use sleep::{
@@ -279,6 +279,14 @@ pub fn set_own_affinity(mask: u32) -> c_int {
 
 pub fn own_affinity() -> u32 {
     with_current(0, |task| task.affinity & online())
+}
+
+pub fn passes_back() -> PassesBack {
+    with_current(PassesBack::default(), |task| task.passes_back)
+}
+
+pub fn pass_back(new: PassesBack) {
+    with_current((), |task| task.passes_back = new)
 }
 
 pub fn set_robust_list(list: u64) {

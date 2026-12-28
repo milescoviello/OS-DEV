@@ -2,7 +2,7 @@ use super::errors::*;
 use super::paths;
 use super::status::Status;
 use crate::files::open_path::to_link_itself;
-use crate::files::{self, Path};
+use crate::files::{self, Path, binds};
 use crate::processes::Process;
 use crate::processes::capabilities::Capability::{self, ActAsOwner, IgnorePermissions};
 use crate::processes::identity::{self, Identity, RUN, WRITE};
@@ -20,6 +20,9 @@ pub fn check(who: &Identity, status: &Status, wanted: u32) -> Result<(), Errno> 
 }
 
 pub fn check_path(process: Process, path: &Path, wanted: u32) -> Result<(), Errno> {
+    if wanted & WRITE != 0 {
+        check_can_change(path)?;
+    }
     let who = identity::of(process);
     if who.can(IgnorePermissions) {
         return Ok(());
@@ -48,7 +51,12 @@ pub fn check_way(process: Process, path: &Path) -> Result<(), Errno> {
     }
 }
 
+fn check_can_change(path: &Path) -> Result<(), Errno> {
+    if binds::is_read_only(path.bytes()) { Err(EROFS) } else { Ok(()) }
+}
+
 pub fn check_new(process: Process, path: &Path) -> Result<(), Errno> {
+    check_can_change(path)?;
     let who = identity::of(process);
     match parent_of(path.bytes()).filter(|_| !who.can(IgnorePermissions)) {
         Some(parent) => match Status::of_path(parent, true) {
@@ -72,6 +80,7 @@ pub fn check_removal(process: Process, path: &Path) -> Result<(), Errno> {
 }
 
 pub fn check_owner(process: Process, path: &Path) -> Result<(), Errno> {
+    check_can_change(path)?;
     let who = identity::of(process);
     if who.can(ActAsOwner) || Status::of_path(path.bytes(), true)?.owners()[0] == who.user.effective {
         Ok(())

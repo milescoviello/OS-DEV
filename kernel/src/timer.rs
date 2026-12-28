@@ -5,7 +5,7 @@ pub mod pit;
 use core::hint::spin_loop;
 use core::sync::atomic::{AtomicU64, Ordering::*};
 
-use crate::cpu::Registers;
+use crate::cpu::{Registers, hardware_watch};
 use crate::cpu::{is_from_ring_3, time_stamp};
 use crate::input::mouse;
 use crate::memory::{flush, time_page};
@@ -48,6 +48,7 @@ unsafe extern "C" fn tick(registers: *mut Registers) {
     task::sample_load();
     task::wake_sleepers();
     trial::tick(ticks * TICK_MS);
+    hardware_watch::feed();
     timers::tick_alarm();
     timers::tick();
     timers::tick_limit();
@@ -106,6 +107,28 @@ pub fn ns_of_cycles(cycles: u64) -> u64 {
 pub fn ns() -> u64 {
     let now = measure();
     now.max(LATEST.fetch_max(now, SeqCst))
+}
+
+/// The end of a wait, which `ms` would tell up to a tick too early.
+#[derive(Clone, Copy)]
+pub struct Deadline(u64);
+
+impl Deadline {
+    pub fn after_ms(ms: u64) -> Self {
+        Self(ns().saturating_add(ms.saturating_mul(NS_PER_MS)))
+    }
+
+    pub fn left_ms(self) -> u64 {
+        self.0.saturating_sub(ns()).div_ceil(NS_PER_MS)
+    }
+
+    pub fn is_over(self) -> bool {
+        self.left_ms() == 0
+    }
+
+    pub fn at_ms(self) -> u64 {
+        self.0.div_ceil(NS_PER_MS)
+    }
 }
 
 /// A virtual machine that stood still gets every tick it missed at once, which would end a wait that has just begun. The

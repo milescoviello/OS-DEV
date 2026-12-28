@@ -4,7 +4,7 @@ use net::Address;
 use net::wire::Frame;
 
 use super::neighbours::route_to;
-use super::{Network, copy, push_newest, random_number, wait, with};
+use super::{Network, copy, is_called_away, push_newest, random_number, wait, wait_unless, with};
 
 const MOST: usize = 256;
 const KEPT_MS: u64 = 5000;
@@ -22,6 +22,7 @@ impl From<u16> for Line {
     }
 }
 
+#[derive(Clone)]
 pub struct Datagram {
     pub from: Address,
     pub from_port: u16,
@@ -62,8 +63,17 @@ pub fn send_echo(to: Address, id: u16, question: &[u8]) -> Option<()> {
 }
 
 pub fn receive(line: impl Into<Line>, most_ms: u64) -> Option<Datagram> {
-    let line = line.into();
-    wait(most_ms, |network, _| network.take_datagram(line))
+    take(line.into(), most_ms, false)
+}
+
+pub fn take(line: Line, most_ms: u64, stays: bool) -> Option<Datagram> {
+    wait_unless(is_called_away, most_ms, |network, _| {
+        if stays {
+            network.datagrams.iter().find(|datagram| datagram.to == line).cloned()
+        } else {
+            network.take_datagram(line)
+        }
+    })
 }
 
 pub fn next_len(line: Line) -> Option<usize> {

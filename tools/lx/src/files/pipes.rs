@@ -20,15 +20,26 @@ unsafe extern "C" {
 }
 
 fn ends(is_socket: bool, flags: i32) -> [File; 2] {
-    const UNIX: i32 = 1;
     const STREAM: i32 = 1;
+    if is_socket {
+        return pair(STREAM | flags);
+    }
     let mut ends = [0; 2];
-    // SAFETY: the kernel writes two descriptors.
-    let answer =
-        unsafe { if is_socket { socketpair(UNIX, STREAM | flags, 0, &mut ends) } else { pipe2(&mut ends, flags) } };
-    result(answer).expect("two descriptors");
-    // SAFETY: nobody else owns them.
-    ends.map(|end| unsafe { File::from_raw_fd(end) })
+    // SAFETY: the kernel writes two descriptors, which nobody else owns.
+    unsafe {
+        result(pipe2(&mut ends, flags)).expect("pipe2");
+        ends.map(|end| File::from_raw_fd(end))
+    }
+}
+
+pub fn pair(kind: i32) -> [File; 2] {
+    const UNIX: i32 = 1;
+    let mut ends = [0; 2];
+    // SAFETY: the kernel writes two descriptors, which nobody else owns.
+    unsafe {
+        result(socketpair(UNIX, kind, 0, &mut ends)).expect("socketpair");
+        ends.map(|end| File::from_raw_fd(end))
+    }
 }
 
 fn check_empty_and_full(report: &mut Report, what: &str, [mut reader, mut writer]: [File; 2]) {

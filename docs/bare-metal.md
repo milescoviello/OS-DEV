@@ -50,6 +50,12 @@ Programs play and record through ALSA (`/dev/snd`) or OSS (`/dev/dsp`), several 
 volume in percent and takes `40`, `+5`, `-5`, `mute` and `unmute`; the mixer of ALSA changes the same one. Firefox only
 knows PulseAudio, so the development disk has `apulse`, which hands its sound on to ALSA.
 
+## Disks for Linux programs
+
+`/dev/sda`, `/dev/sda1` and so on are the disks and their partitions. `mount` puts a volume with FAT, ext2 or ISO 9660 on a
+directory, and `mount --bind` another directory. The disks themselves can only be read, so partitioning and formatting is
+left to another system.
+
 ## Camera
 
 A camera behind the hub of an EHCI controller, where laptops have theirs, is `/dev/video0` for programs that use V4L2, such
@@ -84,8 +90,9 @@ another kernel, and what is typed goes over the network as it is, so this only k
 `boot <path> [options]` in the console starts the kernel in that file instead of the running one. The images stay in
 memory, and the command line stays the same except for what is added. With `trial=120` among the options, the machine
 restarts after 120 seconds unless someone sends `keep`, and then the boot loader starts its own kernel again. `watchdog`
-restarts it after a panic, and after 15 seconds in which the clock did not tick. A kernel that hangs before the desktop
-starts is only caught when its timer runs.
+restarts it after a panic, and after 15 seconds in which the clock did not tick. With an ICH9 or an Intel chipset of the 8
+series, the chipset's own timer also restarts a machine on which nothing works any more, after 30 seconds. It keeps
+running when another kernel is started, so that one needs a driver for it too.
 
 ## Development on the machine itself
 

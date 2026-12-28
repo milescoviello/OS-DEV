@@ -2,6 +2,7 @@ use core::ffi::{c_int, c_long};
 
 use super::{Action, NEVER_BLOCKED, Signal, Signals, action_of, own_task, pending, with};
 use crate::processes::Process;
+use crate::task::PassesBack;
 use crate::user;
 
 pub fn set_action(number: c_int, handler: u64, restorer: u64, flags: u32, blocks: Option<u64>) {
@@ -44,6 +45,7 @@ pub fn start_task() {
     if let Some(task) = own_task() {
         (task.sig_in, task.sig_uctx, task.sig_pending, task.sig_blocked) = (0, 0, 0, 0);
         (task.sig_alt_base, task.sig_alt_size) = (0, 0);
+        task.passes_back = PassesBack::default();
     }
 }
 

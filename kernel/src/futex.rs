@@ -7,7 +7,7 @@ use crate::memory::tables;
 use crate::memory::window;
 use crate::processes::Process;
 use crate::task::{self, Task};
-use crate::timer::{self, NS_PER_MS};
+use crate::timer::Deadline;
 use crate::wait::is_interrupted;
 use crate::{log, mappings, user};
 
@@ -108,7 +108,7 @@ fn start_waiting(word: Word, address: u64, expected: i32) -> Option<()> {
 
 /// A wake-up that was meant for an earlier wait can arrive during this one.
 pub fn wait(process: Process, address: u64, expected: i32, most_ms: Option<u64>) -> Ended {
-    let end = most_ms.map(|ms| timer::ns().saturating_add(ms.saturating_mul(NS_PER_MS)));
+    let end = most_ms.map(Deadline::after_ms);
     if word_at(process, address).and_then(|word| start_waiting(word, address, expected)).is_none() {
         return Ended::WasDifferent;
     }
@@ -119,9 +119,9 @@ pub fn wait(process: Process, address: u64, expected: i32, most_ms: Option<u64>)
         if is_interrupted() {
             break Ended::Interrupted;
         }
-        match end.map(|end| end.saturating_sub(timer::ns())) {
+        match end.map(Deadline::left_ms) {
             Some(0) => break Ended::TimeIsOver,
-            Some(left) => task::sleep_until_woken(left.div_ceil(NS_PER_MS)),
+            Some(left_ms) => task::sleep_until_woken(left_ms),
             None => task::block(),
         }
     };
