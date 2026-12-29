@@ -4,8 +4,8 @@ use core::ffi::c_int;
 use super::queue::{QUEUE, is_on_a_cpu, ring};
 use super::switch::{exit, switch};
 use super::*;
-use crate::cpu::{local_apic, start, time_stamp};
-use crate::timer::NS_PER_MS;
+use crate::cpu::{local_apic, start};
+use crate::timer::{Deadline, NS_PER_MS};
 
 const NO_LIMIT: u64 = 0;
 const WAS_WOKEN: c_int = 1;
@@ -13,6 +13,8 @@ const WAITS_SHORTLY: c_int = 2;
 
 /// The nearest time that a sleeper asked for, or 0. It spares the timer a walk over every task on every tick.
 static NEXT_WAKE: AtomicU64 = AtomicU64::new(0);
+/// The sleeper for whom a CPU has set its timer, so that one CPU does and not all of them.
+static RINGS_FOR: AtomicU64 = AtomicU64::new(0);
 
 fn wake_at_latest(ns: u64) {
     let nearer = |next: u64| (next == 0 || ns < next).then_some(ns);
@@ -41,11 +43,12 @@ pub fn block(until: u64, from: u64, forgets_wakes: bool) {
     task.wake_at = until;
     if until != NO_LIMIT {
         wake_at_latest(until);
+        ring_for_the_next(timer::ns());
     }
     task.state = BLOCKED;
     drop(queue);
     // SAFETY: interrupts are off and the lock is free.
-    unsafe { switch() };
+    unsafe { switch(0) };
 }
 
 /// The tasks that belong to one CPU must stay ready to run there, so they wait for interrupts instead of blocking.
@@ -99,10 +102,15 @@ pub fn sleep_ms(ms: u64) {
 }
 
 pub fn sleep_until_woken(most_ms: u64) {
+    sleep_until(Deadline::after_ms(most_ms));
+}
+
+/// A wake-up ends it earlier.
+pub fn sleep_until(end: Deadline) {
     if with_current(true, |task| task.pin_core >= 0) {
         start::sleep_until_interrupt();
     } else {
-        block(timer::ns() + most_ms * NS_PER_MS, 0, false);
+        block(end.ns().max(1), 0, false);
     }
 }
 
@@ -129,7 +137,7 @@ pub fn wake_when_off(task: &mut Task) {
 pub unsafe fn wake(task: *mut Task) {
     // SAFETY: passed on to the caller.
     let Some(task) = (unsafe { task.as_mut() }) else {
-        local_apic::poke_an_idle_cpu();
+        local_apic::poke_an_idle_cpu(|_| true);
         return;
     };
     let is_ready = {
@@ -145,8 +153,8 @@ pub unsafe fn wake(task: *mut Task) {
         }
         task.state == READY
     };
-    if !local_apic::poke_an_idle_cpu() && is_ready {
-        poke_the_furthest_ahead(task);
+    if !local_apic::poke_an_idle_cpu(|cpu| task.may_run_on(cpu)) && is_ready {
+        end_the_turn_of_one_ahead_of(task);
     }
 }
 
@@ -156,36 +164,42 @@ pub fn interrupt(task: *const Task) {
     CPUS.iter().take(cpu::count()).position(runs).map(local_apic::poke);
 }
 
-/// At most one CPU per 0.2 ms: an interrupt for every wake-up costs more than the waiting it saves.
-fn poke_the_furthest_ahead(task: *mut Task) {
-    static LAST: AtomicU64 = AtomicU64::new(0);
-    let (now, gap) = (time_stamp(), timer::cycles_per_ms() / 5);
-    if gap == 0 || now.wrapping_sub(LAST.load(Relaxed)) < gap {
-        return;
-    }
+fn end_the_turn_of_one_ahead_of(task: &Task) {
+    let now = timer::ns();
     let running = CPUS.iter().map(|cpu| cpu.current.load(Relaxed)).enumerate();
     // SAFETY: a task is not freed while it is a CPU's current one, and an old value only makes a worse choice.
+    let running = running.filter_map(|(cpu, other)| Some((cpu, unsafe { other.as_ref() }?)));
     let ahead = running
-        .filter_map(|(cpu, other)| Some((unsafe { other.as_ref() }?, cpu)))
-        .filter(|(other, _)| !core::ptr::eq(*other, task));
-    let Some((ahead, cpu)) = ahead.reduce(|most, next| if next.0.vruntime > most.0.vruntime { next } else { most })
-    else {
-        return;
-    };
-    // SAFETY: the caller's task is allocated.
-    if unsafe { (*task).vruntime } < ahead.vruntime {
-        LAST.store(now, Relaxed);
+        .filter(|&(cpu, other)| !core::ptr::eq(other, task) && task.may_run_on(cpu))
+        .filter_map(|(cpu, other)| Some((other.is_ahead_of(task, now)?, cpu)));
+    if let Some((_, cpu)) = ahead.max() {
         local_apic::poke(cpu);
     }
 }
 
-pub fn wake_sleepers() {
+/// The regular ticks come once per millisecond, which would be the mean error of every sleep.
+fn ring_for_the_next(now: u64) {
     let next = NEXT_WAKE.load(Relaxed);
-    if current().is_null() || next != 0 && timer::ns() < next {
+    if next != 0 && RINGS_FOR.swap(next, Relaxed) != next && !local_apic::ring_in(next.saturating_sub(now)) {
+        RINGS_FOR.store(0, Relaxed);
+    }
+}
+
+/// The timer can ring a little too early by the clock, and must be set again then.
+pub fn wake_sleepers_at_ring() {
+    RINGS_FOR.store(0, Relaxed);
+    wake_sleepers();
+}
+
+pub fn wake_sleepers() {
+    let (next, now) = (NEXT_WAKE.load(Relaxed), timer::ns());
+    if current().is_null() {
         return;
     }
+    if next != 0 && now < next {
+        return ring_for_the_next(now);
+    }
     let queue = QUEUE.lock();
-    let now = timer::ns();
     let mut soonest = 0;
     // SAFETY: the queue is locked and the running task is on it.
     for task in unsafe { ring(current()) } {
@@ -196,9 +210,13 @@ pub fn wake_sleepers() {
         }
         if task.wake_at <= now && !is_on_a_cpu(task) {
             queue.make_ready(task);
+            if !local_apic::poke_an_idle_cpu(|cpu| task.may_run_on(cpu)) {
+                end_the_turn_of_one_ahead_of(task);
+            }
         } else if soonest == 0 || task.wake_at < soonest {
             soonest = task.wake_at;
         }
     }
     NEXT_WAKE.store(soonest, Relaxed);
+    ring_for_the_next(now);
 }

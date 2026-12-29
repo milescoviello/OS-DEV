@@ -87,7 +87,7 @@ fn pause_if_asked() {
     };
     if must_pause {
         // SAFETY: interrupts are off, and the lock is free again.
-        unsafe { switch::switch() };
+        unsafe { switch::switch(0) };
     }
 }
 
@@ -105,7 +105,7 @@ pub fn resume(task: &mut Task) {
             queue.make_ready(task);
         }
     }
-    local_apic::poke_an_idle_cpu();
+    local_apic::poke_an_idle_cpu(|_| true);
 }
 
 /// Returns the time, because reading the clock is a good part of a short call.

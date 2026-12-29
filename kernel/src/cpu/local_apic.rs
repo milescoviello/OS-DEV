@@ -1,12 +1,12 @@
 use core::hint::spin_loop;
 use core::ptr::null_mut;
-use core::sync::atomic::{AtomicBool, AtomicPtr, AtomicU8, AtomicU32, Ordering::*, fence};
+use core::sync::atomic::{AtomicBool, AtomicPtr, AtomicU8, AtomicU32, AtomicU64, Ordering::*, fence};
 
 use super::interrupt::{CPU_TIMER, FLUSH_MAPPINGS, RESCHEDULE, SPURIOUS, WAKE};
-use super::{MOST_CPUS, count, read_register, this, write_register};
+use super::{MOST_CPUS, read_register, this, time_stamp, write_register};
 use crate::log;
 use crate::memory::map_device;
-use crate::timer::pit;
+use crate::timer::{self, NS_PER_MS, pit};
 
 const ADDRESS: u64 = 0xFEE0_0000;
 const SIZE: u64 = 0x400;
@@ -26,6 +26,7 @@ const TIMER_DIVIDER: usize = 0x3E0;
 
 const ENABLE: u32 = 0x100;
 const DIVIDE_BY_16: u32 = 0x3;
+const ONCE: u32 = 0;
 const PERIODIC: u32 = 1 << 17;
 const TIMER_HZ: u32 = 1000;
 
@@ -43,6 +44,9 @@ static TIMER_COUNT: AtomicU32 = AtomicU32::new(0);
 static IDS: [AtomicU8; MOST_CPUS] = [const { AtomicU8::new(0) }; MOST_CPUS];
 static IS_IDLE: [AtomicBool; MOST_CPUS] = [const { AtomicBool::new(false) }; MOST_CPUS];
 static IS_POKED: [AtomicBool; MOST_CPUS] = [const { AtomicBool::new(false) }; MOST_CPUS];
+static IS_SET_EARLIER: [AtomicBool; MOST_CPUS] = [const { AtomicBool::new(false) }; MOST_CPUS];
+/// The first CPU has its regular ticks from another timer, so this one never has a regular tick there.
+static NEXT_REGULAR: [AtomicU64; MOST_CPUS] = [const { AtomicU64::new(u64::MAX) }; MOST_CPUS];
 
 pub fn is_on() -> bool {
     !REGISTERS.load(Relaxed).is_null()
@@ -124,21 +128,27 @@ pub fn stop_timer() {
     write(TIMER_START, 0);
 }
 
-/// One interrupt is enough until the CPU takes it, however many tasks become ready meanwhile.
+/// One interrupt is enough until the CPU takes it, however many tasks become ready meanwhile. A CPU that rests and wakes
+/// a task itself, in an interrupt, looks for work after that anyway.
 pub fn poke(cpu: usize) -> bool {
-    if !is_on() || cpu == this() || count() <= 1 || IS_POKED[cpu].swap(true, AcqRel) {
+    if !is_on() || IS_POKED[cpu].swap(true, AcqRel) {
         return false;
     }
-    send(IDS[cpu].load(Relaxed), RESCHEDULE as u32 | ASSERT);
-    wait_until_sent(MOST_POLLS);
+    if cpu != this() || !IS_IDLE[cpu].load(Relaxed) {
+        send(IDS[cpu].load(Relaxed), RESCHEDULE as u32 | ASSERT);
+        wait_until_sent(MOST_POLLS);
+    }
     true
 }
 
 /// The CPU that goes to rest says so before it looks for work a last time, and here the work comes before the look at who
 /// rests. In another order both could miss each other.
-pub fn poke_an_idle_cpu() -> bool {
+pub fn poke_an_idle_cpu(can_help: impl Fn(usize) -> bool) -> bool {
     fence(SeqCst);
-    (0..MOST_CPUS).any(|cpu| IS_IDLE[cpu].load(Relaxed) && poke(cpu))
+    let first = this();
+    let others = (0..MOST_CPUS).filter(|&cpu| cpu != first);
+    let mut nearest_first = core::iter::once(first).chain(others);
+    nearest_first.any(|cpu| IS_IDLE[cpu].load(Relaxed) && can_help(cpu) && poke(cpu))
 }
 
 pub fn is_awake() {
@@ -153,6 +163,7 @@ pub fn set_idle(is_idle: bool) {
 pub fn has_task() {
     if IS_IDLE[this()].load(Relaxed) {
         set_idle(false);
+        is_awake();
     }
 }
 
@@ -195,7 +206,56 @@ pub fn start_timer() {
     let count = TIMER_COUNT.load(Relaxed);
     if count != 0 {
         write(TIMER_DIVIDER, DIVIDE_BY_16);
-        write(TIMER, CPU_TIMER as u32 | PERIODIC);
-        write(TIMER_START, count);
+        set_timer(PERIODIC, count);
+        NEXT_REGULAR[this()].store(time_stamp() + timer::cycles_per_ms(), Relaxed);
     }
+}
+
+pub fn start_timer_without_ticks() {
+    write(TIMER_DIVIDER, DIVIDE_BY_16);
+}
+
+fn set_timer(mode: u32, count: u32) {
+    write(TIMER, CPU_TIMER as u32 | mode);
+    write(TIMER_START, count);
+}
+
+/// KVM makes the period of a periodic timer 0.2 ms at least, so this one rings only once.
+fn ring_once_after(cycles: u64) {
+    let per_ms = u64::from(TIMER_COUNT.load(Relaxed));
+    set_timer(ONCE, (cycles * per_ms / timer::cycles_per_ms().max(1)).max(1) as u32);
+}
+
+/// A regular tick that comes first is as good.
+pub fn ring_in(ns: u64) -> bool {
+    const SHORTEST: u64 = NS_PER_MS / 1000;
+    const LONGEST: u64 = 100 * NS_PER_MS;
+    let (cpu, cycles) = (this(), ns.clamp(SHORTEST, LONGEST) * timer::cycles_per_ms() / NS_PER_MS);
+    if TIMER_COUNT.load(Relaxed) == 0 || cycles == 0 || time_stamp() + cycles >= NEXT_REGULAR[cpu].load(Relaxed) {
+        return false;
+    }
+    IS_SET_EARLIER[cpu].store(true, Relaxed);
+    ring_once_after(cycles);
+    true
+}
+
+/// What was left of the period of the regular ticks has to be set after a ring.
+pub fn rings_as_usual() -> bool {
+    const NOT_WORTH_A_RING: u64 = 16;
+    let (cpu, now, period) = (this(), time_stamp(), timer::cycles_per_ms());
+    let next = NEXT_REGULAR[cpu].load(Relaxed);
+    if next == u64::MAX {
+        return false;
+    }
+    if IS_SET_EARLIER[cpu].load(Relaxed) {
+        let left = next.saturating_sub(now);
+        if left > period / NOT_WORTH_A_RING {
+            ring_once_after(left);
+            return false;
+        }
+        IS_SET_EARLIER[cpu].store(false, Relaxed);
+        set_timer(PERIODIC, TIMER_COUNT.load(Relaxed));
+    }
+    NEXT_REGULAR[cpu].store(now + period, Relaxed);
+    true
 }

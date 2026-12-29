@@ -132,8 +132,8 @@ pub fn forget(task: *mut Task) {
 
 /// The words are read through their frames, because a page fault while the table is locked could wait for a program
 /// that waits for the table. A wake-up that was meant for an earlier wait can arrive during this one.
-pub fn wait(all: &[Wanted], most_ms: Option<u64>) -> Ended {
-    let (task, end) = (task::current(), most_ms.map(Deadline::after_ms));
+pub fn wait(all: &[Wanted], end: Option<Deadline>) -> Ended {
+    let task = task::current();
     let mut table = WAITING.lock();
     if let Err(ended) = table.start_waiting(all) {
         table.forget(task);
@@ -147,9 +147,9 @@ pub fn wait(all: &[Wanted], most_ms: Option<u64>) -> Ended {
         if is_interrupted() {
             break Ended::Interrupted;
         }
-        match end.map(Deadline::left_ms) {
-            Some(0) => break Ended::TimeIsOver,
-            Some(left_ms) => task::sleep_until_woken(left_ms),
+        match end {
+            Some(end) if end.is_over() => break Ended::TimeIsOver,
+            Some(end) => task::sleep_until(end),
             None => task::block(),
         }
     };
@@ -210,7 +210,7 @@ pub fn futex(address: u64, operation: c_int, value: c_int, most_ms: c_long) -> c
     match operation {
         WAIT => {
             let wanted = Wanted::new(process, address, value, EVERY_BIT);
-            let ended = wanted.map(|wanted| wait(&[wanted], u64::try_from(most_ms).ok()));
+            let ended = wanted.map(|wanted| wait(&[wanted], u64::try_from(most_ms).ok().map(Deadline::after_ms)));
             if matches!(ended, Some(Ended::Woken(_))) { 0 } else { -1 }
         }
         WAKE => wake(process, address, value.max(0) as usize).map_or(-1, |count| count as c_long),

@@ -2,13 +2,12 @@ use alloc::vec::Vec;
 use core::ffi::c_int;
 
 use super::errors::*;
-use super::time::{Time, ms_rounded_up};
+use super::time::{Time, end_of_wait};
 use super::{Arguments, calls};
 use crate::ipc::keyed::{self, Change, DOES_NOT_WAIT, Message, Owner, QUEUES, Refused, SEGMENTS, SETS, Semaphore};
 use crate::mappings::programs::{self as mappings, ANYWHERE, At};
 use crate::memory::PAGE;
 use crate::processes::identity::{READ, WRITE};
-use crate::timer::Deadline;
 use crate::user;
 
 const REMOVE: c_int = 0;
@@ -152,10 +151,8 @@ fn change_semaphores(a: &Arguments, longest_at: Option<usize>) -> Result<(), Err
     if count == 0 {
         return Err(EINVAL);
     }
-    let end = match longest_at.filter(|&at| a.has(at)) {
-        Some(at) => Some(Deadline::after_ms(ms_rounded_up(a.read::<Time>(at)?).max(0).cast_unsigned())),
-        None => None,
-    };
+    let end = longest_at.filter(|&at| a.has(at));
+    let end = end.map(|at| end_of_wait(a.read::<Time>(at)?, false, false)).transpose()?;
     let bytes = a.input(1, count * SIZE)?;
     let mut changes = Vec::new();
     changes.try_reserve_exact(count).map_err(|_| ENOMEM)?;

@@ -32,6 +32,7 @@ const CHANNEL_0: Port<u8> = unsafe { Port::new(0x40) };
 static TICKS: AtomicU64 = AtomicU64::new(0);
 static LAST_TICK_STAMP: AtomicU64 = AtomicU64::new(0);
 static CYCLES_PER_TICK: AtomicU64 = AtomicU64::new(0);
+static NS_PER_CYCLE: AtomicU64 = AtomicU64::new(0);
 static LATEST: AtomicU64 = AtomicU64::new(0);
 
 unsafe extern "C" fn tick(registers: *mut Registers) {
@@ -88,19 +89,22 @@ pub fn start() {
     crate::cpu::install_line(0, Some(tick));
 }
 
-fn ns_since_tick(cycles: u64, cycles_per_tick: u64) -> u64 {
-    let ns_per_cycle = (TICK_NS << FRACTION_BITS) / cycles_per_tick;
+fn part_of_ns_per_cycle(cycles_per_tick: u64) -> u64 {
+    (TICK_NS << FRACTION_BITS) / cycles_per_tick
+}
+
+fn ns_since_tick(cycles: u64, cycles_per_tick: u64, ns_per_cycle: u64) -> u64 {
     (cycles.min(cycles_per_tick - 1) * ns_per_cycle) >> FRACTION_BITS
 }
 
 /// A tick between the reads would pair one tick's count with the next one's stamp, so the reads start again then.
 fn measure() -> u64 {
-    let cycles_per_tick = CYCLES_PER_TICK.load(Relaxed);
+    let (cycles_per_tick, ns_per_cycle) = (CYCLES_PER_TICK.load(Acquire), NS_PER_CYCLE.load(Relaxed));
     for _ in 0..4 {
         let ticks = TICKS.load(Acquire);
         let since = time_stamp().saturating_sub(LAST_TICK_STAMP.load(Acquire));
         if TICKS.load(Acquire) == ticks {
-            let fraction = if cycles_per_tick == 0 { 0 } else { ns_since_tick(since, cycles_per_tick) };
+            let fraction = if cycles_per_tick == 0 { 0 } else { ns_since_tick(since, cycles_per_tick, ns_per_cycle) };
             return ticks * TICK_NS + fraction;
         }
     }
@@ -118,20 +122,36 @@ pub fn ns() -> u64 {
 }
 
 /// The end of a wait, which `ms` would tell up to a tick too early.
-#[derive(Clone, Copy)]
+#[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
 pub struct Deadline(u64);
 
 impl Deadline {
+    pub fn after_ns(time: u64) -> Self {
+        Self(ns().saturating_add(time))
+    }
+
     pub fn after_ms(ms: u64) -> Self {
-        Self(ns().saturating_add(ms.saturating_mul(NS_PER_MS)))
+        Self::after_ns(ms.saturating_mul(NS_PER_MS))
+    }
+
+    pub fn at_ns(time: u64) -> Self {
+        Self(time)
+    }
+
+    pub fn left_ns(self) -> u64 {
+        self.0.saturating_sub(ns())
     }
 
     pub fn left_ms(self) -> u64 {
-        self.0.saturating_sub(ns()).div_ceil(NS_PER_MS)
+        self.left_ns().div_ceil(NS_PER_MS)
     }
 
     pub fn is_over(self) -> bool {
-        self.left_ms() == 0
+        self.left_ns() == 0
+    }
+
+    pub fn ns(self) -> u64 {
+        self.0
     }
 
     pub fn at_ms(self) -> u64 {
@@ -168,7 +188,7 @@ pub fn poll<T>(most_ms: u64, mut look: impl FnMut() -> Option<T>) -> Option<T> {
 pub fn resolution_ns() -> u64 {
     match CYCLES_PER_TICK.load(Relaxed) {
         0 => TICK_NS,
-        cycles => ((TICK_NS << FRACTION_BITS) / cycles).div_ceil(1 << FRACTION_BITS).max(1),
+        cycles => part_of_ns_per_cycle(cycles).div_ceil(1 << FRACTION_BITS).max(1),
     }
 }
 
@@ -190,7 +210,8 @@ pub fn calibrate() {
              stays at {TICK_MS}ms granularity"
         );
     }
-    CYCLES_PER_TICK.store(cycles, Relaxed);
+    NS_PER_CYCLE.store(part_of_ns_per_cycle(cycles), Relaxed);
+    CYCLES_PER_TICK.store(cycles, Release);
     log!(
         "[timer] TSC calibrated: {cycles} cycles/tick (~{} MHz), clock resolution now ~{}ns instead of {TICK_MS}ms",
         cycles * HZ / 1_000_000,
@@ -205,9 +226,10 @@ mod tests {
     #[test]
     fn the_time_between_two_ticks_never_reaches_the_next_tick() {
         let cycles_per_tick = 25_000_000;
-        assert_eq!(ns_since_tick(0, cycles_per_tick), 0);
-        assert_eq!(ns_since_tick(12_500_000, cycles_per_tick), 4_999_923);
-        assert!(ns_since_tick(u64::MAX, cycles_per_tick) < TICK_NS);
+        let ns_per_cycle = part_of_ns_per_cycle(cycles_per_tick);
+        assert_eq!(ns_since_tick(0, cycles_per_tick, ns_per_cycle), 0);
+        assert_eq!(ns_since_tick(12_500_000, cycles_per_tick, ns_per_cycle), 4_999_923);
+        assert!(ns_since_tick(u64::MAX, cycles_per_tick, ns_per_cycle) < TICK_NS);
     }
 
     #[test]

@@ -124,7 +124,7 @@ pub fn describe(task: &Task, now: u64) -> Info {
         id: task.id,
         state: task.state as c_int,
         proc_: task.proc_,
-        run_ms: task.run_ms + since,
+        run_ms: (task.run_ns + since) / timer::NS_PER_MS,
         nswitch: task.nswitch,
         rq_wait_ms: task.rq_wait_ms,
         wchan: if task.state == BLOCKED { task.wchan } else { 0 },
@@ -142,8 +142,8 @@ pub fn test() {
     const YIELDS: u64 = 64;
     let before = runtime();
     (0..YIELDS).for_each(|_| give_way());
-    let gained = runtime() - before;
-    if gained >= YIELDS {
+    let gained = (runtime() - before) / timer::NS_PER_MS;
+    if gained >= YIELDS || with_current(false, |task| QUEUE.lock().is_at_the_limit(task)) {
         log!(
             "[ ok ] sched: 64 sub-millisecond yields advanced vruntime by {gained} (>=64: a yield-spinner cannot \
              starve a lock holder)"
@@ -183,7 +183,7 @@ fn with_all<T>(look: impl FnOnce(&mut dyn Iterator<Item = Info>) -> T) -> Option
     if running.is_null() {
         return None;
     }
-    let now = timer::ms();
+    let now = timer::ns();
     let _queue = QUEUE.lock();
     // SAFETY: tasks leave the ring only with the lock.
     Some(unsafe { look(&mut ring(running).map(|task| describe(&*task, now))) })

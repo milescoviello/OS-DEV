@@ -88,7 +88,7 @@ unsafe fn enter(next: &Task) {
 
 /// # Safety
 /// Interrupts are off, and the caller holds no lock.
-pub unsafe fn switch() {
+pub unsafe fn switch(least_charge: u64) {
     let mut queue = QUEUE.lock();
     let here = this_cpu();
     let running = here.current.load(Relaxed);
@@ -96,8 +96,8 @@ pub unsafe fn switch() {
     // allocated until the switch is over.
     unsafe {
         check_stack(&*running);
-        let now = timer::ms();
-        queue.charge(&mut *running, now);
+        let now = timer::ns();
+        queue.charge(&mut *running, now, least_charge);
         let next = match queue.choose(running) {
             Some(next) => next,
             None if (*running).state == RUNNING || (*running).state == READY => return,
@@ -116,7 +116,7 @@ pub unsafe fn switch() {
         (*next).state = RUNNING;
         let ready_since = core::mem::take(&mut (*next).ready_since);
         if ready_since != 0 {
-            (*next).rq_wait_ms += now - ready_since;
+            (*next).rq_wait_ms += timer::ms() - ready_since;
         }
         here.current.store(next, Release);
         if next != here.idle.load(Relaxed) {
@@ -153,7 +153,7 @@ pub fn finish() {
         unsafe { left.as_mut() }.is_some_and(|left| queue.let_go(left, was_preempted))
     };
     if can_run {
-        local_apic::poke_an_idle_cpu();
+        local_apic::poke_an_idle_cpu(|_| true);
     }
 }
 
@@ -173,7 +173,7 @@ pub unsafe fn leave() {
         let next = queue.choose_ready(first).unwrap_or(here.idle.load(Relaxed));
         (*next).state = RUNNING;
         here.current.store(next, Release);
-        (*next).last_in = timer::ms();
+        (*next).last_in = timer::ns();
         (*next).in_since_cycle = cpu::time_stamp();
         (*next).nswitch += 1;
         here.dying.store(dead, Release);
@@ -189,10 +189,11 @@ pub fn exit() -> ! {
     cpu::halt()
 }
 
+/// It costs a turn, so that a task which only does this cannot keep out one that holds what it waits for.
 pub fn give_way() {
     let _interrupts = NoInterrupts::new();
     // SAFETY: interrupts are off.
-    unsafe { switch() };
+    unsafe { switch(timer::NS_PER_MS) };
 }
 
 /// For the own loop of a CPU, which has nothing to do and must not take time from tasks that have.
@@ -204,7 +205,7 @@ pub fn give_way_to_all() -> bool {
     drop(queue);
     if is_needed {
         // SAFETY: interrupts are off.
-        unsafe { switch() };
+        unsafe { switch(0) };
     }
     is_needed
 }
@@ -221,7 +222,7 @@ pub fn reschedule() {
     if !this_cpu().current.load(Relaxed).is_null() && !console::is_held_by(id()) {
         stop::stop_or_pause_if_asked();
         // SAFETY: called from interrupt handlers, where interrupts are off.
-        unsafe { switch() };
+        unsafe { switch(0) };
     }
 }
 

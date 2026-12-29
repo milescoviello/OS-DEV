@@ -30,7 +30,7 @@ pub struct Task {
     pub state: u32,
     pub fxbuf: *mut u8,
     pub name: [c_char; 16],
-    pub run_ms: u64,
+    pub run_ns: u64,
     pub last_in: u64,
     pub run_cycles: u64,
     pub kernel_cycles: u64,

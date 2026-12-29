@@ -9,8 +9,9 @@ use super::seat::mode;
 use super::session::Session;
 use super::shared_page::{Leaving, MOST_AT_ONCE};
 use crate::lock::with_interrupts;
+use crate::task;
+use crate::timer::{self, Deadline};
 use crate::wait::is_interrupted;
-use crate::{task, timer};
 
 const RAX: usize = 0;
 
@@ -138,7 +139,7 @@ impl Cpu {
             self.seat.join();
             if !self.seat.has_message() && !self.has_reason_to_run(inner) {
                 match tick {
-                    Some(tick) => task::sleep_until_woken(tick.saturating_sub(timer::ns()).div_ceil(timer::NS_PER_MS)),
+                    Some(tick) => task::sleep_until(Deadline::at_ns(tick)),
                     None => task::block(),
                 }
             }

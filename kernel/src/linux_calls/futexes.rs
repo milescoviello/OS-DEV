@@ -2,17 +2,14 @@ use alloc::vec::Vec;
 use core::ffi::c_int;
 
 use super::errors::{EAGAIN, EFAULT, EINTR, EINVAL, ENOMEM, ENOSYS, ETIMEDOUT, Errno};
-use super::time::{Time, ms_rounded_up, now_ms};
+use super::time::{Time, end_of_wait};
 use super::{Arguments, calls};
 use crate::futex::{self, EVERY_BIT, Ended, Moved, Wanted};
+use crate::timer::Deadline;
 use crate::user;
 
-fn time_left(time: Time, is_real_time: bool) -> u64 {
-    ms_rounded_up(time).saturating_sub(now_ms(is_real_time)).max(0).cast_unsigned()
-}
-
-fn wait(all: &[Wanted], most_ms: Option<u64>) -> Result<usize, Errno> {
-    match futex::wait(all, most_ms) {
+fn wait(all: &[Wanted], end: Option<Deadline>) -> Result<usize, Errno> {
+    match futex::wait(all, end) {
         Ended::Woken(index) => Ok(index),
         Ended::WasDifferent => Err(EAGAIN),
         Ended::TimeIsOver => Err(ETIMEDOUT),
@@ -26,11 +23,8 @@ fn wait_for_one(a: &Arguments, bits: u32, is_until: bool) -> Result<usize, Errno
     if a.read::<c_int>(0)? != a.int(2) {
         return Err(EAGAIN);
     }
-    let most_ms = match a.has(3).then(|| a.read::<Time>(3)).transpose()? {
-        Some(time) if is_until => Some(time_left(time, a.flag(1, REAL_TIME))),
-        time => time.map(|time| ms_rounded_up(time).max(0).cast_unsigned()),
-    };
-    wait(&[wanted], most_ms).map(|_| 0)
+    let end = a.has(3).then(|| end_of_wait(a.read::<Time>(3)?, is_until, a.flag(1, REAL_TIME))).transpose()?;
+    wait(&[wanted], end).map(|_| 0)
 }
 
 fn change_and_wake(a: &Arguments, second: u64, [most, most_of_second]: [usize; 2]) -> Result<usize, Errno> {
@@ -117,8 +111,8 @@ fn wait_for_any(a: &Arguments) -> Result<usize, Errno> {
         user::is_range_ready(address, 4).then_some(()).ok_or(EFAULT)?;
         all.push(Wanted::new(a.process()?, address, expected as i32, EVERY_BIT).ok_or(EFAULT)?);
     }
-    let end = a.has(3).then(|| a.read::<Time>(3)).transpose()?;
-    wait(&all, end.map(|time| time_left(time, a.int(4) == 0)))
+    let end = a.has(3).then(|| end_of_wait(a.read::<Time>(3)?, true, a.int(4) == 0)).transpose()?;
+    wait(&all, end)
 }
 
 calls! {

@@ -173,10 +173,11 @@ pub fn start_others() {
         *slot = id;
         found += 1;
     }
+    local_apic::calibrate_timer();
+    local_apic::start_timer_without_ticks();
     if found <= 1 {
         return log!("[smp] uniprocessor (MADT lists {} CPU{})", found.max(1), if found == 1 { "" } else { "s" });
     }
-    local_apic::calibrate_timer();
 
     let (start, end) = (&raw const cpu_start, &raw const cpu_start_end);
     let parameters = window::<Parameters>(PARAMETERS);

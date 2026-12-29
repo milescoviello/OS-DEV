@@ -130,7 +130,7 @@ pub unsafe fn create(entry: Entry, argument: *mut c_void, plan: Plan) -> *mut Ta
         note_change();
     }
     if !plan.starts_stopped {
-        local_apic::poke_an_idle_cpu();
+        local_apic::poke_an_idle_cpu(|_| true);
     }
     task
 }
@@ -145,7 +145,7 @@ fn own_task(root: u64) -> &'static mut Task {
     let task = new_task().expect("memory for a CPU's first task");
     task.state = RUNNING;
     task.cr3 = root;
-    task.last_in = timer::ms();
+    task.last_in = timer::ns();
     task.in_since_cycle = cpu::time_stamp();
     task.pin_core = cpu::this() as c_int;
     task
