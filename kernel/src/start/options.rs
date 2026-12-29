@@ -42,7 +42,7 @@ options! {
     nvexec polltrace probes readers selftest smeptest smpschedtest smpthreadtest unixverbose ustackover
     stucktest watchdog wxtest lxabitest lxask lxbash lxbuildtest lxclaudetest lxdesktop lxdns lxdrm lxedit
     lxgcctest lxgl lxgtk3 lxhist lxinettest lxjava lxmapcmp lxnettrace lxnodetest lxnvdrm lxout lxport
-    lxstress lxtooltest ffshot ffshow fftest ffurl ffwl wlraw wltest
+    lxstall lxstress lxtooltest ffshot ffshow fftest ffurl ffwl wlraw wltest
 }
 
 fn size(text: &[u8]) -> Option<[u16; 2]> {

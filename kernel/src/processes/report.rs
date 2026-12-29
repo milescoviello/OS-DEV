@@ -21,6 +21,8 @@ const DEAD: usize = 3;
 const STOPPED: usize = 4;
 
 pub static LOGS_CALL_COUNTS: AtomicBool = AtomicBool::new(false);
+/// Most programs of a system in use sleep for minutes, so this only helps when one of them hangs.
+pub static LOGS_SILENCE: AtomicBool = AtomicBool::new(false);
 
 struct Quiet {
     calls: AtomicU64,
@@ -186,7 +188,9 @@ pub fn watch_for_silence_everywhere() {
             if LOGS_CALL_COUNTS.load(Relaxed) {
                 log_calls(process);
             }
-            watch_for_silence(process);
+            if LOGS_SILENCE.load(Relaxed) {
+                watch_for_silence(process);
+            }
         }
     }
 }

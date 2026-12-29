@@ -197,6 +197,7 @@ fn check_refusals(report: &mut Report) {
     report.check_eq(error_of(symlink("a", &missing)), Some(ENOENT), "a link in a folder that is not there is ENOENT");
     report.check_eq(error_of(fs::hard_link(folder.join("text"), &missing)), Some(ENOENT), "...and so is a second name");
     report.check_eq(error_of(symlink("a", folder.join("text/new"))), Some(ENOTDIR), "a file has nothing in it");
+    report.check_eq(error_of(fs::create_dir(folder.join("text/new"))), Some(ENOTDIR), "...and no directory either");
     fs::remove_dir_all(folder).expect("rm -r");
 }
 

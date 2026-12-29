@@ -28,7 +28,7 @@ trap cleanup EXIT
 
 echo "booting and running Firefox in-guest (minutes: a 268 MB install under TCG)..."
 timeout -s KILL 1800 "$QEMU" -cpu max -snapshot -no-reboot -no-shutdown -m 4G -smp 4 -kernel "$KERNEL" \
-    -append "fftest nonetdemo" \
+    -append "fftest lxstall nonetdemo" \
     -drive file="$DISK",format=raw,if=ide \
     -drive file="$EXT2",format=raw,if=ide \
     -netdev user,id=net0 -device e1000,netdev=net0 \
