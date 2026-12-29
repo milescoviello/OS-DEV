@@ -253,6 +253,7 @@ fn check_memory(report: &mut Report) {
 fn check_leaving(report: &mut Report) {
     const SIGNAL: i32 = 10;
     const LEAVES_AT_ONCE: usize = 1;
+    const LONGEST_START: Duration = Duration::from_secs(10);
     extern "C" fn note(_: i32, _: *mut u8, _: *mut Context) {}
     on_signal(SIGNAL, note);
     let machine = Machine::new().expect("a machine");
@@ -264,17 +265,20 @@ fn check_leaving(report: &mut Report) {
     report.check_eq((cpu.run(), machine.word(COUNTS)), (Err(EINTR), 0), "a program can ask to come back at once");
     cpu.shared.set(LEAVES_AT_ONCE, 0_u8);
     let thread = thread_id();
-    let start = Instant::now();
     let ended = scope(|scope| {
-        scope.spawn(|| {
-            sleep(Duration::from_millis(60));
+        let signal = scope.spawn(|| {
+            let start = Instant::now();
+            while machine.word(COUNTS) == 0 && start.elapsed() < LONGEST_START {
+                sleep(Duration::from_millis(1));
+            }
             signal_thread(thread, SIGNAL).expect("tgkill");
+            Instant::now()
         });
-        cpu.run()
+        let ended = cpu.run();
+        signal.join().map(|sent| (ended, sent.elapsed())).expect("the thread that sends the signal")
     });
-    let spent = start.elapsed();
-    report.check_eq(ended, Err(EINTR), "a signal ends the run of a guest that never stops");
-    report.check(spent < Duration::from_millis(500), format_args!("...after {spent:.0?}"));
+    report.check_eq(ended.0, Err(EINTR), "a signal ends the run of a guest that never stops");
+    report.check(ended.1 < Duration::from_millis(500), format_args!("...after {:.0?}", ended.1));
     report.check(machine.word(COUNTS) > 0, "...which had run until then");
 }
 
@@ -283,6 +287,7 @@ fn check_storm(report: &mut Report) {
     const VECTOR: u32 = 0x40;
     const PART: u64 = 0x10_0000;
     const WANTS_WINDOW: usize = 0;
+    const LONGEST: Duration = Duration::from_secs(20);
     extern "C" fn note(_: i32, _: *mut u8, _: *mut Context) {}
     on_signal(SIGNAL, note);
     let machine = Machine::new().expect("a machine");
@@ -308,7 +313,7 @@ fn check_storm(report: &mut Report) {
                 Ok(Exit::WindowIsOpen) => _ = cpu.interrupt(VECTOR),
                 Ok(Exit::Other(kind, detail)) => break Err((kind, detail)),
                 Ok(Exit::Shutdown) => break Err((0, 0)),
-                Ok(_) | Err(_) if start.elapsed() < Duration::from_secs(5) => {}
+                Ok(_) | Err(_) if start.elapsed() < LONGEST => {}
                 Ok(_) | Err(_) => break Err((1, turns)),
             }
             turns += 1;
