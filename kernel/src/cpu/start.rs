@@ -116,12 +116,24 @@ pub fn sleep_until_interrupt() {
 }
 
 pub fn idle() {
-    local_apic::set_idle(true);
+    let changes = task::changes();
+    task::give_way();
     if !serial::fill_port() {
+        rest_unless(|| task::changes() != changes);
+    }
+}
+
+/// Work that arrives between the last look and the sleep would wait for the next tick, so interrupts are off here.
+fn rest_unless(has_work: impl FnOnce() -> bool) {
+    super::interrupt::disable();
+    local_apic::set_idle(true);
+    if has_work() {
+        enable_interrupts();
+    } else {
         sleep_until_interrupt();
+        local_apic::is_awake();
     }
     local_apic::set_idle(false);
-    local_apic::is_awake();
 }
 
 unsafe extern "C" fn run() -> ! {
@@ -143,20 +155,12 @@ unsafe extern "C" fn run() -> ! {
 
 pub fn work() -> ! {
     loop {
+        let changes = task::changes();
         parallel::help();
         if task::give_way_to_all() {
             continue;
         }
-        // A job that arrives between the check and the sleep would wait for the next tick, so interrupts are off here.
-        super::interrupt::disable();
-        if parallel::has_work() {
-            enable_interrupts();
-        } else {
-            local_apic::set_idle(true);
-            sleep_until_interrupt();
-            local_apic::set_idle(false);
-            local_apic::is_awake();
-        }
+        rest_unless(|| parallel::has_work() || task::changes() != changes);
     }
 }
 

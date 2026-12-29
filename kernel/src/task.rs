@@ -20,6 +20,7 @@ use core::sync::atomic::{AtomicBool, AtomicI32, AtomicPtr, AtomicU64, Ordering::
 pub use account::{count_tick, sample_load, watch_stack};
 pub use float_state::use_whole as use_whole_float_state;
 pub use new::adopt_this_cpu;
+pub use queue::changes;
 pub use record::{Interrupted, PassesBack, Task};
 #[cfg(test)]
 pub use sleep::WouldWait;
@@ -28,7 +29,7 @@ pub use sleep::{
     wake_sleepers,
 };
 pub use stop::{enter_kernel, free_gone, is_gone, is_off_its_stack, leave_kernel, pause, report, resume, stop};
-pub use switch::{change_tables, exit, give_way, give_way_to_all, reschedule, tick};
+pub use switch::{change_tables, exit, give_way, give_way_to_all, reschedule, tick, uses_tables};
 pub use thread_pointer::{REPAIRS, repair as repair_thread_pointer};
 
 use crate::cpu::{self, MOST_CPUS};
@@ -68,6 +69,7 @@ struct Cpu {
     user_ms: AtomicU64,
     system_ms: AtomicU64,
     idle_ms: AtomicU64,
+    kernel_cycles: AtomicU64,
     has_just_switched: AtomicBool,
 }
 
@@ -84,6 +86,7 @@ impl Cpu {
             user_ms: AtomicU64::new(0),
             system_ms: AtomicU64::new(0),
             idle_ms: AtomicU64::new(0),
+            kernel_cycles: AtomicU64::new(0),
             has_just_switched: AtomicBool::new(false),
         }
     }
@@ -216,12 +219,34 @@ impl Task {
         let since = if self.state == RUNNING { cpu::time_stamp().saturating_sub(self.in_since_cycle) } else { 0 };
         self.run_cycles + since
     }
+
+    fn both_cycles_used(&self) -> [u64; 2] {
+        let all = self.cycles_used();
+        let since = if self.in_kernel > 0 { all.saturating_sub(self.kernel_since) } else { 0 };
+        [all, self.kernel_cycles + since]
+    }
+}
+
+/// A virtual machine that was without a CPU gets the ticks that it lost all at once, so their number says nothing.
+pub fn cycles_since_last_tick() -> [u64; 2] {
+    with_current([0; 2], |task| {
+        let now = task.both_cycles_used();
+        let before = core::mem::replace(&mut task.cycles_at_last_tick, now);
+        let [all, in_kernel] = [0, 1].map(|at| now[at].saturating_sub(before[at]));
+        [all.saturating_sub(in_kernel), all]
+    })
 }
 
 /// For a task that another CPU may be starting or stopping right now, which changes its state and its times together.
 pub fn cycles_used_by(task: &Task) -> u64 {
     let _queue = queue::QUEUE.lock();
     task.cycles_used()
+}
+
+/// All of them, and those of them that it was in the kernel.
+pub fn both_cycles_used_by(task: &Task) -> [u64; 2] {
+    let _queue = queue::QUEUE.lock();
+    task.both_cycles_used()
 }
 
 pub fn cycles_used() -> u64 {

@@ -9,7 +9,7 @@ use crate::task::{self, Task};
 const USUAL: usize = 8;
 
 /// A task that waits here is taken off when it is woken, when it stops waiting and when it ends, so no wake-up ever
-/// reaches it later, while it waits for something else.
+/// reaches it later, while it waits for something else. They are in the order in which they came.
 pub struct Waiters {
     usual: [*mut Task; USUAL],
     more: Vec<*mut Task>,
@@ -23,17 +23,17 @@ impl Waiters {
         Self { usual: [null_mut(); USUAL], more: Vec::new() }
     }
 
-    fn places(&mut self) -> impl Iterator<Item = &mut *mut Task> {
-        self.usual.iter_mut().chain(&mut self.more)
+    fn position(&self, task: *mut Task) -> Option<usize> {
+        self.usual.iter().chain(&self.more).position(|&waiting| waiting == task)
     }
 
     /// Without memory the task looks again a little later, instead of waiting for a wake-up that skips it.
     pub fn join(&mut self) {
         let task = task::current();
-        if self.places().any(|place| *place == task) {
+        if self.position(task).is_some() {
             return;
         }
-        if let Some(place) = self.places().find(|place| place.is_null()) {
+        if let Some(place) = self.usual.iter_mut().find(|place| place.is_null()) {
             *place = task;
         } else if self.more.try_reserve(1).is_ok() {
             self.more.push(task);
@@ -53,16 +53,34 @@ impl Waiters {
     }
 
     pub fn forget(&mut self, task: *mut Task) {
-        self.places().filter(|place| **place == task).for_each(|place| *place = null_mut());
+        if let Some(index) = self.position(task).filter(|_| !task.is_null()) {
+            self.remove(index);
+        }
+    }
+
+    fn remove(&mut self, index: usize) {
+        if let Some(in_more) = index.checked_sub(USUAL) {
+            self.more.remove(in_more);
+            return;
+        }
+        self.usual.copy_within(index + 1.., index);
+        self.usual[USUAL - 1] = if self.more.is_empty() { null_mut() } else { self.more.remove(0) };
     }
 
     pub fn wake(&mut self) {
         let Self { usual, more } = core::mem::replace(self, Self::new());
-        for task in usual.into_iter().chain(more) {
-            if !task.is_null() {
-                // SAFETY: a task leaves every list before it is freed.
-                unsafe { task::wake(task) };
-            }
+        for task in usual.into_iter().chain(more).take_while(|task| !task.is_null()) {
+            // SAFETY: a task leaves every list before it is freed.
+            unsafe { task::wake(task) };
+        }
+    }
+
+    pub fn wake_first(&mut self) {
+        let first = self.usual[0];
+        if !first.is_null() {
+            self.remove(0);
+            // SAFETY: as in `wake`.
+            unsafe { task::wake(first) };
         }
     }
 }

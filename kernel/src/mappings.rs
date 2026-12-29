@@ -110,7 +110,7 @@ pub fn for_each_range(process: Process, mut show: impl FnMut(Range<u64>)) {
 /// With one thread nobody else uses these pages. Otherwise a frame may only be given to someone else once no CPU
 /// remembers it.
 fn others_forget(process: Process) -> bool {
-    !process.has_more_threads() || flush::others_forget()
+    !process.has_more_threads() || flush::others_forget_pages_of(process.root())
 }
 
 /// Frames that are no longer mapped, but that other CPUs may still remember.

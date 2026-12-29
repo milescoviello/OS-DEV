@@ -4,6 +4,7 @@ use core::sync::atomic::Ordering::*;
 use super::{MOST, Process, Stage, core_dump, ended_at, exec, screen, threads, wait};
 use crate::cpu::Registers;
 use crate::ipc::{file_lock, keyed, terminal};
+use crate::linux_calls::record;
 use crate::signals::{self, Signal};
 use crate::{descriptors, futex, mappings, task, window};
 
@@ -71,7 +72,7 @@ pub fn clean(process: Process) -> bool {
     if !threads::are_others_gone(process) || !process.advance(Stage::Ended, Stage::Leaving) {
         return false;
     }
-    release(process);
+    record::ENDS.measure(|| release(process));
     for child in process.children().filter(|child| !child.has_ended()) {
         if let Some(signal) = Signal::new(child.signal_when_parent_ends()) {
             signals::send_or_end(child, signal);

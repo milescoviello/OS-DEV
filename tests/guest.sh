@@ -20,6 +20,11 @@ judge() {
 trap 'code=$?; stop; rm -f "$LOG"; exit $code' EXIT
 command -v "$QEMU" >/dev/null 2>&1 || skip "$QEMU not found"
 
+wait_until_quiet() {
+    size=-1
+    until [ "$size" = "$(wc -c < "$LOG")" ]; do size=$(wc -c < "$LOG"); sleep 2; done
+}
+
 boot() {
     options=$1 seconds=$2 end=$3
     left=$((seconds * 5))
@@ -38,6 +43,7 @@ boot() {
         [ $left -gt 0 ] || { echo "  FAIL: no line with $end"; failed=1; break; }
         sleep 0.2
     done
+    ! grep -aq "KERNEL PANIC" "$LOG" || wait_until_quiet
     ! grep -aA2 "KERNEL PANIC" "$LOG" || failed=1
 }
 

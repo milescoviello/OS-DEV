@@ -206,8 +206,8 @@ impl<S: System> Desktop<S> {
         for place in 0..S::MOST_PROGRAMS {
             let Some(program) = self.system.ended_program(place) else { continue };
             let has_window = self.windows.everywhere().any(|window| window.program() == Some(program));
-            if !has_window && self.system.clean_up(program) {
-                self.needs_drawing = true;
+            if !has_window {
+                self.system.clean_up(program);
             }
         }
     }

@@ -84,7 +84,6 @@ pub fn linux(
     identity::set(process, who);
     names(process).change(title, path, b"");
     task::rename(b"");
-    process.0.runs_program_of_parent.store(false, Relaxed);
     Some(())
 }
 

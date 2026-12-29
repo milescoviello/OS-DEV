@@ -99,6 +99,9 @@ pub fn count_tick(ms: u64, is_program: bool) {
             here.idle_ms.fetch_add(ms, Relaxed);
             return;
         }
+        // A tick that comes during a system call waits for its end and finds the program.
+        let was_mostly_in_kernel = here.kernel_cycles.swap(0, Relaxed) > ms * timer::cycles_per_ms() / 2;
+        let is_program = is_program && !was_mostly_in_kernel;
         let (of_task, of_cpu) =
             if is_program { (&mut task.utime_ms, &here.user_ms) } else { (&mut task.stime_ms, &here.system_ms) };
         *of_task += ms;

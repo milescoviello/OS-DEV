@@ -1,10 +1,10 @@
 use core::hint::spin_loop;
-use core::sync::atomic::{AtomicBool, AtomicU64, Ordering::*};
+use core::sync::atomic::{AtomicBool, AtomicU64, Ordering::*, fence};
 
 use super::tables::forget_all;
 use crate::cpu::{self, MOST_CPUS, local_apic, this, time_stamp};
 use crate::lock::NoInterrupts;
-use crate::{log, timer};
+use crate::{log, task, timer};
 
 /// A virtual CPU stands still while its host does something else. The clock would stand still too when this CPU counts the
 /// ticks and has its interrupts off, so the wait is measured in cycles.
@@ -17,13 +17,13 @@ static OWES_FLUSH: [AtomicBool; MOST_CPUS] = [const { AtomicBool::new(false) }; 
 static IS_ASKING: AtomicBool = AtomicBool::new(false);
 static ASKED: AtomicU64 = AtomicU64::new(0);
 
-fn others() -> impl Iterator<Item = &'static AtomicBool> {
+fn others() -> impl Iterator<Item = (usize, &'static AtomicBool)> {
     let this = this();
-    OWES_FLUSH.iter().take(cpu::count()).enumerate().filter(move |(cpu, _)| *cpu != this).map(|(_, owes)| owes)
+    OWES_FLUSH.iter().take(cpu::count()).enumerate().filter(move |(cpu, _)| *cpu != this)
 }
 
 fn owing() -> usize {
-    others().filter(|owes| owes.load(Acquire)).count()
+    others().filter(|(_, owes)| owes.load(Acquire)).count()
 }
 
 pub fn pay() {
@@ -38,9 +38,11 @@ pub fn spin() {
     spin_loop();
 }
 
-fn ask_others(interrupts_them: bool, most_ms: u64) -> bool {
+fn ask(is_asked: impl Fn(usize) -> bool, interrupts_them: bool, most_ms: u64) -> bool {
     static IS_REPORTED: AtomicBool = AtomicBool::new(false);
-    if others().next().is_none() {
+    // The changed tables come before the look at who uses them, or a CPU that just begins to could be missed.
+    fence(SeqCst);
+    if !others().any(|(cpu, _)| is_asked(cpu)) {
         return true;
     }
     // A task that is stopped while it has its turn would keep it from the next task on this CPU for good.
@@ -50,11 +52,13 @@ fn ask_others(interrupts_them: bool, most_ms: u64) -> bool {
         spin();
     }
     pay();
-    others().for_each(|owes| owes.store(true, Release));
-    ASKED.fetch_add(1, Relaxed);
-    if interrupts_them {
-        local_apic::flush_others();
+    for (cpu, owes) in others().filter(|(cpu, _)| is_asked(*cpu)) {
+        owes.store(true, Release);
+        if interrupts_them {
+            local_apic::ask_to_flush(cpu);
+        }
     }
+    ASKED.fetch_add(1, Relaxed);
     let end = time_stamp() + most_ms * timer::cycles_per_ms().max(LEAST_CYCLES_PER_MS);
     while owing() > 0 && time_stamp() < end {
         spin_loop();
@@ -71,7 +75,12 @@ fn ask_others(interrupts_them: bool, most_ms: u64) -> bool {
 }
 
 pub fn others_forget() -> bool {
-    ask_others(true, MOST_MS)
+    ask(|_| true, true, MOST_MS)
+}
+
+/// A CPU forgets a program's pages when it goes on to other tables, so only those that use these now are asked.
+pub fn others_forget_pages_of(root: u64) -> bool {
+    ask(|cpu| task::uses_tables(cpu, root), true, MOST_MS)
 }
 
 pub fn count() -> u64 {
@@ -97,7 +106,7 @@ pub fn test() -> bool {
     pay();
     check(!own.load(Relaxed), "vmm_tlb_discharge pays this core's own debt");
     let start = time_stamp();
-    check(!ask_others(false, TEST_MS), "a shootdown nobody answered reports failure, not success");
+    check(!ask(|_| true, false, TEST_MS), "a shootdown nobody answered reports failure, not success");
     let is_whole_wait = time_stamp() - start >= TEST_MS * timer::cycles_per_ms();
     check(is_whole_wait, "it waited for as long as it was told to");
     check(owing() == count, "all non-acking cores still owe a flush after the timeout");

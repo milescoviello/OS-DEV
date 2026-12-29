@@ -8,6 +8,7 @@ mod signals;
 mod starting;
 mod threads;
 mod tracing;
+mod usage;
 mod users;
 mod waiting;
 
@@ -21,5 +22,6 @@ pub use signals::*;
 pub use starting::*;
 pub use threads::*;
 pub use tracing::*;
+pub use usage::lxusage;
 pub use users::*;
 pub use waiting::*;

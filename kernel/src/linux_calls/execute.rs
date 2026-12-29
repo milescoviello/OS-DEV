@@ -97,7 +97,9 @@ fn execute(a: &mut Arguments, path: Path, arguments_at: usize) -> Result<(), Err
     if program.bytes().windows(6).any(|part| part == b"claude") {
         CLAUDE_STARTED_MS.store(timer::ms(), Relaxed);
     }
-    log!("[exec] pid {} -> {shown} ({} arguments)", process.id(), arguments.len());
+    if process.is_started_by_kernel() {
+        log!("[exec] pid {} -> {shown} ({} arguments)", process.id(), arguments.len());
+    }
     let id = task::id();
     exec::linux(process, who, [path.bytes(), program.bytes()], arguments, variables, a.registers()).ok_or_else(
         || {

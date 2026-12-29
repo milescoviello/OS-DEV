@@ -3,6 +3,7 @@ use core::sync::atomic::AtomicI32;
 use super::queue::{QUEUE, is_on_a_cpu, remove, ring};
 use super::sleep::{wake, wake_when_off};
 use super::*;
+use crate::cpu::local_apic;
 use crate::log;
 use crate::processes::stops;
 
@@ -91,25 +92,40 @@ fn pause_if_asked() {
 }
 
 pub fn resume(task: &mut Task) {
-    let queue = QUEUE.lock();
-    task.pause_pending = 0;
-    if task.state != STOPPED {
-        return;
+    {
+        let queue = QUEUE.lock();
+        task.pause_pending = 0;
+        if task.state != STOPPED {
+            return;
+        }
+        if is_on_a_cpu(task) {
+            task.state = BLOCKED;
+            wake_when_off(task);
+        } else {
+            queue.make_ready(task);
+        }
     }
-    if is_on_a_cpu(task) {
-        task.state = BLOCKED;
-        wake_when_off(task);
-    } else {
-        queue.make_ready(task);
-    }
+    local_apic::poke_an_idle_cpu();
 }
 
 pub fn enter_kernel() {
-    with_current((), |task| task.in_kernel += 1);
+    with_current((), |task| {
+        if task.in_kernel == 0 {
+            task.kernel_since = task.cycles_used();
+        }
+        task.in_kernel += 1;
+    });
 }
 
 pub fn leave_kernel() {
-    with_current((), |task| task.in_kernel = (task.in_kernel - 1).max(0));
+    with_current((), |task| {
+        if task.in_kernel == 1 {
+            let spent = task.cycles_used().saturating_sub(task.kernel_since);
+            task.kernel_cycles += spent;
+            this_cpu().kernel_cycles.fetch_add(spent, Relaxed);
+        }
+        task.in_kernel = (task.in_kernel - 1).max(0);
+    });
     stop_or_pause_if_asked();
 }
 

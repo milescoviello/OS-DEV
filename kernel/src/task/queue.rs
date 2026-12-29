@@ -3,6 +3,16 @@ use crate::lock::Lock;
 
 /// Every task is on one ring, whatever its state. The lock guards the ring and each task's state and place in time.
 pub static QUEUE: Lock<Queue> = Lock::new(Queue::new());
+static CHANGES: AtomicU64 = AtomicU64::new(0);
+
+/// A CPU that wants to rest compares this with what it was before it looked for work.
+pub fn changes() -> u64 {
+    CHANGES.load(SeqCst)
+}
+
+pub fn note_change() {
+    CHANGES.fetch_add(1, Relaxed);
+}
 
 /// How far a task can run ahead of the others. Without a limit, one that gave way a million times would wait until they
 /// have used as much time.
@@ -74,11 +84,30 @@ impl Queue {
     }
 
     pub fn make_ready(&self, task: &mut Task) {
+        note_change();
         task.wake_at = 0;
         task.state = READY;
         task.ready_since = timer::ms();
         // A task that slept long would otherwise run alone until it has used as much time as the others.
         task.vruntime = task.vruntime.max(self.least_runtime);
+    }
+
+    /// A wake-up that came while the task's stack was still in use has waited for this.
+    pub fn let_go(&self, task: &mut Task, was_preempted: bool) -> bool {
+        if was_preempted {
+            task.nivcsw += 1;
+            if task.state == RUNNING {
+                task.state = READY;
+                task.ready_since = timer::ms();
+                note_change();
+                return true;
+            }
+        } else if task.state == BLOCKED && task.wake_at != 0 && task.wake_at <= timer::ns() {
+            task.wake_pending = 0;
+            self.make_ready(task);
+            return true;
+        }
+        false
     }
 
     /// Always charges something, so that a task which only gives way cannot keep out one that holds what it waits for.
@@ -103,18 +132,28 @@ impl Queue {
     pub unsafe fn choose(&mut self, running: *mut Task) -> Option<*mut Task> {
         // SAFETY: tasks on the ring are not freed while the queue is locked.
         unsafe {
-            // The least of all CPUs, so that a task that is alone on one of them does not drag the others along.
-            let takes_part = |task: &*mut Task| {
-                matches!((**task).state, READY | RUNNING) && (**task).is_floor == 0 && (**task).policy == NORMAL
-            };
-            let least = ring(running).filter(takes_part).map(|task| (*task).vruntime).min();
-            self.least_runtime = self.least_runtime.max(least.unwrap_or(0));
             let can_run = |task: &*mut Task| (**task).is_waiting(running) && (**task).may_run_here();
             let from_next = || ring((*running).next).filter(can_run);
-            let real_time = from_next().filter(|&task| (*task).policy != NORMAL);
-            let Some(top) = real_time.map(|task| (*task).rt_priority).max() else {
-                return from_next().min_by_key(|&task| (*task).vruntime);
-            };
+            let (mut least, mut top, mut fairest) = (None, None, None::<*mut Task>);
+            // One walk for all three: most tasks sleep, and with hundreds of them each walk takes longer than the switch.
+            for task in ring((*running).next).filter(|&task| matches!((*task).state, READY | RUNNING)) {
+                let vruntime = (*task).vruntime;
+                if (*task).is_floor == 0 && (*task).policy == NORMAL {
+                    least = Some(least.map_or(vruntime, |least: u64| least.min(vruntime)));
+                }
+                if !can_run(&task) {
+                    continue;
+                }
+                if (*task).policy != NORMAL {
+                    top = top.max(Some((*task).rt_priority));
+                }
+                if fairest.is_none_or(|best| vruntime < (*best).vruntime) {
+                    fairest = Some(task);
+                }
+            }
+            // The least of all CPUs, so that a task that is alone on one of them does not drag the others along.
+            self.least_runtime = self.least_runtime.max(least.unwrap_or(0));
+            let Some(top) = top else { return fairest };
             let is_top = |task: *mut Task| (*task).policy != NORMAL && (*task).rt_priority == top;
             let keeps_turn = can_run(&running) && is_top(running);
             if keeps_turn && !((*running).policy == ROUND_ROBIN && (*running).rt_ticks <= 0) {

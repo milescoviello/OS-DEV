@@ -2,7 +2,7 @@ use core::arch::{asm, naked_asm};
 
 use super::queue::{QUEUE, remove};
 use super::*;
-use crate::cpu::segments;
+use crate::cpu::{local_apic, segments};
 use crate::{console, cpu, log};
 
 pub const STACK_MARK: u64 = 0x9E3B_8A7C_5D6F_1024;
@@ -46,6 +46,11 @@ pub fn use_tables(root: u64) {
 #[cfg(test)]
 pub fn use_tables(root: u64) {
     this_cpu().root.store(root, Relaxed);
+}
+
+pub fn uses_tables(cpu: usize, root: u64) -> bool {
+    const FLAGS: u64 = 0xFFF;
+    (CPUS[cpu].root.load(Relaxed) ^ root) & !FLAGS == 0
 }
 
 pub fn root_of(task: &Task) -> u64 {
@@ -114,6 +119,9 @@ pub unsafe fn switch() {
             (*next).rq_wait_ms += now - ready_since;
         }
         here.current.store(next, Release);
+        if next != here.idle.load(Relaxed) {
+            local_apic::has_task();
+        }
         here.has_just_switched.store(true, Relaxed);
         queue.switches += 1;
         (*next).last_in = now;
@@ -137,19 +145,16 @@ pub fn finish() {
         // SAFETY: a dead task is freed only after this is set.
         unsafe { core::sync::atomic::AtomicI32::from_ptr(&raw mut (*dead).off_cpu) }.store(1, Release);
     }
-    here.leaving.store(null_mut(), Release);
-    let before = here.before.swap(null_mut(), AcqRel);
-    if before.is_null() {
-        return;
+    let can_run = {
+        let queue = QUEUE.lock();
+        let left = here.leaving.swap(null_mut(), AcqRel);
+        let was_preempted = !here.before.swap(null_mut(), AcqRel).is_null();
+        // SAFETY: this CPU was using the task until now, so it is still on the ring, and stays there under the lock.
+        unsafe { left.as_mut() }.is_some_and(|left| queue.let_go(left, was_preempted))
+    };
+    if can_run {
+        local_apic::poke_an_idle_cpu();
     }
-    let _queue = QUEUE.lock();
-    // SAFETY: the task was running until now, so it is on the ring.
-    let before = unsafe { &mut *before };
-    if before.state == RUNNING {
-        before.state = READY;
-        before.ready_since = timer::ms();
-    }
-    before.nivcsw += 1;
 }
 
 /// # Safety
@@ -161,6 +166,7 @@ pub unsafe fn leave() {
     let dead = here.current.load(Relaxed);
     // SAFETY: as in `switch`.
     unsafe {
+        (*dead).count_cycles();
         (*dead).state = DEAD;
         let first = (*dead).next;
         remove(dead);

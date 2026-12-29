@@ -83,7 +83,6 @@ fn set_up(process: Process, loaded: Loaded, plan: &Plan) -> Option<()> {
     process.start_anew();
     names(process).change(plan.title, plan.title, plan.argument);
     process.0.is_linux.store(is_linux, Relaxed);
-    process.0.runs_program_of_parent.store(false, Relaxed);
     process.0.has_filters.store(false, Relaxed);
     process.0.parent.store(plan.caller.parent, Relaxed);
     let shown_in = if plan.caller.has_own_window { Some(process) } else { plan.caller.shown_in };

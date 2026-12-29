@@ -23,7 +23,6 @@ fn copy(child: Process, parent: Process) -> Option<()> {
     directory::inherit(child);
     let (own, of) = (child.0, parent.0);
     own.is_linux.store(of.is_linux.load(Relaxed), Relaxed);
-    own.runs_program_of_parent.store(true, Relaxed);
     own.has_filters.store(of.has_filters.load(Relaxed), Relaxed);
     for (number, from) in [
         (&own.group, &of.group),

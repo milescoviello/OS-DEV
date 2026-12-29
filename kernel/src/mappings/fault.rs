@@ -267,7 +267,7 @@ pub fn write_other(process: Process, address: u64, data: &[u8], is_forced: bool)
     let _space = space(process);
     let to = tables::translate(root_of(process), address)?;
     // The process can run on another CPU, which still knows the page that was shared.
-    flush::others_forget();
+    flush::others_forget_pages_of(root_of(process));
     // SAFETY: as in `read_other`.
     unsafe { window::<u8>(to).copy_from_nonoverlapping(data.as_ptr(), data.len()) };
     Some(())

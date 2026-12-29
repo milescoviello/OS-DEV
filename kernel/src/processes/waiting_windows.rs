@@ -40,9 +40,11 @@ impl Waiting {
     }
 }
 
-/// A program that was started from a remote login writes to that, and its window would stay empty.
+/// A program that was started from a remote login writes to that, and its window would stay empty. One that was started
+/// from another program with a window writes there.
 fn needs_window(process: &Process) -> bool {
-    !process.is_linux() || descriptors::has_console(*process)
+    let is_shown_elsewhere = process.shown_in().is_some_and(|other| other != *process);
+    !process.is_linux() || descriptors::has_console(*process) && !is_shown_elsewhere
 }
 
 pub fn add(process: Process) {

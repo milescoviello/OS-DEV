@@ -58,7 +58,7 @@ const VERSION: &str = "OS-DEV version 1.0 (x86_64) - a from-scratch kernel\n";
 
 type Print = fn(&mut Window) -> fmt::Result;
 
-const FILES: [(&[u8], Print); 47] = [
+const FILES: [(&[u8], Print); 48] = [
     (b"sys/kernel/hostname", |out| writeln!(out, "{}", kernel::Text(&crate::linux_calls::host_name()))),
     (b"cmdline", |out| print_command_line(out, &next::command_line(b""))),
     (b"trial", |out| writeln!(out, "{}", trial::seconds_left().unwrap_or(0))),
@@ -111,6 +111,7 @@ const FILES: [(&[u8], Print); 47] = [
     (b"bpf", |out| bpf::print(out)),
     // SAFETY: the window passes room of the size that it says.
     (b"syscalls", |out| native_calls::print_counts(out)),
+    (b"linuxcalls", |out| crate::linux_calls::record::print_totals(out)),
 ];
 
 pub struct System;

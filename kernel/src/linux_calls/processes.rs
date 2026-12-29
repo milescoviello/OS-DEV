@@ -132,11 +132,11 @@ fn end_thread(a: &Arguments) -> Result<(), Errno> {
 }
 
 fn end(process: Process, code: c_int) -> Result<(), Errno> {
-    if code != 0 || !process.runs_program_of_parent() {
+    if process.is_started_by_kernel() {
         log!("[linux] guest exited with status {code}");
-    }
-    if code != 0 {
-        record::print_recent("a non-zero exit", Of::Everyone, 20);
+        if code != 0 {
+            record::print_recent("a non-zero exit", Of::Everyone, 20);
+        }
     }
     tracees::show_end((code & 0xFF) << 8);
     process.exit(code)
