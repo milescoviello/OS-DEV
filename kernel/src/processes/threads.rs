@@ -50,12 +50,14 @@ fn set_place(process: Process, place: usize, thread: *mut Task) {
 /// The thread has ended, and `ADDING` is locked.
 fn take_away(process: Process, thread: *mut Task) {
     if let Some(place) = find_place(process, thread) {
-        set_place(process, place, null_mut());
-        // SAFETY: it has ended, and nobody can find it any more.
-        unsafe {
-            process.0.used_by_ended_threads.add(Used::by(&*thread));
-            free(thread);
+        {
+            let _tasks_stay = TASKS_STAY.lock();
+            // SAFETY: it is freed below.
+            process.0.used_by_ended_threads.add(Used::by(unsafe { &*thread }));
+            process.0.threads[place].store(null_mut(), Release);
         }
+        // SAFETY: it has ended, and nobody can find it any more.
+        unsafe { free(thread) };
     }
 }
 
@@ -175,14 +177,16 @@ pub fn free_others(process: Process) {
     for place in process.0.threads.iter().chain([&process.0.main]) {
         let taken = {
             let _tasks_stay = TASKS_STAY.lock();
-            if place.load(Acquire) == own { null_mut() } else { place.swap(null_mut(), AcqRel) }
+            let taken = if place.load(Acquire) == own { null_mut() } else { place.swap(null_mut(), AcqRel) };
+            // SAFETY: it is freed below.
+            if let Some(taken) = unsafe { taken.as_ref() } {
+                process.0.used_by_ended_threads.add(Used::by(taken));
+            }
+            taken
         };
         if !taken.is_null() {
             // SAFETY: it does not run any more, and nobody can find it.
-            unsafe {
-                process.0.used_by_ended_threads.add(Used::by(&*taken));
-                task::free_gone(taken);
-            }
+            unsafe { task::free_gone(taken) };
         }
     }
 }

@@ -1,6 +1,6 @@
 use core::hint::spin_loop;
 use core::ptr::null_mut;
-use core::sync::atomic::{AtomicBool, AtomicPtr, AtomicU8, AtomicU32, Ordering::*};
+use core::sync::atomic::{AtomicBool, AtomicPtr, AtomicU8, AtomicU32, Ordering::*, fence};
 
 use super::interrupt::{CPU_TIMER, FLUSH_MAPPINGS, RESCHEDULE, SPURIOUS, WAKE};
 use super::{MOST_CPUS, count, read_register, this, write_register};
@@ -105,8 +105,9 @@ pub fn wake_others() {
     wait_until_sent(MOST_POLLS);
 }
 
-pub fn flush_others() {
-    write(COMMAND, FLUSH_MAPPINGS as u32 | ASSERT | ALL_OTHERS);
+pub fn ask_to_flush(cpu: usize) {
+    send(IDS[cpu].load(Relaxed), FLUSH_MAPPINGS as u32 | ASSERT);
+    wait_until_sent(MOST_POLLS);
 }
 
 pub fn stop_others() {
@@ -133,7 +134,10 @@ pub fn poke(cpu: usize) -> bool {
     true
 }
 
+/// The CPU that goes to rest says so before it looks for work a last time, and here the work comes before the look at who
+/// rests. In another order both could miss each other.
 pub fn poke_an_idle_cpu() -> bool {
+    fence(SeqCst);
     (0..MOST_CPUS).any(|cpu| IS_IDLE[cpu].load(Relaxed) && poke(cpu))
 }
 
@@ -142,7 +146,19 @@ pub fn is_awake() {
 }
 
 pub fn set_idle(is_idle: bool) {
-    IS_IDLE[this()].store(is_idle, Release);
+    IS_IDLE[this()].store(is_idle, SeqCst);
+}
+
+/// An interrupt that ends the rest of a CPU goes straight on to a task, so the one that rested cannot say so itself.
+pub fn has_task() {
+    if IS_IDLE[this()].load(Relaxed) {
+        set_idle(false);
+    }
+}
+
+#[cfg(test)]
+pub fn is_idle(cpu: usize) -> bool {
+    IS_IDLE[cpu].load(Relaxed)
 }
 
 pub fn turn_on() {

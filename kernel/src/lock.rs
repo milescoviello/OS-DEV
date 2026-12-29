@@ -195,8 +195,9 @@ impl<T> DerefMut for TaskGuard<'_, T> {
 
 impl<T> Drop for TaskGuard<'_, T> {
     fn drop(&mut self) {
+        // The one that wakes marks the lock as wanted again, so the others hear of it when it is done.
         if self.0.state.swap(FREE, Release) == WANTED {
-            self.0.waiters.lock().wake();
+            self.0.waiters.lock().wake_first();
         }
         task::count_lock(-1);
     }

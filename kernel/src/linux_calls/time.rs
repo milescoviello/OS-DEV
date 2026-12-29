@@ -4,10 +4,12 @@ use super::files::{CLOSE_AT_EXEC, DO_NOT_WAIT};
 use super::permissions::check_can;
 use super::{Arguments, calls};
 use crate::descriptors::programs as open_files;
+use crate::memory::PAGE;
+use crate::memory::space::working_set;
 use crate::processes::Process;
 use crate::processes::capabilities::Capability::SetClock;
 use crate::processes::usage::Used;
-use crate::signals::timers;
+use crate::signals::timers::{self, Clock};
 use crate::task;
 use crate::timer::{self, Deadline, clock_chip};
 use crate::wait::is_interrupted;
@@ -111,21 +113,21 @@ fn set_alarm(a: &Arguments) -> u64 {
     left.div_ceil(timer::HZ)
 }
 
-fn interval_timer() -> [Time; 2] {
+fn interval_timer(clock: Clock) -> [Time; 2] {
     let time_of = |ticks: u64| {
         let us = (ticks * US_PER_TICK).cast_signed();
         [us / US_PER_SECOND, us % US_PER_SECOND]
     };
-    let [left, interval] = timers::ticks_and_interval_of_alarm();
+    let [left, interval] = timers::ticks_and_interval(clock);
     [interval, left].map(time_of)
 }
 
-fn check_is_real_time(a: &Arguments) -> Result<(), Errno> {
-    if a.int(0) == REAL_TIME { Ok(()) } else { Err(EINVAL) }
+fn clock_of_interval_timer(a: &Arguments) -> Result<Clock, Errno> {
+    [Clock::Real, Clock::OfProgram, Clock::OfProcess].get(a.word(0) as usize).copied().ok_or(EINVAL)
 }
 
 fn set_interval_timer(a: &Arguments) -> Result<(), Errno> {
-    check_is_real_time(a)?;
+    let clock = clock_of_interval_timer(a)?;
     let [interval, first] = if a.has(1) { a.read::<[Time; 2]>(1)? } else { [[0; 2]; 2] };
     let ticks_of = |[seconds, us]: Time| {
         let us = Some(us).filter(|us| (0..US_PER_SECOND).contains(us)).and_then(|us| u64::try_from(us).ok())?;
@@ -133,8 +135,8 @@ fn set_interval_timer(a: &Arguments) -> Result<(), Errno> {
         whole.checked_add(us.div_ceil(US_PER_TICK))
     };
     let (interval, first) = (ticks_of(interval).ok_or(EINVAL)?, ticks_of(first).ok_or(EINVAL)?);
-    a.write_if_wanted(2, interval_timer())?;
-    timers::setitimer(first, interval);
+    a.write_if_wanted(2, interval_timer(clock))?;
+    timers::set_interval_timer(clock, first, interval);
     Ok(())
 }
 
@@ -190,13 +192,19 @@ fn set_clock(clock: i32, [seconds, _]: Time) -> Result<(), Errno> {
 fn usage(a: &Arguments) -> Result<(), Errno> {
     const CHILDREN: i32 = -1;
     const THREAD: i32 = 1;
-    let used = match a.int(0) {
-        0 => a.process()?.used(),
-        THREAD => Used::by_this_task(),
-        CHILDREN => a.process()?.used_by_children(),
+    let process = a.process()?;
+    let mut shown = match a.int(0) {
+        0 => shown_usage(&process.used()),
+        // SAFETY: the running task stays while it runs.
+        THREAD => shown_usage(&unsafe { task::current().as_ref() }.map_or(Used::default(), Used::by)),
+        CHILDREN => shown_usage(&process.used_by_children()),
         _ => return Err(EINVAL),
     };
-    a.write(1, shown_usage(&used))
+    if a.int(0) != CHILDREN {
+        const LARGEST_IN_MEMORY: usize = 4;
+        shown[LARGEST_IN_MEMORY] = (working_set(process.root()).resident * PAGE / 1024) as i64;
+    }
+    a.write(1, shown)
 }
 
 pub fn shown_usage(used: &Used) -> [i64; 18] {
@@ -205,6 +213,8 @@ pub fn shown_usage(used: &Used) -> [i64; 18] {
     for (place, [seconds, ns]) in usage.as_chunks_mut::<2>().0.iter_mut().zip(times) {
         *place = [seconds, ns / 1000];
     }
+    (usage[8], usage[9]) = (used.minor_faults.cast_signed(), used.major_faults.cast_signed());
+    (usage[16], usage[17]) = (used.waits.cast_signed(), used.interruptions.cast_signed());
     usage
 }
 
@@ -218,7 +228,7 @@ fn times(a: &Arguments) -> Result<i64, Errno> {
 
 calls! {
     nanosleep 35 waits |a| => sleep(a, 1, false, 0)?;
-    getitimer 36 |a| => { check_is_real_time(a)?; a.write(1, interval_timer())? };
+    getitimer 36 |a| => a.write(1, interval_timer(clock_of_interval_timer(a)?))?;
     alarm 37 |a| => set_alarm(a);
     setitimer 38 |a| => set_interval_timer(a)?;
     gettimeofday 96 |a| => a.write_if_wanted(0, time_of_day())?;

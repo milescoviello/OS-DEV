@@ -6,7 +6,7 @@ for tool in mke2fs python3; do command -v $tool >/dev/null 2>&1 || skip "$tool n
 [ -x build/lxroot/lxprobes ] || skip "build/lxroot/lxprobes is missing"
 
 FILES=$(mktemp -d /tmp/osdev_usb.XXXXXX)
-trap 'code=$?; stop; [ -z "$echo" ] || kill "$echo" 2>/dev/null; rm -f "$LOG"; rm -rf "$FILES"; exit $code' EXIT
+trap 'code=$?; stop; [ -z "$echo" ] || kill "$echo" 2>/dev/null || true; rm -f "$LOG"; rm -rf "$FILES"; exit $code' EXIT
 mkdir "$FILES/root"
 tools/stage-linux-tool.sh "$FILES/root" lxprobes "$PWD/build/lxroot/lxprobes" >/dev/null
 mke2fs -F -q -b 4096 -O ^resize_inode,^dir_index,^ext_attr,^has_journal,^extent -L work -d "$FILES/root" "$FILES/root.img" 64M

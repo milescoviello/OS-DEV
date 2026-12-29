@@ -150,7 +150,7 @@ fn in_program(registers: &mut Registers) {
     let vector = registers.int_no as usize;
     let page_fault = (vector == PAGE_FAULT).then(faulting_address);
     let address = page_fault.unwrap_or(0);
-    if page_fault.is_some_and(|address| repair_page(registers, address))
+    if page_fault.is_some_and(|address| record::PAGE_FAULTS.measure(|| repair_page(registers, address)))
         || vector == INVALID_OPCODE && gfni::emulate(registers)
     {
         return;

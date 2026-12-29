@@ -4,10 +4,10 @@ use core::arch::naked_asm;
 use core::ffi::c_void;
 use core::sync::atomic::{AtomicBool, AtomicI32};
 
-use super::queue::{QUEUE, insert_after};
+use super::queue::{QUEUE, insert_after, note_change};
 use super::switch::{KERNEL_ROOT, STACK_MARK, exit, finish};
 use super::*;
-use crate::cpu::start;
+use crate::cpu::{local_apic, start};
 use crate::memory::{heap, stacks};
 use crate::user;
 
@@ -120,9 +120,15 @@ pub unsafe fn create(entry: Entry, argument: *mut c_void, plan: Plan) -> *mut Ta
         unsafe { free(task) };
         return null_mut();
     }
-    let _queue = QUEUE.lock();
-    // SAFETY: the running task is on the ring, and the new one is not.
-    unsafe { insert_after(current(), task) };
+    {
+        let _queue = QUEUE.lock();
+        // SAFETY: the running task is on the ring, and the new one is not.
+        unsafe { insert_after(current(), task) };
+        note_change();
+    }
+    if !plan.starts_stopped {
+        local_apic::poke_an_idle_cpu();
+    }
     task
 }
 

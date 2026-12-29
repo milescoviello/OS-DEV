@@ -4,6 +4,7 @@ use crate::descriptors::programs::{self as open_files, Sort};
 use crate::mappings::heap;
 use crate::mappings::programs::{self as mappings, ANYWHERE, At};
 use crate::memory::{PAGE, flush};
+use crate::processes::Process;
 use crate::user;
 
 const SHARED: u64 = 0x1;
@@ -66,13 +67,16 @@ fn resize(a: &Arguments) -> Result<u64, Errno> {
 
 fn order_memory(command: u64) -> Result<i32, Errno> {
     const QUERY: u64 = 0;
-    const ORDERS: u64 = 1 | 1 << 1 | 1 << 3;
+    const ONLY_OWN: u64 = 1 << 3;
+    const ORDERS: u64 = 1 | 1 << 1 | ONLY_OWN;
     const REGISTERS: u64 = 1 << 2 | 1 << 4;
     match command {
         QUERY => Ok((ORDERS | REGISTERS) as i32),
         _ if command.is_power_of_two() && command & ORDERS != 0 => {
             // Each of the other processors takes an interrupt for this, which orders everything before it.
-            if flush::others_forget() { Ok(0) } else { Err(EAGAIN) }
+            let own = Process::current().filter(|_| command == ONLY_OWN);
+            let is_done = own.map_or_else(flush::others_forget, |own| flush::others_forget_pages_of(own.root()));
+            if is_done { Ok(0) } else { Err(EAGAIN) }
         }
         _ if command.is_power_of_two() && command & REGISTERS != 0 => Ok(0),
         _ => Err(EINVAL),

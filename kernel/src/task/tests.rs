@@ -74,6 +74,62 @@ fn step(rng: &mut Rng, tasks: &mut Vec<*mut Task>, fold: &mut Fold) {
 }
 
 #[test]
+fn a_task_that_is_woken_while_its_cpu_leaves_it_is_ready_after_that() {
+    let _turn = crate::cpu::TEST_TURN.lock();
+    timer::pass(1);
+    start_with(TEST_CPUS);
+    // SAFETY: the task is allocated, and switching stacks does nothing in tests.
+    unsafe {
+        let task = create(entry, null_mut(), Plan::KERNEL);
+        (*task).state = BLOCKED;
+        this_cpu().leaving.store(task, Relaxed);
+        let before = changes();
+        sleep::wake(task);
+        assert_eq!(((*task).state, changes()), (BLOCKED, before));
+        switch::finish();
+        assert_eq!(((*task).state, (*task).wake_pending, changes()), (READY, 0, before + 1));
+    }
+}
+
+#[test]
+fn a_cpu_that_goes_on_to_a_task_is_not_idle_any_more() {
+    let _turn = crate::cpu::TEST_TURN.lock();
+    timer::pass(1);
+    start_with(1);
+    // SAFETY: the task is allocated, and switching stacks does nothing in tests.
+    let task = unsafe { create(entry, null_mut(), Plan::KERNEL) };
+    crate::cpu::local_apic::set_idle(true);
+    while current() != task {
+        give_way();
+    }
+    assert!(!crate::cpu::local_apic::is_idle(0));
+}
+
+#[test]
+fn those_who_wait_for_a_lock_are_woken_one_by_one_in_their_order() {
+    let _turn = crate::cpu::TEST_TURN.lock();
+    timer::pass(1);
+    start_with(1);
+    let mut waiters = crate::wait::Waiters::new();
+    let first = current();
+    // SAFETY: the tasks are allocated, and switching stacks does nothing in tests.
+    unsafe {
+        let tasks: Vec<*mut Task> = (0..12).map(|_| create(entry, null_mut(), Plan::KERNEL)).collect();
+        for &task in &tasks {
+            this_cpu().current.store(task, Relaxed);
+            waiters.join();
+            (*task).state = BLOCKED;
+        }
+        this_cpu().current.store(first, Relaxed);
+        for count in 1..=tasks.len() {
+            waiters.wake_first();
+            let ready = tasks.iter().take_while(|&&task| (*task).state == READY).count();
+            assert_eq!((ready, tasks.iter().filter(|&&task| (*task).state == READY).count()), (count, count));
+        }
+    }
+}
+
+#[test]
 fn tasks_run_in_the_recorded_order() {
     let _turn = crate::cpu::TEST_TURN.lock();
     timer::pass(1);

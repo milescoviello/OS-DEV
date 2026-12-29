@@ -78,7 +78,6 @@ struct Place {
     is_killed: AtomicBool,
     is_linux: AtomicBool,
     is_traced: AtomicBool,
-    runs_program_of_parent: AtomicBool,
     has_filters: AtomicBool,
     holds_parent: AtomicBool,
     id: AtomicI32,
@@ -150,7 +149,6 @@ impl Place {
         is_killed: AtomicBool::new(false),
         is_linux: AtomicBool::new(false),
         is_traced: AtomicBool::new(false),
-        runs_program_of_parent: AtomicBool::new(false),
         has_filters: AtomicBool::new(false),
         holds_parent: AtomicBool::new(false),
         id: AtomicI32::new(0),
@@ -424,8 +422,9 @@ impl Process {
         self.0.has_filters.store(true, Relaxed);
     }
 
-    pub fn runs_program_of_parent(self) -> bool {
-        self.0.runs_program_of_parent.load(Relaxed)
+    /// The log has a line about these. A shell starts thousands of programs, and each line would take longer than the start.
+    pub fn is_started_by_kernel(self) -> bool {
+        self.parent() == 0
     }
 
     pub fn shown_in(self) -> Option<Self> {

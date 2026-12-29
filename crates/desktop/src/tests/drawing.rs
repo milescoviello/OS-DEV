@@ -261,3 +261,16 @@ fn a_pointer_that_rests_on_the_menu_does_not_choose() {
     desktop.step();
     assert_eq!(place(&desktop), Some(Place::Pinned(3)));
 }
+
+#[test]
+fn a_program_without_a_window_that_ends_changes_nothing_on_the_screen() {
+    let mut desktop = new_desktop();
+    (0..3).for_each(|_| desktop.step());
+    desktop.needs_drawing = false;
+    desktop.system.programs[2].is_used = true;
+    for _ in 0..3 {
+        desktop.system.now += 1;
+        desktop.remove_ended_windows();
+    }
+    assert!(!desktop.system.programs[2].is_used && !desktop.needs_drawing);
+}

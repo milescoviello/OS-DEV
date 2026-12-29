@@ -109,6 +109,7 @@ fn cpu_tick(registers: &mut Registers) {
     if is_whole_tick {
         task::count_tick(timer::TICK_MS, is_from_ring_3(registers));
         timers::tick_limit();
+        timers::tick_countdowns();
     }
     task::tick();
     signals::deliver_pending(registers);

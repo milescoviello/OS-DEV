@@ -55,6 +55,7 @@ unsafe extern "C" fn tick(registers: *mut Registers) {
     timers::tick_alarm();
     timers::tick();
     timers::tick_limit();
+    timers::tick_countdowns();
     task::tick();
 }
 
@@ -64,6 +65,10 @@ pub fn ticks() -> u64 {
 
 pub fn ms() -> u64 {
     ticks() * TICK_MS
+}
+
+pub fn cycles_of_ticks(ticks: u64) -> u64 {
+    ticks.saturating_mul(CYCLES_PER_TICK.load(Relaxed).max(1))
 }
 
 pub fn cycles_per_ms() -> u64 {

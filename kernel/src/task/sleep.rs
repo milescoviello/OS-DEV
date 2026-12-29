@@ -117,8 +117,8 @@ unsafe extern "C" fn task_block() {
     naked_asm!("mov rdi, [rsp]", "jmp {}", sym block_from)
 }
 
-/// Another CPU may only now be choosing what to run instead of this task. Its stack is still in use then, so the next
-/// tick wakes it.
+/// Another CPU may only now be choosing what to run instead of this task. Its stack is still in use then, so that CPU makes
+/// it ready once it has let go of it.
 pub fn wake_when_off(task: &mut Task) {
     task.wake_at = timer::ns().max(1);
     wake_at_latest(task.wake_at);

@@ -3,7 +3,7 @@ use core::fmt;
 use core::sync::atomic::{AtomicI32, AtomicU32, AtomicU64, Ordering::Relaxed};
 
 use super::{name, path_argument};
-use crate::cpu::Registers;
+use crate::cpu::{self, Registers};
 use crate::processes::{Name, Process};
 use crate::{log, task, timer, user};
 
@@ -22,6 +22,12 @@ struct Call {
     path: Name<LONGEST_PATH>,
 }
 
+pub struct Work {
+    name: &'static str,
+    times: AtomicU64,
+    cycles: AtomicU64,
+}
+
 struct Counts {
     all: [AtomicU64; NUMBERS],
     at_last_look: [AtomicU64; NUMBERS],
@@ -31,6 +37,8 @@ static CALLS: [Call; KEPT] = [const { Call::new() }; KEPT];
 static MADE: AtomicU64 = AtomicU64::new(0);
 static TIMES: Counts = Counts::new();
 static CYCLES: Counts = Counts::new();
+pub static PAGE_FAULTS: Work = Work::new("(page faults)");
+pub static ENDS: Work = Work::new("(ends of processes)");
 static FATAL_PROCESS: AtomicI32 = AtomicI32::new(0);
 static FATAL_SIGNAL: AtomicI32 = AtomicI32::new(0);
 
@@ -75,6 +83,20 @@ impl fmt::Display for Call {
         }
         let path = self.path.get();
         if path.is_empty() { Ok(()) } else { write!(f, "  \"{}\"", path.escape_ascii()) }
+    }
+}
+
+impl Work {
+    const fn new(name: &'static str) -> Self {
+        Self { name, times: AtomicU64::new(0), cycles: AtomicU64::new(0) }
+    }
+
+    pub fn measure<R>(&self, work: impl FnOnce() -> R) -> R {
+        let start = cpu::time_stamp();
+        let result = work();
+        self.cycles.fetch_add(cpu::time_stamp().saturating_sub(start), Relaxed);
+        self.times.fetch_add(1, Relaxed);
+        result
     }
 }
 
@@ -188,6 +210,22 @@ pub fn note_fatal_signal(process: c_int, signal: c_int) {
 pub fn log_largest(most: usize) {
     TIMES.print_largest("calls", "", 1, most);
     CYCLES.print_largest("time in calls", " ms", timer::cycles_per_ms().max(1), most);
+}
+
+pub fn print_totals(out: &mut dyn fmt::Write) -> fmt::Result {
+    let cycles_per_us = (timer::cycles_per_ms() / 1000).max(1);
+    writeln!(out, "{:<24}{:>12}{:>16}", "CALL", "TIMES", "MICROSECONDS")?;
+    for work in [&PAGE_FAULTS, &ENDS] {
+        let (times, cycles) = (work.times.load(Relaxed), work.cycles.load(Relaxed));
+        writeln!(out, "{:<24}{times:>12}{:>16}", work.name.replace(' ', "_"), cycles / cycles_per_us)?;
+    }
+    for (number, (times, cycles)) in TIMES.all.iter().zip(&CYCLES.all).enumerate() {
+        let (times, cycles) = (times.load(Relaxed), cycles.load(Relaxed));
+        if times > 0 {
+            writeln!(out, "{:<24}{times:>12}{:>16}", name(number), cycles / cycles_per_us)?;
+        }
+    }
+    Ok(())
 }
 
 pub fn fatal_signal() -> Option<(c_int, c_int)> {

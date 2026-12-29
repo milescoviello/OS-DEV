@@ -14,7 +14,6 @@ impl<S: System> Desktop<S> {
             && let Some(program) = self.system.next_new_program()
         {
             self.open_program(program);
-            self.needs_drawing = true;
         }
     }
 
@@ -29,6 +28,7 @@ impl<S: System> Desktop<S> {
             ));
         }
         self.system.log(format_args!("[desktop] window for '{title}' (pid {process})"));
+        self.needs_drawing = true;
         self.opened += 1;
         let content = Content::Program(program);
         let area =

@@ -1,7 +1,7 @@
 use core::ffi::{c_int, c_long};
 use core::sync::atomic::{AtomicU64, Ordering::Relaxed};
 
-use super::send::{send_or_end, send_to_thread_with_value, send_with_value};
+use super::send::{send_or_end, send_to_own_thread, send_to_thread_with_value, send_with_value};
 use super::{MOST_PROCESSES, Queue, Sent, Signal, Signals, with};
 use crate::processes::Process;
 use crate::processes::limits::{self, Limit};
@@ -10,6 +10,8 @@ use crate::{task, timer};
 const MOST: usize = 16;
 const ALARM: Signal = Signal(14);
 const OUT_OF_TIME: Signal = Signal(24);
+const PROGRAM_USED_TIME: Signal = Signal(26);
+const USED_TIME: Signal = Signal(27);
 const FROM_TIMER: i32 = -2;
 const MS_PER_SECOND: u64 = 1000;
 
@@ -30,9 +32,26 @@ struct Timer {
     is_real_time: bool,
 }
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub enum Clock {
+    Real,
+    /// Only while the program itself runs, not the kernel for it.
+    OfProgram,
+    OfProcess,
+}
+
+/// These go on only while a thread of the process has a CPU.
+#[derive(Clone, Copy, Default)]
+struct Countdown {
+    left: u64,
+    interval: u64,
+}
+
 #[derive(Clone, Copy)]
 pub struct Timers {
     all: [Option<Timer>; MOST],
+    of_program: Countdown,
+    of_process: Countdown,
     alarm_at: Option<u64>,
     alarm_interval: u64,
     next_reminder: u64,
@@ -44,6 +63,7 @@ const BITS: usize = u64::BITS as usize;
 
 static HAVE_TIMERS: Owners = Owners::new();
 static HAVE_ALARMS: Owners = Owners::new();
+static HAVE_COUNTDOWNS: Owners = Owners::new();
 
 impl Owners {
     const fn new() -> Self {
@@ -52,6 +72,11 @@ impl Owners {
 
     fn place(&self, process: Process) -> (&AtomicU64, u64) {
         (&self.0[process.slot() / BITS], 1 << (process.slot() % BITS))
+    }
+
+    fn has(&self, process: Process) -> bool {
+        let (word, bit) = self.place(process);
+        word.load(Relaxed) & bit != 0
     }
 
     fn add(&self, process: Process) {
@@ -66,11 +91,7 @@ impl Owners {
 
     fn all(&self) -> impl Iterator<Item = Process> {
         let has_any = self.0.iter().any(|word| word.load(Relaxed) != 0);
-        let has = |process: &Process| {
-            let (word, bit) = self.place(*process);
-            word.load(Relaxed) & bit != 0
-        };
-        has_any.then(Process::all).into_iter().flatten().filter(has)
+        has_any.then(Process::all).into_iter().flatten().filter(|&process| self.has(process))
     }
 }
 
@@ -88,7 +109,28 @@ impl Timer {
 }
 
 impl Timers {
-    pub const NONE: Self = Self { all: [None; MOST], alarm_at: None, alarm_interval: 0, next_reminder: 0 };
+    pub const NONE: Self = Self {
+        all: [None; MOST],
+        of_program: Countdown { left: 0, interval: 0 },
+        of_process: Countdown { left: 0, interval: 0 },
+        alarm_at: None,
+        alarm_interval: 0,
+        next_reminder: 0,
+    };
+}
+
+impl Countdown {
+    fn of_ticks(first: u64, interval: u64) -> Self {
+        let interval = if first > 0 { interval } else { 0 };
+        Self { left: timer::cycles_of_ticks(first), interval: timer::cycles_of_ticks(interval) }
+    }
+
+    fn pass(&mut self, cycles: u64) -> bool {
+        let is_due = self.left > 0 && self.left <= cycles;
+        let late = cycles.saturating_sub(self.left).checked_rem(self.interval);
+        self.left = if is_due { late.map_or(0, |late| self.interval - late) } else { self.left.saturating_sub(cycles) };
+        is_due
+    }
 }
 
 impl Queue {
@@ -112,6 +154,47 @@ fn set_alarm(delay: u64, interval: u64) {
             signals.timers.alarm_interval = if delay > 0 { interval } else { 0 };
         });
         HAVE_ALARMS.add(process);
+    }
+}
+
+pub fn set_interval_timer(clock: Clock, first: u64, interval: u64) {
+    let countdown = Countdown::of_ticks(first, interval);
+    let Some(process) = Process::current().filter(|_| clock != Clock::Real) else { return set_alarm(first, interval) };
+    let is_any_left = with(process, |signals| {
+        let timers = &mut signals.timers;
+        *(if clock == Clock::OfProgram { &mut timers.of_program } else { &mut timers.of_process }) = countdown;
+        timers.of_program.left + timers.of_process.left > 0
+    });
+    if is_any_left { HAVE_COUNTDOWNS.add(process) } else { HAVE_COUNTDOWNS.remove(process) }
+}
+
+pub fn ticks_and_interval(clock: Clock) -> [u64; 2] {
+    let timers =
+        Process::current().filter(|_| clock != Clock::Real).map(|process| with(process, |signals| signals.timers));
+    let Some(timers) = timers else { return ticks_and_interval_of_alarm() };
+    let Countdown { left, interval } = if clock == Clock::OfProgram { timers.of_program } else { timers.of_process };
+    [left, interval].map(|cycles| cycles.div_ceil(timer::cycles_of_ticks(1)))
+}
+
+pub fn tick_countdowns() {
+    let [in_program, in_all] = task::cycles_since_last_tick();
+    let Some(process) = Process::current().filter(|&process| HAVE_COUNTDOWNS.has(process)) else { return };
+    let (of_program, of_process) = with(process, |signals| {
+        let timers = &mut signals.timers;
+        if timers.of_program.left + timers.of_process.left == 0 {
+            HAVE_COUNTDOWNS.remove(process);
+        }
+        (timers.of_program.pass(in_program), timers.of_process.pass(in_all))
+    });
+    for (_, signal) in
+        [(of_program, PROGRAM_USED_TIME), (of_process, USED_TIME)].into_iter().filter(|(is_due, _)| *is_due)
+    {
+        // A profiler wants to know where the thread is that used the time, and not any other one.
+        if with(process, |signals| signals.is_wanted(signal)) {
+            send_to_own_thread(signal);
+        } else {
+            send_or_end(process, signal);
+        }
     }
 }
 
@@ -249,6 +332,15 @@ mod tests {
         left.sort_unstable();
         assert_eq!(left, processes[1..].iter().map(|process| process.id()).collect::<Vec<_>>());
         processes.into_iter().for_each(end);
+    }
+
+    #[test]
+    fn a_countdown_keeps_its_pace_when_it_is_looked_at_late() {
+        let mut countdown = Countdown { left: 10, interval: 100 };
+        assert_eq!([4, 5, 1, 99, 1].map(|cycles| countdown.pass(cycles)), [false, false, true, false, true]);
+        assert!(countdown.pass(250) && countdown.left == 50);
+        let mut once = Countdown { left: 10, interval: 0 };
+        assert_eq!([12, 12].map(|cycles| once.pass(cycles)), [true, false]);
     }
 
     #[test]
