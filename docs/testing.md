@@ -70,7 +70,8 @@ every sleep, and the hash of a whole session must match `tests/recorded/programs
   `settle` waits until the screen has changed and keeps still, and `wait-text` waits for a line of the log.
 - With `gdbstub` on the kernel command line, GDB attaches over the serial port. `build/kernel.elf` has the symbols.
 - Words on the kernel command line that print more: `lxnettrace` (calls on sockets), `unixverbose` (local sockets),
-  `polltrace` (waits of more than 3 s), `lxhist` (how often each Linux call was made). `env=NAME=VALUE` sets a variable for every Linux program, such as
+  `polltrace` (waits of more than 3 s), `lxhist` (how often each Linux call was made), `lxstall` (programs that made
+  no call for 45 s, and where they wait). `env=NAME=VALUE` sets a variable for every Linux program, such as
   `env=EGL_LOG_LEVEL=debug`, and `run=/bin/sh,/start.sh` starts a program from the Linux disk with arguments.
 - `nodma` reads IDE disks without DMA. `nvexec` starts an NVIDIA card.
 - `tools/pve-run.sh` runs the current build in a Proxmox VM with KVM. The host comes from `PVE_HOST`.

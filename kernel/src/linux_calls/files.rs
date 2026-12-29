@@ -16,7 +16,7 @@ use crate::processes::identity::{self, READ, RUN, WRITE};
 use crate::processes::trace::may_look_into;
 use crate::processes::{Process, enter_directory, names};
 use crate::storage::blocks;
-use crate::{log, user};
+use crate::user;
 
 const NO_FOLLOW: u64 = 0x100;
 const EMPTY_NAME: u64 = 0x1000;
@@ -107,14 +107,7 @@ fn make_directory(process: Process, path: &Path, permissions: u64) -> Result<(),
     if error == files::Error::Exists || status(path, true).is_ok() {
         return Err(EEXIST);
     }
-    let parent = path.bytes().iter().rposition(|&byte| byte == b'/').unwrap_or(0);
-    let has_parent = parent > 0 && files::status(&path.bytes()[..parent], true).is_ok();
-    log!(
-        "[linux] mkdir {} failed, and its parent {}",
-        path.bytes().escape_ascii(),
-        if has_parent { "exists" } else { "is missing" }
-    );
-    Err(if has_parent { EIO } else { ENOENT })
+    Err(why_not_made(path, error))
 }
 
 fn add_name(process: Process, old: &Path, new: &Path) -> Result<(), Errno> {

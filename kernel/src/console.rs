@@ -6,8 +6,8 @@ pub mod selftest;
 use crate::memory::flush;
 use crate::{display, serial, task, text_screen, timer};
 
-const LOG_SIZE: usize = 65536;
-const MOST_LINES: usize = 2048;
+const LOG_SIZE: usize = 1 << 18;
+const MOST_LINES: usize = 4096;
 const NOBODY: i32 = i32::MIN;
 /// The holder always goes on, so this ends the wait only when its CPU stands still. Then mixed lines are better than a
 /// lost fault report.

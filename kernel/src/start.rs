@@ -105,6 +105,7 @@ fn set_switches(options: &Options) {
         (options.polltrace, &linux_calls::waiting::LOGS_POLLS, true),
         (options.unixverbose, &ipc::socket::LOGS_SOCKETS, true),
         (options.lxhist, &processes::report::LOGS_CALL_COUNTS, true),
+        (options.lxstall, &processes::report::LOGS_SILENCE, true),
         (options.nogpu, &intel::IS_LEFT_ALONE, true),
     ];
     for (_, switch, value) in switches.into_iter().filter(|(is_set, ..)| *is_set) {

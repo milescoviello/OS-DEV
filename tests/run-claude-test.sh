@@ -45,7 +45,7 @@ echo "booting and running Claude Code in-guest (minutes: a 214 MB image under TC
 # batching on, and once out of two with it off. That bug is open. A test must
 # not be the place that flakes on it.
 timeout -s KILL 1800 "$QEMU" -cpu max -snapshot -no-reboot -no-shutdown -m 8G -smp 1 -kernel "$KERNEL" \
-    -append "lxclaudetest nonetdemo" \
+    -append "lxclaudetest lxstall nonetdemo" \
     -drive file="$DISK",format=raw,if=ide \
     -drive file="$EXT2",format=raw,if=ide \
     -netdev user,id=net0 -device e1000,netdev=net0 \
