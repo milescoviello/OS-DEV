@@ -1,6 +1,7 @@
 use core::cell::UnsafeCell;
-use core::hint::spin_loop;
 use core::sync::atomic::{AtomicU8, Ordering::*};
+
+use crate::memory::flush;
 
 const EMPTY: u8 = 0;
 const FILLING: u8 = 1;
@@ -33,7 +34,7 @@ impl<T> Once<T> {
             self.state.store(READY, Release);
         }
         while self.state.load(Acquire) != READY {
-            spin_loop();
+            flush::spin();
         }
         // SAFETY: the value is written and stays as it is.
         match unsafe { &*self.value.get() } {

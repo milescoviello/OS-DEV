@@ -1,9 +1,9 @@
 use core::fmt::{self, Write};
-use core::hint::spin_loop;
 use core::sync::atomic::{AtomicBool, AtomicI32, AtomicU8, AtomicU32, AtomicU64, Ordering::*};
 
 pub mod selftest;
 
+use crate::memory::flush;
 use crate::{display, serial, task, text_screen, timer};
 
 const LOG_SIZE: usize = 65536;
@@ -66,7 +66,7 @@ fn wait_for_turn(task: i32) -> bool {
             LOST_TURNS.fetch_add(1, Relaxed);
             return false;
         }
-        spin_loop();
+        flush::spin();
     }
     true
 }

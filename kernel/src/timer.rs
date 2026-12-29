@@ -155,7 +155,7 @@ pub fn poll<T>(most_ms: u64, mut look: impl FnMut() -> Option<T>) -> Option<T> {
         if found.is_some() || is_late {
             return found;
         }
-        spin_loop();
+        flush::spin();
     }
     None
 }
