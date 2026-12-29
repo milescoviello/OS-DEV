@@ -1,12 +1,12 @@
 use alloc::boxed::Box;
 
 use crate::Desktop;
+use crate::apps::Opens;
 use crate::files::Folder;
 use crate::keys::{self, linux, ps2};
 use crate::layout::Half;
-use crate::menu::{self, Opens};
+use crate::menu::{Answer, Menu};
 use crate::overlays::Switcher;
-use crate::paint::Area;
 use crate::system::{Key, System};
 use crate::text::Line;
 use crate::windows::{Content, WORKSPACES, Window};
@@ -36,7 +36,7 @@ impl Modifiers {
     fn hide_key(&self, key: u8) -> bool {
         let is_arrow = (keys::UP..=keys::RIGHT).contains(&key);
         self.alt && matches!(key, b'\t' | keys::BACK_TAB | keys::F4)
-            || self.system && (key.is_ascii_digit() && key != b'0' || is_arrow)
+            || self.system && (key.is_ascii_digit() && key != b'0' || is_arrow || b"bBeE\r\n".contains(&key))
             || self.control && self.alt && is_arrow
     }
 }
@@ -95,6 +95,10 @@ impl<S: System> Desktop<S> {
                 self.modifiers.system = true;
                 self.modifiers.is_part_of_shortcut = false;
             }
+            ps2::B | ps2::E | ps2::ENTER if self.modifiers.system => {
+                self.modifiers.is_part_of_shortcut = true;
+                self.open_with_key(code);
+            }
             ps2::LEFT | ps2::RIGHT | ps2::UP | ps2::DOWN if self.modifiers.system => {
                 self.modifiers.is_part_of_shortcut = true;
                 self.arrange_front(code);
@@ -102,6 +106,17 @@ impl<S: System> Desktop<S> {
             _ => return false,
         }
         true
+    }
+
+    fn open_with_key(&mut self, code: u8) {
+        let browser = self.catalog.pinned().next().map(|item| item.opens);
+        self.overlays.close();
+        self.open(match code {
+            ps2::B => browser.unwrap_or(Opens::Program("webview")),
+            ps2::E => Opens::Files,
+            _ => Opens::Program("shell"),
+        });
+        self.needs_drawing = true;
     }
 
     fn arrange_front(&mut self, code: u8) {
@@ -112,9 +127,7 @@ impl<S: System> Desktop<S> {
             ps2::LEFT => self.put_front(Half::Left),
             ps2::RIGHT => self.put_front(Half::Right),
             ps2::UP => self.fill_or_restore_front(),
-            _ => {
-                self.windows.hide(self.windows.len() - 1);
-            }
+            _ => self.windows.hide(self.windows.len() - 1),
         }
         self.mouse.release();
         self.needs_drawing = true;
@@ -158,7 +171,9 @@ impl<S: System> Desktop<S> {
     }
 
     pub fn close_window(&mut self, index: usize) {
-        match self.windows.list()[index].content {
+        let window = &mut self.windows.list_mut()[index];
+        window.is_closing = true;
+        match window.content {
             Content::Program(program) => self.system.stop(program),
             Content::Client(client) => self.system.close_client(client),
             _ => self.windows.remove(index),
@@ -195,7 +210,7 @@ impl<S: System> Desktop<S> {
     fn toggle_menu(&mut self) {
         let is_open = self.overlays.menu.is_some();
         self.overlays.close();
-        self.overlays.menu = (!is_open).then_some(0);
+        self.overlays.menu = (!is_open).then(Menu::new);
         self.needs_drawing = true;
     }
 
@@ -256,8 +271,9 @@ impl<S: System> Desktop<S> {
         if own == Some(keys::F9) {
             return self.toggle_menu();
         }
-        if let Some(selected) = self.overlays.menu {
-            return self.press_in_menu(selected, key);
+        if let Some(menu) = &mut self.overlays.menu {
+            let answer = menu.press(&self.layout, &self.catalog, key);
+            return self.follow(answer);
         }
         match own {
             Some(keys::F2 | keys::F3 | keys::F4 | keys::F5 | keys::F6) => self.arrange_with_key(key),
@@ -287,36 +303,26 @@ impl<S: System> Desktop<S> {
         }
     }
 
-    fn press_in_menu(&mut self, selected: usize, key: u8) {
-        let step = match key {
-            keys::UP => menu::COUNT - 1,
-            keys::DOWN => 1,
-            keys::LEFT => menu::COUNT - menu::ROWS,
-            keys::RIGHT => menu::ROWS,
-            b'\n' | b'\r' => {
-                self.overlays.menu = None;
-                self.needs_drawing = true;
-                return self.open(menu::item(selected));
-            }
-            keys::ESCAPE => {
-                self.overlays.menu = None;
-                return self.needs_drawing = true;
-            }
-            _ if key.is_ascii_alphanumeric() => {
-                let Some(next) = menu::next_with_letter(selected, key) else { return };
-                next + menu::COUNT - selected
-            }
-            _ => return,
-        };
-        self.overlays.menu = Some((selected + step) % menu::COUNT);
+    pub fn follow(&mut self, answer: Answer) {
         self.needs_drawing = true;
+        match answer {
+            Answer::Stays => {}
+            Answer::Closes => self.overlays.menu = None,
+            Answer::Opens(opens) => {
+                self.overlays.menu = None;
+                self.open(opens);
+            }
+        }
     }
 
     fn arrange_with_key(&mut self, key: u8) {
         let count = self.windows.len();
         match key {
             keys::F2 if count > 1 => self.raise(0),
-            keys::F3 if count > 0 && self.windows.hide(count - 1) => self.mouse.release(),
+            keys::F3 if count > 0 => {
+                self.windows.hide(count - 1);
+                self.mouse.release();
+            }
             keys::F4 if count > 0 => self.fill_or_restore_front(),
             keys::F5 if count > 0 => self.put_front(Half::Left),
             keys::F6 if count > 0 => self.put_front(Half::Right),
@@ -335,12 +341,14 @@ impl<S: System> Desktop<S> {
 
     fn press_in_window(&mut self, key: u8) {
         let Some(index) = self.windows.focused() else { return };
+        if self.windows.list()[index].shows_failure {
+            return self.close_window(index);
+        }
         match &mut self.windows.list_mut()[index].content {
             Content::Program(program) => {
                 let program = *program;
                 self.system.end_selection(program);
                 self.system.press(program, key);
-                self.needs_drawing = true;
             }
             Content::Files(folder) => {
                 self.files.press(folder, key, &mut self.system);
@@ -373,22 +381,29 @@ impl<S: System> Desktop<S> {
     }
 
     pub fn open(&mut self, opens: Opens) {
-        let (size, content) = match opens {
+        let content = match opens {
             Opens::Program(name) => {
                 self.system.start(name, None);
                 return;
             }
+            Opens::Installed(index) => {
+                if let Some(installed) = self.catalog.installed(index) {
+                    self.started = installed.is_for_terminal.then_some(opens);
+                    self.system.run(installed);
+                }
+                return;
+            }
             Opens::Restart => return self.system.restart(),
             Opens::PowerOff => return self.system.power_off(),
-            Opens::Files => ([500, 200], Content::Files(Box::new(Folder::ROOT))),
-            Opens::Welcome => ([360, 290], Content::Welcome),
-            Opens::About => ([300, 196], Content::About),
-            Opens::Machine => ([320, 272], Content::Machine),
+            Opens::Files => Content::Files(Box::new(Folder::ROOT)),
+            Opens::Welcome => Content::Welcome,
+            Opens::About => Content::About,
+            Opens::Machine => Content::Machine,
         };
         if self.windows.has_room() {
             self.opened += 1;
-            let step = self.opened % 6 * 26;
-            self.windows.open(Window::new(Area::new(150 + step, 60 + step, size[0], size[1]), content));
+            let area = self.place_for(Window::page_size(&content));
+            self.windows.open(Window::new(area, content));
         }
     }
 }

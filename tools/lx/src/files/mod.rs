@@ -1,3 +1,4 @@
+mod answers;
 mod changes;
 mod directories;
 mod jobs;
@@ -9,6 +10,7 @@ mod sockets;
 mod splices;
 mod terminals;
 
+pub use answers::lxanswers;
 pub use changes::*;
 pub use directories::*;
 pub use jobs::*;

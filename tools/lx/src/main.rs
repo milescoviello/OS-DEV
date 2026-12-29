@@ -21,7 +21,7 @@ macro_rules! probes {
 const PROBES: &[(&str, Probe)] = probes! {
     memory: lxmmap lxnone lxvmagap lxcage lxzero lxmadv lxcowprot lxcow lxpriv lxanon lxshcow lxmemfd lxfmap lxmapcmp lxwrite lxshfile;
     processes: lxsigctx lxsig lxtsig lxstress lxtls lxtlsmany lxthread lxstack lxlock lxranges lxblocked lxwait lxfutex lxtime lxbox lxtrace lxstart lxusers lxqueued lxkeyed;
-    files: lxfileio lxcwd lxlongname lxnbpipe lxpollout lxnread lxpty lxjobs lxsockopt lxmsg lxscm lxselect lxepoll lxasync lxsplice lxmount lxlocal lxrecv;
+    files: lxfileio lxcwd lxlongname lxnbpipe lxpollout lxnread lxpty lxjobs lxsockopt lxmsg lxscm lxselect lxepoll lxasync lxsplice lxmount lxlocal lxrecv lxanswers;
     calls: lxcalls lxfilter;
     hardware: lxisa lxfault lxrelo lxwlraw lxwlcard lxdrm lxnvdrm lxsound lxusb lxi915 lxkvm;
     network: lxtcp lxif lxnetlink lxport lxinet lxgai lxdns;

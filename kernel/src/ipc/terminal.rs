@@ -467,6 +467,16 @@ pub fn can_read(number: c_int) -> bool {
     })
 }
 
+pub fn is_other_side_open(number: c_int) -> bool {
+    with(
+        number,
+        true,
+        |terminal, is_program| {
+            if is_program { terminal.is_window_open } else { terminal.is_program_open }
+        },
+    )
+}
+
 pub fn can_write(number: c_int) -> bool {
     with(number, true, |terminal, is_program| match (is_program, terminal.settings.reads_lines()) {
         (true, _) if terminal.follows_linux => terminal.output.room() > 1 || !terminal.is_window_open,

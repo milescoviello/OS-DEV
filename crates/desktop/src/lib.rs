@@ -5,8 +5,13 @@ extern crate alloc;
 #[cfg(test)]
 extern crate std;
 
+mod apps;
 mod arrivals;
+mod bar;
+mod dock;
+pub mod entry;
 mod files;
+mod hover;
 mod icons;
 mod keyboard;
 mod keys;
@@ -24,21 +29,26 @@ mod tests;
 mod text;
 pub mod wallpaper;
 mod windows;
+pub mod zone;
 
-use alloc::boxed::Box;
 use alloc::vec::Vec;
 
 use draw::Surface;
 
-use files::{Files, Folder};
+pub use apps::Installed;
+use apps::{Catalog, Opens};
+use files::Files;
+use hover::Hover;
+pub use icons::Picture;
 use keyboard::Modifiers;
 use layout::{Half, Layout};
 use overlays::Overlays;
 use pages::MachinePage;
-use paint::{Area, color};
+pub use paint::color as colors;
+use paint::{Area, LINE, color};
 use pointer::Mouse;
 use statistics::Statistics;
-use system::System;
+use system::{Status, System};
 pub use text::{Line, Path, Text};
 use windows::{Content, Window, Windows};
 
@@ -49,9 +59,13 @@ pub struct Desktop<S: System> {
     back: Vec<u32>,
     windows: Windows<S::Program>,
     opened: i32,
+    started: Option<Opens>,
     files: Files,
     machine_page: MachinePage,
     overlays: Overlays,
+    catalog: Catalog,
+    hover: Hover,
+    reveals_dock: bool,
     modifiers: Modifiers,
     mouse: Mouse,
     snaps_to: Option<Half>,
@@ -61,7 +75,8 @@ pub struct Desktop<S: System> {
     next_wallpaper: usize,
     next_screenshot: u32,
     second: Option<u64>,
-    status: Line,
+    clock: Line,
+    status: Status,
     status_changes: u32,
     needs_drawing: bool,
     changed: Vec<Area>,
@@ -78,16 +93,21 @@ impl<S: System> Desktop<S> {
         let [width, height] = size.map(|size| size as i32);
         let mut desktop = Self {
             system,
-            layout: Layout { width, height, status_letters: 0 },
-            status: Line::EMPTY,
+            layout: Layout { width, height },
+            clock: Line::EMPTY,
+            status: Status::default(),
             status_changes: 0,
-            scene: wallpaper::filled(count, color::VOID)?,
-            back: wallpaper::filled(count, color::VOID)?,
+            scene: wallpaper::filled(count, color::NIGHT)?,
+            back: wallpaper::filled(count, color::NIGHT)?,
             windows: Windows::new(),
             opened: 0,
+            started: None,
             files: Files::new(),
             machine_page: MachinePage::new(),
             overlays: Overlays::default(),
+            catalog: Catalog::new(),
+            hover: Hover::default(),
+            reveals_dock: false,
             modifiers: Modifiers::default(),
             mouse: Mouse::default(),
             snaps_to: None,
@@ -101,7 +121,6 @@ impl<S: System> Desktop<S> {
             changed: Vec::new(),
             statistics: Statistics::default(),
         };
-        desktop.open_first_windows();
         if !desktop.system.start("shell", None) {
             desktop.system.log(format_args!("[desktop] the shell did not start, so there is no window for it"));
         }
@@ -110,20 +129,17 @@ impl<S: System> Desktop<S> {
         Some(desktop)
     }
 
-    fn open_first_windows(&mut self) {
-        let margin = self.layout.width / 24;
-        let width = self.layout.width * 30 / 100;
-        let height = self.layout.taskbar_top() - margin * 2;
-        let welcome = Area::new(margin, margin, width, 316.min(height / 2));
-        let y = welcome.bottom() + margin / 2;
-        let files = Area::new(margin, y, width, height - welcome.height - margin / 2);
-        self.windows.open(Window::new(welcome, Content::Welcome));
-        self.windows.open(Window::new(files, Content::Files(Box::new(Folder::ROOT))));
+    fn meet_installed(&mut self) {
+        if let Some((installed, picture)) = self.system.next_installed() {
+            self.catalog.add(installed, picture);
+            self.needs_drawing = true;
+        }
     }
 
     pub fn step(&mut self) {
         self.needs_drawing = false;
         self.changed.clear();
+        self.meet_installed();
         self.meet_programs();
         self.meet_clients();
         self.meet_pages();
@@ -148,14 +164,35 @@ impl<S: System> Desktop<S> {
         if !window.is_hidden {
             self.note_change(window.area);
         }
-        if let Some(chip) = self.layout.chip(index) {
-            self.note_change(chip);
+    }
+
+    pub(crate) fn note_program(&mut self, index: usize, program: S::Program) {
+        if self.system.picture_size(program).is_some() {
+            return self.note_window(index);
+        }
+        let Some([first, last]) = self.system.take_changed_rows(program) else { return };
+        let window = &self.windows.list()[index];
+        if !window.is_hidden {
+            let canvas = window.canvas();
+            let rows = Area { y: canvas.y + first * LINE, height: (last - first + 1) * LINE, ..window.area };
+            self.note_change(rows.and(window.area));
+        }
+    }
+
+    fn keep_failed_windows(&mut self) {
+        const SOON_MS: u64 = 5000;
+        let now = self.system.ms();
+        for window in self.windows.everywhere_mut().filter(|window| !window.is_closing && !window.shows_failure) {
+            let Some(program) = window.program().filter(|&program| !self.system.is_alive(program)) else { continue };
+            window.shows_failure = now - window.opened_at < SOON_MS && self.system.explain_failure(program);
         }
     }
 
     fn remove_ended_windows(&mut self) {
+        self.keep_failed_windows();
         let (system, before) = (&mut self.system, self.windows.everywhere().count());
         self.windows.remove_everywhere(|window| match window.content {
+            Content::Program(_) if window.shows_failure && !window.is_closing => false,
             Content::Program(program) => !system.is_alive(program) && system.clean_up(program),
             Content::Client(index) => !system.client(index).is_some_and(|client| client.has_window),
             _ => false,
@@ -181,7 +218,7 @@ impl<S: System> Desktop<S> {
         self.needs_drawing |= self.system.take_wallpaper_change();
         let changes = self.system.status_changes();
         if core::mem::replace(&mut self.status_changes, changes) != changes || is_new_second {
-            self.renew_status();
+            self.renew_bar();
         }
         let has_moved = self.mouse.has_changed();
         self.needs_drawing |= has_moved && self.mouse.moves_window();
@@ -189,15 +226,12 @@ impl<S: System> Desktop<S> {
             self.note_change(context.area);
         }
         let front = self.windows.front().and_then(Window::program);
-        if is_new_second && front.is_some_and(|program| self.system.has_caret(program)) {
-            self.note_window(self.windows.len() - 1);
+        if let Some(program) = front.filter(|&program| is_new_second && self.system.has_caret(program)) {
+            self.note_program(self.windows.len() - 1, program);
         }
         if self.needs_drawing {
             self.show_everything();
         } else {
-            if is_new_second {
-                self.note_change(self.layout.clock());
-            }
             if !self.changed.is_empty() || has_moved {
                 self.show_changes();
             }
@@ -205,15 +239,13 @@ impl<S: System> Desktop<S> {
         self.mouse.keep();
     }
 
-    fn renew_status(&mut self) {
-        let before = core::mem::replace(&mut self.status, self.system.status());
-        if before.len() != self.status.len() {
-            self.layout.status_letters = self.status.len() as i32;
-            self.needs_drawing = true;
-        } else if before != self.status
-            && let Some(area) = self.layout.status()
-        {
-            self.note_change(area);
+    fn renew_bar(&mut self) {
+        let (status, clock) = (self.system.status(), bar::date_and_time(self.system.date()));
+        if core::mem::replace(&mut self.status, status) != status {
+            self.note_change(self.layout.status());
+        }
+        if core::mem::replace(&mut self.clock, clock) != clock {
+            self.note_change(self.layout.clock());
         }
     }
 

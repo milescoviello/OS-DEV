@@ -9,6 +9,7 @@ publish.workspace = true
 [dependencies]
 draw = { path = "../draw" }
 font = { path = "../font" }
+image = { path = "../image" }
 
 [lints]
 workspace = true

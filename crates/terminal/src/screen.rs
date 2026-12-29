@@ -235,6 +235,7 @@ impl Terminal {
         self.at.pen = USUAL_PEN;
         (self.region, self.saved) = (None, None);
         (self.never_wraps, self.marks_pastes, self.hides_caret) = (false, false, false);
+        self.mouse = crate::mouse::Wishes::NONE;
         self.uncover();
         self.clear();
     }

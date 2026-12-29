@@ -49,9 +49,15 @@ TESTAUDIOFLAGS := -device AC97,audiodev=snd0 -audiodev none,id=snd0
 HDAAUDIOFLAGS := -device intel-hda -device hda-output,audiodev=snd0 -audiodev $(AUDIODEV),id=snd0
 TESTHDAFLAGS := -device intel-hda -device hda-output,audiodev=snd0 -audiodev none,id=snd0
 
-.PHONY: all usb loadeddisktest nextkerneltest stackusagetest guestlogintest nodetest selfhosttest linuxabitest run run-rtl8139 run-virtio-net run-hda test rtl8139test virtionettest virtioblktest virtiorngtest virtioconsoletest nvmetest floppytest parttest blockdevtest raidtest nodisktest ahcitest atapitest atalba48test idedmatest virtiogputest rendernodetest svgatest firstkeystest usbstoragetest usbkbdtest ehcitest xhcitest usblatetest usbsecondtest usbroottest usbplugtest usbprogramstest virtualmachinetest sdcardtest laptoptest latenettest lockuptest busmastertest filesinusetest desktoptest ipctest hdatest httpdtest lxinettest claudetest waylandtest firefoxtest firefoxpagetest lanreachabletest claudebashtest firefoxonscreentest faultvaddrtest readerstest check check-all clean
+.PHONY: all quick usb loadeddisktest nextkerneltest stackusagetest guestlogintest nodetest selfhosttest linuxabitest run run-rtl8139 run-virtio-net run-hda test rtl8139test virtionettest virtioblktest virtiorngtest virtioconsoletest nvmetest floppytest parttest blockdevtest raidtest nodisktest ahcitest atapitest atalba48test idedmatest virtiogputest rendernodetest svgatest firstkeystest usbstoragetest usbkbdtest ehcitest xhcitest usblatetest usbsecondtest usbroottest usbplugtest usbprogramstest virtualmachinetest sdcardtest laptoptest latenettest lockuptest busmastertest filesinusetest desktoptest ipctest hdatest httpdtest lxinettest claudetest waylandtest firefoxtest firefoxpagetest lanreachabletest claudebashtest firefoxonscreentest faultvaddrtest readerstest check check-all clean
 
 all: $(KERNEL) $(DISK)
+
+# Without optimization across crates, a small change costs seconds instead of minutes. For trials, not for measurements.
+QUICK := $(BUILD)/quick
+quick:
+	@CARGO_PROFILE_RELEASE_LTO=off CARGO_PROFILE_RELEASE_CODEGEN_UNITS=64 CARGO_PROFILE_RELEASE_INCREMENTAL=true \
+	    $(MAKE) --no-print-directory BUILD=$(QUICK) $(QUICK)/kernel32.elf
 
 CARGO ?= cargo
 CARGO_OUT := $(BUILD)/cargo
@@ -681,10 +687,11 @@ claudetest: $(KERNEL) $(DISK) $(EXT2IMG)
 lxinettest: $(KERNEL) $(DISK) $(EXT2IMG)
 	@tests/run-lxinet-tests.sh
 
-CHECKJOBS ?= 6
+# More guests than CPUs answer too late for what the suites wait for.
+CHECKJOBS ?= $(shell seq 6 | head -n "$$(nproc)" | tail -n 1)
 check:
 	@mkdir -p $(BUILD)
-	@{ $(MAKE) --no-print-directory -j$(CHECKJOBS) -Otarget check-all 2>&1; echo $$? > $(BUILD)/check.rc; } | tee $(BUILD)/check.log
+	@{ $(MAKE) --no-print-directory -j$(CHECKJOBS) --keep-going -Otarget check-all 2>&1; echo $$? > $(BUILD)/check.rc; } | tee $(BUILD)/check.log
 	@test "$$(cat $(BUILD)/check.rc)" = 0
 	@echo "ALL TESTS PASSED"
 	@n=$$(grep -c '^SKIP' $(BUILD)/check.log || true); if [ "$$n" -gt 0 ]; then \

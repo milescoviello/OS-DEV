@@ -1,7 +1,7 @@
 use std::vec::Vec;
 
 use super::machine::{FILE_BYTES, Machine};
-use crate::{Closing, Server};
+use crate::{Closing, Server, Wish};
 
 pub const COMPOSITOR: u32 = 3;
 pub const SHM: u32 = 4;
@@ -308,4 +308,31 @@ fn a_client_draws_no_frame_of_its_own() {
     let told = events(&mut server);
     assert_eq!(told[0], (DECORATION, 0, [2].into()), "it stays the server's");
     assert!(told[1..].iter().any(|event| event.0 == 11), "the window has to answer once more");
+}
+
+#[test]
+fn a_client_that_says_where_its_window_is_has_its_own_frame() {
+    const MANAGER: u32 = 60;
+    const TILED: [u32; 4] = [5, 6, 7, 8];
+    let mut server = connected(FILE_BYTES);
+    request(&mut server, 2, 0, &[7, 0, 3, 40]);
+    events(&mut server);
+    open_toplevel(&mut server, 10, [32, 16]);
+    let told = events(&mut server);
+    let (_, _, configured) = told.iter().find(|event| (event.0, event.1) == (12, 0)).unwrap();
+    assert!(configured.ends_with(&TILED), "without a shadow: {configured:?}");
+    assert!(!server.draws_own_frame(0));
+    request(&mut server, 11, 3, &[4, 2, 24, 12]);
+    assert!(server.draws_own_frame(0));
+    assert_eq!(server.size(0), [24, 12], "without the shadow");
+    let mut places = Vec::new();
+    server.visit_layers(0, |layer| places.push([layer.x, layer.y]));
+    assert_eq!(places, [[-4, -2]]);
+    request(&mut server, 12, 5, &[SEAT, 1]);
+    assert_eq!(server.take_wish(0), Some(Wish::Move));
+    request(&mut server, 12, 13, &[]);
+    assert_eq!(server.take_wish(0), Some(Wish::Hide));
+    request(&mut server, 2, 0, &[13, 0, 1, MANAGER]);
+    request(&mut server, MANAGER, 1, &[MANAGER + 1, 12]);
+    assert!(!server.draws_own_frame(0), "it wants the server's");
 }

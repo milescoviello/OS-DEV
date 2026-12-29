@@ -5,7 +5,7 @@ use net::tcp::Read;
 
 use super::own_address;
 use super::stream::{Ends, Failure, Stream};
-use crate::descriptors::{Outcome, Refusal};
+use crate::descriptors::{HAS_FAILED, HUNG_UP, Outcome, Refusal};
 use crate::lock::Lock;
 use crate::wait::Wait;
 use abi::{
@@ -162,11 +162,21 @@ pub fn set_option(index: c_int, level: c_int, name: c_int, value: c_int) -> Opti
 }
 
 pub fn can_read(index: c_int) -> bool {
-    on(index, |socket| socket.stream).is_some_and(|stream| stream.is_none_or(Stream::is_readable))
+    let Some((stream, error)) = on(index, |socket| (socket.stream, socket.error)) else { return false };
+    stream.map_or(error != 0, Stream::is_readable)
 }
 
 pub fn can_write(index: c_int) -> bool {
-    stream(index).is_some_and(Stream::is_writable)
+    on(index, |socket| socket.stream).is_some_and(|stream| stream.is_none_or(Stream::is_writable))
+}
+
+pub fn ended(index: c_int) -> u32 {
+    let Some((stream, error)) = on(index, |socket| (socket.stream, socket.error)) else { return HUNG_UP };
+    stream.map_or(HUNG_UP, Stream::ended) | if error == 0 { 0 } else { HAS_FAILED }
+}
+
+pub fn has_stream(index: c_int) -> bool {
+    stream(index).is_some()
 }
 
 pub fn unread(index: c_int) -> Option<usize> {

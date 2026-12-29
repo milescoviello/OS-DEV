@@ -34,9 +34,18 @@ struct Numbers {
     len: usize,
 }
 
-struct Answer {
+#[derive(Clone, Copy)]
+pub struct Answer {
     bytes: [u8; 32],
     len: usize,
+}
+
+impl Answer {
+    pub const EMPTY: Self = Self { bytes: [0; 32], len: 0 };
+
+    pub fn get(&self) -> &[u8] {
+        &self.bytes[..self.len]
+    }
 }
 
 impl Write for Answer {
@@ -222,6 +231,8 @@ impl Terminal {
             25 => self.hides_caret = !is_on,
             1047 | 1049 if is_on => self.cover(),
             1047 | 1049 => self.uncover(),
+            1000 | 1002 | 1003 => self.mouse.change(mode, is_on),
+            1006 => self.mouse.is_extended = is_on,
             2004 => self.marks_pastes = is_on,
             _ => {}
         }
@@ -279,9 +290,9 @@ impl Terminal {
             b's' => self.saved = Some(self.at),
             b'u' => self.go_to_saved(),
             b'n' if first == 6 => {
-                let mut answer = Answer { bytes: [0; 32], len: 0 };
+                let mut answer = Answer::EMPTY;
                 let _ = write!(answer, "\x1b[{};{}R", y + 1, x + 1);
-                reply(&answer.bytes[..answer.len]);
+                reply(answer.get());
             }
             b'n' if first == 5 => reply(b"\x1b[0n"),
             b'c' => reply(b"\x1b[?6c"),

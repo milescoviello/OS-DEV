@@ -1,9 +1,13 @@
 #![no_std]
 #![forbid(unsafe_code)]
 
+mod smooth;
+
 use core::ops::Range;
 
 use font::{HEIGHT, WIDTH};
+
+pub use smooth::Corners;
 
 const RGB: u32 = 0xFF_FFFF;
 
@@ -109,6 +113,10 @@ impl<'a> Surface<'a> {
         let is_large_enough = width <= row && pixels.len() >= row.checked_mul(height)?;
         let visible = Rect::new(0, 0, i32::try_from(width).ok()?, i32::try_from(height).ok()?);
         is_large_enough.then_some(Self { pixels, row, visible })
+    }
+
+    pub fn sees(&self, area: Rect) -> bool {
+        !self.visible.and(area).is_empty()
     }
 
     pub fn clipped(self, clip: Rect) -> Self {

@@ -160,20 +160,17 @@ impl<'a> Renderer<'a> {
         }
         let mut outline =
             outline::Outline { shape: &mut self.shape, matrix: self.state.matrix, view: self.canvas.view };
-        let closed = match outline.trace(tag) {
-            Some(closed) => closed,
-            None => return,
-        };
+        let Some(kind) = outline.trace(tag) else { return };
         if tag.is(b"line") && !style.stroke.visible {
             style.stroke = Paint::BLACK;
         }
-        if closed {
+        if kind.is_filled {
             let (low, high) = self.shape.bounds();
             let ramp = self.gradients.ramp(style.fill, low, high, &self.canvas.view);
             self.canvas.fill(&self.shape, style.fill, ramp.as_ref());
         }
         let width = mul_unlimited(style.stroke_width, self.canvas.view.scale[0]);
-        self.canvas.stroke(&self.shape, style.stroke, width, closed);
+        self.canvas.stroke(&self.shape, style.stroke, width, kind.is_closed);
     }
 
     fn draw_text(&mut self, tag: &Tag, end: usize, paint: Paint) {
@@ -212,4 +209,57 @@ pub fn decode(data: &[u8]) -> Option<Image> {
     let mut image = Image::new(view.size[0] as usize, view.size[1] as usize)?;
     image.rgba.copy_from_slice(renderer.canvas.pixels.as_flattened());
     Some(image)
+}
+
+#[cfg(test)]
+mod tests {
+    extern crate std;
+
+    use super::*;
+
+    const SIDE: usize = 80;
+
+    fn covered(content: &str) -> Vec<bool> {
+        let text = std::format!("<svg width=\"{SIDE}\" height=\"{SIDE}\">{content}</svg>");
+        let image = decode(text.as_bytes()).unwrap();
+        image.rgba.as_chunks::<4>().0.iter().map(|pixel| pixel[3] > 0).collect()
+    }
+
+    fn different(a: &[bool], b: &[bool]) -> usize {
+        a.iter().zip(b).filter(|(a, b)| a != b).count()
+    }
+
+    #[test]
+    fn arcs_make_a_circle() {
+        let circle = covered("<circle cx=\"40\" cy=\"40\" r=\"30\"/>");
+        for path in [
+            "M10 40A30 30 0 0 1 70 40A30 30 0 0 1 10 40z",
+            "M10 40a30 30 0 0060 0a30 30 0 00-60 0z",
+            "M40 10A30 30 0 1 1 10 40A30 30 0 0 1 40 10z",
+            "M10 40A3 3 0 0 1 70 40A3 3 0 0 1 10 40z",
+        ] {
+            let drawn = covered(&std::format!("<path d=\"{path}\"/>"));
+            assert!(different(&circle, &drawn) < 60, "{path}: {} pixels", different(&circle, &drawn));
+        }
+        let ellipse = covered("<ellipse cx=\"40\" cy=\"40\" rx=\"10\" ry=\"30\"/>");
+        let turned = covered("<path d=\"M40 10A30 10 90 0 1 40 70A30 10 90 0 1 40 10z\"/>");
+        assert!(different(&ellipse, &turned) < 60, "{} pixels", different(&ellipse, &turned));
+    }
+
+    #[test]
+    fn all_corners_are_round() {
+        let drawn = covered("<rect x=\"10\" y=\"10\" width=\"60\" height=\"60\" rx=\"20\"/>");
+        let at = |x: usize, y: usize| drawn[y * SIDE + x];
+        assert_eq!([at(12, 12), at(67, 12), at(12, 67), at(67, 67)], [false; 4]);
+        assert_eq!([at(17, 17), at(62, 17), at(17, 62), at(62, 62)], [true; 4]);
+    }
+
+    #[test]
+    fn only_a_closed_path_has_a_line_back() {
+        let line =
+            |path| covered(&std::format!("<path d=\"{path}\" fill=\"none\" stroke=\"red\" stroke-width=\"4\"/>"));
+        let (open, closed) = (line("M10 10L70 40L10 70"), line("M10 10L70 40L10 70z"));
+        let beside = 40 * SIDE + 10;
+        assert_eq!((open[beside], closed[beside]), (false, true));
+    }
 }

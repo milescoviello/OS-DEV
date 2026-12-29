@@ -111,9 +111,35 @@ fn connect(a: &Arguments) -> Result<(), Errno> {
     }
 }
 
+fn state(number: c_int) -> Result<State, Errno> {
+    match sort(number) {
+        Some(Sort::Socket(state)) => Ok(state),
+        Some(_) => Err(ENOTSOCK),
+        None => Err(EBADF),
+    }
+}
+
 fn listen(a: &Arguments) -> Result<(), Errno> {
-    let is_stream = matches!(sort(a.int(0)), Some(Sort::Socket(State::Stream { .. } | State::Server { .. })));
-    if is_stream { own::listen(a.int(0)) } else { own::listen_local(a.int(0)) }.ok_or(EADDRINUSE)
+    let number = a.int(0);
+    match state(number)? {
+        State::Server { .. } | State::LocalServer { .. } => Ok(()),
+        State::Stream { .. } if own::peer_of(number).is_none() => own::listen(number).ok_or(EADDRINUSE),
+        State::Local { end: None } if own::own_name(number).is_some() => own::listen_local(number).ok_or(EADDRINUSE),
+        State::Mailbox { kind: mailbox::Kind::Packets, .. } => own::listen_local(number).ok_or(EINVAL),
+        State::Datagrams { .. } | State::Netlink { .. } | State::Mailbox { .. } => Err(EOPNOTSUPP),
+        State::Stream { .. } | State::Accepted { .. } | State::Local { .. } => Err(EINVAL),
+    }
+}
+
+fn can_accept(number: c_int) -> Result<(), Errno> {
+    match state(number)? {
+        State::Server { .. } | State::LocalServer { .. } => Ok(()),
+        State::Mailbox { number, kind: mailbox::Kind::Packets } if mailbox::is_listening(number) => Ok(()),
+        State::Datagrams { .. } | State::Netlink { .. } | State::Mailbox { kind: mailbox::Kind::Datagrams, .. } => {
+            Err(EOPNOTSUPP)
+        }
+        _ => Err(EINVAL),
+    }
 }
 
 fn accept(a: &Arguments, flags: u64) -> Result<c_int, Errno> {
@@ -126,6 +152,7 @@ fn accept(a: &Arguments, flags: u64) -> Result<c_int, Errno> {
     };
     let number = loop {
         const LOOK_AGAIN_MS: u64 = 5;
+        can_accept(a.int(0))?;
         match take(a.int(0)) {
             Err(Refusal::TryAgain) if waits(a.int(0)) => {}
             answer => break answer?,
@@ -177,6 +204,7 @@ fn peer_of_accepted(number: c_int) -> Option<Place> {
 
 fn own_address(a: &Arguments) -> Result<(), Errno> {
     const NOWHERE: Place = (Address([0; 4]), 0);
+    state(a.int(0))?;
     match sort(a.int(0)) {
         Some(Sort::Socket(State::Server { port })) => write_address(a, (Address::THIS_COMPUTER, port)),
         Some(Sort::Socket(State::Accepted { stream, port })) => {
@@ -195,6 +223,7 @@ fn own_address(a: &Arguments) -> Result<(), Errno> {
 }
 
 fn address_of_peer(a: &Arguments) -> Result<(), Errno> {
+    state(a.int(0))?;
     match sort(a.int(0)) {
         Some(Sort::Socket(State::Datagrams { .. } | State::Stream { .. })) => {
             write_address(a, own::peer_of(a.int(0)).ok_or(ENOTCONN)?)
@@ -204,17 +233,19 @@ fn address_of_peer(a: &Arguments) -> Result<(), Errno> {
             own::has_local_peer(a.int(0)).then_some(()).ok_or(ENOTCONN)?;
             write_name_if_wanted(a, 1, own::name_of_peer(a.int(0)).as_ref())
         }
-        _ => Err(ENOTSOCK),
+        _ => Err(ENOTCONN),
     }
 }
 
 fn set_option(a: &Arguments) -> Result<(), Errno> {
+    state(a.int(0))?;
     let len = a.small_len(4).unwrap_or(0);
     let value = a.input(3, if a.has(3) { len } else { 0 })?;
     Errno::from_linux(own::set_option(a.int(0), a.int(1), a.int(2), &value)).map(|_| ())
 }
 
 fn option(a: &Arguments) -> Result<(), Errno> {
+    state(a.int(0))?;
     let room = usize::try_from(a.read::<c_int>(4)?).map_err(|_| EINVAL)?;
     a.has(3).then_some(()).ok_or(EFAULT)?;
     let mut out = a.output(3, room)?;
@@ -244,6 +275,7 @@ fn receive_message(a: &Arguments, room: usize) -> Result<usize, Errno> {
 
 fn send(a: &Arguments) -> Result<usize, Errno> {
     let len = length(a, 2)?;
+    state(a.int(0))?;
     if own::mailbox(a.int(0)).is_some() {
         return send_message(a, len);
     }
@@ -271,6 +303,7 @@ pub fn send_to(number: c_int, to: Place, data: &[u8]) -> Result<usize, Errno> {
 
 fn receive(a: &Arguments) -> Result<usize, Errno> {
     let (room, waits) = (length(a, 2)?, !a.flag(3, JUST_TRIES));
+    state(a.int(0))?;
     if own::mailbox(a.int(0)).is_some() {
         return receive_message(a, room);
     }
@@ -340,19 +373,20 @@ pub fn next_answer(number: c_int, flags: u64, waits: bool) -> Result<Vec<u8>, Er
 }
 
 fn shut_down(a: &Arguments) -> Result<(), Errno> {
+    let state = state(a.int(0))?;
     let ends = match a.int(1) {
         0 => Ends::Read,
         1 => Ends::Write,
         2 => Ends::Both,
         _ => return Err(EINVAL),
     };
-    match sort(a.int(0)) {
-        Some(Sort::Socket(State::Mailbox { .. })) => own::stop_mailbox(a.int(0), ends).ok_or(ENOTCONN),
-        Some(Sort::Socket(State::Local { .. })) => own::stop_local(a.int(0), a.int(1)).then_some(()).ok_or(ENOTCONN),
-        Some(Sort::Socket(_)) => own::shut_down(a.int(0), ends).ok_or(ENOTCONN),
-        Some(_) => Err(ENOTSOCK),
-        None => Err(EBADF),
+    match state {
+        // Linux does not mind that nobody is at the other end of these.
+        State::Mailbox { .. } => _ = own::stop_mailbox(a.int(0), ends),
+        State::Local { .. } => _ = own::stop_local(a.int(0), a.int(1)),
+        _ => own::shut_down(a.int(0), ends).ok_or(ENOTCONN)?,
     }
+    Ok(())
 }
 
 calls! {

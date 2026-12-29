@@ -8,7 +8,7 @@ use net::{Address, netlink};
 
 use super::Open;
 use super::epoll;
-use super::kinds::{Caller, FAILED, File, Kind, NoCount, Outcome, Refusal, Step};
+use super::kinds::{Caller, FAILED, File, HUNG_UP, Kind, NoCount, Outcome, Refusal, Step};
 use super::options::Options;
 use super::transfer::Slow;
 use crate::ipc::mailbox::{Message, Name, Received, Sent};
@@ -177,6 +177,23 @@ impl Socket {
         }
     }
 
+    pub fn protocol_number(&self) -> c_int {
+        const TCP: c_int = 6;
+        const UDP: c_int = 17;
+        const ECHO: c_int = 1;
+        match self.state() {
+            State::Datagrams { is_echo, .. } => {
+                if is_echo {
+                    ECHO
+                } else {
+                    UDP
+                }
+            }
+            State::Stream { .. } | State::Server { .. } | State::Accepted { .. } => TCP,
+            State::Local { .. } | State::LocalServer { .. } | State::Mailbox { .. } | State::Netlink { .. } => 0,
+        }
+    }
+
     pub fn room(&self) -> usize {
         const DATAGRAM_ROOM: usize = 8192;
         match self.state() {
@@ -278,7 +295,12 @@ impl Socket {
                 stream.shut_down(ends);
                 Some(())
             }
-            _ => None,
+            State::Server { port } if ends != Ends::Write => {
+                self.replace(State::Stream { socket: sockets::open()?, port });
+                Some(())
+            }
+            State::Datagrams { peer: None, .. } | State::Netlink { .. } => None,
+            _ => Some(()),
         }
     }
 
@@ -477,11 +499,15 @@ impl Socket {
 impl File for Socket {
     fn read(&self, by: Caller, out: &mut [u8]) -> Step {
         match self.state() {
-            State::Datagrams { port, peer: Some(_), is_echo } => {
+            State::Datagrams { port: 0, .. } => Step::LookAgain { after_ms: LOOK_AGAIN_MS },
+            State::Datagrams { port, is_echo, .. } => {
                 Step::Slow(Slow::Datagrams { line: line(port, is_echo), to: None })
             }
+            State::Stream { socket, .. } if !sockets::has_stream(socket) => Step::Done(Err(Refusal::NotConnected)),
             State::Stream { socket, .. } => Step::Slow(Slow::Stream(socket)),
+            State::Server { .. } => Step::Done(Err(Refusal::NotConnected)),
             State::Accepted { stream, .. } => Step::Slow(Slow::Accepted(stream)),
+            State::Local { end: None } | State::LocalServer { .. } => Step::Done(Err(Refusal::NotPossible)),
             State::Local { end: Some(end) } => socket::receive(end, out, by.wait),
             State::Netlink { .. } => match self.next_answer(false) {
                 Some(answer) => {
@@ -502,12 +528,12 @@ impl File for Socket {
                     step => step,
                 }
             }
-            _ => FAILED,
         }
     }
 
     fn write(&self, by: Caller, data: &[u8]) -> Step {
         match self.state() {
+            State::Datagrams { peer: None, .. } => Step::Done(Err(Refusal::NoDestination)),
             State::Datagrams { peer, .. } => {
                 let place = peer.and_then(|peer| Some((self.line_to_send_from()?, peer)));
                 place.map_or(FAILED, |(line, peer)| Step::Slow(Slow::Datagrams { line, to: Some(peer) }))
@@ -515,7 +541,8 @@ impl File for Socket {
             State::Stream { socket, .. } => Step::Slow(Slow::Stream(socket)),
             State::Accepted { stream, .. } => Step::Slow(Slow::Accepted(stream)),
             State::Local { end: Some(end) } => {
-                let step = socket::send(end, data, by.wait);
+                let is_alone = socket::ended(end) & HUNG_UP != 0;
+                let step = if is_alone { FAILED } else { socket::send(end, data, by.wait) };
                 if let Step::Done(Err(_)) = step {
                     signals::send(by.process, BROKEN_PIPE);
                     return Step::Done(Err(Refusal::PeerIsGone));
@@ -527,7 +554,11 @@ impl File for Socket {
                 Some(message) => send_message(number, None, &mut Some(message), by),
                 None => Step::Done(Err(Refusal::IsFull)),
             },
-            _ => FAILED,
+            State::Local { end: None } | State::LocalServer { .. } => Step::Done(Err(Refusal::NotConnected)),
+            State::Server { .. } => {
+                signals::send(by.process, BROKEN_PIPE);
+                Step::Done(Err(Refusal::PeerIsGone))
+            }
         }
     }
 
@@ -552,9 +583,19 @@ impl File for Socket {
             State::Datagrams { .. } | State::Netlink { .. } => true,
             State::Accepted { stream, .. } => stream.is_writable(),
             State::Stream { socket, .. } => sockets::can_write(socket),
-            State::Local { end } => end.is_some_and(socket::can_write),
+            State::Local { end } => end.is_none_or(socket::can_write),
             State::Mailbox { number, .. } => mailbox::can_write(number),
             State::Server { .. } | State::LocalServer { .. } => false,
+        }
+    }
+
+    fn ended(&self) -> u32 {
+        match self.state() {
+            State::Stream { socket, .. } => sockets::ended(socket),
+            State::Accepted { stream, .. } => stream.ended(),
+            State::Local { end } => end.map_or(HUNG_UP, socket::ended),
+            State::Mailbox { number, .. } => mailbox::ended(number),
+            State::Server { .. } | State::LocalServer { .. } | State::Datagrams { .. } | State::Netlink { .. } => 0,
         }
     }
 
@@ -563,7 +604,7 @@ impl File for Socket {
             State::Datagrams { port, is_echo, .. } => Ok(datagrams::next_len(line(port, is_echo)).unwrap_or(0)),
             State::Stream { socket, .. } => sockets::unread(socket).ok_or(NoCount::NotConnected),
             State::Accepted { stream, .. } => Ok(stream.unread()),
-            State::Local { end } => end.and_then(socket::unread).ok_or(NoCount::NotConnected),
+            State::Local { end } => Ok(end.and_then(socket::unread).unwrap_or(0)),
             State::Mailbox { number, .. } => Ok(mailbox::next_len(number)),
             State::Netlink { .. } => Ok(self.answers.lock().front().map_or(0, Vec::len)),
             State::Server { .. } | State::LocalServer { .. } => Err(NoCount::NotConnected),

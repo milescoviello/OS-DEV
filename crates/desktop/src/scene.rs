@@ -1,45 +1,23 @@
-use draw::{Rect, Surface};
+use draw::Surface;
+use font::letters::{STRONG, USUAL};
 
-use crate::icons;
-use crate::layout::{Layout, TASKBAR, WORKSPACE_WIDTH};
-use crate::menu::{self, ITEM_HEIGHT, draw_selection};
-use crate::overlays::{Context, ROW_HEIGHT, Switcher};
-use crate::pages::{self, draw_panel};
-use crate::paint::{Area, LETTER, LINE, Paint, color, mix};
-use crate::system::{Date, System};
+use crate::icons::{MIDDLE, SMALL};
+use crate::layout::Layout;
+use crate::overlays::{Context, Switcher};
+use crate::pages;
+use crate::paint::{Area, LETTER, LINE, Paint, color};
+use crate::system::System;
 use crate::text::Line;
-use crate::windows::{Content, Window};
+use crate::windows::{BUTTONS, Button, Content, Window};
 use crate::{Desktop, picture_scale};
 
-fn cut(text: &[u8], most: usize) -> &[u8] {
-    &text[..text.len().min(most)]
-}
-
-fn title<S: System>(window: &Window<S::Program>, system: &S) -> Line {
-    match window.content {
-        Content::Welcome => Line::new(b"Welcome"),
-        Content::About => Line::new(b"About"),
-        Content::Machine => Line::new(b"System Info"),
-        Content::Files(_) => Line::new(b"Files"),
-        Content::Program(program) => system.title(program),
-        Content::Client(client) => system.client_title(client),
-    }
-}
-
-fn draw_clock(surface: &mut Surface, layout: &Layout, date: Date) {
-    let area = layout.clock();
-    let Date { year, month, day, hour, minute, second } = date;
-    let text = Line::format(format_args!("{year:04}-{month:02}-{day:02}  {hour:02}:{minute:02}:{second:02}"));
-    surface.bar(area.x, area.y, area.width, area.height, color::TITLE);
-    surface.glowing_border(area, color::CYAN);
-    surface.label(area.x + 14, area.y + 4, text.get(), color::TEXT);
-}
+const SHADOW: i32 = 16;
+const SHADOW_DROP: i32 = 5;
 
 fn draw_client<S: System>(surface: &mut Surface, window: &Window<S::Program>, client: usize, system: &S) {
-    let Area { x, y, .. } = window.canvas();
-    let part = Rect::new(x, y, window.area.width - 8, window.area.height - 34);
-    if !system.draw_client(client, &mut surface.part(part), x, y) {
-        surface.label(x + 6, y + 6, b"waiting for a client to commit a surface...", color::DIM_TEXT);
+    let canvas = window.canvas();
+    if !system.draw_client(client, &mut surface.part(canvas.into()), canvas.x, canvas.y) {
+        surface.label(canvas.x + 14, canvas.y + 12, b"Starting...", color::DIM_TEXT);
     }
 }
 
@@ -50,12 +28,12 @@ fn draw_program<S: System>(
     is_focused: bool,
     system: &mut S,
 ) {
-    let Area { x, y, width, height } = window.canvas();
+    let canvas = window.canvas();
+    let Area { x, y, width, height } = canvas;
     if let Some(size) = system.picture_size(program) {
-        let room = window.picture_room();
-        system.set_room(program, room);
+        system.set_room(program, [width, height]);
         if system.follows_window(program) {
-            return system.draw_picture(program, &mut surface.part(Rect::new(x, y, room[0], room[1])), x, y, 1);
+            return system.draw_picture(program, &mut surface.part(canvas.into()), x, y, 1);
         }
         return system.draw_picture(program, surface, x, y, picture_scale(size));
     }
@@ -63,168 +41,146 @@ fn draw_program<S: System>(
     system.draw_text(program, surface, x, y, is_focused);
 }
 
+fn draw_button(surface: &mut Surface, area: Area, button: Button, color: u32) {
+    let Area { x, y, .. } = area.in_the_middle_of([10, 10]);
+    match button {
+        Button::Hide => surface.bar(x, y + 5, 10, 1, color),
+        Button::Fill => surface.rounded_outline(Area::new(x, y, 10, 10).into(), 2, color, 255),
+        Button::Close => {
+            for step in 0..10 {
+                surface.bar(x + step, y + step, 1, 1, color);
+                surface.bar(x + 9 - step, y + step, 1, 1, color);
+            }
+        }
+    }
+}
+
 impl<S: System> Desktop<S> {
+    pub fn title(&self, window: &Window<S::Program>) -> Line {
+        match window.content {
+            Content::Welcome => Line::new(b"Welcome"),
+            Content::About => Line::new(b"About"),
+            Content::Machine => Line::new(b"System Info"),
+            Content::Files(_) => Line::new(b"Files"),
+            Content::Program(program) => {
+                let app = window.app.and_then(|opens| self.catalog.item(opens));
+                app.map_or_else(|| self.system.title(program), |item| Line::new(item.name))
+            }
+            Content::Client(client) => self.system.client_title(client),
+        }
+    }
+
     fn draw_content(&mut self, surface: &mut Surface, index: usize, is_focused: bool) {
         let window = &self.windows.list()[index];
-        let area = window.area;
-        let (x, y, width) = (area.x + 8, area.y + 34, area.width - 24);
+        let canvas = window.canvas();
         match &window.content {
-            Content::Welcome => pages::draw_welcome(surface, x, y, width),
-            Content::About => pages::draw_about(surface, x, y, width),
-            Content::Machine => self.machine_page.draw(surface, area, &self.system),
-            Content::Files(folder) => self.files.draw(folder, area, surface, &mut self.system),
+            Content::Welcome => pages::draw_welcome(surface, canvas),
+            Content::About => pages::draw_about(surface, canvas),
+            Content::Machine => self.machine_page.draw(surface, canvas, &self.system),
+            Content::Files(folder) => {
+                self.files.draw(folder, canvas, surface, &mut self.system, self.catalog.icons());
+            }
             Content::Program(program) => draw_program(surface, window, *program, is_focused, &mut self.system),
             Content::Client(client) => draw_client(surface, window, *client, &self.system),
         }
     }
 
-    fn draw_window(&mut self, surface: &mut Surface, index: usize) {
-        let is_focused = index + 1 == self.windows.len();
-        let area = self.windows.list()[index].area;
-        let Area { x, y, width, height } = area;
-        surface.bar(x, y, width, height, color::PANEL);
-        self.draw_content(&mut surface.part(area.into()), index, is_focused);
-
+    fn draw_title_bar(&self, surface: &mut Surface, index: usize, is_focused: bool) {
+        const PRESSED: i32 = 7;
         let window = &self.windows.list()[index];
-        let [back, line, text, button] = if is_focused {
-            [color::TITLE, color::MAGENTA, color::TEXT, color::RED]
-        } else {
-            [color::PANEL, color::BORDER, color::DIM_TEXT, color::BORDER]
-        };
-        let bar = window.title_bar();
-        surface.bar(x, y, width, bar.height, back);
-        surface.bar(x, bar.bottom() - 1, width, 1, line);
-        icons::draw(surface, window.icon(), x + 8, y + 6);
-        surface.label(x + 28, y + 6, title(window, &self.system).get(), text);
-        let close = window.close_button();
-        surface.bar(close.x, close.y, close.width, close.height, color::VOID);
-        surface.outline(close, 1, button);
-        surface.label(close.x + 3, close.y - 1, b"x", text);
-        for inward in [4, 8, 12] {
-            surface.bar(area.right() - inward, area.bottom() - 3, inward - 2, 2, color::BORDER);
-        }
-        surface.glowing_border(area, line);
-        surface.bar(x + 1, bar.bottom(), width - 2, 1, line);
-        if is_focused {
-            surface.corners(area.grown(2), 8);
-        }
-    }
-
-    fn draw_taskbar(&self, surface: &mut Surface) {
-        let layout = &self.layout;
-        let top = layout.taskbar_top();
-        surface.bar(0, top, layout.width, TASKBAR, color::TITLE);
-        surface.bar(0, top, layout.width, 2, color::CYAN);
-        let start = layout.start_button();
-        let [back, border] = match self.overlays.menu {
-            Some(_) => [color::PANEL, color::MAGENTA],
-            None => [color::TITLE, color::CYAN],
-        };
-        surface.bar(start.x, start.y, start.width, start.height, back);
-        surface.glowing_border(start, border);
-        for (right, down) in [(0, 0), (6, 0), (0, 6), (6, 6)] {
-            surface.bar(start.x + 9 + right, start.y + 7 + down, 4, 4, color::TEXT);
-        }
-        surface.label(start.x + 26, start.y + 4, b"Apps", color::TEXT);
-        for (index, window) in self.windows.list().iter().enumerate() {
-            let Some(chip) = layout.chip(index) else { break };
-            let is_focused = index + 1 == self.windows.len();
-            let [back, border] =
-                if is_focused { [color::TITLE, color::MAGENTA] } else { [color::PANEL, color::BORDER] };
-            surface.bar(chip.x, chip.y, chip.width, chip.height, back);
-            surface.glowing_border(chip, border);
-            icons::draw(surface, window.icon(), chip.x + 6, chip.y + 5);
-            let color = if window.is_hidden { color::DIM_TEXT } else { color::TEXT };
-            surface.label(chip.x + 26, chip.y + 4, cut(title(window, &self.system).get(), 12), color);
-        }
-        if let Some(area) = layout.workspaces() {
-            self.draw_workspaces(surface, area);
-        }
-        draw_clock(surface, layout, self.system.date());
-        if let Some(area) = layout.status() {
-            surface.bar(area.x, area.y, area.width, area.height, color::TITLE);
-            surface.glowing_border(area, color::DIM_TEXT);
-            surface.label(area.x + 14, area.y + 4, self.status.get(), color::TEXT);
-        }
-    }
-
-    fn draw_workspaces(&self, surface: &mut Surface, area: Area) {
-        surface.bar(area.x, area.y, area.width, area.height, color::PANEL);
-        surface.glowing_border(area, color::BORDER);
-        for (index, digit) in (b'1'..=b'4').enumerate() {
-            let x = area.x + 4 + index as i32 * WORKSPACE_WIDTH;
-            let is_current = index == self.windows.current();
-            if is_current {
-                surface.bar(x, area.y + 3, 14, area.height - 6, color::SELECTED);
+        let Area { x, y, .. } = window.area;
+        let color = if is_focused { color::TEXT } else { color::DIM_TEXT };
+        self.catalog.draw(surface, self.shown_for(window), [x + 12, y + 9], SMALL);
+        let left = x + 12 + SMALL as i32 + 9;
+        let width = window.button(Button::Hide).x - left - 8;
+        surface.write_within([left, y + 10], width, self.title(window).get(), color, &STRONG);
+        for button in BUTTONS {
+            let area = window.button(button);
+            let is_under_pointer = self.hover.is_button(index, button);
+            match button {
+                Button::Close if is_under_pointer => surface.tile(area, PRESSED, color::RED),
+                _ if is_under_pointer => surface.highlight(area, PRESSED),
+                _ => {}
             }
-            let color = match self.windows.count_in(index) {
-                _ if is_current => color::MAGENTA,
-                0 => color::BORDER,
-                _ => color::DIM_TEXT,
-            };
-            surface.label(x + 4, area.y + 4, &[digit], color);
+            draw_button(surface, area, button, color);
         }
+    }
+
+    fn draw_window(&mut self, surface: &mut Surface, index: usize) {
+        const DARKNESS: [u32; 2] = [70, 130];
+        const EDGES: [u32; 2] = [22, 42];
+        let is_focused = self.windows.focused() == Some(index);
+        let window = &self.windows.list()[index];
+        let (area, radius) = (window.area, window.radius());
+        if window.has_whole_screen {
+            surface.fill(area.into(), 0);
+            return self.draw_content(surface, index, is_focused);
+        }
+        let below = Area { y: area.y + SHADOW_DROP, ..area };
+        surface.shadow(below.into(), radius, SHADOW - SHADOW_DROP, DARKNESS[usize::from(is_focused)]);
+        let corners = surface.keep_corners(area.into(), radius);
+        surface.fill(area.into(), color::WINDOW);
+        self.draw_content(&mut surface.part(area.into()), index, is_focused);
+        if !self.windows.list()[index].draws_own_frame {
+            self.draw_title_bar(surface, index, is_focused);
+        }
+        surface.put_back_corners(&corners);
+        surface.rounded_outline(area.into(), radius, color::LIGHT, EDGES[usize::from(is_focused)]);
     }
 
     fn draw_context(&self, surface: &mut Surface, context: &Context) {
         let rows: &[&str] = match context.window.map(|index| self.windows.list().get(index)) {
-            None => &["Show Desktop", "Show All Windows", "Change Wallpaper"],
+            None => &["Show Desktop", "Show All Windows", "Next Wallpaper"],
             Some(None) => return,
             Some(Some(window)) if window.restores_to.is_some() => {
                 &["Restore", "Minimize", "Snap Left", "Snap Right", "Close"]
             }
             Some(Some(_)) => &["Maximize", "Minimize", "Snap Left", "Snap Right", "Close"],
         };
-        let area = context.area;
-        surface.bar(area.x, area.y, area.width, area.height, color::PANEL);
-        surface.bar(area.x, area.y, area.width, 2, color::CYAN);
-        surface.glowing_border(area, color::CYAN);
+        surface.pane(context.area, 12);
         let pointer = self.system.pointer();
         let selected = context.row_at([pointer.x, pointer.y]);
-        for (index, row) in rows.iter().enumerate() {
-            let y = area.y + 2 + index as i32 * ROW_HEIGHT;
-            let is_selected = selected == Some(index);
-            if is_selected {
-                draw_selection(surface, Area::new(area.x + 2, y, area.width - 4, ROW_HEIGHT));
+        for (index, name) in rows.iter().enumerate() {
+            let row = context.row(index);
+            if selected == Some(index) {
+                surface.highlight(row, 8);
             }
-            let color = if is_selected { color::TEXT } else { color::DIM_TEXT };
-            surface.label(area.x + 12, y + 3, row.as_bytes(), color);
+            surface.label(row.x + 10, row.y + 7, name.as_bytes(), color::TEXT);
         }
     }
 
     fn draw_switcher(&self, surface: &mut Surface, switcher: &Switcher) {
+        const ROW: i32 = 40;
+        const WIDTH: i32 = 400;
+        const PADDING: i32 = 10;
         let windows = self.windows.list();
-        let size = [320, windows.len().max(1) as i32 * ITEM_HEIGHT + 40];
-        let screen = [self.layout.width, self.layout.taskbar_top()];
-        let [x, y] = draw_panel(surface, screen, size, "Windows");
+        let height = windows.len().max(1) as i32 * ROW + 2 * PADDING;
+        let area = self.layout.room().in_the_middle_of([WIDTH, height]);
+        surface.pane(area, 16);
         if windows.is_empty() {
-            return surface.label(x + 16, y + 34, b"(no windows)", color::DIM_TEXT);
+            return surface.label(area.x + 24, area.y + 22, b"No windows here", color::DIM_TEXT);
         }
         for (index, window) in windows.iter().enumerate() {
-            let y = y + 30 + index as i32 * ITEM_HEIGHT;
-            let is_selected = index == switcher.selected;
-            if is_selected {
-                draw_selection(surface, Area::new(x + 4, y, size[0] - 8, ITEM_HEIGHT));
+            let y = area.y + PADDING + index as i32 * ROW;
+            let row = Area::new(area.x + PADDING, y, area.width - 2 * PADDING, ROW);
+            if index == switcher.selected {
+                surface.tile(row, 10, color::SELECTED);
             }
-            icons::draw(surface, window.icon(), x + 10, y + 5);
-            let mut line = Line::new(cut(title(window, &self.system).get(), 28));
-            if window.is_hidden {
-                line.add(b" (min)");
-            }
-            let color = if is_selected { color::TEXT } else { color::DIM_TEXT };
-            surface.label(x + 32, y + 4, line.get(), color);
+            self.catalog.draw(surface, self.shown_for(window), [row.x + 10, row.y + 8], MIDDLE);
+            let color = if window.is_hidden { color::DIM_TEXT } else { color::TEXT };
+            surface.write_within([row.x + 46, row.y + 12], row.width - 56, self.title(window).get(), color, &USUAL);
         }
     }
 
     fn draw_overlays(&self, surface: &mut Surface) {
-        if let Some(selected) = self.overlays.menu {
-            menu::draw(surface, &self.layout, selected);
+        if let Some(menu) = &self.overlays.menu {
+            menu.draw(surface, &self.layout, &self.catalog);
         }
         if let Some(context) = &self.overlays.context {
             self.draw_context(surface, context);
         }
         if self.overlays.shows_help {
-            pages::draw_help(surface, [self.layout.width, self.layout.taskbar_top()]);
+            pages::draw_help(surface, &self.layout);
         }
         if let Some(switcher) = &self.overlays.switcher {
             self.draw_switcher(surface, switcher);
@@ -241,23 +197,26 @@ impl<S: System> Desktop<S> {
     }
 
     pub fn draw_scene(&mut self) {
-        let screen = Area::new(0, 0, self.layout.width, self.layout.height);
+        let screen = self.layout.screen();
         self.on_scene(|desktop, surface| desktop.draw_part(surface, screen));
     }
 
     fn is_covered(&self, index: usize, part: Area) -> bool {
-        const FRAME: i32 = 2;
         let windows = self.windows.list();
-        let seen = windows[index].area.grown(FRAME).and(part);
-        seen.is_empty() || windows[index + 1..].iter().any(|above| !above.is_hidden && above.area.holds(seen))
+        let seen = windows[index].area.grown(SHADOW).and(part);
+        seen.is_empty() || windows[index + 1..].iter().any(|above| above.hides(seen))
+    }
+
+    pub fn has_whole_screen(&self) -> bool {
+        self.windows.focused().is_some_and(|index| self.windows.list()[index].has_whole_screen)
     }
 
     pub fn draw_part(&mut self, surface: &mut Surface, part: Area) {
-        let part = part.and(Area::new(0, 0, self.layout.width, self.layout.height));
+        let part = part.and(self.layout.screen());
         if part.is_empty() {
             return;
         }
-        if !self.windows.list().iter().any(|window| !window.is_hidden && window.area.holds(part)) {
+        if !self.windows.list().iter().any(|window| window.hides(part)) {
             self.system.copy_wallpaper(surface, part.into());
         }
         let surface = &mut surface.part(part.into());
@@ -267,13 +226,18 @@ impl<S: System> Desktop<S> {
             }
         }
         if let Some(half) = self.snaps_to {
-            let area = self.layout.half(half);
-            surface.change(area.into(), |color| mix(color, color::MAGENTA, 22, 100));
-            surface.outline(area, 2, color::MAGENTA);
-            surface.corners(area, 22);
+            const INWARD: i32 = 6;
+            let area = self.layout.half(half).grown(-INWARD).into();
+            surface.rounded(area, 14, color::ACCENT, 50);
+            surface.rounded_outline(area, 14, color::ACCENT, 200);
         }
-        if part.bottom() > self.layout.taskbar_top() {
-            self.draw_taskbar(surface);
+        if !self.has_whole_screen() {
+            if part.y < self.layout.bar().bottom() {
+                self.draw_bar(surface);
+            }
+            if self.dock_is_shown() && part.bottom() > self.dock_area().y - 2 * Layout::DOCK_REACH {
+                self.draw_dock(surface);
+            }
         }
         self.draw_overlays(surface);
     }

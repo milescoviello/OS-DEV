@@ -1,13 +1,13 @@
-use crate::paint::{Area, LETTER};
+use crate::paint::Area;
 
-pub const TASKBAR: i32 = 34;
-const HEIGHT: i32 = 24;
-const CLOCK_LETTERS: i32 = 20;
-pub const WORKSPACE_WIDTH: i32 = 16;
-const WORKSPACES_WIDTH: i32 = crate::windows::WORKSPACES as i32 * WORKSPACE_WIDTH + 8;
-const CHIP: i32 = 124;
-const CHIP_GAP: i32 = 6;
+pub const BAR: i32 = 32;
+const DOCK: i32 = 66;
+const DOCK_MARGIN: i32 = 10;
+const DOCK_PADDING: i32 = 10;
+pub const DOCK_ITEM: i32 = 52;
+const DOCK_GAP: i32 = 6;
 const SNAP_EDGE: i32 = 12;
+const WORKSPACE: i32 = 26;
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub enum Half {
@@ -19,49 +19,54 @@ pub enum Half {
 pub struct Layout {
     pub width: i32,
     pub height: i32,
-    pub status_letters: i32,
 }
 
 impl Layout {
-    pub fn taskbar_top(&self) -> i32 {
-        self.height - TASKBAR
+    pub const DOCK_REACH: i32 = 30;
+
+    pub fn screen(&self) -> Area {
+        Area::new(0, 0, self.width, self.height)
     }
 
-    fn on_taskbar(&self, x: i32, width: i32) -> Area {
-        Area::new(x, self.taskbar_top() + 5, width, HEIGHT)
+    pub fn bar(&self) -> Area {
+        Area::new(0, 0, self.width, BAR)
     }
 
-    pub fn start_button(&self) -> Area {
-        self.on_taskbar(8, 110)
+    pub fn room(&self) -> Area {
+        Area::new(0, BAR, self.width, self.height - BAR)
+    }
+
+    pub fn start_label(&self) -> Area {
+        Area::new(6, 3, 78, BAR - 6)
+    }
+
+    pub fn workspace(&self, index: usize) -> Area {
+        Area::new(self.start_label().right() + 8 + index as i32 * WORKSPACE, 5, WORKSPACE - 2, BAR - 10)
     }
 
     pub fn clock(&self) -> Area {
-        const WIDTH: i32 = CLOCK_LETTERS * LETTER + 26;
-        self.on_taskbar(self.width - WIDTH - 8, WIDTH)
+        self.bar().in_the_middle_of([190, BAR - 6])
     }
 
-    pub fn status(&self) -> Option<Area> {
-        let width = self.status_letters * LETTER + 26;
-        let area = self.on_taskbar(self.clock().x - width - 8, width);
-        (self.status_letters > 0 && area.x > self.chips_start()).then_some(area)
+    pub fn status(&self) -> Area {
+        let left = self.clock().right() + 8;
+        Area::new(left, 0, self.width - left, BAR)
     }
 
-    fn end_of_chips(&self) -> i32 {
-        self.status().unwrap_or(self.clock()).x - WORKSPACES_WIDTH - 8
+    fn dock_items(&self) -> i32 {
+        ((self.width - 2 * (DOCK_MARGIN + DOCK_PADDING) + DOCK_GAP) / (DOCK_ITEM + DOCK_GAP)).max(1)
     }
 
-    fn chips_start(&self) -> i32 {
-        self.start_button().right() + 10
+    pub fn dock(&self, items: usize) -> Area {
+        let items = (items as i32).min(self.dock_items());
+        let width = items * (DOCK_ITEM + DOCK_GAP) - DOCK_GAP + 2 * DOCK_PADDING;
+        Area::new((self.width - width) / 2, self.height - DOCK - DOCK_MARGIN, width, DOCK)
     }
 
-    pub fn workspaces(&self) -> Option<Area> {
-        let x = self.end_of_chips();
-        (x > self.chips_start()).then(|| self.on_taskbar(x, WORKSPACES_WIDTH))
-    }
-
-    pub fn chip(&self, index: usize) -> Option<Area> {
-        let area = self.on_taskbar(self.chips_start() + index as i32 * (CHIP + CHIP_GAP), CHIP);
-        (area.right() <= self.end_of_chips()).then_some(area)
+    pub fn dock_item(&self, index: usize, items: usize) -> Option<Area> {
+        let (dock, index) = (self.dock(items), index as i32);
+        let x = dock.x + DOCK_PADDING + index * (DOCK_ITEM + DOCK_GAP);
+        (index < self.dock_items()).then(|| Area::new(x, dock.y + (DOCK - DOCK_ITEM) / 2, DOCK_ITEM, DOCK_ITEM))
     }
 
     pub fn half_at(&self, [x, y]: [i32; 2]) -> Option<Half> {
@@ -74,11 +79,11 @@ impl Layout {
     }
 
     pub fn half(&self, half: Half) -> Area {
-        let (middle, height) = (self.width / 2, self.taskbar_top());
+        let (room, middle) = (self.room(), self.width / 2);
         match half {
-            Half::Left => Area::new(0, 0, middle, height),
-            Half::Right => Area::new(middle, 0, middle, height),
-            Half::Both => Area::new(0, 0, self.width, height),
+            Half::Left => Area { width: middle, ..room },
+            Half::Right => Area { x: middle, width: self.width - middle, ..room },
+            Half::Both => room,
         }
     }
 }
@@ -88,13 +93,15 @@ mod tests {
     use super::*;
 
     #[test]
-    fn the_status_has_a_place_only_when_there_is_something_to_say() {
-        let layout = |width, status_letters| Layout { width, height: 768, status_letters };
-        assert!(layout(1366, 0).status().is_none() && layout(500, 24).status().is_none());
-        let with_status = layout(1366, 24);
-        let (status, workspaces) = (with_status.status().unwrap(), with_status.workspaces().unwrap());
-        assert!(workspaces.right() < status.x && status.right() < with_status.clock().x);
-        let chips = |layout: &Layout| (0..20).map_while(|index| layout.chip(index)).count();
-        assert!((3..chips(&layout(1366, 0))).contains(&chips(&with_status)));
+    fn the_dock_never_leaves_the_screen() {
+        for width in [640, 900, 1366, 2560] {
+            let layout = Layout { width, height: 768 };
+            for items in 1..40 {
+                let dock = layout.dock(items);
+                assert!(layout.screen().holds(dock));
+                let shown = (0..items).map_while(|index| layout.dock_item(index, items));
+                assert!(shown.clone().all(|item| dock.holds(item)) && shown.count() >= items.min(9));
+            }
+        }
     }
 }

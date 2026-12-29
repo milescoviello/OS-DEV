@@ -3,6 +3,7 @@ use desktop::{Line, Path};
 use draw::Surface;
 
 use super::Kernel;
+use crate::processes::embedded::name_with_title;
 use crate::processes::{self, Process, end, names, screen, start, waiting_windows};
 use crate::window;
 
@@ -34,6 +35,25 @@ impl Programs for Kernel {
         end::clean(program)
     }
 
+    fn explain_failure(&mut self, program: Process) -> bool {
+        const HANG_UP: i32 = 1;
+        const INTERRUPT: i32 = 2;
+        const KILL: i32 = 9;
+        const TERMINATE: i32 = 15;
+        let (code, signal) = program.how_it_ended();
+        if code == 0 || [HANG_UP, INTERRUPT, KILL, TERMINATE].contains(&signal) {
+            return false;
+        }
+        screen::forget(program);
+        let (how, number) = if signal == 0 { ("with code", code & 0xFF) } else { ("by signal", signal) };
+        let name = self.name(program);
+        window::write(program, b"\r\n\x1b[31m");
+        window::write(program, name.get());
+        let end = format_args!(" ended {how} {number}.\x1b[0m Any key closes this window.");
+        window::write(program, Line::format(end).get());
+        true
+    }
+
     fn stop(&mut self, program: Process) {
         program.kill();
     }
@@ -46,12 +66,24 @@ impl Programs for Kernel {
         Line::new(&names(program).title.get())
     }
 
+    fn name(&self, program: Process) -> Line {
+        if program.is_linux() {
+            return Line::new(names(program).path.get().rsplit(|&byte| byte == b'/').next().unwrap_or_default());
+        }
+        let title = names(program).title.get();
+        Line::new(name_with_title(&title).map_or(&title[..], str::as_bytes))
+    }
+
     fn shown_in(&self, program: Process) -> Option<Process> {
-        program.shown_in()
+        program.shown_in().filter(|&other| other != program)
     }
 
     fn take_change(&mut self, program: Process) -> bool {
         screen::take_change(program)
+    }
+
+    fn take_changed_rows(&mut self, program: Process) -> Option<[i32; 2]> {
+        window::take_changed_rows(program)
     }
 
     fn picture_size(&self, program: Process) -> Option<[i32; 2]> {
@@ -90,8 +122,12 @@ impl Programs for Kernel {
         window::has_caret(program)
     }
 
-    fn hides_caret(&self, program: Process) -> bool {
-        window::hides_caret(program)
+    fn turn_wheel_in_text(&mut self, program: Process, turns: i32, place: [i32; 2]) {
+        window::turn_wheel(program, turns, place);
+    }
+
+    fn report_mouse(&mut self, program: Process, button: u8, place: [i32; 2], is_pressed: bool) -> bool {
+        window::report_mouse(program, button, place, is_pressed)
     }
 
     fn press(&mut self, program: Process, key: u8) {

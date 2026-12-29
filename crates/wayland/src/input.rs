@@ -70,6 +70,11 @@ impl<M: Memory> Client<M> {
         }
     }
 
+    fn in_picture(&self, window: usize, place: [i32; 2]) -> [i32; 2] {
+        let origin = self.origin(window);
+        [0, 1].map(|axis| place[axis].wrapping_add(origin[axis]))
+    }
+
     fn enter_pointer(&mut self, host: &mut impl Host, window: usize, place: [i32; 2]) {
         let window = self.windows[window].surface;
         if window == NO_OBJECT || self.pointers.is_empty() {
@@ -286,7 +291,9 @@ impl<H: Host> Server<H> {
     }
 
     pub fn move_pointer(&mut self, place: [i32; 2]) {
-        self.on_window(self.with_pointer(), |client, host, window| client.move_pointer(host, window, place));
+        self.on_window(self.with_pointer(), |client, host, window| {
+            client.move_pointer(host, window, client.in_picture(window, place));
+        });
     }
 
     pub fn press_button(&mut self, place: [i32; 2], button: u32, is_pressed: bool) {
@@ -294,14 +301,16 @@ impl<H: Host> Server<H> {
             self.latency.start(&self.host);
         }
         self.on_window(self.with_pointer(), |client, host, window| {
-            client.press_button(host, window, place, button, is_pressed);
+            client.press_button(host, window, client.in_picture(window, place), button, is_pressed);
         });
     }
 
     pub fn turn_wheel(&mut self, place: [i32; 2], down: i32) {
         self.latency.start(&self.host);
         if down != 0 {
-            self.on_window(self.with_pointer(), |client, host, window| client.turn_wheel(host, window, place, down));
+            self.on_window(self.with_pointer(), |client, host, window| {
+                client.turn_wheel(host, window, client.in_picture(window, place), down);
+            });
         }
     }
 

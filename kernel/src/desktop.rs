@@ -1,20 +1,22 @@
+mod apps;
 mod clients;
 mod files;
 mod programs;
 pub mod wallpaper;
 
-use core::fmt::{self, Write};
+use core::fmt;
 use core::ptr::null_mut;
-use core::sync::atomic::{AtomicPtr, Ordering::*};
+use core::sync::atomic::{AtomicI32, AtomicPtr, AtomicU32, Ordering::*};
 
-use desktop::system::{Date, Disk, Key, Machine, Pointer, System};
-use desktop::{Desktop, Line};
+use desktop::system::{Date, Disk, Key, Machine, Pointer, Status, System};
+use desktop::{Desktop, zone};
 use draw::{Rect, Surface};
 
 use crate::acpi::laptop;
 use crate::audio::{self, volume};
 use crate::input::{self, mouse};
 use crate::memory::frames;
+use crate::native_calls::packed_files::read_start;
 use crate::processes::report;
 use crate::storage::boot_volume;
 use crate::task::Task;
@@ -25,6 +27,20 @@ use crate::{acpi, console, cpu, display, log, net, speaker, task, timer, usb, wi
 const NICEST: i32 = -20;
 
 struct Kernel;
+
+pub fn local_date() -> Date {
+    const LOOK_AGAIN_S: u32 = 60;
+    const LARGEST_FILE: usize = 16 << 10;
+    static READ_AT: AtomicU32 = AtomicU32::new(0);
+    static OFFSET: AtomicI32 = AtomicI32::new(0);
+    let now = clock_chip::seconds();
+    if now.abs_diff(READ_AT.load(Relaxed)) >= LOOK_AGAIN_S {
+        READ_AT.store(now, Relaxed);
+        let file = read_start(b"/disk2/etc/localtime", LARGEST_FILE).unwrap_or_default();
+        OFFSET.store(zone::seconds_ahead(&file, now.into()).unwrap_or(0) as i32, Relaxed);
+    }
+    zone::date(i64::from(now) + i64::from(OFFSET.load(Relaxed)))
+}
 
 impl System for Kernel {
     const CURSOR_SIZE: [i32; 2] = mouse::CURSOR_SIZE;
@@ -38,26 +54,16 @@ impl System for Kernel {
     }
 
     fn date(&self) -> Date {
-        let [year, month, day, hour, minute, second] = clock_chip::date_and_time();
-        Date { year, month, day, hour, minute, second }
+        local_date()
     }
 
-    fn status(&self) -> Line {
-        let mut status = Line::EMPTY;
-        let mut add = |part: fmt::Arguments| {
-            let gap = if status.is_empty() { "" } else { "  " };
-            _ = write!(status, "{gap}{part}");
-        };
-        if wifi::is_there() {
-            add(format_args!("{}", if wifi::is_joined() { "wifi" } else { "no wifi" }));
+    fn status(&self) -> Status {
+        let volume = || if volume::is_muted() { 0 } else { volume::get() };
+        Status {
+            has_wifi: wifi::is_there().then(wifi::is_joined),
+            volume: audio::is_there().then(volume),
+            battery: laptop::charge().map(|(percent, is_charging)| (percent.min(100) as u8, is_charging)),
         }
-        if audio::is_there() {
-            if volume::is_muted() { add(format_args!("muted")) } else { add(format_args!("vol {}%", volume::get())) }
-        }
-        if let Some((percent, is_charging)) = laptop::charge() {
-            add(format_args!("bat {percent}%{}", if is_charging { "+" } else { "" }));
-        }
-        status
     }
 
     fn status_changes(&self) -> u32 {

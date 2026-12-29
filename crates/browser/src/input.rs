@@ -28,6 +28,8 @@ const ESCAPE: u8 = 0x1B;
 const ERASE: u8 = 0x7F;
 const FIND: u8 = 0x86;
 const HELP: u8 = 0x88;
+const ADDRESS: u8 = 0x8C;
+const RELOAD: u8 = 0x92;
 
 fn edit(text: &mut Vec<u8>, cursor: &mut usize, key: u8, most: usize) -> bool {
     *cursor = (*cursor).min(text.len());
@@ -331,13 +333,13 @@ impl<P: Platform> Browser<P> {
             b'-' | b'_' => self.set_zoom(self.zoom - 1, if self.zoom > 2 { b"zoom out" } else { b"1x" }),
             b'0' => self.set_zoom(1, b"1x"),
             b'h' => self.go(b"home"),
-            b'r' => self.reload(),
+            b'r' | RELOAD => self.reload(),
             b's' => self.save(),
             b'u' => self.toggle_source(),
             b'm' => self.toggle_reader(),
             b'i' => self.show_certificate(),
             b'a' => self.bookmark(),
-            b'/' | b'e' => self.mode = Mode::Address { cursor: 0, is_fresh: true },
+            b'/' | b'e' | ADDRESS => self.mode = Mode::Address { cursor: 0, is_fresh: true },
             b'\\' | FIND => {
                 self.mode = Mode::Finding;
                 self.query.clear();

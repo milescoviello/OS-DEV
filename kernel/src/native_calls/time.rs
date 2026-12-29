@@ -1,4 +1,7 @@
+use desktop::system::Date;
+
 use super::{Arguments, calls};
+use crate::desktop::local_date;
 use crate::lock::with_interrupts;
 use crate::memory::time_page;
 use crate::processes::end_if_killed;
@@ -35,7 +38,7 @@ fn print_time(a: &Arguments) -> Option<usize> {
     if a.word(2) < LEN as u64 {
         return Some(0);
     }
-    let [year, month, day, hour, minute, second] = clock_chip::date_and_time();
+    let Date { year, month, day, hour, minute, second } = local_date();
     a.print(1, LEN, |out| writeln!(out, "{year:04}-{month:02}-{day:02} {hour:02}:{minute:02}:{second:02}"))
 }
 

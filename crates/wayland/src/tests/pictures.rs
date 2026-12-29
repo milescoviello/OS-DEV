@@ -132,10 +132,13 @@ fn a_window_hears_its_new_size_once() {
     (0..3).for_each(|_| server.set_size(0, [300, 200], true));
     assert_eq!(sizes(&mut server), [[300, 200, 8, 1, 4]]);
     request(&mut server, TOPLEVEL, 11, &[0]);
-    assert_eq!((server.take_wish(0), server.take_wish(0)), (Some(Wish::Fill), None));
+    assert_eq!((server.take_wish(0), server.take_wish(0)), (Some(Wish::WholeScreen), None));
     assert_eq!(sizes(&mut server), [[300, 200, 8, 2, 4]]);
     request(&mut server, TOPLEVEL, 12, &[]);
-    assert_eq!((server.take_wish(0), sizes(&mut server)), (None, Vec::from([Vec::from([300, 200, 8, 1, 4])])));
+    assert_eq!(
+        (server.take_wish(0), sizes(&mut server)),
+        (Some(Wish::Fill), Vec::from([Vec::from([300, 200, 8, 1, 4])]))
+    );
     request(&mut server, TOPLEVEL, 10, &[]);
     assert_eq!(server.take_wish(0), Some(Wish::Restore));
 }

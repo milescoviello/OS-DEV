@@ -134,6 +134,10 @@ pub fn with_descriptors(below_proc: &[u8]) -> Option<processes::Process> {
     Process::find(id).map(|found| found.process).filter(|_| is_asked_by_linux())
 }
 
+pub fn is_there(id: c_int) -> bool {
+    Process::find(id).is_some()
+}
+
 pub fn split(below_proc: &[u8]) -> Option<(c_int, &[u8])> {
     let cut = |path: &[u8]| path.iter().position(|&byte| byte == b'/');
     let slash = cut(below_proc)?;

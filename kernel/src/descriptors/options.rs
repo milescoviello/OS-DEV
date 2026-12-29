@@ -9,6 +9,7 @@ const ERR_FAULT: c_int = -14;
 const ERR_INVALID: c_int = -22;
 const ERR_DOMAIN: c_int = -33;
 const ERR_NO_SUCH_OPTION: c_int = -92;
+const ERR_NOT_SUPPORTED: c_int = -95;
 
 const IP: c_int = 0;
 const SOCKET: c_int = 1;
@@ -68,6 +69,7 @@ const PATH_MTU: c_int = 10;
 const USUAL_TIME_TO_LIVE: c_int = 64;
 
 const SMALLEST_BUFFER: c_int = 2048;
+const INTERNET: c_int = 2;
 
 #[derive(Clone, Copy)]
 pub struct Options {
@@ -126,11 +128,21 @@ impl Options {
 
 impl Socket {
     fn option(&self, level: c_int, option: c_int) -> Result<[c_int; 4], c_int> {
+        let is_known = match level {
+            SOCKET => true,
+            TCP => self.protocol_number() == TCP,
+            IP => self.family_number() == INTERNET,
+            _ => false,
+        };
+        if !is_known {
+            return Err(ERR_NOT_SUPPORTED);
+        }
         let options = *self.options.lock();
         let room = self.room() as c_int;
         let one = match (level, option) {
             (SOCKET, TYPE) => self.type_number(),
-            (SOCKET, ERROR | PROTOCOL) | (IP, TYPE_OF_SERVICE) => 0,
+            (SOCKET, ERROR) | (IP, TYPE_OF_SERVICE) => 0,
+            (SOCKET, PROTOCOL) => self.protocol_number(),
             (SOCKET, SEND_BUFFER) => options.send_buffer.unwrap_or(room),
             (SOCKET, RECEIVE_BUFFER) => options.receive_buffer.unwrap_or(room),
             (SOCKET, PEER) => self.program_of_peer().unwrap_or(0).max(0),
@@ -174,6 +186,9 @@ impl Socket {
     }
 
     pub fn set_option(&self, level: c_int, option: c_int, value: &[u8]) -> Result<(), c_int> {
+        if level == TCP && self.protocol_number() != TCP {
+            return Err(if self.family_number() == INTERNET { ERR_NO_SUCH_OPTION } else { ERR_NOT_SUPPORTED });
+        }
         let bytes = value;
         let value = value.first_chunk().map(|value| c_int::from_ne_bytes(*value));
         match (level, option) {

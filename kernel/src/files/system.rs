@@ -1,6 +1,6 @@
 mod class;
 mod disks;
-mod hardware;
+pub mod hardware;
 mod kernel;
 mod linux;
 mod networks;
@@ -32,6 +32,7 @@ use crate::camera;
 use crate::cpu::{self, interrupt};
 use crate::descriptors;
 use crate::guests;
+use crate::input;
 use crate::ipc::{board, file_lock, queue, shared_memory, socket, system_v};
 use crate::lock::Lock;
 use crate::memory::{frames, heap, swap};
@@ -59,7 +60,7 @@ type Print = fn(&mut Window) -> fmt::Result;
 
 const FILES: [(&[u8], Print); 47] = [
     (b"sys/kernel/hostname", |out| writeln!(out, "{}", kernel::Text(&crate::linux_calls::host_name()))),
-    (b"cmdline", |out| writeln!(out, "{}", next::command_line(b"").escape_ascii())),
+    (b"cmdline", |out| print_command_line(out, &next::command_line(b""))),
     (b"trial", |out| writeln!(out, "{}", trial::seconds_left().unwrap_or(0))),
     (b"meminfo", |out| kernel::memory(out, frames::bytes_of_ram(), frames::bytes_free())),
     (b"uptime", |out| kernel::uptime(out, timer::ms())),
@@ -254,6 +255,15 @@ pub fn owns(path: &[u8]) -> bool {
         .any(|directory| path.strip_prefix(*directory).is_some_and(|rest| rest.is_empty() || rest.starts_with(b"/")))
 }
 
+/// Any program can read this, and the key opens the console of the network.
+fn print_command_line(out: &mut dyn Write, line: &[u8]) -> fmt::Result {
+    for (index, word) in line.split(|&byte| byte == b' ').enumerate() {
+        let word = if word.starts_with(b"netkey=") { b"netkey=hidden" } else { word };
+        write!(out, "{}{}", if index > 0 { " " } else { "" }, word.escape_ascii())?;
+    }
+    writeln!(out)
+}
+
 fn find(path: &[u8]) -> Option<Node<'_>> {
     let directory = without_last_slash(path);
     if matches!(directory, b"/proc" | b"/dev" | b"/dev/shm" | b"/dev/dri" | b"/dev/bus" | b"/dev/bus/usb")
@@ -273,7 +283,8 @@ fn find(path: &[u8]) -> Option<Node<'_>> {
         if process::with_descriptors(name).is_some() {
             return Some(Node::Directory);
         }
-        if let Some((id, file)) = process::split(name).filter(|(_, file)| process::has(file)) {
+        if let Some((id, file)) = process::split(name).filter(|&(id, file)| process::has(file) && process::is_there(id))
+        {
             return Some(Node::Process(id, file));
         }
     }
@@ -373,7 +384,8 @@ fn write_kernel(name: &[u8], data: &[u8]) -> Option<()> {
             net::filter::control(line);
         }
         b"sysrq-trigger" => answer_key(data.first()),
-        b"trial" | b"wifi" | b"volume" if data.is_empty() => {}
+        b"trial" | b"wifi" | b"volume" | b"screen" if data.is_empty() => {}
+        b"screen" => data.split(|&byte| byte == b'\n').try_for_each(input::control)?,
         b"wifi" => wifi::ask(data)?,
         b"volume" => audio::volume::ask(first_word(data))?,
         b"trial" => match first_word(data) {

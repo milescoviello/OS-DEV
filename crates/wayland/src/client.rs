@@ -47,7 +47,10 @@ pub struct Commit {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Wish {
     Fill,
+    WholeScreen,
     Restore,
+    Hide,
+    Move,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -110,6 +113,8 @@ pub struct Client<M> {
     pub under_pointer_at: [i32; 2],
     pub has_pointer: bool,
     pub keyboard_on: Id,
+    knows_tiles: bool,
+    asks_for_frame: bool,
     title: Title,
     logged_commits: u32,
     waiting_frames: Vec<WaitingFrame>,
@@ -147,6 +152,8 @@ impl<M: Memory> Client<M> {
             under_pointer_at: [0, 0],
             has_pointer: false,
             keyboard_on: NO_OBJECT,
+            knows_tiles: false,
+            asks_for_frame: false,
             title: Title::EMPTY,
             logged_commits: 0,
             waiting_frames: Vec::new(),
@@ -185,10 +192,20 @@ impl<M: Memory> Client<M> {
         }
     }
 
+    fn role_of(&self, index: usize) -> Option<&Kind<M>> {
+        let role = self.objects.surface(self.shown(index)?).map_or(NO_OBJECT, |surface| surface.role_object);
+        self.objects.get(role)
+    }
+
+    pub fn app(&self, index: usize) -> &[u8] {
+        if let Some(Kind::Toplevel { app, .. }) = self.role_of(index) { app.get() } else { b"" }
+    }
+
     pub fn title(&self, index: usize) -> &[u8] {
-        let Some(window) = self.shown(index) else { return b"" };
-        let role = self.objects.surface(window).map_or(NO_OBJECT, |surface| surface.role_object);
-        match self.objects.get(role) {
+        if self.shown(index).is_none() {
+            return b"";
+        }
+        match self.role_of(index) {
             Some(Kind::Toplevel { title, .. }) if !title.is_empty() => title.get(),
             None if !self.title.is_empty() => self.title.get(),
             _ => b"Wayland client",
@@ -332,7 +349,7 @@ impl<M: Memory> Client<M> {
             Request::SetGravity(edges) => self.set_positioner(object, |it| it.gravity = edges),
             Request::SetAdjustment(ways) => self.set_positioner(object, |it| it.adjustment = ways),
             Request::SetOffset(x, y) => self.set_positioner(object, |it| it.offset = [x, y]),
-            Request::SetWindowArea(x, y, (), ()) => self.set_shadow(object, [x, y]),
+            Request::SetWindowArea(x, y, width, height) => self.set_window_area(object, Area { x, y, width, height }),
             Request::GetToplevel(id) => self.create_toplevel(host, object, id),
             Request::GetPopup(id, parent, positioner) => self.create_popup(host, object, id, parent, positioner),
             Request::Reposition(positioner, token) => {
@@ -340,6 +357,13 @@ impl<M: Memory> Client<M> {
                 self.place_popup(host, object, positioner);
             }
             Request::SetTitle(title) => self.set_title(host, object, title),
+            Request::SetApp(name) => {
+                if let Some(Kind::Toplevel { app, .. }) = self.objects.get_mut(object) {
+                    *app = Title::new(name);
+                }
+            }
+            Request::StartMove((), ()) => self.wish_for(object, Wish::Move),
+            Request::SetMinimized => self.wish_for(object, Wish::Hide),
             Request::SetMaximized => self.wish_for(object, Wish::Fill),
             Request::UnsetMaximized => self.wish_for(object, Wish::Restore),
             Request::SetFullscreen(()) => self.set_fullscreen(host, object, true),
@@ -348,6 +372,7 @@ impl<M: Memory> Client<M> {
                 self.unanswered = self.unanswered.take().filter(|question| question.serial != serial);
             }
             Request::GetDecoration(id, ()) => {
+                self.asks_for_frame = true;
                 self.add_stateless(id, Interface::Decoration);
                 self.draw_frame_here(host, id);
             }
@@ -402,6 +427,7 @@ impl<M: Memory> Client<M> {
                     self.send(host, event::seat::name(id, "osdev-seat0"));
                 }
             }
+            Interface::WmBase => self.knows_tiles = version >= 2,
             Interface::Shm => {
                 self.send(host, event::shm::format(id, Format::Argb as u32));
                 self.send(host, event::shm::format(id, Format::Xrgb as u32));
@@ -692,10 +718,11 @@ impl<M: Memory> Client<M> {
         }
     }
 
-    fn set_shadow(&mut self, xdg_surface: Id, width: [i32; 2]) {
-        let Some(&Kind::XdgSurface { surface }) = self.objects.get(xdg_surface) else { return };
-        if let Some(surface) = self.objects.surface_mut(surface) {
-            surface.width_of_shadow = width;
+    fn set_window_area(&mut self, xdg_surface: Id, area: Area) {
+        let Some(&Kind::XdgSurface { surface: id }) = self.objects.get(xdg_surface) else { return };
+        let Some(surface) = self.objects.surface_mut(id) else { return };
+        if surface.window_area.replace(area) != Some(area) {
+            self.note_change_of(id);
         }
     }
 
@@ -703,10 +730,15 @@ impl<M: Memory> Client<M> {
         const MAXIMIZED: u32 = 1;
         const FULLSCREEN: u32 = 2;
         const ACTIVATED: u32 = 4;
+        const TILED: [u32; 4] = [5, 6, 7, 8];
         let Shape { size: [width, height], is_maximized, is_fullscreen } = shape;
         let states: &[u32] = match (is_maximized, is_fullscreen) {
             (_, true) => &[FULLSCREEN, ACTIVATED],
             (true, false) => &[MAXIMIZED, ACTIVATED],
+            // A tiled window comes without a shadow, which the window manager draws around every window.
+            (false, false) if self.knows_tiles && !self.asks_for_frame => {
+                &[ACTIVATED, TILED[0], TILED[1], TILED[2], TILED[3]]
+            }
             (false, false) => &[ACTIVATED],
         };
         self.send(host, event::toplevel::configure(id, width, height, states));
@@ -716,7 +748,7 @@ impl<M: Memory> Client<M> {
 
     fn create_toplevel(&mut self, host: &mut impl Host, xdg_surface: Id, id: Id) {
         let Some(&Kind::XdgSurface { surface }) = self.objects.get(xdg_surface) else { return };
-        self.objects.add(id, Kind::Toplevel { xdg_surface, title: Title::EMPTY });
+        self.objects.add(id, Kind::Toplevel { xdg_surface, title: Title::EMPTY, app: Title::EMPTY });
         self.give_role(host, surface, Role::Toplevel, id);
         if surface != NO_OBJECT {
             self.open_window(host, surface);
@@ -737,6 +769,16 @@ impl<M: Memory> Client<M> {
         }
     }
 
+    /// The toolkits that draw a title themselves say where their window is within the picture. Simple clients do not, and
+    /// would have no title at all.
+    pub fn own_window_area(&self, index: usize) -> Option<Area> {
+        self.objects.surface(self.windows[index].surface)?.window_area.filter(|_| !self.asks_for_frame)
+    }
+
+    pub fn origin(&self, index: usize) -> [i32; 2] {
+        self.own_window_area(index).map_or([0, 0], |area| [area.x, area.y])
+    }
+
     fn wish_for(&mut self, toplevel: Id, wish: Wish) {
         if let Some(window) = self.window_of_toplevel(toplevel) {
             window.wish = Some(wish);
@@ -748,9 +790,9 @@ impl<M: Memory> Client<M> {
         window.shape.is_fullscreen = is_fullscreen;
         if is_fullscreen {
             window.was_maximized = window.shape.is_maximized;
-            window.wish = Some(Wish::Fill);
+            window.wish = Some(Wish::WholeScreen);
         } else {
-            window.wish = (!window.was_maximized).then_some(Wish::Restore);
+            window.wish = Some(if window.was_maximized { Wish::Fill } else { Wish::Restore });
         }
         let shape = window.shape;
         if let Some(&Kind::Toplevel { xdg_surface, .. }) = self.objects.get(toplevel) {
@@ -817,8 +859,9 @@ impl<M: Memory> Client<M> {
     fn room_around(&self, parent: Id) -> Option<Area> {
         let (window, [x, y]) = self.window_with(parent)?;
         let [width, height] = self.objects.surface(self.shown(window)?)?.size()?;
-        let [left, top] = self.objects.surface(parent)?.width_of_shadow;
+        let [left, top] = self.objects.surface(parent)?.width_of_shadow();
         let whole = Area { x: 0, y: 0, width: width as i32, height: height as i32 };
+        let whole = self.own_window_area(window).unwrap_or(whole);
         Some(whole.moved_by([x, y].map(i32::wrapping_neg)).moved_by([left, top].map(i32::wrapping_neg)))
     }
 
@@ -832,7 +875,7 @@ impl<M: Memory> Client<M> {
         let parent = self.objects.surface(surface).map_or(NO_OBJECT, |popup| popup.parent);
         let room = self.room_around(parent).unwrap_or(positioner.anchor_area);
         let Area { x, y, width, height } = positioner.place_in(room);
-        let [left, top] = self.objects.surface(parent).map_or([0, 0], |parent| parent.width_of_shadow);
+        let [left, top] = self.objects.surface(parent).map_or([0, 0], |parent| parent.width_of_shadow());
         if let Some(popup) = self.objects.surface_mut(surface) {
             popup.place = [x.wrapping_add(left), y.wrapping_add(top)];
         }

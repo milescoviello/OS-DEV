@@ -9,19 +9,22 @@ use core::sync::atomic::{AtomicBool, Ordering::Relaxed};
 
 use terminal::Terminal;
 use terminal::editor::{Editor, History};
-use terminal::keys::{self, Keys, PAGE_DOWN, PAGE_UP};
+use terminal::keys::{self, DOWN, Keys, PAGE_DOWN, PAGE_UP, UP};
+use terminal::mouse;
 
 use crate::ipc::terminal::settings::Settings;
 use crate::lock::{Lock, TaskLock, with_interrupts};
 use crate::log;
 use crate::processes::{MOST, Process};
+use crate::signals::{self, SIZE_CHANGED};
+use show::Found;
 
 const LINES_PER_PAGE_KEY: usize = 4;
 
 pub use clipboard::{MOST as MOST_IN_CLIPBOARD, read as read_clipboard, write as write_clipboard};
 pub use reading::read;
 pub use settings::wants_signals;
-pub use show::{draw, has_caret, watch_for_full_screen};
+pub use show::{draw, has_caret, take_changed_rows, watch_for_full_screen};
 
 struct Line {
     history: History,
@@ -40,6 +43,7 @@ struct Window {
     line: TaskLock<Line>,
     input: Lock<Input>,
     settings: Lock<Settings>,
+    found: Lock<Found>,
     has_changed: AtomicBool,
     is_announced: AtomicBool,
     is_out_of_memory: AtomicBool,
@@ -62,6 +66,7 @@ impl Window {
             line: TaskLock::new(Line { history: History::new(), editor: None }),
             input: Lock::new(Input { keys: Keys::new(), sequence: &[] }),
             settings: Lock::new(Settings::USUAL),
+            found: Lock::new(Found::NOTHING),
             has_changed: AtomicBool::new(false),
             is_announced: AtomicBool::new(false),
             is_out_of_memory: AtomicBool::new(false),
@@ -193,11 +198,43 @@ pub fn text_size(process: Process) -> [i32; 2] {
 }
 
 pub fn set_text_size(process: Process, [columns, lines]: [i32; 2]) {
-    window_of(process).change_if(|terminal| terminal.resize(columns, lines));
+    let mut has_changed = false;
+    window_of(process).change_if(|terminal| {
+        has_changed = terminal.resize(columns, lines);
+        has_changed
+    });
+    if has_changed {
+        let is_shown_here = |other: &Process| *other == process || other.shown_in() == Some(process);
+        Process::alive().filter(is_shown_here).for_each(|other| signals::send(other, SIZE_CHANGED));
+    }
 }
 
-pub fn hides_caret(process: Process) -> bool {
-    window_of(process).look(Terminal::hides_caret)
+/// A program that wants the mouse gets the wheel too. One that covers the screen has nothing further back, so it gets the
+/// keys that it would scroll with.
+pub fn turn_wheel(process: Process, turns: i32, place: [i32; 2]) {
+    const LINES: usize = 3;
+    let window = window_of(process);
+    let (is_up, count) = (turns > 0, turns.unsigned_abs() as usize);
+    if window.look(Terminal::wants_mouse) {
+        let button = if is_up { mouse::WHEEL_UP } else { mouse::WHEEL_DOWN };
+        (0..count).for_each(|_| _ = report_mouse(process, button, place, true));
+    } else if window.look(Terminal::has_covered_screen) {
+        (0..count * LINES).for_each(|_| press(process, if is_up { UP } else { DOWN }));
+    } else if is_up {
+        window.change_if(|terminal| terminal.look_further_back(count * LINES));
+    } else {
+        window.change_if(|terminal| terminal.look_less_back(count * LINES));
+    }
+}
+
+pub fn report_mouse(process: Process, button: u8, place: [i32; 2], is_pressed: bool) -> bool {
+    let window = window_of(process);
+    let Some(report) = window.look(|terminal| terminal.mouse_report(button, place, is_pressed)) else { return false };
+    let mut input = window.input.lock();
+    report.get().iter().for_each(|&byte| input.keys.push(byte));
+    drop(input);
+    process.wake();
+    true
 }
 
 pub fn paste(process: Process) {

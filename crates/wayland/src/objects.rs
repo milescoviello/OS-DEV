@@ -66,7 +66,7 @@ pub struct Surface<M> {
     pub frame: Id,
     pub parent: Id,
     pub place: [i32; 2],
-    pub width_of_shadow: [i32; 2],
+    pub window_area: Option<Area>,
     pub input: Input,
 }
 
@@ -90,7 +90,7 @@ pub enum Kind<M> {
     BufferParameters(Option<Plane<M>>),
     PointerLock { surface: Id, is_active: bool },
     XdgSurface { surface: Id },
-    Toplevel { xdg_surface: Id, title: Title },
+    Toplevel { xdg_surface: Id, title: Title, app: Title },
     Popup { xdg_surface: Id, order: u32, is_told_to_close: bool },
     Subsurface { surface: Id },
     Positioner(Box<Positioner>),
@@ -149,7 +149,7 @@ impl<M> Surface<M> {
             frame: NO_OBJECT,
             parent: NO_OBJECT,
             place: [0, 0],
-            width_of_shadow: [0, 0],
+            window_area: None,
             input: Input::Everywhere,
         }
     }
@@ -158,8 +158,13 @@ impl<M> Surface<M> {
         self.content.as_ref().map(|content| [content.layout.width, content.layout.height])
     }
 
+    /// A client draws the shadow of its window into the same picture, around the window.
+    pub fn width_of_shadow(&self) -> [i32; 2] {
+        self.window_area.map_or([0, 0], |area| [area.x, area.y])
+    }
+
     fn place_on_parent(&self) -> [i32; 2] {
-        let shadow = if self.role == Some(Role::Popup) { self.width_of_shadow } else { [0, 0] };
+        let shadow = if self.role == Some(Role::Popup) { self.width_of_shadow() } else { [0, 0] };
         [0, 1].map(|axis| self.place[axis].wrapping_sub(shadow[axis]))
     }
 }

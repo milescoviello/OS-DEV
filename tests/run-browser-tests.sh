@@ -92,9 +92,9 @@ pkill -KILL -P "$QPID" 2>/dev/null || true; kill -9 "$QPID" 2>/dev/null || true;
 echo "using the mouse in the browser: wheel, a selection, paste, and the corner of the window..."
 python3 tools/osdrive.py --boot-timeout 120 --out "$TMP" -c '
     wait-text window for '"'Shell'"'; settle; key f9; settle; key ret; wait-text window for '"'Browser"'; settle;
-    shot start.ppm; wheel 800 500 -2; settle; shot wheel.ppm; wheel 800 500 5; settle; press 340 236; sleep 0.3;
-    move 600 236; sleep 0.3; release 640 236; sleep 1; shot selected.ppm; mclick 800 500; sleep 1; shot pasted.ppm;
-    key esc; press 1270 848; sleep 1; move 1100 760; sleep 1; release 1000 700; sleep 2; settle; shot small.ppm' >"$TMP/drive.log" 2>&1
+    shot start.ppm; wheel 640 480 -2; settle; shot wheel.ppm; wheel 640 480 5; settle; press 190 224; sleep 0.3;
+    move 450 224; sleep 0.3; release 490 224; sleep 1; shot selected.ppm; mclick 640 480; sleep 1; shot pasted.ppm;
+    key esc; press 1124 838; sleep 1; move 1000 760; sleep 1; release 900 700; sleep 2; settle; shot small.ppm' >"$TMP/drive.log" 2>&1
 python3 - "$TMP" <<'EOF'
 import sys
 
@@ -104,7 +104,7 @@ def picture(name):
     return lambda left, top, right, bottom: b''.join(pixels[(y * 1280 + left) * 3:(y * 1280 + right) * 3] for y in range(top, bottom))
 
 start, wheel, selected, pasted, small = map(picture, ('start', 'wheel', 'selected', 'pasted', 'small'))
-page, address, corner = (320, 170, 1260, 840), (370, 136, 1180, 150), (1010, 720, 1260, 840)
+page, address, corner = (170, 145, 1110, 825), (220, 121, 1030, 135), (910, 720, 1110, 830)
 marked = selected(*page).count(b'\xa8\xcc\xff')
 results = {
     'the wheel scrolls the page': start(*page) != wheel(*page),

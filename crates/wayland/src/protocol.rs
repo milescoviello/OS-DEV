@@ -141,16 +141,19 @@ requests! { 'a
         ignore 4;
         1 GetToplevel(Id);
         2 GetPopup(Id, Id, Id);
-        3 SetWindowArea(i32, i32, (), ());
+        3 SetWindowArea(i32, i32, i32, i32);
     }
     Toplevel {
         destroy 0;
-        ignore 1 3 4 5 6 7 8 13;
+        ignore 1 4 6 7 8;
         2 SetTitle(&'a [u8]);
+        3 SetApp(&'a [u8]);
+        5 StartMove((), ());
         9 SetMaximized;
         10 UnsetMaximized;
         11 SetFullscreen(());
         12 UnsetFullscreen;
+        13 SetMinimized;
     }
     Popup {
         destroy 0;

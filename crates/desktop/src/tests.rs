@@ -12,7 +12,7 @@ use crate::keys::linux_code;
 use crate::system::Change;
 use crate::wallpaper;
 use crate::windows::Content;
-use crate::windows::TITLE_HEIGHT;
+use crate::windows::{BUTTONS, TITLE_HEIGHT};
 use machine::{CLIENTS, HEIGHT, Machine, PICTURE, PROGRAMS, WIDTH};
 
 const SESSIONS: u64 = 60;
@@ -52,7 +52,8 @@ fn next_place(desktop: &mut Test) -> [i32; 2] {
             3 if is_dragging => return [width - 5, 100 + below(b, 300)],
             _ => return [below(a, width), below(b, height)],
         },
-        1 => return [below(a, width), height - 1 - below(b, 34)],
+        1 if b & 1 == 0 => return [below(a, width), below(b >> 1, 32)],
+        1 => return [below(a, width), height - 1 - below(b >> 1, 76)],
         2 => return [pointer.x + below(a, 30) - 15, pointer.y + below(b, 30) - 15],
         _ if desktop.windows.len() == 0 => {
             return [pointer.x + below(a, 30) - 15, pointer.y + below(b, 30) - 15];
@@ -67,12 +68,16 @@ fn next_place(desktop: &mut Test) -> [i32; 2] {
     }
     let area = desktop.windows.list()[below(a, count) as usize].area;
     let a = (a.cast_unsigned() >> 8) as i32;
+    let window = &desktop.windows.list()[below(a.cast_unsigned().rotate_right(3).cast_signed(), count) as usize];
     match place {
-        3 => [area.x + below(a, area.width), area.y + below(b, 26)],
-        4 => [area.right() - 21 + below(a, 14), area.y + 6 + below(b, 14)],
+        3 => [area.x + below(a, area.width), area.y + below(b, TITLE_HEIGHT)],
+        4 => {
+            let button = window.button(BUTTONS[below(a, 3) as usize]);
+            [button.x + below(a >> 4, button.width), button.y + below(b, button.height)]
+        }
         5 => [area.right() - 16 + below(a, 16), area.bottom() - 16 + below(b, 16)],
-        6 => [area.x + below(a, area.width), area.y + 26 + below(b, area.height - 26)],
-        _ => [area.x + 7 + (area.width - 14) / 8 * 8 + below(a, 3), area.y + 32 + below(b, 200)],
+        6 => [area.x + below(a, area.width), area.y + TITLE_HEIGHT + below(b, area.height - TITLE_HEIGHT)],
+        _ => [area.x + 10 + (area.width - 20) / 8 * 8 + below(a, 3), area.y + 42 + below(b, 200)],
     }
 }
 
@@ -134,8 +139,9 @@ fn press_keys(machine: &mut Machine) {
 }
 
 fn open_from_end_of_menu(machine: &mut Machine) {
-    let up = 3 + machine.rng.below(4);
-    machine.keys = b"\n".iter().copied().chain(core::iter::repeat_n(0x11, up)).chain([0x13, 0x14, 0x19]).collect();
+    let right = 2 - machine.rng.below(3);
+    let keys = [&[0x19, b'z', b'z', 0x12][..], &[0x14, 0x14][..right], b"\n"].concat();
+    machine.keys = keys.into_iter().rev().collect();
 }
 
 fn press_raw_keys(machine: &mut Machine) {
@@ -335,7 +341,7 @@ fn the_window_of_a_client_follows_its_size_until_it_fills_the_screen() {
     desktop.windows.list_mut().iter_mut().filter(|window| window.client() == Some(0)).for_each(|it| it.put(whole));
     desktop.system.clients[0] = client([310, 210]);
     desktop.step();
-    assert_eq!(canvas(&desktop), [626, 400 - TITLE_HEIGHT - 14]);
+    assert_eq!(canvas(&desktop), [638, 400 - TITLE_HEIGHT - 1]);
 }
 
 #[test]
@@ -374,12 +380,40 @@ fn a_client_that_holds_the_pointer_hears_only_how_it_moves() {
 }
 
 #[test]
+fn a_picture_that_is_too_large_gets_a_window_that_fits_once_it_follows_it() {
+    let mut desktop = new_desktop();
+    desktop.system.programs[0].size = [500, 512];
+    desktop.step();
+    assert!(desktop.windows.list()[0].area.height > 512);
+    desktop.system.programs[0].follows_window = true;
+    desktop.step();
+    let window = &desktop.windows.list()[0];
+    assert!(window.area.bottom() < desktop.layout.dock(1).y, "{:?}", window.area);
+    assert_eq!(desktop.system.programs[0].room, [500, window.canvas().height]);
+}
+
+#[test]
 fn a_program_that_ends_loses_its_window_on_another_workspace() {
     let count = |desktop: &Test| count_everywhere(desktop, |content| matches!(content, Content::Program(_)));
     let mut desktop = new_desktop();
     assert_eq!(count(&desktop), 1);
     desktop.windows.go_to(1);
     desktop.system.programs[0].is_alive = false;
+    desktop.step();
+    assert_eq!(count(&desktop), 0);
+}
+
+#[test]
+fn a_program_that_fails_at_once_keeps_its_window_until_a_key_is_pressed() {
+    let count = |desktop: &Test| count_everywhere(desktop, |content| matches!(content, Content::Program(_)));
+    let mut desktop = new_desktop();
+    desktop.system.programs[0].has_failed = true;
+    desktop.system.programs[0].is_alive = false;
+    desktop.step();
+    desktop.step();
+    assert_eq!(count(&desktop), 1);
+    desktop.system.keys.push(b' ');
+    desktop.system.now += 2;
     desktop.step();
     assert_eq!(count(&desktop), 0);
 }

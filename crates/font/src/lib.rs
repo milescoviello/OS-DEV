@@ -2,6 +2,7 @@
 #![forbid(unsafe_code)]
 
 mod ascii;
+pub mod letters;
 mod symbols;
 
 pub const WIDTH: usize = 8;

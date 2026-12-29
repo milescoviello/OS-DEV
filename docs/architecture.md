@@ -81,9 +81,12 @@ because it makes the program's pages copies.
 
 ## Desktop
 
-The window manager (`crates/desktop`, run by `kernel/src/desktop.rs`) owns the screen. A native program draws into a
-pixel buffer that the window manager copies. A Linux program connects to the built-in Wayland compositor
-(`crates/wayland`) over a Unix socket and shares its buffers.
+The window manager (`crates/desktop`, run by `kernel/src/desktop.rs`) owns the screen and draws the bar, the dock and the
+start menu. It draws only what changed, and copies only the lines of the picture that differ. A native program draws into
+a pixel buffer that the window manager copies, or writes text into its own terminal (`crates/terminal`). A Linux program
+connects to the built-in Wayland compositor (`crates/wayland`) over a Unix socket and shares its buffers. One that only
+writes text gets a terminal too. The start menu lists the programs of the system and the ones that the Linux disk
+describes in `/usr/share/applications`.
 
 ## What is trusted
 

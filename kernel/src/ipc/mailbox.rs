@@ -4,7 +4,7 @@ use alloc::vec::Vec;
 use core::ffi::c_int;
 use core::sync::atomic::{AtomicU32, Ordering::Relaxed};
 
-use crate::descriptors::{Open, Refusal};
+use crate::descriptors::{HUNG_UP, Open, PEER_WRITES_NO_MORE, Refusal};
 use crate::lock::Lock;
 use crate::processes::Process;
 use crate::task::Task;
@@ -175,6 +175,15 @@ pub fn bind(number: u32, name: &Name) -> Result<(), Refusal> {
     let own = all.get(number).filter(|own| own.name.is_none()).ok_or(Refusal::Failed)?;
     own.name = Some(name.clone());
     Ok(())
+}
+
+pub fn is_listening(number: u32) -> bool {
+    with(number, |own| own.is_listening).unwrap_or(false)
+}
+
+pub fn ended(number: u32) -> u32 {
+    let is_alone = with(number, |own| own.kind == Kind::Packets && own.has_lost_its_peer).unwrap_or(false);
+    if is_alone { HUNG_UP | PEER_WRITES_NO_MORE } else { 0 }
 }
 
 pub fn listen(number: u32) -> Option<()> {

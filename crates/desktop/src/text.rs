@@ -26,8 +26,12 @@ impl<const MOST: usize> Text<MOST> {
 
     pub fn format(arguments: fmt::Arguments) -> Self {
         let mut new = Self::EMPTY;
-        let _ = new.write_fmt(arguments);
+        new.add_formatted(arguments);
         new
+    }
+
+    pub fn add_formatted(&mut self, arguments: fmt::Arguments) {
+        let _ = self.write_fmt(arguments);
     }
 
     pub fn add(&mut self, text: &[u8]) {

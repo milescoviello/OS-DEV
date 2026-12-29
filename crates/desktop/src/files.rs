@@ -2,17 +2,20 @@ use alloc::vec::Vec;
 use core::cmp::Ordering;
 
 use draw::Surface;
+use font::letters::{SMALL as SMALL_LETTERS, STRONG, USUAL};
 
-use crate::icons::{self, ending};
+use crate::icons::{self, Icons, SMALL, ending};
 use crate::keys::{BACKSPACE, DOWN, ESCAPE, RUBOUT, UP};
-use crate::paint::{Area, LETTER, Paint, color};
+use crate::paint::{Area, Paint, color};
 use crate::system::{Entry, System};
 use crate::text::{Line, Path, Text};
-use crate::windows::TITLE_HEIGHT;
 
 const LONGEST_TYPED: usize = 12;
 const REFRESH_MS: u64 = 1000;
-const ROW: i32 = 18;
+const ROW: i32 = 30;
+const HEAD: i32 = 64;
+const FOOT: i32 = 24;
+const UP_BUTTON: i32 = 30;
 
 #[derive(Clone, Copy)]
 enum Typing {
@@ -170,12 +173,18 @@ impl Files {
         }
     }
 
-    pub fn click(&mut self, folder: &mut Folder, area: Area, y: i32, system: &mut impl System) {
-        let from_first = y - (area.y + TITLE_HEIGHT + 46);
+    /// The first click selects, so that a double click opens.
+    pub fn click(&mut self, folder: &mut Folder, area: Area, place: [i32; 2], system: &mut impl System) {
+        if up_button(area).has(place) {
+            return self.open(folder, folder.parent(), system);
+        }
+        let from_first = place[1] - (area.y + HEAD);
         let count = self.list(folder.shown_path(), system).len();
         let row = folder.first_shown(rows_in(area)) + (from_first.max(0) / ROW) as usize;
-        if from_first >= 0 && row < count {
-            folder.selected = row;
+        if from_first < 0 || row >= count || row >= folder.first_shown(rows_in(area)) + rows_in(area) {
+            return;
+        }
+        if core::mem::replace(&mut folder.selected, row) == row {
             self.press(folder, b'\n', system);
         }
     }
@@ -221,36 +230,85 @@ impl Files {
         }
     }
 
-    pub fn draw(&mut self, folder: &Folder, area: Area, surface: &mut Surface, system: &mut impl System) {
+    pub fn draw(
+        &mut self,
+        folder: &Folder,
+        area: Area,
+        surface: &mut Surface,
+        system: &mut impl System,
+        icons: &Icons,
+    ) {
         let order = self.order.name();
         let entries = self.list(folder.shown_path(), system);
-        let (x, y) = (area.x + 8, area.y + TITLE_HEIGHT + 8);
-        let (line, color) = folder.first_line(entries.get(folder.selected), order);
-        surface.label(x, y, line.get(), color);
-        let width = area.width - 14;
-        surface.bar(x - 2, y + 17, width, 1, color::BORDER);
-        surface.label(x, y + 20, b"NAME", color::DIM_TEXT);
-        surface.label(x + 22 * LETTER, y + 20, b"SIZE / DATE", color::DIM_TEXT);
-        surface.bar(x - 2, y + 36, width, 1, color::BORDER);
+        draw_head(surface, folder, area, entries.get(folder.selected), order);
         let rows = rows_in(area);
         let shown = entries.iter().enumerate().skip(folder.first_shown(rows)).take(rows);
         for ((index, entry), row) in shown.zip(0..) {
-            let y = y + 40 + row * ROW;
+            let row = Area::new(area.x, area.y + HEAD + row * ROW, area.width, ROW - 2);
             if index == folder.selected {
-                surface.bar(x - 2, y - 2, width, ROW, color::SELECTED);
-            } else if row % 2 == 1 {
-                surface.bar(x - 2, y - 2, width, ROW, color::TITLE);
+                surface.tile(row, 8, color::SELECTED);
             }
-            draw_entry(surface, entry, x, y);
+            draw_entry(surface, entry, row, icons);
         }
         let bytes: u64 = entries.iter().map(|entry| entry.bytes).sum();
-        let line = Line::format(format_args!("{} items, {} KB", entries.len(), bytes / 1024));
-        surface.label(x, area.bottom() - 18, line.get(), color::DIM_TEXT);
+        let count = Line::join(&[Line::format(format_args!("{} items, ", entries.len())).get(), size(bytes).get()]);
+        let y = area.bottom() - FOOT + 8;
+        surface.note(area.x + 4, y, count.get(), color::DIM_TEXT);
+        const KEYS: &[u8] = b"N new   R rename   D delete   C X V copy   W wallpaper   O sort";
+        let left = area.x + 4 + SMALL_LETTERS.width(count.get()) + 24;
+        let start = area.right() - SMALL_LETTERS.width(KEYS) - 4;
+        if start >= left {
+            surface.note(start, y, KEYS, color::DIM_TEXT);
+        }
     }
 }
 
 fn rows_in(area: Area) -> usize {
-    ((area.height - TITLE_HEIGHT - 66) / ROW).max(1) as usize
+    ((area.height - HEAD - FOOT) / ROW).max(1) as usize
+}
+
+fn up_button(area: Area) -> Area {
+    Area::new(area.x, area.y, UP_BUTTON, UP_BUTTON)
+}
+
+fn columns(area: Area) -> [i32; 2] {
+    const DATE: i32 = 110;
+    const SIZE: i32 = 90;
+    [area.right() - DATE - SIZE, area.right() - DATE]
+}
+
+fn draw_head(surface: &mut Surface, folder: &Folder, area: Area, selected: Option<&Entry>, order: &str) {
+    let button = up_button(area);
+    surface.highlight(button, 8);
+    for step in 0..5 {
+        surface.bar(button.x + 14 - step, button.y + 11 + step, 2 + 2 * step, 1, color::TEXT);
+    }
+    surface.bar(button.x + 14, button.y + 14, 2, 7, color::TEXT);
+    let (line, color) = folder.first_line(selected);
+    let left = button.right() + 12;
+    surface.write_within([left, area.y + 7], area.right() - left, line.get(), color, &STRONG);
+    let [size, date] = columns(area);
+    for (x, name) in [(area.x + 38, "Name"), (size, "Size"), (date, "Changed")] {
+        let is_order = matches!((name, order), ("Name", "name") | ("Size", "size") | ("Changed", "date"));
+        let color = if is_order { color::ACCENT } else { color::DIM_TEXT };
+        surface.note(x, area.y + UP_BUTTON + 12, name.as_bytes(), color);
+    }
+    surface.bar(area.x, area.y + HEAD - 4, area.width, 1, color::LINE);
+}
+
+fn size(bytes: u64) -> Line {
+    const UNITS: [&str; 4] = ["KB", "MB", "GB", "TB"];
+    if bytes < 1000 {
+        return Line::format(format_args!("{bytes} B"));
+    }
+    let (mut tenths, mut unit) = (bytes.saturating_mul(10) / 1024, 0);
+    while tenths >= 10_000 && unit + 1 < UNITS.len() {
+        (tenths, unit) = (tenths / 1024, unit + 1);
+    }
+    match tenths {
+        ..100 => Line::format(format_args!("{}.{} {}", tenths / 10, tenths % 10, UNITS[unit])),
+        _ => Line::format(format_args!("{} {}", tenths / 10, UNITS[unit])),
+    }
 }
 
 fn open_file(path: Path, name: &[u8], system: &mut impl System) {
@@ -263,28 +321,19 @@ fn open_file(path: Path, name: &[u8], system: &mut impl System) {
     }
 }
 
-fn draw_entry(surface: &mut Surface, entry: &Entry, x: i32, y: i32) {
-    const LONGEST_NAME: usize = 26;
-    const DETAILS: usize = 22;
-    const LAST_FOR_DATE: usize = 36;
-    let whole = entry.name.get();
-    let name = &whole[..whole.len().min(LONGEST_NAME)];
-    let column = (name.len() + 2).max(DETAILS);
-    let (color, details) = if is_directory(whole) {
-        icons::draw(surface, icons::Icon::Folder, x - 1, y);
-        (color::AMBER, Line::new(b"(dir)"))
-    } else {
-        icons::draw_file(surface, whole, x - 1, y);
-        let mut details = Line::format(format_args!("({}b)", entry.bytes));
-        if entry.date != 0 && column + details.len() < LAST_FOR_DATE {
-            let [year, month, day] = [1980 + (entry.date >> 9), entry.date >> 5 & 15, entry.date & 31];
-            let date = Line::format(format_args!(" {year:04}-{month:02}-{day:02}"));
-            details.add(date.get());
-        }
-        (icons::file_color(whole), details)
-    };
-    surface.label(x + 2 * LETTER, y, name, color);
-    surface.label(x + column as i32 * LETTER, y, details.get(), color::DIM_TEXT);
+fn draw_entry(surface: &mut Surface, entry: &Entry, row: Area, icons: &Icons) {
+    let name = entry.name.get();
+    let (text, [size_at, date_at]) = (row.y + 6, columns(row));
+    icons.draw(surface, icons::of_file(name), row.x + 9, row.y + (row.height - SMALL as i32) / 2, SMALL);
+    let left = row.x + 38;
+    surface.write_within([left, text], size_at - left - 10, without_slash(name), color::TEXT, &USUAL);
+    let size = if is_directory(name) { Line::new(b"Folder") } else { size(entry.bytes) };
+    surface.label(size_at, text, size.get(), color::DIM_TEXT);
+    if entry.date != 0 {
+        let [year, month, day] = [1980 + (entry.date >> 9), entry.date >> 5 & 15, entry.date & 31];
+        let date = Line::format(format_args!("{year:04}-{month:02}-{day:02}"));
+        surface.label(date_at, text, date.get(), color::DIM_TEXT);
+    }
 }
 
 impl Folder {
@@ -317,24 +366,29 @@ impl Folder {
         (self.selected + 1).saturating_sub(rows)
     }
 
-    fn first_line(&self, selected: Option<&Entry>, order: &str) -> (Text<160>, u32) {
+    fn first_line(&self, selected: Option<&Entry>) -> (Text<300>, u32) {
         if let Some((what, text)) = &self.typing {
             let what: &[u8] = match what {
-                Typing::NewName => b"Rename to: ",
+                Typing::NewName => b"New name: ",
                 Typing::NewFolder => b"New folder: ",
             };
-            return (Text::join(&[what, text.get(), b"_"]), color::CYAN);
+            return (Text::join(&[what, text.get(), b"_"]), color::ACCENT);
         }
         if let Some(entry) = selected.filter(|_| self.asks_before_removing) {
-            const LONGEST: usize = 21;
-            let name = entry.name.get();
-            let name = &name[..name.len().min(LONGEST)];
-            return (Text::join(&[b"Delete ", name, b"?  d/y=confirm  any key=cancel"]), color::RED);
+            return (Text::join(&[b"Delete ", entry.name.get(), b"?  Y yes, any other key no"]), color::RED);
         }
-        const LONGEST: usize = 40;
-        const KEYS: &[u8] = b"   Enter:open bksp:up  d:del r:ren n:new  c/x/v:copy/cut/paste  w:wall o:sort=";
-        let path = self.shown_path();
-        let path = &path[..path.len().min(LONGEST)];
-        (Text::join(&[path, KEYS, order.as_bytes()]), color::TEXT)
+        (Text::new(self.shown_path()), color::TEXT)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn sizes_are_short() {
+        let sizes = [0, 999, 1000, 10 << 10, 1500 << 10, 5 << 30, u64::MAX].map(|bytes| size(bytes).get().to_vec());
+        assert_eq!(sizes[..6], [&b"0 B"[..], b"999 B", b"0.9 KB", b"10 KB", b"1.4 MB", b"5.0 GB"]);
+        assert!(sizes[6].ends_with(b"TB"));
     }
 }

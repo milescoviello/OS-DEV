@@ -25,13 +25,15 @@ const GRAPHICS_DIRECTORIES: [&[u8]; 7] = [
     b"/sys/bus/pci",
 ];
 
+pub const RELEASE_LINE: &str = "6.1.0-osdev\n";
+
 const SETTINGS: [(&[u8], &str); 9] = [
     (b"/proc/sys/vm/overcommit_memory", "0\n"),
     (b"/proc/sys/vm/overcommit_ratio", "50\n"),
     (b"/proc/sys/vm/mmap_min_addr", "65536\n"),
     (b"/proc/sys/vm/max_map_count", "65530\n"),
     (b"/proc/sys/kernel/pid_max", "32768\n"),
-    (b"/proc/sys/kernel/osrelease", "6.1.0-osdev\n"),
+    (b"/proc/sys/kernel/osrelease", RELEASE_LINE),
     (b"/proc/sys/fs/pipe-max-size", "1048576\n"),
     (b"/sys/kernel/mm/transparent_hugepage/enabled", "always madvise [never]\n"),
     (b"/sys/kernel/mm/transparent_hugepage/defrag", "always defer madvise [never]\n"),

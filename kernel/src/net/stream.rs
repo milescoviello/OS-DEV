@@ -5,7 +5,7 @@ use net::tcp::{End, Read};
 
 use super::neighbours::route_to;
 use super::{ABANDONED_MS, Entry, Network, Wire, copy, is_called_away, server, wait, wait_unless, with, zeroed};
-use crate::descriptors::is_listened_on;
+use crate::descriptors::{HUNG_UP, PEER_WRITES_NO_MORE, is_listened_on};
 use crate::wait::Wait;
 
 const CONNECT_MS: u64 = 6000;
@@ -219,6 +219,14 @@ impl Stream {
 
     pub fn is_readable(self) -> bool {
         with(|network, _| network.is_readable(self))
+    }
+
+    pub fn ended(self) -> u32 {
+        self.ask(HUNG_UP | PEER_WRITES_NO_MORE, |Entry { connection, .. }| match connection.has_peer_ended_and_own() {
+            [true, true] => HUNG_UP | PEER_WRITES_NO_MORE,
+            [true, false] => PEER_WRITES_NO_MORE,
+            _ => 0,
+        })
     }
 
     pub fn is_writable(self) -> bool {

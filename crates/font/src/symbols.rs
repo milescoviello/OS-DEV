@@ -1,6 +1,6 @@
 use crate::{Glyph, rows};
 
-pub(crate) static SYMBOLS: [Glyph; 69] = [
+pub(crate) static SYMBOLS: [Glyph; 81] = [
     rows(0x00000000000000ff0000000000000000),
     rows(0x10101010101010101010101010101010),
     rows(0x000000000000001f1010101010101010),
@@ -70,6 +70,18 @@ pub(crate) static SYMBOLS: [Glyph; 69] = [
     rows(0x00000606000006060000000000000000),
     rows(0x00000606000006060000060600000000),
     rows(0x00000000000006060000060600000000),
+    rows(0x0000000000000000f0f0f0f0f0f0f0f0),
+    rows(0x00000000000000000f0f0f0f0f0f0f0f),
+    rows(0xf0f0f0f0f0f0f0f00000000000000000),
+    rows(0xf0f0f0f0f0f0f0f0ffffffffffffffff),
+    rows(0xf0f0f0f0f0f0f0f00f0f0f0f0f0f0f0f),
+    rows(0xfffffffffffffffff0f0f0f0f0f0f0f0),
+    rows(0xffffffffffffffff0f0f0f0f0f0f0f0f),
+    rows(0x0f0f0f0f0f0f0f0f0000000000000000),
+    rows(0x0f0f0f0f0f0f0f0ff0f0f0f0f0f0f0f0),
+    rows(0x0f0f0f0f0f0f0f0fffffffffffffffff),
+    rows(0x000000006030180c0c18306000000000),
+    rows(0x00000000060c183030180c0600000000),
 ];
 
 pub(crate) fn symbol(code_point: u32) -> Option<u8> {
@@ -121,6 +133,18 @@ pub(crate) fn symbol(code_point: u32) -> Option<u8> {
         0x258F => 0x9B,
         0x2590 | 0x2595 => 0x97,
         0x2591 => 0x98,
+        0x2596 => 0xC5,
+        0x2597 => 0xC6,
+        0x2598 => 0xC7,
+        0x2599 => 0xC8,
+        0x259A => 0xC9,
+        0x259B => 0xCA,
+        0x259C => 0xCB,
+        0x259D => 0xCC,
+        0x259E => 0xCD,
+        0x259F => 0xCE,
+        0x276F | 0x232A | 0x27E9 => 0xCF,
+        0x276E | 0x2329 | 0x27E8 => 0xD0,
         0x2592 => 0x99,
         0x2593 => 0x9A,
         0x2594 => 0xA2,
