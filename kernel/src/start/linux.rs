@@ -1,6 +1,8 @@
 use alloc::format;
 use alloc::vec::Vec;
 
+use ::net::Address;
+
 use super::browser;
 use super::options::Options;
 use super::steps::{Step, probe, run};
@@ -8,7 +10,7 @@ use crate::memory::{flush, frames};
 use crate::processes::{end, start};
 use crate::{files, log, net, task};
 
-const PROBES: [&str; 57] = [
+const PROBES: [&str; 58] = [
     "lxzero",
     "lxnone",
     "lxsigctx",
@@ -17,6 +19,7 @@ const PROBES: [&str; 57] = [
     "lxtsig",
     "lxtls",
     "lxlock",
+    "lxranges",
     "lxnread",
     "lxmadv",
     "lxmsg",
@@ -144,20 +147,16 @@ fn show_root() {
 
 pub fn name_the_servers() {
     let (.., server) = net::addresses();
-    if server.0 == [0; 4] {
-        return log!("[lxabi] no DNS server in the lease; getaddrinfo will report EAI_AGAIN");
+    if server == Address::NONE {
+        return log!("[lxabi] no DHCP lease with a DNS server yet; getaddrinfo will report EAI_AGAIN");
     }
     let text = format!("nameserver {server}\nnameserver 8.8.8.8\noptions timeout:2 attempts:5 single-request\n");
     if files::write(b"/disk2/etc/resolv.conf", text.as_bytes()).is_err() {
         return log!("[lxabi] could not write /etc/resolv.conf -- getaddrinfo will report EAI_AGAIN");
     }
-    let source = if net::has_lease() {
-        "from the DHCP lease"
-    } else {
-        "the compiled-in SLIRP default -- NO DHCP LEASE, so this only resolves under QEMU user-mode networking"
-    };
     log!(
-        "[lxabi] /etc/resolv.conf -> {} bytes, nameserver {server} ({source}) + fallback 8.8.8.8, timeout:2 attempts:5",
+        "[lxabi] /etc/resolv.conf -> {} bytes, nameserver {server} (from the DHCP lease) + fallback 8.8.8.8, timeout:2 \
+         attempts:5",
         text.len()
     );
 }

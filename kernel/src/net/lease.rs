@@ -1,5 +1,7 @@
+use core::sync::atomic::{AtomicBool, Ordering::*};
+
 use net::Address;
-use net::dhcp::{CLIENT_PORT, Kind, LARGEST_MESSAGE, Lease, SERVER_PORT, read_message, write_message};
+use net::dhcp::{CLIENT_PORT, Kind, LARGEST_MESSAGE, Lease, Question, SERVER_PORT, read_message, write_message};
 use net::wire::{Frame, Route};
 
 use super::neighbours::Neighbours;
@@ -7,13 +9,17 @@ use super::{has_lease, mac, random_number, wait, with};
 use crate::lock::TaskLock;
 use crate::log;
 use crate::task::sleep_ms;
+use crate::{cards, files};
 
 const TRIES: u32 = 4;
 const EACH_MS: u64 = 1500;
+/// Two ends of a cable need up to 3 s to agree on a speed.
+const TIME_FOR_CABLE_MS: u64 = 3500;
+const KEPT_ADDRESS: &[u8] = b"/disk2/etc/osdev/address";
 
-fn ask(transaction: u32, offer: Option<&Lease>) -> Option<Lease> {
+fn ask(transaction: u32, question: Question) -> Option<Lease> {
     let mut message = [0; LARGEST_MESSAGE];
-    let len = write_message(&mut message, mac(), transaction, offer);
+    let len = write_message(&mut message, mac(), transaction, question);
     let route = Route { own_mac: mac(), own: Address::NONE, mac: [0xFF; 6], to: Address::EVERYONE };
     (0..TRIES).find_map(|_| {
         with(|network, _| {
@@ -24,9 +30,9 @@ fn ask(transaction: u32, offer: Option<&Lease>) -> Option<Lease> {
         });
         wait(EACH_MS, |network, _| {
             let lease = read_message(&network.take_datagram(CLIENT_PORT)?.data, transaction)?;
-            match offer {
-                None => lease.kind == Kind::Offer,
-                Some(_) => matches!(lease.kind, Kind::Confirmed | Kind::Refused),
+            match question {
+                Question::Address { .. } => lease.kind == Kind::Offer,
+                Question::Offered(_) | Question::MayKeep(_) => matches!(lease.kind, Kind::Confirmed | Kind::Refused),
             }
             .then_some(lease)
         })
@@ -51,13 +57,56 @@ fn use_lease(lease: &Lease, offer: &Lease) {
     });
     if is_new {
         log!("[net] lease: ip {own}/{mask}  gw {gateway}  dns {name_server}");
+        keep_address(own);
     }
 }
 
+/// A look at a disk that is not there yet would settle that there is none.
+static HAS_DISKS: AtomicBool = AtomicBool::new(false);
+
+pub fn has_disks() -> bool {
+    HAS_DISKS.load(Acquire)
+}
+
+pub fn disks_are_there() {
+    HAS_DISKS.store(true, Release);
+    let own = with(|network, _| network.wire.settings.is_leased.then_some(network.wire.settings.own));
+    own.into_iter().for_each(keep_address);
+}
+
+fn keep_address(own: Address) {
+    if has_disks() && kept_address() != Some(own) {
+        // Only the development disk has the directory.
+        let _ = files::write(KEPT_ADDRESS, &own.0);
+    }
+}
+
+fn kept_address() -> Option<Address> {
+    if !has_disks() {
+        return None;
+    }
+    let mut address = [0; 4];
+    let len = files::read_once(KEPT_ADDRESS, &mut address).ok()?;
+    (len == address.len()).then_some(Address(address))
+}
+
 fn renew() -> Option<Lease> {
+    let settings = with(|network, _| network.wire.settings);
+    let own = settings.is_leased.then_some(settings.own);
+    if let Some(own) = own {
+        let answer = ask(random_number(), Question::MayKeep(own))?;
+        if answer.kind == Kind::Confirmed {
+            let lease = Lease { address: own, ..answer };
+            let (router, mask, name_server) = (settings.gateway, settings.mask, settings.name_server);
+            let before = Lease { router: Some(router), mask: Some(mask), name_server: Some(name_server), ..lease };
+            use_lease(&lease, &before);
+            return Some(lease);
+        }
+        log!("[net] the router takes the address {own} back");
+    }
     let transaction = random_number();
-    let offer = ask(transaction, None)?;
-    let lease = ask(transaction, Some(&offer)).filter(|lease| lease.kind == Kind::Confirmed)?;
+    let offer = ask(transaction, Question::Address { before: own.or_else(kept_address) })?;
+    let lease = ask(transaction, Question::Offered(&offer)).filter(|lease| lease.kind == Kind::Confirmed)?;
     use_lease(&lease, &offer);
     Some(lease)
 }
@@ -65,6 +114,9 @@ fn renew() -> Option<Lease> {
 static TURN: TaskLock<()> = TaskLock::new(());
 
 pub fn get() -> Option<()> {
+    if !cards::is_connected_within(TIME_FOR_CABLE_MS) {
+        return None;
+    }
     let _turn = TURN.lock();
     if !has_lease() {
         renew()?;
@@ -90,7 +142,9 @@ pub fn keep(came_late: fn()) {
     const SHORTEST_S: u32 = 120;
     if !has_lease() {
         while get().is_none() {
-            sleep_ms(TRY_AGAIN_MS);
+            if cards::is_connected() {
+                sleep_ms(TRY_AGAIN_MS);
+            }
         }
         came_late();
     }

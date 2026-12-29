@@ -7,20 +7,20 @@ use crate::report::Report;
 
 #[repr(C)]
 #[derive(Clone, Copy)]
-struct Range {
-    kind: i16,
-    from: i16,
-    start: i64,
-    len: i64,
-    holder: i32,
+pub struct Range {
+    pub kind: i16,
+    pub from: i16,
+    pub start: i64,
+    pub len: i64,
+    pub holder: i32,
 }
 
-const TO_WRITE: i16 = 1;
-const UNLOCKED: i16 = 2;
+pub const TO_WRITE: i16 = 1;
+pub const UNLOCKED: i16 = 2;
 const FROM_START: i16 = 0;
 const FROM_END: i16 = 2;
-const GET: i32 = 5;
-const SET: i32 = 6;
+pub const GET: i32 = 5;
+pub const SET: i32 = 6;
 
 fn range(kind: i16, from: i16) -> Range {
     Range { kind, from, start: 0, len: 8, holder: 0 }

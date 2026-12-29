@@ -67,9 +67,9 @@ fn build(rng: &mut Rng, fold: &mut Fold, udp_number: &mut u16, bytes: &mut [u8])
         name_server: None,
         seconds: None,
     };
-    for offer in [None, Some(&offer)] {
+    for question in [dhcp::Question::Address { before: None }, dhcp::Question::Offered(&offer)] {
         let mut message = [0; dhcp::LARGEST_MESSAGE];
-        let len = dhcp::write_message(&mut message, OWN_MAC, sequence, offer);
+        let len = dhcp::write_message(&mut message, OWN_MAC, sequence, question);
         let frame = Frame::udp(&everyone, 0, dhcp::CLIENT_PORT, dhcp::SERVER_PORT, &message[..len]).unwrap();
         fold.bytes(frame.bytes());
     }
@@ -301,4 +301,20 @@ fn addresses_are_read_from_text() {
     for wrong in [&b"192.0.2"[..], b"192.0.2.256", b"192.0.2.1.", b"192.0..1", b"a.0.2.1", b"", b"192.0.2.1.5"] {
         assert_eq!(Address::parse(wrong), None);
     }
+}
+
+#[test]
+fn an_address_is_renewed_and_not_asked_for_again() {
+    const OPTIONS: usize = 240;
+    let mut message = [0; dhcp::LARGEST_MESSAGE];
+    let mut write = |question| {
+        let len = dhcp::write_message(&mut message, OWN_MAC, 7, question);
+        (Address([message[12], message[13], message[14], message[15]]), message[OPTIONS..len].to_vec())
+    };
+    let (own, options) = write(dhcp::Question::MayKeep(OWN));
+    assert_eq!((own, &options[..3]), (OWN, &[53, 1, 3][..]), "a request in its own name");
+    assert!(![50, 54].contains(&options[3]), "...without the address or a server among the options");
+    let (own, options) = write(dhcp::Question::Address { before: Some(OWN) });
+    let wish = [&[53, 1, 1, 50, 4][..], &OWN.0].concat();
+    assert_eq!((own, &options[..9]), (Address::NONE, &wish[..]), "after a restart it is a wish");
 }

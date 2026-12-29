@@ -9,7 +9,7 @@ use crate::descriptors::programs::path_of;
 use crate::descriptors::{Refusal, set_times};
 use crate::files::Extent;
 use crate::files::{self, Path, binds, directory, overlay, records};
-use crate::ipc::file_lock;
+use crate::ipc::file_lock::{self, Owner, Place};
 use crate::processes::rights::{READ, WRITE};
 use crate::storage::{boot_volume, list, mount};
 use crate::text::Hex;
@@ -123,6 +123,12 @@ fn status_of(a: &Arguments, path: &Path, out_at: usize) -> Option<()> {
 }
 
 /// Where the parts of a file are on its disk.
+fn lock_file(a: &Arguments) -> Option<()> {
+    let (path, owner) = (a.path(0)?, Owner::Process(a.process?.id()));
+    file_lock::is_whole_lock(a.int(1)).then_some(())?;
+    file_lock::lock_file(Place::File(path.bytes()), owner, a.int(1)).ok()
+}
+
 fn print_runs(a: &Arguments) -> Option<usize> {
     const MOST: usize = 64;
     const LAST: u32 = 1;
@@ -208,7 +214,7 @@ calls! {
     SYS_linkat WPATH |a| => files::add_name(path_at(a, 0, 1)?.bytes(), path_at_for(a, 2, 3, WRITE)?.bytes());
     SYS_rename NOTHING |a| => files::rename(a.path(0)?.bytes(), a.path_to_write(1)?.bytes(), 0);
     SYS_renameat2 WPATH |a| => files::rename(a.path_to_write(0)?.bytes(), a.path_to_write(1)?.bytes(), a.int(2));
-    SYS_flock RPATH |a| => file_lock::lock_file(a.path(0)?.bytes(), a.process?.id().into(), a.int(1)).then_some(())?;
+    SYS_flock RPATH |a| => lock_file(a)?;
     SYS_copy_file_range WPATH |a| => copy_file(a)?;
     SYS_fallocate WPATH |a| => { (a.int(1) & 2 != 0).then_some(())?; files::punch(a.path(0)?.bytes(), a.word(2), a.word(3)) };
     SYS_fiemap RPATH |a| => print_runs(a)?;

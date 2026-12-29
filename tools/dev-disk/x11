@@ -1,0 +1,76 @@
+#!/usr/bin/env python3
+"""Programs that need X11 get it when the first of them starts: a window of Xwayland with a small window manager in it.
+
+x11 --wait    Waits for such programs. The window goes when none of them is left.
+"""
+import os, select, socket, subprocess, sys
+
+DISPLAY = ':0'
+FOLDER = '/tmp/.X11-unix'
+SOCKET = f'{FOLDER}/X0'
+LOCK = '/tmp/.X0-lock'
+STEP, TIME_TO_START = 3, 30
+
+
+def listen(address):
+    server = socket.socket(socket.AF_UNIX)
+    server.bind(address)
+    server.listen()
+    return server
+
+
+def has_windows():
+    try:
+        asked = subprocess.run(['xprop', '-root', '_NET_CLIENT_LIST'], capture_output=True, text=True, timeout=STEP)
+    except subprocess.TimeoutExpired:
+        return False
+    return '0x' in asked.stdout
+
+
+def has_failed(display):
+    try:
+        display.wait(STEP)
+    except subprocess.TimeoutExpired:
+        return False
+    return True
+
+
+def refuse(servers):
+    while waiting := select.select(servers, [], [], 0)[0]:
+        waiting[0].accept()[0].close()
+
+
+def serve(servers):
+    numbers = [server.fileno() for server in servers]
+    listening = [word for number in numbers for word in ('-listenfd', str(number))]
+    if os.path.exists(LOCK):
+        os.remove(LOCK)
+    display = subprocess.Popen(['Xwayland', DISPLAY, '-nolisten', 'tcp', *listening], pass_fds=numbers)
+    manager = subprocess.Popen(['openbox'])
+    unused = -TIME_TO_START
+    while unused <= STEP:
+        if has_failed(display):
+            print('Xwayland ended by itself', flush=True)
+            refuse(servers)
+            break
+        unused = 0 if has_windows() else unused + STEP
+    for process in manager, display:
+        process.terminate()
+        process.wait()
+
+
+def wait():
+    os.environ['DISPLAY'] = DISPLAY
+    os.makedirs(FOLDER, exist_ok=True)
+    os.chmod(FOLDER, 0o1777)
+    if os.path.exists(SOCKET):
+        os.remove(SOCKET)
+    servers = listen(SOCKET), listen('\0' + SOCKET)
+    while True:
+        select.select(servers, [], [])
+        serve(servers)
+
+
+if sys.argv[1:] == ['--wait']:
+    wait()
+sys.exit(__doc__)

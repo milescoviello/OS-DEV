@@ -10,6 +10,8 @@ use net::filter::Direction;
 use crate::lock::{Lock, TaskLock};
 use crate::net::filter::allows;
 use crate::once::Once;
+use crate::task::sleep_ms;
+use crate::timer::Deadline;
 use crate::virtio::network as virtio;
 use crate::{log, wifi};
 
@@ -93,6 +95,19 @@ pub fn is_there() -> bool {
 
 pub fn has_cable() -> bool {
     KNOWN.get(start).is_some() && intel::has_link().unwrap_or(true)
+}
+
+pub fn is_connected() -> bool {
+    USES_WIFI.load(Relaxed) || has_cable()
+}
+
+pub fn is_connected_within(most_ms: u64) -> bool {
+    const LOOK_AGAIN_MS: u64 = 50;
+    let end = Deadline::after_ms(most_ms);
+    while !is_connected() && !end.is_over() {
+        sleep_ms(LOOK_AGAIN_MS);
+    }
+    is_connected()
 }
 
 pub fn use_wifi(is_used: bool) -> bool {

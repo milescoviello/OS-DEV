@@ -98,7 +98,8 @@ running when another kernel is started, so that one needs a driver for it too.
 
 `tools/dev-disk/build.sh IMAGE PUBLIC_KEY` makes an ext2 image with a login by key, compilers, debuggers, git and the
 source. Who has the private half of the key can log in as root. `osboot` on it starts another kernel, on trial if asked
-to.
+to. Programs that only know X11 get a window of Xwayland with a window manager in it, which `x11 --wait` opens when the
+first of them starts and closes after the last.
 
 The image also works as the second partition of the stick, and then work on it survives a restart:
 

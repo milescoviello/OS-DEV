@@ -51,12 +51,30 @@ fn locks_exclude_and_end_with_their_owner() {
     const SHARED: c_int = 1 | 4;
     const ALONE: c_int = 2 | 4;
     let _turn = turn();
-    let lock = |owner, operation| lock_file(b"/rules.lock", owner, operation);
+    let lock = |id, operation| lock_file(Place::File(b"/rules.lock"), Owner::Process(id), operation).is_ok();
     assert_eq!([lock(101, ALONE), lock(102, ALONE), lock(101, 8)], [true, false, true]);
     assert_eq!([lock(101, SHARED), lock(102, SHARED), lock(103, ALONE)], [true, true, false]);
     flock_release_pid(101);
     flock_release_pid(102);
     assert_eq!([lock(103, ALONE), lock(103, 8)], [true; 2]);
+}
+
+#[test]
+fn a_part_of_a_range_can_be_given_up() {
+    const FILE: Place = Place::File(b"/rules.range");
+    let _turn = turn();
+    let set = |id, kind, start, len| lock_range(FILE, Owner::Process(id), kind, Range { start, len }, false);
+    let free = |start| find_conflict(FILE, Owner::Process(102), READ_RANGE, Range { start, len: 1 }).is_none();
+    let all_free = || (0..8).map(free).collect::<Vec<_>>();
+    assert_eq!([set(101, WRITE_RANGE, 0, 8), set(101, UNLOCK_RANGE, 2, 2), set(101, READ_RANGE, 5, 1)], [Ok(()); 3]);
+    assert_eq!(all_free(), [false, false, true, true, false, true, false, false]);
+    assert_eq!(set(102, WRITE_RANGE, 5, 1), Err(Refusal::Taken));
+    assert_eq!([set(101, WRITE_RANGE, 2, 4), set(101, UNLOCK_RANGE, 8, -1)], [Ok(()); 2]);
+    let found = find_conflict(FILE, Owner::Process(102), READ_RANGE, Range { start: 3, len: 1 });
+    assert_eq!(found, Some((Owner::Process(101), WRITE_RANGE, Range { start: 0, len: 7 })));
+    assert_eq!(set(101, WRITE_RANGE, 2, -3), Err(Refusal::NoRange));
+    flock_release_pid(101);
+    assert_eq!(all_free(), [true; 8]);
 }
 
 #[test]

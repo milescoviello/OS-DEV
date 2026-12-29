@@ -6,7 +6,7 @@ use super::files::{APPEND, CLOSE_AT_EXEC, DO_NOT_WAIT, READ_AND_WRITE, SIGNALS_C
 use super::{Arguments, calls};
 use crate::descriptors::programs::{self as open_files, Sort, State, set_ends_at_exec, set_waits, sort};
 use crate::descriptors::{Refusal, transfer};
-use crate::ipc::file_lock::{self, Range};
+use crate::ipc::file_lock::{self, Owner, Place, READ_RANGE, Range, UNLOCK_RANGE, WRITE_RANGE};
 use crate::ipc::pipe::{self, NotResized};
 use crate::lock::with_interrupts;
 use crate::{storage, user};
@@ -157,12 +157,27 @@ pub fn set_flags(number: c_int, flags: u64) {
     }
 }
 
-fn start_of(number: c_int, path: &[u8], lock: &flock) -> Result<i64, Errno> {
+impl From<file_lock::Refusal> for Errno {
+    fn from(refusal: file_lock::Refusal) -> Self {
+        match refusal {
+            file_lock::Refusal::Taken => EAGAIN,
+            file_lock::Refusal::NoRoom => ENOLCK,
+            file_lock::Refusal::Interrupted => EINTR,
+            file_lock::Refusal::WaitsForItself => EDEADLK,
+            file_lock::Refusal::NoRange => EINVAL,
+        }
+    }
+}
+
+fn start_of(number: c_int, place: Place, lock: &flock) -> Result<i64, Errno> {
     const FROM_THE_END: i16 = 2;
     let base = match lock.l_whence {
         0 => Some(0),
         1 => open_files::seek(number, 0, FROM_HERE),
-        FROM_THE_END => crate::files::status(path, true).ok().map(|(status, _)| status.size.cast_signed()),
+        FROM_THE_END => match place {
+            Place::File(path) => crate::files::status(path, true).ok().map(|(status, _)| status.size.cast_signed()),
+            Place::Opening(_) => Some(0),
+        },
         _ => None,
     };
     base.and_then(|base| base.checked_add(lock.l_start)).filter(|&start| start >= 0).ok_or(EINVAL)
@@ -195,23 +210,37 @@ fn missing(number: c_int, otherwise: Errno) -> Errno {
     if sort(number).is_some() { otherwise } else { EBADF }
 }
 
-fn lock_range(a: &Arguments, only_asks: bool, waits: bool) -> Result<(), Errno> {
-    const UNLOCKED: i16 = 2;
+#[derive(Clone, Copy)]
+enum LockCommand {
+    Ask,
+    Set,
+    SetAndWait,
+}
+
+fn lock_range(a: &Arguments, command: LockCommand, is_of_opening: bool) -> Result<(), Errno> {
     let lock = a.read::<flock>(2)?;
-    let path = open_files::path_of(a.int(0)).ok_or_else(|| missing(a.int(0), EINVAL))?;
-    let (path, id) = (path.bytes(), a.process()?.id());
-    let range = Range { start: start_of(a.int(0), path, &lock)?, len: lock.l_len };
     let kind = lock.l_type.into();
-    if !only_asks {
-        return if file_lock::lock_range(path, id, kind, range, waits) { Ok(()) } else { Err(EAGAIN) };
+    let is_known = matches!(kind, READ_RANGE | WRITE_RANGE)
+        || kind == UNLOCK_RANGE && (is_of_opening || !matches!(command, LockCommand::Ask));
+    if !is_known || is_of_opening && lock.l_pid != 0 {
+        return Err(EINVAL);
     }
-    let found = match file_lock::find_conflict(path, id, kind, range) {
+    let file = open_files::lockable(a.int(0)).ok_or(EBADF)?;
+    let owner = if is_of_opening { file.owner() } else { Owner::Process(a.process()?.id()) };
+    let range = Range { start: start_of(a.int(0), file.place(), &lock)?, len: lock.l_len };
+    if !matches!(command, LockCommand::Ask) {
+        file.allows(kind).then_some(()).ok_or(EBADF)?;
+        let waits = matches!(command, LockCommand::SetAndWait);
+        return Ok(file_lock::lock_range(file.place(), owner, kind, range, waits)?);
+    }
+    let found = match file_lock::find_conflict(file.place(), owner, kind, range) {
         Some((owner, kind, Range { start, len })) => {
-            flock { l_type: kind as i16, l_pid: owner, l_start: start, l_len: len, ..lock }
+            let l_pid = if let Owner::Process(id) = owner { id } else { -1 };
+            flock { l_type: kind as i16, l_pid, l_start: start, l_len: len, l_whence: 0 }
         }
-        None => flock { l_type: UNLOCKED, ..lock },
+        None => flock { l_type: UNLOCK_RANGE as i16, ..lock },
     };
-    a.write(2, flock { l_whence: 0, ..found })
+    a.write(2, found)
 }
 
 fn flags(number: c_int) -> Result<c_int, Errno> {
@@ -287,18 +316,17 @@ fn control(a: &Arguments) -> Result<c_int, Errno> {
             let seals = open_files::seal(number, more).ok_or(EINVAL)?;
             Ok(if command == SEALS { seals.cast_signed() } else { 0 })
         }
-        5..=7 | 36..=38 => {
-            lock_range(a, matches!(command, 5 | 36), matches!(command, 7 | 38))?;
-            Ok(0)
-        }
+        5 | 36 => lock_range(a, LockCommand::Ask, command == 36).map(|()| 0),
+        6 | 37 => lock_range(a, LockCommand::Set, command == 37).map(|()| 0),
+        7 | 38 => lock_range(a, LockCommand::SetAndWait, command == 38).map(|()| 0),
         _ => open_files::control(number, command, a.signed(2)).ok_or_else(|| missing(number, EINVAL)),
     }
 }
 
 fn lock_file(a: &Arguments) -> Result<(), Errno> {
-    let path = open_files::path_of(a.int(0)).ok_or_else(|| missing(a.int(0), EINVAL))?;
-    let owner = open_files::lock_owner(a.int(0)).ok_or(EBADF)?;
-    if file_lock::lock_file(path.bytes(), owner, a.int(1)) { Ok(()) } else { Err(EAGAIN) }
+    let file = open_files::lockable(a.int(0)).ok_or(EBADF)?;
+    file_lock::is_whole_lock(a.int(1)).then_some(()).ok_or(EINVAL)?;
+    Ok(file_lock::lock_file(file.place(), file.owner(), a.int(1))?)
 }
 
 fn send_file(a: &Arguments) -> Result<i64, Errno> {

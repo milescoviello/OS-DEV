@@ -14,12 +14,13 @@ use crate::{descriptors, log, measure, render_node};
 
 const DISK: &[u8] = b"/disk2";
 
-const VARIABLES: [&[u8]; 31] = [
+const VARIABLES: [&[u8]; 32] = [
     b"PATH=/bin:/usr/bin",
     b"HOME=/root",
     b"TERM=xterm-256color",
     b"LD_LIBRARY_PATH=/usr/lib64:/lib64:/usr/lib/gcc/x86_64-pc-linux-gnu/15:/usr/lib64/binutils/x86_64-pc-linux-gnu/2.46.0",
     b"XDG_RUNTIME_DIR=/run",
+    b"XDG_SESSION_TYPE=wayland",
     b"WAYLAND_DISPLAY=wayland-0",
     b"GDK_BACKEND=wayland",
     b"EGL_PLATFORM=wayland",
@@ -143,6 +144,18 @@ fn is_on_disk(path: &[u8]) -> bool {
     path.strip_prefix(DISK).is_some_and(|rest| rest.is_empty() || rest.starts_with(b"/"))
 }
 
+/// Programs take the first variable with a name, so a wish has to replace the usual one.
+fn with_wishes<'a>(
+    usual: impl Iterator<Item = &'a [u8]>,
+    wishes: impl Iterator<Item = &'a Vec<u8>> + Clone,
+) -> Vec<&'a [u8]> {
+    fn name(variable: &[u8]) -> Option<&[u8]> {
+        variable.split(|&byte| byte == b'=').next()
+    }
+    let is_kept = |variable: &&[u8]| !wishes.clone().any(|wish| name(wish) == name(variable));
+    usual.filter(is_kept).chain(wishes.clone().map(Vec::as_slice)).collect()
+}
+
 fn start_linux(path: &[u8], arguments: &[&[u8]], argument: &[u8], caller: Caller) -> Option<Process> {
     let (for_all, for_next, wanted) = {
         let mut wishes = WISHES.lock();
@@ -162,8 +175,7 @@ fn start_linux(path: &[u8], arguments: &[&[u8]], argument: &[u8], caller: Caller
     let rest = if arguments.is_empty() && !argument.is_empty() { &only } else { arguments };
     let arguments: Vec<&[u8]> = [name].into_iter().chain(rest.iter().copied()).collect();
     let graphics = if render_node::buffer_layout().is_some() { WITH_GRAPHICS_CARD } else { WITHOUT_GRAPHICS_CARD };
-    let wishes = for_all.iter().chain(&for_next).map(Vec::as_slice);
-    let variables: Vec<&[u8]> = VARIABLES.into_iter().chain(graphics).chain(wishes).collect();
+    let variables = with_wishes(VARIABLES.into_iter().chain(graphics), for_all.iter().chain(&for_next));
 
     let file = File::open(path)?;
     let loaded = load::linux(&file, &Identity::ROOT, &arguments, &variables)?;
@@ -198,4 +210,16 @@ pub fn set_for_next(variable: &[u8]) {
 
 pub fn start_next_in(directory: &[u8]) {
     WISHES.lock().directory = Path::new(&[directory]).ok();
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_wish_replaces_the_usual_variable() {
+        let wishes = [&b"A=3"[..], b"C=4"].map(<[u8]>::to_vec);
+        let variables = with_wishes([&b"A=1"[..], b"AB=2"].into_iter(), wishes.iter());
+        assert_eq!(variables, [&b"AB=2"[..], b"A=3", b"C=4"]);
+    }
 }

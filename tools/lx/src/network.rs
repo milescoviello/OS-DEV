@@ -96,6 +96,9 @@ pub fn lxtcp(_: &[String]) -> i32 {
     let error = std::iter::repeat_with(|| client.write(&bytes)).find_map(Result::err).map(|error| error.kind());
     let is_soon = start.elapsed() < Duration::from_secs(1);
     report.check_eq((error, is_soon), (Some(WouldBlock), true), "a socket that does not wait says that nobody reads");
+    let nowhere = SocketAddr::from((Ipv4Addr::UNSPECIFIED, address.port()));
+    let reached = TcpStream::connect(nowhere).and_then(|stream| stream.peer_addr());
+    report.check_eq(reached.ok(), Some(address), "0.0.0.0 is this computer");
     report.finish()
 }
 

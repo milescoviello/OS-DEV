@@ -20,7 +20,7 @@ touch "$FILES/root/marks" "$FILES/root/numbers"
 FEATURES=^resize_inode,^dir_index,^ext_attr,^has_journal,^extent
 mke2fs -F -q -b 4096 -O $FEATURES -L work -d "$FILES/root" "$FILES/volume.img" 256M
 mke2fs -F -q -b 4096 -O $FEATURES -L other "$FILES/other.img" 16M
-truncate -s 280M "$FILES/stick.img"
+truncate -s 512M "$FILES/stick.img"
 printf 'label: dos\nstart=2048, size=32768, type=83\nstart=34816, type=83\n' | sfdisk -q "$FILES/stick.img"
 dd if="$FILES/other.img" of="$FILES/stick.img" bs=1M seek=1 conv=notrunc status=none
 dd if="$FILES/volume.img" of="$FILES/stick.img" bs=1M seek=17 conv=notrunc status=none
@@ -38,6 +38,12 @@ for bus in qemu-xhci usb-ehci qemu-xhci; do
     grep -a "^\[mark\]" "$LOG" | tr -d '\r' >> "$FILES/seen"
 done
 stop
+for place in "NVMe:-device nvme,serial=root,drive=stick" "an SD card:-device sdhci-pci -device sd-card,drive=stick"; do
+    # shellcheck disable=SC2086
+    boot "nodisk nonetdemo lxdesktop lxout root=work run=/usr/bin/bash,/mark.sh" 60 "\[mark\] start" \
+        -cpu max -m 1G -initrd "$DISK" -drive id=stick,file="$FILES/stick.img",format=raw,if=none ${place#*:}
+    expect "\[mark\] start 3, 60000 numbers, 0 wrong" "${place%%:*}: the same root there"
+done
 if printf '[mark] start %s\n' "0, 0 numbers, 0 wrong" "1, 60000 numbers, 0 wrong" "2, 60000 numbers, 0 wrong" |
     cmp -s - "$FILES/seen"; then
     echo "  ok: files are there after a restart"
@@ -53,4 +59,4 @@ fi
 
 boot "nodisk nonetdemo root=nowhere" 60 "launching the desktop" -m 1G -initrd "$DISK"
 expect "\[mount\] no volume has the name nowhere" "a name that is not there is said"
-finish "a root on a USB disk"
+finish "a root on a USB disk, NVMe and an SD card"

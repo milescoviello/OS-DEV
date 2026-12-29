@@ -61,6 +61,10 @@ fn all() -> impl Iterator<Item = Interface> {
 }
 
 impl Interface {
+    fn has_address(&self) -> bool {
+        self.address != Address::NONE
+    }
+
     fn request(&self, content: &[u8]) -> Request {
         let mut request = [0; REQUEST_SIZE];
         request[..self.name.len()].copy_from_slice(self.name);
@@ -93,7 +97,7 @@ fn list(a: &Arguments) -> Result<(), Errno> {
     let [room, start]: [u64; 2] = a.read(2)?;
     let room = room as u32 as usize / REQUEST_SIZE;
     let mut count = 0;
-    for interface in all() {
+    for interface in all().filter(Interface::has_address) {
         if start != 0 && count < room {
             let request = interface.request(&internet_address((interface.address, 0)));
             user::write(start + (count * REQUEST_SIZE) as u64, &request).then_some(()).ok_or(EFAULT)?;
@@ -116,5 +120,8 @@ pub fn control(a: &Arguments, request: u64) -> Result<(), Errno> {
     let index = u32::from_le_bytes([content[0], content[1], content[2], content[3]]);
     let is_it = |interface: &Interface| if request == NAME { interface.index == index } else { interface.name == name };
     let interface = all().find(is_it).ok_or(ENODEV)?;
+    if [ADDRESS, BROADCAST, MASK].contains(&request) && !interface.has_address() {
+        return Err(EADDRNOTAVAIL);
+    }
     a.write(2, interface.answer(request))
 }

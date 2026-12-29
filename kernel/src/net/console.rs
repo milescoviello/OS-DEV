@@ -223,7 +223,7 @@ pub fn serve_console() {
     if !cards::is_there() {
         return log!("[netcon] no supported NIC found — debug console unavailable");
     }
-    let source = if lease::get().is_some() { "DHCP lease" } else { "static/no-lease" };
+    let source = if lease::get().is_some() { "DHCP lease" } else { "no lease" };
     let own = settings(|settings| settings.own);
     log!("[netcon] debug console on tcp {own}:{PORT}  ({source}, mac {})", ShownMac(mac()));
     loop {

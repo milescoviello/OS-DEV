@@ -309,19 +309,18 @@ impl Machine {
             39 => {
                 let (mut s, mut at): ([c_int; 2], [c_long; 2]) = ([0; 2], [0; 2]);
                 let (start, length) = (c_long::from(a * 10), c_long::from(b * 10));
+                let (place, owner) = (Place::File(name), file_lock::Owner::Process(program));
                 match which {
-                    0 => {
-                        self.result(status(lock_file(name, program.into(), 1 << (len % 4) | (count & 4)).then_some(())))
-                    }
+                    0 => self.result(status(lock_file(place, owner, 1 << (len % 4) | (count & 4)).ok())),
                     1 | 2 => {
                         let range = Range { start, len: length };
-                        self.result(status(lock_range(name, program, count % 3, range, nb != 0).then_some(())));
+                        self.result(status(lock_range(place, owner, count % 3, range, nb != 0).ok()));
                     }
                     _ if len % 4 == 0 => flock_release_pid(program),
                     _ => {
-                        let found = find_conflict(name, program, count % 2, Range { start, len: length });
-                        if let Some((owner, kind, range)) = &found {
-                            (s, at) = ([*owner, *kind], [range.start, range.len]);
+                        let found = find_conflict(place, owner, count % 2, Range { start, len: length });
+                        if let Some((file_lock::Owner::Process(id), kind, range)) = &found {
+                            (s, at) = ([*id, *kind], [range.start, range.len]);
                         }
                         self.result(c_int::from(found.is_some()));
                     }

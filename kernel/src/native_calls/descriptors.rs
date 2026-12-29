@@ -3,7 +3,8 @@ use core::ffi::c_int;
 use super::{Arguments, calls};
 use crate::descriptors::programs as own;
 use crate::descriptors::{Refusal, code, transfer};
-use crate::ipc::{file_lock, named_pipe, terminal};
+use crate::ipc::file_lock::{self, Owner, Place};
+use crate::ipc::{named_pipe, terminal};
 use crate::lock::with_interrupts;
 use crate::processes::end_if_killed;
 use crate::signals::{self, settings::change_mask};
@@ -232,15 +233,17 @@ fn control(a: &Arguments) -> Option<i64> {
         return Some(own::control(number, command, a.signed(2))?.into());
     }
     let lock = a.read::<flock>(2)?;
-    let (path, id) = (own::path_of(number)?, a.process?.id());
+    let (path, owner) = (own::path_of(number)?, Owner::Process(a.process?.id()));
+    let place = Place::File(path.bytes());
     let (kind, range) = (lock.l_type.into(), file_lock::Range { start: lock.l_start, len: lock.l_len });
     if command != GET_LOCK {
-        let is_set = file_lock::lock_range(path.bytes(), id, kind, range, command == SET_LOCK_AND_WAIT);
-        return is_set.then_some(0);
+        let waits = command == SET_LOCK_AND_WAIT;
+        return file_lock::lock_range(place, owner, kind, range, waits).ok().map(|()| 0);
     }
-    let found = match file_lock::find_conflict(path.bytes(), id, kind, range) {
+    let found = match file_lock::find_conflict(place, owner, kind, range) {
         Some((owner, kind, range)) => {
-            flock { l_type: kind as i16, l_pid: owner, l_start: range.start, l_len: range.len, ..lock }
+            let l_pid = if let Owner::Process(id) = owner { id } else { -1 };
+            flock { l_type: kind as i16, l_pid, l_start: range.start, l_len: range.len, ..lock }
         }
         None => flock { l_type: UNLOCKED, ..lock },
     };

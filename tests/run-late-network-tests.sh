@@ -11,7 +11,7 @@ tell() { printf '%s\n' "$@" | socat - UNIX-CONNECT:"$FILES/monitor" >/dev/null 2
 ) &
 boot "netcon nodisk" 60 "\[netcon\] debug console" -S -monitor unix:"$FILES/monitor",server,nowait \
     -netdev user,id=net -device e1000,netdev=net,id=card
-expect "\[netcon\] debug console .*static/no-lease" "without a router, there is no address"
+expect "\[netcon\] debug console .*tcp 0\.0\.0\.0:.*no lease" "without a router, there is no address"
 expect_no "\[net\] lease:" "...and none is made up"
 tell "set_link card on"
 left=150
