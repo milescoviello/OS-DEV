@@ -46,7 +46,9 @@ const FRAMES_AT_ONCE: usize = 64;
 const MOST_LOOPING: usize = 1024;
 const MOST_ECHOES: usize = 16;
 const MOST_REQUESTS: usize = 64;
-const MOST_CONNECTIONS: usize = 256;
+const MOST_NOT_ACCEPTED: usize = 512;
+const MOST_CONNECTIONS: usize = 4096;
+const MOST_LINGERING: usize = 128;
 const REQUEST_MS: u64 = 2000;
 const ABANDONED_MS: u64 = 30_000;
 const SERVICE_MS: u64 = 100;
@@ -324,6 +326,7 @@ impl Network {
         ends_at: Option<u64>,
         start: impl FnOnce(&mut dyn FnMut(&Segment)) -> Connection,
     ) -> Option<&mut Entry> {
+        self.forget_oldest_that_lingers();
         if self.connections.len() >= MOST_CONNECTIONS || self.connections.try_reserve(1).is_err() {
             return None;
         }
@@ -334,12 +337,25 @@ impl Network {
         self.connections.last_mut()
     }
 
+    /// Each segment is compared with every connection, and a server with short ones leaves thousands of these behind.
+    fn forget_oldest_that_lingers(&mut self) {
+        let lingers = |entry: &&Entry| entry.is_closed && entry.connection.is_lingering();
+        if self.connections.iter().filter(lingers).count() >= MOST_LINGERING
+            && let Some(oldest) = self.connections.iter().position(|entry| lingers(&entry))
+        {
+            self.connections.remove(oldest);
+        }
+    }
+
     fn ask_for_connection(&mut self, route: Route, port: u16, now: u64) -> Option<u32> {
         const FIRST_PORT: u16 = 40_000;
         const PORTS: u16 = 0x4000;
-        let is_used = |own_port: &u16| self.connections.iter().any(|entry| entry.own_port == *own_port);
+        let is_used = |own_port: &u16| {
+            self.listeners.contains(own_port) || self.connections.iter().any(|entry| entry.own_port == *own_port)
+        };
         let start = random_number() as u16 % PORTS;
-        let own_port = (0..PORTS).map(|step| FIRST_PORT + (start + step) % PORTS).find(|port| !is_used(port))?;
+        let own_port =
+            (0..PORTS).map(|step| FIRST_PORT + (start + step) % PORTS).find(|own| own != &port && !is_used(own))?;
         let first = Sequence(random_number());
         // `Stream::keep` takes its end back. A task that is stopped before that never closes it.
         let entry = self.add_connection(route, own_port, port, Some(now + ABANDONED_MS), |mut send| {
@@ -352,7 +368,7 @@ impl Network {
     fn answer_for_listener(&mut self, route: Route, asked: &Segment, now: u64) {
         let (own_port, first) = (asked.to_port, Sequence(random_number()));
         let waiting = self.connections.iter().filter(|entry| !entry.is_accepted && entry.own_port == own_port);
-        if waiting.count() >= MOST_REQUESTS {
+        if waiting.count() >= MOST_NOT_ACCEPTED {
             return;
         }
         let answer = |mut send: &mut dyn FnMut(&Segment)| Connection::answer(asked, first, now, &mut send);

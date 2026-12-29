@@ -37,10 +37,15 @@ fn check() -> Result<(), &'static str> {
 }
 
 fn check_that_places_come_back() -> Result<(), &'static str> {
-    for _ in 0..2 * MOST {
+    // Each place keeps its page table for good, so the test uses few of them.
+    const PLACES: usize = 64;
+    for number in 0..2 * MOST {
         let file = File::new(b"self-test").ok_or("the places of ended files do not come back")?;
         file.write(0, &[1]).ok_or("no memory for a small file")?;
         file.release();
+        if number % PLACES == 0 {
+            end_all();
+        }
     }
     Ok(())
 }

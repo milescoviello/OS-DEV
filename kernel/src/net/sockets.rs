@@ -13,7 +13,7 @@ use abi::{
     SO_KEEPALIVE, SO_RCVTIMEO, SO_REUSEADDR, SOL_SOCKET, TCP_NODELAY,
 };
 
-const MOST: usize = 64;
+const MOST: usize = 2048;
 const USUAL_WAIT_MS: c_int = 3000;
 const LONGEST_WAIT_MS: u64 = 300_000;
 pub const ROOM_TO_RECEIVE: usize = 16 * 1024;

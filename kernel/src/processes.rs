@@ -47,7 +47,7 @@ pub use screen::has_picture;
 pub use start::{from_file as start_from_file, linux_for as run_linux};
 
 pub const MOST: usize = 256;
-const MOST_THREADS: usize = 192;
+const MOST_THREADS: usize = 512;
 const FIRST_ID: c_int = 100;
 
 /// A process goes through these in order, and only one CPU gets to do each step.

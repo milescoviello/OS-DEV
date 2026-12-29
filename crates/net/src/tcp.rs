@@ -200,6 +200,10 @@ impl Connection {
         }
     }
 
+    pub fn is_lingering(&self) -> bool {
+        matches!(self.stage, Stage::Lingering { .. })
+    }
+
     pub fn is_over(&self) -> bool {
         matches!(self.stage, Stage::Over(_))
     }

@@ -11,7 +11,7 @@ use crate::memory::frames::{self, Frame};
 use crate::memory::tables::{self, NO_EXECUTE, WRITABLE};
 use crate::memory::{PAGE, flush};
 
-const MOST: usize = 256;
+const MOST: usize = 2048;
 const LARGEST: u64 = 16 << 20;
 const LONGEST_NAME: usize = 63;
 const PAGES_AT_ONCE: usize = 128;

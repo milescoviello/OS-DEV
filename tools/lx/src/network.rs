@@ -61,6 +61,21 @@ pub fn lxport(_: &[String]) -> i32 {
     report.finish()
 }
 
+fn check_many(report: &mut Report) {
+    let server = TcpListener::bind("127.0.0.1:0").expect("a server");
+    let address = server.local_addr().expect("getsockname");
+    let start = Instant::now();
+    let short = (0..600).filter(|_| TcpStream::connect(address).is_ok() && server.accept().is_ok()).count();
+    report.check(
+        short == 600 && start.elapsed() < Duration::from_secs(4),
+        format_args!("600 short connections: {short}"),
+    );
+    let start = Instant::now();
+    let waiting: Vec<_> = (0..120).filter_map(|_| TcpStream::connect(address).ok()).collect();
+    let is_soon = start.elapsed() < Duration::from_secs(1);
+    report.check_eq((waiting.len(), is_soon), (120, true), "120 connect before the server accepts one");
+}
+
 /// Everything one end sends arrives before its end, and the other way stays open.
 pub fn lxtcp(_: &[String]) -> i32 {
     const LEN: usize = 16 << 20;
@@ -99,6 +114,7 @@ pub fn lxtcp(_: &[String]) -> i32 {
     let nowhere = SocketAddr::from((Ipv4Addr::UNSPECIFIED, address.port()));
     let reached = TcpStream::connect(nowhere).and_then(|stream| stream.peer_addr());
     report.check_eq(reached.ok(), Some(address), "0.0.0.0 is this computer");
+    check_many(&mut report);
     report.finish()
 }
 

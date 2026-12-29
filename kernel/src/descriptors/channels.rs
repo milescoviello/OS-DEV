@@ -3,7 +3,8 @@ use core::fmt::{self, Write};
 
 use super::epoll;
 use super::kinds::{Caller, FAILED, File, HAS_FAILED, HUNG_UP, Kind, NoCount, Refusal, Step};
-use crate::ipc::{pipe, terminal, watch};
+use crate::files::{binds, watch};
+use crate::ipc::{pipe, terminal};
 use crate::processes::Process;
 use crate::signals::{self, BROKEN_PIPE, READS_BEHIND, WRITES_BEHIND};
 
@@ -177,8 +178,8 @@ impl Watches {
         watch::new().map(Self)
     }
 
-    pub fn add(&self, path: &[u8], mask: u32) -> Option<c_int> {
-        watch::add(self.0, path, mask)
+    pub fn add(&self, path: &[u8], mask: u32) -> Option<Result<c_int, watch::Refused>> {
+        watch::add(self.0, binds::resolve(path).ok()?.bytes(), mask)
     }
 
     pub fn remove(&self, id: c_int) -> Option<()> {
@@ -193,11 +194,12 @@ impl Drop for Watches {
 }
 
 impl File for Watches {
-    fn read(&self, _: Caller, out: &mut [u8]) -> Step {
-        const LOOK_AGAIN_MS: u64 = 10;
-        match watch::read(self.0, out) {
-            Some(0) => Step::LookAgain { after_ms: LOOK_AGAIN_MS },
-            len => Step::Done(len.ok_or(Refusal::Failed)),
+    fn read(&self, by: Caller, out: &mut [u8]) -> Step {
+        match watch::read(self.0, out, by.wait) {
+            Some(watch::Taken::Bytes(len)) => Step::Done(Ok(len)),
+            Some(watch::Taken::Nothing) => Step::Blocked { moved: 0 },
+            Some(watch::Taken::NoRoom) => Step::Done(Err(Refusal::NotPossible)),
+            None => FAILED,
         }
     }
 

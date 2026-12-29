@@ -1,7 +1,6 @@
 use core::ffi::{CStr, c_int};
 use core::fmt::{self, Write};
 
-use crate::ipc::watch;
 use crate::lock::Lock;
 
 const CALLS: usize = 128;
@@ -105,5 +104,4 @@ pub fn add(program: c_int, name: &[u8], arguments: [u64; 3], result: u64) {
 
 pub fn file_changed(operation: u8, path: &CStr) {
     FILES_CHANGED.lock().add(Change { operation, path: cut(path.to_bytes()) });
-    watch::note(operation, path.to_bytes());
 }

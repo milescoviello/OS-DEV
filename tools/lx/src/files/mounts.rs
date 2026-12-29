@@ -1,7 +1,8 @@
 use std::ffi::CString;
-use std::fs::{File, create_dir_all, read, read_dir, read_to_string, remove_dir_all, write};
+use std::fs::{File, create_dir_all, metadata, read, read_dir, read_to_string, remove_dir_all, write};
 use std::io::Read;
 use std::os::fd::AsRawFd;
+use std::os::unix::fs::MetadataExt;
 use std::path::Path;
 
 use crate::linux::Ending::Exit;
@@ -99,6 +100,13 @@ pub fn lxmount(_: &[String]) -> i32 {
         return 0;
     }
     unmount(PLACE).expect("umount2");
+    let places = ["/proc", "/dev", "/dev/shm", "/tmp", "/usr"];
+    let volume = |path: &str| metadata(path).map(|directory| directory.dev()).ok();
+    report.check_eq(
+        places.map(is_listed),
+        places.map(|path| volume(path) != volume("/")),
+        "the list has what is mounted",
+    );
     check_directories(&mut report);
     check_own_mounts(&mut report);
     let disks = read_dir("/sys/block").into_iter().flatten().flatten();

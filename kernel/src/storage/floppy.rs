@@ -73,7 +73,7 @@ struct Page(UnsafeCell<[u8; PAGE as usize]>);
 unsafe impl Sync for Page {}
 
 /// The DMA controller only reaches the first 16 MiB, and the linker script puts this section there.
-#[unsafe(link_section = ".lowbss")]
+#[unsafe(link_section = ".low")]
 static DATA: Page = Page(UnsafeCell::new([0; PAGE as usize]));
 
 struct Floppy {

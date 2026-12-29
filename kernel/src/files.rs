@@ -10,6 +10,8 @@ mod services;
 pub mod shared_pages;
 mod snapshots;
 pub mod system;
+pub mod volumes;
+pub mod watch;
 
 use core::ffi::{c_int, c_long};
 
@@ -216,19 +218,56 @@ impl<'a> Entry<'a> {
     }
 }
 
+#[derive(Clone, Copy)]
+enum Change {
+    Content,
+    Facts,
+    Made,
+    MadeLink,
+    MadeDirectory,
+    Removed { is_directory: bool },
+}
+
+impl Change {
+    fn letter(self) -> u8 {
+        match self {
+            Self::Content | Self::Facts | Self::Made => b'w',
+            Self::MadeLink => b'l',
+            Self::MadeDirectory => b'm',
+            Self::Removed { .. } => b'd',
+        }
+    }
+
+    fn told(self) -> u32 {
+        match self {
+            Self::Content => watch::WRITTEN,
+            Self::Facts => watch::FACTS_CHANGED,
+            Self::Made | Self::MadeLink => watch::MADE,
+            Self::MadeDirectory => watch::MADE | watch::IS_DIRECTORY,
+            Self::Removed { is_directory: true } => watch::REMOVED | watch::IS_DIRECTORY,
+            Self::Removed { is_directory: false } => watch::REMOVED,
+        }
+    }
+}
+
 fn on<T>(name: &[u8], run: impl FnOnce(&dyn FileSystem, &Path) -> Result<T>) -> Result<T> {
     let (system, path) = directory::find(&binds::resolve(name)?)?;
     run(system, &path)
 }
 
-fn change<T>(name: &[u8], kind: u8, run: impl FnOnce(&dyn FileSystem, &Path) -> Result<T>) -> Result<T> {
+fn change<T>(name: &[u8], kind: Change, run: impl FnOnce(&dyn FileSystem, &Path) -> Result<T>) -> Result<T> {
     let name = binds::resolve(name)?;
     let (system, path) = directory::find(&name)?;
     let result = run(system, &path);
     if result.is_ok() && system.keeps_files() {
-        trace::file_changed(kind, name.as_c());
+        trace::file_changed(kind.letter(), name.as_c());
+        watch::tell(kind.told(), name.bytes());
     }
     result
+}
+
+fn is_directory(name: &[u8]) -> bool {
+    status(name, false).is_ok_and(|(status, _)| status.is_directory())
 }
 
 fn change_both(
@@ -236,7 +275,7 @@ fn change_both(
     new: &[u8],
     kind: u8,
     run: impl FnOnce(&dyn FileSystem, &Path, &Path) -> Result<()>,
-) -> Result<()> {
+) -> Result<(Path, Path)> {
     let (name, new) = (binds::resolve(name)?, binds::resolve(new)?);
     let ((system, path), (new_system, new_path)) = (directory::find(&name)?, directory::find(&new)?);
     if !core::ptr::addr_eq(system, new_system) {
@@ -244,7 +283,7 @@ fn change_both(
     }
     run(system, &path, &new_path)?;
     trace::file_changed(kind, new.as_c());
-    Ok(())
+    Ok((name, new))
 }
 
 fn on_target<T>(name: &[u8], run: impl FnOnce(&dyn FileSystem, &Path) -> Result<T>) -> Result<T> {
@@ -268,7 +307,13 @@ pub fn read_once(name: &[u8], out: &mut [u8]) -> Result<usize> {
 }
 
 pub fn write(name: &[u8], data: &[u8]) -> Result<usize> {
-    change(name, b'w', |system, path| system.write(path, data))
+    let is_new = watch::is_anything_wanted() && status(name, true).is_err();
+    let len =
+        change(name, if is_new { Change::Made } else { Change::Content }, |system, path| system.write(path, data))?;
+    if is_new && !data.is_empty() {
+        watch::tell(watch::WRITTEN, binds::resolve(name)?.bytes());
+    }
+    Ok(len)
 }
 
 pub fn write_at(name: &[u8], offset: u64, data: &[u8]) -> Result<usize> {
@@ -276,11 +321,11 @@ pub fn write_at(name: &[u8], offset: u64, data: &[u8]) -> Result<usize> {
 }
 
 pub fn resize(name: &[u8], size: u64) -> Result<()> {
-    change(name, b'w', |system, path| system.resize(path, size))
+    change(name, Change::Content, |system, path| system.resize(path, size))
 }
 
 pub fn set_times(name: &[u8], read: Option<u32>, modified: Option<u32>) -> Result<()> {
-    change(name, b'w', |system, path| system.set_times(path, read, modified))
+    change(name, Change::Facts, |system, path| system.set_times(path, read, modified))
 }
 
 pub fn seek(name: &[u8], from: u64, to_hole: bool) -> Option<u64> {
@@ -294,7 +339,17 @@ pub fn seek(name: &[u8], from: u64, to_hole: bool) -> Option<u64> {
 }
 
 pub fn remove(name: &[u8]) -> Result<()> {
-    change(name, b'd', |system, path| system.remove(path))
+    if !watch::is_anything_wanted() {
+        return change(name, Change::Removed { is_directory: false }, |system, path| system.remove(path));
+    }
+    let (is_directory, is_open) = (is_directory(name), open_path::is_in_use(name));
+    change(name, Change::Removed { is_directory }, |system, path| system.remove(path))?;
+    let name = binds::resolve(name)?;
+    watch::tell_itself(watch::FACTS_CHANGED, name.bytes());
+    if !is_open {
+        watch::tell_gone(name.bytes());
+    }
+    Ok(())
 }
 
 pub fn status(name: &[u8], follows: bool) -> Result<(Status, Path)> {
@@ -314,19 +369,19 @@ pub fn list(name: &[u8], show: &mut dyn FnMut(&Entry) -> bool) -> Result<()> {
 }
 
 pub fn make_directory(name: &[u8]) -> Result<()> {
-    change(name, b'm', |system, path| system.make_directory(path))
+    change(name, Change::MadeDirectory, |system, path| system.make_directory(path))
 }
 
 pub fn make_link(name: &[u8], target: &[u8]) -> Result<()> {
-    change(name, b'l', |system, path| system.make_link(path, target))
+    change(name, Change::MadeLink, |system, path| system.make_link(path, target))
 }
 
 pub fn make_socket(name: &[u8]) -> Result<()> {
-    change(name, b'c', |system, path| system.make_socket(path))
+    change(name, Change::Made, |system, path| system.make_socket(path))
 }
 
 pub fn make_pipe(name: &[u8]) -> Result<()> {
-    change(name, b'c', |system, path| system.make_pipe(path))
+    change(name, Change::Made, |system, path| system.make_pipe(path))
 }
 
 pub fn read_link(name: &[u8], out: &mut [u8]) -> Result<usize> {
@@ -334,12 +389,19 @@ pub fn read_link(name: &[u8], out: &mut [u8]) -> Result<usize> {
 }
 
 pub fn add_name(name: &[u8], new: &[u8]) -> Result<()> {
-    change_both(name, new, b'l', |system, path, new| system.add_name(path, new))
+    let (name, new) = change_both(name, new, b'l', |system, path, new| system.add_name(path, new))?;
+    watch::tell_itself(watch::FACTS_CHANGED, name.bytes());
+    watch::tell(watch::MADE, new.bytes());
+    Ok(())
 }
 
 pub fn rename(name: &[u8], new: &[u8], flags: c_int) -> Result<()> {
     let place = open_path::place_of(name);
-    change_both(name, new, b'r', |system, path, new| system.rename(path, new, flags))?;
+    let is_watched = watch::is_anything_wanted();
+    let (is_directory, has_replaced) = (is_watched && is_directory(name), is_watched && status(new, false).is_ok());
+    let (from, to) = change_both(name, new, b'r', |system, path, new| system.rename(path, new, flags))?;
+    let flag = if is_directory { watch::IS_DIRECTORY } else { 0 };
+    watch::tell_moved(from.bytes(), to.bytes(), flag, has_replaced);
     if let (Some(place), Ok(new)) = (place, Path::new(&[new])) {
         open_path::has_new_name(place, &new);
     }
@@ -347,17 +409,17 @@ pub fn rename(name: &[u8], new: &[u8], flags: c_int) -> Result<()> {
 }
 
 pub fn set_permissions(name: &[u8], permissions: u16) -> Result<()> {
-    change(name, b'w', |system, path| system.set_permissions(path, permissions))
+    change(name, Change::Facts, |system, path| system.set_permissions(path, permissions))
 }
 
 /// A negative number leaves that owner as it is.
 pub fn set_owner(name: &[u8], user: c_long, group: c_long) -> Result<()> {
     let (user, group) = (unless_negative(user), unless_negative(group));
-    change(name, b'w', |system, path| system.set_owner(path, user, group))
+    change(name, Change::Facts, |system, path| system.set_owner(path, user, group))
 }
 
 pub fn punch(name: &[u8], offset: u64, len: u64) -> Result<i64> {
-    change(name, b'w', |system, path| system.punch(path, offset, len)).map(i64::from)
+    change(name, Change::Content, |system, path| system.punch(path, offset, len)).map(i64::from)
 }
 
 pub fn attribute(name: &[u8], attribute: &[u8], out: &mut [u8]) -> Result<usize> {
@@ -369,11 +431,11 @@ pub fn list_attributes(name: &[u8], out: &mut [u8]) -> Result<usize> {
 }
 
 pub fn set_attribute(name: &[u8], attribute: &[u8], value: &[u8]) -> Result<usize> {
-    change(name, b'w', |system, path| system.set_attribute(path, attribute, Some(value))).map(|()| value.len())
+    change(name, Change::Facts, |system, path| system.set_attribute(path, attribute, Some(value))).map(|()| value.len())
 }
 
 pub fn remove_attribute(name: &[u8], attribute: &[u8]) -> Result<()> {
-    change(name, b'w', |system, path| system.set_attribute(path, attribute, None))
+    change(name, Change::Facts, |system, path| system.set_attribute(path, attribute, None))
 }
 
 /// Files that nothing waits for are always ready, even when they are not there.

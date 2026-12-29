@@ -12,7 +12,7 @@ use super::semaphore::*;
 use super::socket::*;
 use super::system_v::*;
 use super::terminal::*;
-use super::{board, file_lock, named_pipe, pipe, queue, semaphore, socket, system_v, terminal, watch};
+use super::{board, file_lock, named_pipe, pipe, queue, semaphore, socket, system_v, terminal};
 use crate::descriptors::{Step, programs::read_terminal, wait_until_done};
 use crate::processes::{self, Process};
 use crate::signals::Signal;
@@ -286,26 +286,6 @@ impl Machine {
                 let create = if which != 0 { 0x200 } else { 0 };
                 self.result(if nb != 0 { shmget(a + 1, size, create) } else { shmctl(a, which) });
             }
-            38 => {
-                match (which, nb) {
-                    (0, 0) => {
-                        let id = watch::add(index, name, len as u32);
-                        self.result(id.unwrap_or(-1));
-                    }
-                    (0, _) => self.result(or_failed(watch::new())),
-                    (1, _) => self.result(status(watch::remove(index, b))),
-                    (2, _) => watch::note(b"wdmrlx"[(a + 1) as usize], b"/run/a/file"),
-                    (_, 0) if len % 3 == 0 => watch::end(index),
-                    (_, 0) => {}
-                    _ => {
-                        let read = watch::read(index, &mut self.out[..len]);
-                        self.read(or_failed(read));
-                    }
-                }
-                let waiting = watch::unread(index);
-                self.result(waiting.is_some_and(|len| len > 0));
-                self.result(or_failed(waiting));
-            }
             39 => {
                 let (mut s, mut at): ([c_int; 2], [c_long; 2]) = ([0; 2], [0; 2]);
                 let (start, length) = (c_long::from(a * 10), c_long::from(b * 10));
@@ -428,7 +408,6 @@ fn give_everything_back() {
             pipe::close_end(number as usize, false);
             pipe::close_end(number as usize, true);
         }
-        watch::end(number as usize);
         unix_unlisten(number);
         semctl(number, 0, REMOVE, 0);
         msgctl(number, REMOVE);

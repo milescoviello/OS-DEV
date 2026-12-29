@@ -1,6 +1,6 @@
 use super::errors::{EBADF, ENOENT, Errno};
 use crate::descriptors::programs::{self as open_files, Sort};
-use crate::files;
+use crate::files::{self, volumes};
 use crate::ipc::terminal;
 use crate::native_calls::Plain;
 use crate::processes::capabilities::Capability::IgnorePermissions;
@@ -15,7 +15,7 @@ const DISK_NODE: u32 = 0o060_000;
 const PIPE: u32 = 0o010_000;
 const PERMISSIONS: u32 = 0o7777;
 
-const DISK: [u32; 2] = [8, 1];
+const NO_DISK: [u32; 2] = [0, 14];
 const BLOCK: u64 = 4096;
 const SECTOR: u64 = 512;
 
@@ -27,6 +27,7 @@ pub struct Status {
     inode: u64,
     modified: u64,
     device: u64,
+    disk: [u32; 2],
     block: u64,
     owners: [u32; 2],
     sectors: Option<u32>,
@@ -86,7 +87,18 @@ const fn device_number([major, minor]: [u32; 2]) -> u64 {
 
 impl Status {
     const fn made_up(mode: u32, inode: u64) -> Self {
-        Self { mode, links: 1, size: 0, inode, modified: 0, device: 0, block: BLOCK, owners: [0; 2], sectors: None }
+        Self {
+            mode,
+            links: 1,
+            size: 0,
+            inode,
+            modified: 0,
+            device: 0,
+            disk: NO_DISK,
+            block: BLOCK,
+            owners: [0; 2],
+            sectors: None,
+        }
     }
 
     pub fn allows(&self, who: &Identity, wanted: u32) -> bool {
@@ -130,6 +142,7 @@ impl Status {
             inode: files::inode_of(&found, &name).into(),
             modified: found.modified,
             device: found.device,
+            disk: volumes::number_of(name.bytes()),
             block: BLOCK,
             owners: [found.user, found.group].map(u32::from),
             sectors: found.sectors,
@@ -210,7 +223,7 @@ impl Status {
 
     pub fn stat(&self) -> Stat {
         Stat {
-            disk: device_number(DISK),
+            disk: device_number(self.disk),
             inode: self.inode,
             links: self.links,
             mode: self.mode,
@@ -243,7 +256,7 @@ impl Status {
             known_attributes: 0,
             read_created_changed_modified: [[self.modified, 0]; 4],
             device: [(self.device >> 8) as u32, (self.device & 0xFF) as u32],
-            disk: DISK,
+            disk: self.disk,
             unused_at_the_end: [0; 14],
         }
     }
@@ -265,11 +278,11 @@ mod tests {
         // SAFETY: both are numbers without gaps.
         let (stat, statx) =
             unsafe { (core::mem::transmute::<Stat, [u64; 18]>(stat), core::mem::transmute::<Statx, [u64; 32]>(statx)) };
-        assert_eq!(stat[..11], [0x801, 9, 1, 0o100_644, 0, 226 << 8 | 128, 1000, 4096, 2, 77, 0]);
+        assert_eq!(stat[..11], [14, 9, 1, 0o100_644, 0, 226 << 8 | 128, 1000, 4096, 2, 77, 0]);
         assert_eq!((stat[11], stat[13]), (77, 77));
         assert_eq!((statx[2], statx[3]), (1, 0o100_644 << 32));
         assert_eq!((statx[4], statx[5], statx[6]), (9, 1000, 2));
         assert_eq!([statx[8], statx[10], statx[12], statx[14]], [77; 4]);
-        assert_eq!((statx[16], statx[17]), (128 << 32 | 226, 1 << 32 | 8));
+        assert_eq!((statx[16], statx[17]), (128 << 32 | 226, 14 << 32));
     }
 }

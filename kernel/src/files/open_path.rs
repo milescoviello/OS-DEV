@@ -3,7 +3,7 @@ use core::ops::Deref;
 
 use disk::ext2;
 
-use super::{Path, binds, directory};
+use super::{Path, binds, directory, watch};
 use crate::lock::Lock;
 use crate::log;
 use crate::storage::mount;
@@ -36,6 +36,10 @@ pub fn is_open(mount: u32, inode: u32) -> bool {
     let mut open = OPEN.lock();
     let found = open.iter_mut().find(|file| file.place == place);
     found.map(|file| file.lost_its_name = true).is_some()
+}
+
+pub fn is_in_use(name: &[u8]) -> bool {
+    place_of(name).is_some_and(|place| OPEN.lock().iter().any(|file| file.place == place))
 }
 
 pub fn place_of(name: &[u8]) -> Option<Place> {
@@ -114,7 +118,15 @@ impl Drop for OpenPath {
         let mut open = OPEN.lock();
         let Some(index) = open.iter().position(|file| file.place == place) else { return };
         open[index].users -= 1;
-        if open[index].users == 0 && open.swap_remove(index).lost_its_name {
+        if open[index].users > 0 {
+            return;
+        }
+        let file = open.swap_remove(index);
+        drop(open);
+        if file.lost_its_name {
+            if let Ok(name) = binds::resolve(file.name.bytes()) {
+                watch::tell_gone(name.bytes());
+            }
             let mut to_delete = TO_DELETE.lock();
             if to_delete.try_reserve(1).is_ok() {
                 to_delete.push(place);

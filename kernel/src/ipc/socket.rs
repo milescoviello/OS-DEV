@@ -14,8 +14,8 @@ use crate::processes::Process;
 use crate::task::Task;
 use crate::wait::{Wait, Waiters, wait_until_signal};
 
-const LISTENERS: usize = 32;
-const CONNECTIONS: usize = 128;
+const LISTENERS: usize = 256;
+const CONNECTIONS: usize = 1024;
 pub const ROOM: usize = 65535;
 const MOST_FILES: usize = 1024;
 const STOP_WRITING: c_int = 1;
