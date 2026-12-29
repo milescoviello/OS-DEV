@@ -29,6 +29,7 @@ use crate::once::Once;
 use crate::task;
 use driver::Driver;
 
+const AROUND: usize = 32;
 const MOST_DEVICES: usize = 12;
 /// As much as one DMA buffer of a driver holds.
 pub const MOST_AT_ONCE: usize = 256;
@@ -152,6 +153,19 @@ impl Device {
         Some(())
     }
 
+    /// A USB stick needs 380 us for all of these and 260 us for a quarter, and who reads a table goes on to its neighbours.
+    fn read_with_neighbours(&self, first: u64, out: &mut [u8]) -> Option<()> {
+        static ROOM: TaskLock<[Sector; 2 * AROUND]> = TaskLock::new([[0; SECTOR]; 2 * AROUND]);
+        let end = first.checked_add((out.len() / SECTOR) as u64)?.checked_next_multiple_of(AROUND as u64)?;
+        let start = first - first % AROUND as u64;
+        let mut room = ROOM.lock();
+        let room = room.get_mut(..(end - start) as usize)?.as_flattened_mut();
+        self.read_batch(start, room)?;
+        cache::keep_read(self.cache_owner(), start, room);
+        out.copy_from_slice(room[(first - start) as usize * SECTOR..].get(..out.len())?);
+        Some(())
+    }
+
     fn read(&self, first: u64, out: &mut [u8]) -> Option<()> {
         if self.has_own_cache() {
             self.read_in_batches(first, out, |_, _| {})?;
@@ -159,10 +173,12 @@ impl Device {
             let _turn = self.turn.lock();
             let owner = self.cache_owner();
             let known = cache::copy_known(owner, first, out);
-            let rest = &mut out[known * SECTOR..];
-            self.read_in_batches(first + known as u64, rest, |first, batch| {
-                cache::keep_read(owner, first, batch);
-            })?;
+            let (first, rest) = (first + known as u64, &mut out[known * SECTOR..]);
+            // Whoever had the turn before can have brought all of it.
+            let has_neighbours = !rest.is_empty() && rest.len() < AROUND * SECTOR;
+            if !has_neighbours || self.read_with_neighbours(first, rest).is_none() {
+                self.read_in_batches(first, rest, |first, batch| cache::keep_read(owner, first, batch))?;
+            }
         }
         self.shown.reads.fetch_add(1, Relaxed);
         self.shown.sectors_read.fetch_add((out.len() / SECTOR) as u64, Relaxed);
@@ -255,6 +271,17 @@ impl Device {
 /// The caller holds no `Lock`.
 pub fn flush_all() -> bool {
     with_interrupts(|| devices().filter(|device| device.flush().is_none()).count() == 0)
+}
+
+pub fn drop_caches(drops_content: bool, drops_names: bool) {
+    if drops_content {
+        flush_all();
+        crate::files::shared_pages::make_room(|| false);
+        cache::forget_all();
+    }
+    if drops_names {
+        known_names::forget_all();
+    }
 }
 
 pub fn flush_regularly() {

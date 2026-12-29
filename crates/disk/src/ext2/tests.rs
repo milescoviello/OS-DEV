@@ -1,6 +1,6 @@
 extern crate std;
 
-use core::cell::RefCell;
+use core::cell::{Cell, RefCell};
 use std::collections::{BTreeMap, HashMap};
 use std::format;
 use std::string::String;
@@ -429,6 +429,52 @@ fn changes_leave_the_recorded_disk() {
         recording.finish();
     }
     assert!(REMEMBERED.0.lock().unwrap().len() > 100);
+}
+
+struct Counted<'a> {
+    disk: &'a SparseDisk,
+    reads: Cell<usize>,
+}
+
+impl Disk for Counted<'_> {
+    fn read(&self, first: u64, out: &mut [u8]) -> Option<()> {
+        self.reads.set(self.reads.get() + 1);
+        self.disk.read(first, out)
+    }
+
+    fn write(&self, first: u64, data: &[u8]) -> Option<()> {
+        self.disk.write(first, data)
+    }
+}
+
+#[test]
+fn full_groups_are_looked_at_only_once() {
+    const FULL: u32 = 60;
+    let shape = Shape {
+        block_size: 4096,
+        inode_size: 256,
+        has_extents: false,
+        blocks: 2_200_000,
+        blocks_per_group: 32_768,
+        inodes_per_group: 1024,
+        full_groups: FULL,
+    };
+    let disk = SparseDisk::default();
+    shape.format(&disk);
+    let counted = Counted { disk: &disk, reads: Cell::new(0) };
+    let volume = Volume::open(&counted, 0).unwrap();
+    let reads_for = |name: &[u8]| {
+        let before = counted.reads.get();
+        volume.write_file(name, &[1; 5000], NOW).unwrap();
+        counted.reads.get() - before
+    };
+    let (first, second) = (reads_for(b"first"), reads_for(b"second"));
+    assert!(first > FULL as usize && second < FULL as usize, "{first} reads, and then {second}");
+    volume.remove(b"first", NOW).unwrap();
+    let place = |name: &[u8]| volume.find(name).unwrap().number;
+    let second = place(b"second");
+    volume.write_file(b"third", &[1; 5000], NOW).unwrap();
+    assert!(place(b"third").get() < second.get(), "what was given back is used first");
 }
 
 /// Where the C carried on with what it could not read, an error may take the place of its answer.

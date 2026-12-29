@@ -1,5 +1,6 @@
 mod answers;
 mod changes;
+mod cold;
 mod directories;
 mod jobs;
 mod local;
@@ -14,6 +15,7 @@ mod watchers;
 
 pub use answers::lxanswers;
 pub use changes::*;
+pub use cold::lxcold;
 pub use directories::*;
 pub use jobs::*;
 pub use local::*;

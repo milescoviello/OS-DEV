@@ -35,17 +35,20 @@ impl Region {
     }
 
     pub fn read(&self, offset: u64, out: &mut [u8]) -> Option<usize> {
-        const PART: usize = 8 * SECTOR as usize;
         let device = devices().find(|device| device.index == self.device)?;
         let len = self.bytes().saturating_sub(offset).min(out.len() as u64) as usize;
-        let mut part = [0; PART];
         let mut done = 0;
         while done < len {
             let at = offset + done as u64;
-            let (first, skipped) = (at / SECTOR, (at % SECTOR) as usize);
-            let sectors = (self.sectors - first).min(PART as u64 / SECTOR) as usize;
-            let part = &mut part[..sectors * SECTOR as usize];
-            device.read(self.start + first, part)?;
+            let (sector, skipped) = (self.start + at / SECTOR, (at % SECTOR) as usize);
+            let whole = (len - done) / SECTOR as usize * SECTOR as usize;
+            if skipped == 0 && whole > 0 {
+                device.read(sector, &mut out[done..done + whole])?;
+                done += whole;
+                continue;
+            }
+            let mut part = [0; SECTOR as usize];
+            device.read(sector, &mut part)?;
             let moved = (part.len() - skipped).min(len - done);
             out[done..done + moved].copy_from_slice(&part[skipped..skipped + moved]);
             done += moved;
