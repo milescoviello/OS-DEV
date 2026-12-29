@@ -33,7 +33,7 @@ use kinds::Kind;
 pub use kinds::{FAILED, HAS_FAILED, HUNG_UP, Outcome, PEER_WRITES_NO_MORE, Refusal, Step};
 pub use listing::{count_streams, numbers, print_all, report};
 pub use programs::{code, end, end_at_exec, fork, has_console, process_of, start};
-pub use sockets::{is_listened_on, note_local_ready};
+pub use sockets::note_local_ready;
 pub use transfer::wait_until_done;
 
 pub const MOST: usize = 1024;

@@ -1,16 +1,15 @@
 use core::ffi::c_int;
 
-use net::Address;
 use net::tcp::Read;
 
-use super::own_address;
+use super::Place;
 use super::stream::{Ends, Failure, Stream};
 use crate::descriptors::{HAS_FAILED, HUNG_UP, Outcome, Refusal};
 use crate::lock::Lock;
 use crate::wait::Wait;
 use abi::{
-    EALREADY, EBADF, ECONNREFUSED, EINPROGRESS, EISCONN, ENETUNREACH, ENOBUFS, ETIMEDOUT, IPPROTO_TCP, SO_ERROR,
-    SO_KEEPALIVE, SO_RCVTIMEO, SO_REUSEADDR, SOL_SOCKET, TCP_NODELAY,
+    EADDRNOTAVAIL, EALREADY, EBADF, ECONNREFUSED, EINPROGRESS, EISCONN, ENETUNREACH, ENOBUFS, ETIMEDOUT, IPPROTO_TCP,
+    SO_ERROR, SO_KEEPALIVE, SO_RCVTIMEO, SO_REUSEADDR, SOL_SOCKET, TCP_NODELAY,
 };
 
 const MOST: usize = 2048;
@@ -24,6 +23,7 @@ const OPTIONS: [(u32, u32); 4] =
 #[derive(Clone, Copy)]
 struct Socket {
     stream: Option<Stream>,
+    own_place: Option<Place>,
     is_connecting: bool,
     error: u32,
     options: [c_int; OPTIONS.len()],
@@ -43,7 +43,13 @@ fn stream(index: c_int) -> Option<Stream> {
 pub fn open() -> Option<c_int> {
     let mut sockets = SOCKETS.lock();
     let index = sockets.iter().position(Option::is_none)?;
-    sockets[index] = Some(Socket { stream: None, is_connecting: false, error: 0, options: [USUAL_WAIT_MS, 0, 0, 0] });
+    sockets[index] = Some(Socket {
+        stream: None,
+        own_place: None,
+        is_connecting: false,
+        error: 0,
+        options: [USUAL_WAIT_MS, 0, 0, 0],
+    });
     Some(index as c_int)
 }
 
@@ -53,13 +59,14 @@ fn number(failure: Failure) -> u32 {
         Failure::Refused => ECONNREFUSED,
         Failure::TimedOut => ETIMEDOUT,
         Failure::NoRoom => ENOBUFS,
+        Failure::PortIsUsed => EADDRNOTAVAIL,
     }
 }
 
 fn fail(index: c_int, failure: Failure) -> u32 {
     let error = number(failure);
     let stream = on(index, |socket| {
-        (socket.error, socket.is_connecting) = (error, false);
+        (socket.error, socket.is_connecting, socket.own_place) = (error, false, None);
         socket.stream.take()
     });
     if let Some(stream) = stream.flatten() {
@@ -75,16 +82,18 @@ fn finish(index: c_int) -> Result<(), u32> {
     on(index, |socket| socket.is_connecting = false).ok_or(EBADF)
 }
 
-pub fn connect(index: c_int, to: Address, port: u16, wait: Wait) -> Result<(), u32> {
+pub fn connect(index: c_int, to: Place, own_port: Option<u16>, wait: Wait) -> Result<(), u32> {
     let Socket { stream, is_connecting, .. } = on(index, |socket| *socket).ok_or(EBADF)?;
     if stream.is_some() {
         return if is_connecting { finish(index) } else { Err(EISCONN) };
     }
-    let stream = Stream::start(to, port).map_err(|failure| fail(index, failure))?;
+    let stream = Stream::start(to, own_port).map_err(|failure| fail(index, failure))?;
+    let own_place = stream.own_place();
     let is_first = on(index, |socket| {
         let is_first = socket.stream.is_none();
         if is_first {
             (socket.stream, socket.is_connecting, socket.error) = (Some(stream), true, 0);
+            socket.own_place = own_place;
         }
         is_first
     });
@@ -183,12 +192,10 @@ pub fn unread(index: c_int) -> Option<usize> {
     on(index, |socket| socket.stream).map(|stream| stream.map_or(0, Stream::unread))
 }
 
-pub fn own_place(index: c_int) -> Option<(Address, u16)> {
-    let stream = on(index, |socket| socket.stream)?;
-    let is_inside = stream.and_then(Stream::peer).is_some_and(|(address, _)| address.is_inside());
-    Some((if is_inside { Address::THIS_COMPUTER } else { own_address() }, stream.map_or(0, Stream::own_port)))
+pub fn own_place(index: c_int) -> Option<Place> {
+    on(index, |socket| socket.own_place)?
 }
 
-pub fn peer(index: c_int) -> Option<(Address, u16)> {
+pub fn peer(index: c_int) -> Option<Place> {
     stream(index).and_then(Stream::peer)
 }

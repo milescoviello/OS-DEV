@@ -64,8 +64,8 @@ fn receive_from(a: &Arguments) -> Option<i64> {
 }
 
 fn send_to(a: &Arguments) -> Option<i64> {
-    let line = sockets::line_to_send_from(a.int(0))?;
-    Some(code(transfer::send_to(line, place(a, 1)?, &a.input(2, a.small_len(3)?)?)))
+    let from = sockets::inbox_to_send_from(a.int(0))?;
+    Some(code(transfer::send_to(from, place(a, 1)?, &a.input(2, a.small_len(3)?)?)))
 }
 
 fn option_value(a: &Arguments) -> Option<()> {

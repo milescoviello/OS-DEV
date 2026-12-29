@@ -1,3 +1,4 @@
+use net::Address;
 use net::tcp::Read;
 
 use super::stream::Stream;
@@ -53,7 +54,7 @@ fn note_asked(port: u16) {
 pub fn accept(port: u16, most_ms: u64) -> Option<Stream> {
     announce(port);
     note_asked(port);
-    Stream::accept(port, most_ms)
+    Stream::accept((Address::NONE, port), most_ms)
 }
 
 pub fn accept_request(port: u16, request: &mut [u8], most_ms: u64) -> Option<(Stream, usize)> {

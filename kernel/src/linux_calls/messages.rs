@@ -5,8 +5,8 @@ use super::descriptors::write_some;
 use super::errors::*;
 use super::local_sockets::{read_name, write_name};
 use super::sockets::{
-    INTERNET_SIZE, JUST_TRIES, NETLINK_SIZE, PEEKS, Place, WHOLE_LENGTH, internet_address, is_netlink, netlink_address,
-    next_answer, place, send_to,
+    ASKS_FOR_ERRORS, INTERNET, INTERNET_SIZE, JUST_TRIES, NETLINK_SIZE, PEEKS, Place, WHOLE_LENGTH, internet_address,
+    is_netlink, netlink_address, next_answer, place, send_to,
 };
 use super::{Arguments, calls};
 use crate::descriptors::programs::{Sort, State, set_ends_at_exec, sort};
@@ -267,6 +267,9 @@ fn receive_one(number: c_int, header: &Header, flags: u64) -> Result<usize, Errn
     }
     if own::mailbox(number).is_some() {
         return receive_message(number, header, flags);
+    }
+    if flags & ASKS_FOR_ERRORS != 0 && own::family(number) == Some(INTERNET.into()) {
+        return Err(EAGAIN);
     }
     if header.len()? == 0 {
         return Err(EINVAL);

@@ -23,8 +23,8 @@ const ENOPROTOOPT: i32 = 92;
 
 const INTERNET: c_int = 2;
 const UNIX: c_int = 1;
-const STREAM: c_int = 1;
-const DATAGRAM: c_int = 2;
+pub const STREAM: c_int = 1;
+pub const DATAGRAM: c_int = 2;
 
 #[repr(C)]
 struct Address {
@@ -73,23 +73,41 @@ unsafe extern "C" {
     fn socket(family: c_int, kind: c_int, protocol: c_int) -> c_int;
     #[link_name = "connect"]
     fn ask_connect(socket: c_int, address: *const Address, len: u32) -> c_int;
+    #[link_name = "bind"]
+    fn ask_bind(socket: c_int, address: *const Address, len: u32) -> c_int;
     fn getsockopt(socket: c_int, level: c_int, option: c_int, value: *mut c_void, len: *mut u32) -> c_int;
     fn setsockopt(socket: c_int, level: c_int, option: c_int, value: *const c_void, len: u32) -> c_int;
     fn sendmsg(socket: c_int, message: *const Message, flags: c_int) -> isize;
     fn recvmsg(socket: c_int, message: *mut Message, flags: c_int) -> isize;
 }
 
-pub fn tcp_without_waiting() -> OwnedFd {
+pub fn new_socket(kind: c_int) -> OwnedFd {
     // SAFETY: nobody else owns the new descriptor.
-    unsafe { OwnedFd::from_raw_fd(result(socket(INTERNET, STREAM | O_NONBLOCK, 0)).expect("socket")) }
+    unsafe { OwnedFd::from_raw_fd(result(socket(INTERNET, kind, 0)).expect("socket")) }
 }
 
-pub fn connect(socket: &OwnedFd, to: SocketAddr) -> Result<i32, i32> {
+pub fn tcp_without_waiting() -> OwnedFd {
+    new_socket(STREAM | O_NONBLOCK)
+}
+
+pub fn connect(socket: &impl AsRawFd, to: SocketAddr) -> Result<i32, i32> {
     // SAFETY: the kernel only reads the address.
     result(unsafe { ask_connect(socket.as_raw_fd(), &to.into(), size_of::<Address>() as u32) })
 }
 
-const GENERAL: c_int = 1;
+pub fn connect_to_nobody(socket: &impl AsRawFd) -> Result<i32, i32> {
+    let nobody = Address { family: 0, port: [0; 2], number: [0; 4], rest: [0; 8] };
+    // SAFETY: the kernel only reads the address.
+    result(unsafe { ask_connect(socket.as_raw_fd(), &nobody, size_of::<Address>() as u32) })
+}
+
+pub fn bind(socket: &impl AsRawFd, at: SocketAddr) -> Result<i32, i32> {
+    // SAFETY: the kernel only reads the address.
+    result(unsafe { ask_bind(socket.as_raw_fd(), &at.into(), size_of::<Address>() as u32) })
+}
+
+pub const GENERAL: c_int = 1;
+pub const REUSE_ADDRESS: c_int = 2;
 const ERROR: c_int = 4;
 
 pub fn option(socket: &impl AsRawFd, level: c_int, option: c_int) -> Result<i32, i32> {
@@ -110,7 +128,7 @@ pub fn error_of(socket: &OwnedFd) -> i32 {
 }
 
 pub fn lxsockopt(_: &[String]) -> i32 {
-    let [reuse, kind, send_room, receive_room, peer, listens, family]: [c_int; 7] = [2, 3, 7, 8, 17, 30, 39];
+    let [kind, send_room, receive_room, peer, listens, family]: [c_int; 6] = [3, 7, 8, 17, 30, 39];
     const TCP: c_int = 6;
     const NO_DELAY: c_int = 1;
     const PATH: &str = "/tmp/lxsockopt.sock";
@@ -122,8 +140,8 @@ pub fn lxsockopt(_: &[String]) -> i32 {
     let found = [get(kind), get(family), get(ERROR), get(listens)];
     report.check_eq(found, [Ok(STREAM), Ok(UNIX), Ok(0), Ok(0)], "kind, family, error and whether it listens");
     let changed = [1, 0].map(|value| {
-        set_option(&one, GENERAL, reuse, value).expect("SO_REUSEADDR");
-        get(reuse).map(|value| value != 0)
+        set_option(&one, GENERAL, REUSE_ADDRESS, value).expect("SO_REUSEADDR");
+        get(REUSE_ADDRESS).map(|value| value != 0)
     });
     report.check_eq(changed, [Ok(true), Ok(false)], "SO_REUSEADDR is set and cleared");
     set_option(&one, GENERAL, send_room, 2048).expect("SO_SNDBUF");

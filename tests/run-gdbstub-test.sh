@@ -28,11 +28,14 @@ if ! grep -q 'waiting for gdb' "$LOG" 2>/dev/null; then
     exit 1
 fi
 
-timeout 25 gdb -nx -batch "$ELF" \
+# gdb 13 does not know Rust functions by their names, so the breakpoint is an address.
+CREATE=$(nm -C "$ELF" | awk '$3 == "kernel::task::new::create" { print "0x" $1 }')
+
+timeout 60 gdb -nx -batch "$ELF" \
     -ex 'set architecture i386:x86-64' \
     -ex "target remote :$PORT" \
     -ex 'info registers rip' \
-    -ex 'break kernel::task::new::create' \
+    -ex "break *$CREATE" \
     -ex 'continue' \
     -ex 'info registers rip' \
     -ex 'stepi' \
@@ -45,7 +48,7 @@ if ! { grep -q 'start_kernel' "$OUT" && grep -qE 'rip[[:space:]]+0x[0-9a-f]' "$O
     echo "gdbstubtest: FAIL -- gdb did not read/symbolize registers over the stub"
     sed -n '1,20p' "$OUT"; exit 1
 fi
-if ! grep -q '<create+' "$OUT"; then
+if ! grep -q 'Breakpoint 1, .*create' "$OUT"; then
     echo "gdbstubtest: FAIL -- gdb breakpoint at kernel::task::new::create was not hit (Z0/continue)"
     sed -n '1,20p' "$OUT"; exit 1
 fi

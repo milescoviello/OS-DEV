@@ -14,9 +14,9 @@ use super::transfer::Slow;
 use crate::ipc::mailbox::{Message, Name, Received, Sent};
 use crate::ipc::{mailbox, socket};
 use crate::lock::Lock;
-use crate::net::datagrams::Line;
+use crate::net::datagrams::{Inbox, Line};
 use crate::net::stream::{self, Ends, Stream};
-use crate::net::{datagrams, own_address, server, sockets};
+use crate::net::{Place, datagrams, overlap, own_address, own_address_towards, server, sockets};
 use crate::processes::Process;
 use crate::signals::{self, BROKEN_PIPE};
 use crate::wait::Wait;
@@ -26,14 +26,14 @@ const PORTS_TO_LISTEN_ON: core::ops::RangeInclusive<u16> = 45_000..=60_000;
 
 const LOOK_AGAIN_MS: u64 = 50;
 
-pub type Place = (Address, u16);
+pub const NOWHERE_YET: Place = (Address::NONE, 0);
 
 #[derive(Clone, Copy)]
 pub enum State {
-    Datagrams { port: u16, peer: Option<Place>, is_echo: bool },
-    Stream { socket: c_int, port: u16 },
-    Server { port: u16 },
-    Accepted { stream: Stream, port: u16 },
+    Datagrams { place: Place, peer: Option<Place>, is_echo: bool },
+    Stream { socket: c_int, place: Place },
+    Server { place: Place },
+    Accepted { stream: Stream, place: Place },
     Local { end: Option<c_int> },
     LocalServer { listener: usize },
     Mailbox { number: u32, kind: mailbox::Kind },
@@ -49,9 +49,10 @@ pub struct Socket {
 }
 
 #[derive(Debug, PartialEq, Eq)]
-pub enum NoPort {
+pub enum NoPlace {
     Taken,
-    Unavailable,
+    NotHere,
+    NotPossible,
 }
 
 struct NextPorts {
@@ -63,37 +64,16 @@ struct NextPorts {
 static NEXT_PORTS: Lock<NextPorts> =
     Lock::new(NextPorts { to_send_from: *PORTS_TO_SEND_FROM.start(), to_listen_on: *PORTS_TO_LISTEN_ON.start() });
 
-fn line(port: u16, is_echo: bool) -> Line {
-    if is_echo { Line::Echo(port) } else { Line::Port(port) }
+fn is_there(is_it: impl Fn(&Socket) -> bool) -> bool {
+    let has_it = |open: &Arc<Open>| matches!(&open.kind, Kind::Socket(socket) if is_it(socket));
+    Process::all().any(|process| super::count(process, has_it) > 0)
 }
 
 /// The name of a socket with a connection is that of the server that accepted it.
 fn is_name_used(name: &Name) -> bool {
-    let has_name = |open: &Arc<Open>| match &open.kind {
-        Kind::Socket(socket) if matches!(socket.state(), State::Local { end: None } | State::LocalServer { .. }) => {
-            socket.own_name.lock().as_ref() == Some(name)
-        }
-        _ => false,
-    };
-    Process::all().any(|process| super::count(process, has_name) > 0)
-}
-
-fn is_port_used(port: u16, is_it: impl Fn(State) -> Option<u16>) -> bool {
-    let has_port = |open: &Arc<Open>| matches!(&open.kind, Kind::Socket(socket) if is_it(socket.state()) == Some(port));
-    Process::all().any(|process| super::count(process, has_port) > 0)
-}
-
-pub fn is_listened_on(port: u16) -> bool {
-    is_port_used(port, |state| match state {
-        State::Server { port } => Some(port),
-        _ => None,
-    })
-}
-
-fn is_sent_from(port: u16) -> bool {
-    is_port_used(port, |state| match state {
-        State::Server { port } | State::Datagrams { port, .. } => Some(port),
-        _ => None,
+    is_there(|socket| {
+        matches!(socket.state(), State::Local { end: None } | State::LocalServer { .. })
+            && socket.own_name.lock().as_ref() == Some(name)
     })
 }
 
@@ -101,7 +81,7 @@ fn choose_port(
     next: &mut u16,
     range: core::ops::RangeInclusive<u16>,
     is_used: impl Fn(u16) -> bool,
-) -> Result<u16, NoPort> {
+) -> Result<u16, NoPlace> {
     for _ in range.clone() {
         let port = *next;
         *next = if port == *range.end() { *range.start() } else { port + 1 };
@@ -109,7 +89,7 @@ fn choose_port(
             return Ok(port);
         }
     }
-    Err(NoPort::Unavailable)
+    Err(NoPlace::Taken)
 }
 
 impl Socket {
@@ -144,9 +124,9 @@ impl Socket {
         matches!(self.state(), State::Server { .. } | State::LocalServer { .. })
     }
 
-    pub fn server_port(&self) -> Option<u16> {
+    pub fn server_place(&self) -> Option<Place> {
         match self.state() {
-            State::Server { port } => Some(port),
+            State::Server { place } => Some(place),
             _ => None,
         }
     }
@@ -226,16 +206,6 @@ impl Socket {
         }
     }
 
-    pub fn port(&self) -> u16 {
-        match self.state() {
-            State::Datagrams { port, .. }
-            | State::Stream { port, .. }
-            | State::Server { port }
-            | State::Accepted { port, .. } => port,
-            State::Local { .. } | State::LocalServer { .. } | State::Mailbox { .. } | State::Netlink { .. } => 0,
-        }
-    }
-
     fn ask_kernel(&self, number: u32, data: &[u8]) -> Outcome {
         const MOST_ANSWERS: usize = 64;
         const LARGEST: usize = 64 * 1024;
@@ -295,8 +265,8 @@ impl Socket {
                 stream.shut_down(ends);
                 Some(())
             }
-            State::Server { port } if ends != Ends::Write => {
-                self.replace(State::Stream { socket: sockets::open()?, port });
+            State::Server { place } if ends != Ends::Write => {
+                self.replace(State::Stream { socket: sockets::open()?, place });
                 Some(())
             }
             State::Datagrams { peer: None, .. } | State::Netlink { .. } => None,
@@ -342,52 +312,81 @@ impl Socket {
         before.close();
     }
 
-    fn set_port(&self, new: u16) {
+    fn set_place(&self, new: Place) {
         match &mut *self.state.lock() {
-            State::Datagrams { port, .. } | State::Stream { port, .. } => *port = new,
+            State::Datagrams { place, .. } | State::Stream { place, .. } => *place = new,
             _ => {}
         }
     }
 
     pub fn use_port(&self, port: u16) -> Option<()> {
-        self.is_for_datagrams().then(|| self.set_port(port))
+        self.is_for_datagrams().then(|| self.set_place((Address::NONE, port)))
     }
 
-    pub fn bind(&self, port: u16) -> Result<u16, NoPort> {
-        if !matches!(self.state(), State::Datagrams { .. } | State::Stream { .. }) {
-            return Err(NoPort::Unavailable);
+    /// Streams and datagrams have ports of their own, so one of each can have the same number.
+    fn is_at(&self, wanted: Place, like: State) -> bool {
+        match (self.state(), like) {
+            (State::Datagrams { place, is_echo, .. }, State::Datagrams { is_echo: other, .. }) => {
+                is_echo == other && overlap(place, wanted)
+            }
+            (State::Stream { place, .. } | State::Server { place }, State::Stream { .. }) => overlap(place, wanted),
+            _ => false,
         }
-        let mut next = NEXT_PORTS.lock();
-        if port == 0 {
-            self.set_port(choose_port(&mut next.to_listen_on, PORTS_TO_LISTEN_ON, is_listened_on)?);
-        } else if is_listened_on(port) {
-            return Err(NoPort::Taken);
-        } else {
-            self.set_port(port);
-        }
-        Ok(port)
     }
 
-    pub fn port_to_send_from(&self) -> Option<u16> {
-        let State::Datagrams { port, .. } = self.state() else { return None };
-        if port != 0 {
-            return Some(port);
-        }
-        let mut next = NEXT_PORTS.lock();
-        self.set_port(choose_port(&mut next.to_send_from, PORTS_TO_SEND_FROM, is_sent_from).ok()?);
-        Some(self.port())
+    fn is_in_the_way(&self, wanted: Place, of: &Self) -> bool {
+        let is_shared = !self.is_listening() && self.shares_ports() && of.shares_ports();
+        !is_shared && self.is_at(wanted, of.state())
     }
 
-    pub fn line(&self) -> Option<Line> {
+    pub fn bind(&self, (at, port): Place) -> Result<(), NoPlace> {
+        if at != Address::NONE && !at.is_loopback() && at != own_address() {
+            return Err(NoPlace::NotHere);
+        }
+        let (mut next, state) = (NEXT_PORTS.lock(), self.state());
+        match state {
+            State::Datagrams { place: NOWHERE_YET, .. } => {}
+            State::Stream { place: NOWHERE_YET, socket } if !sockets::has_stream(socket) => {}
+            _ => return Err(NoPlace::NotPossible),
+        }
+        let is_used = |port| is_there(|socket| socket.is_at((at, port), state));
+        let port = match port {
+            0 => choose_port(&mut next.to_listen_on, PORTS_TO_LISTEN_ON, is_used)?,
+            _ if is_there(|socket| socket.is_in_the_way((at, port), self)) => return Err(NoPlace::Taken),
+            _ => port,
+        };
+        self.set_place((at, port));
+        Ok(())
+    }
+
+    fn has_port_to_send_from(&self) -> bool {
         match self.state() {
-            State::Datagrams { port, is_echo, .. } => (port != 0).then(|| line(port, is_echo)),
+            State::Datagrams { place: (at, 0), .. } => {
+                let (mut next, state) = (NEXT_PORTS.lock(), self.state());
+                let is_used = |port| is_there(|socket| socket.is_at((at, port), state));
+                let port = choose_port(&mut next.to_send_from, PORTS_TO_SEND_FROM, is_used);
+                port.is_ok_and(|port| {
+                    self.set_place((at, port));
+                    true
+                })
+            }
+            State::Datagrams { .. } => true,
+            _ => false,
+        }
+    }
+
+    pub fn inbox(&self) -> Option<Inbox> {
+        match self.state() {
+            State::Datagrams { place: (at, port @ 1..), peer, is_echo } => {
+                let line = if is_echo { Line::Echo(port) } else { Line::Port(port) };
+                Some(Inbox { line, at, peer })
+            }
             _ => None,
         }
     }
 
-    pub fn line_to_send_from(&self) -> Option<Line> {
-        self.port_to_send_from()?;
-        self.line()
+    pub fn inbox_to_send_from(&self) -> Option<Inbox> {
+        self.has_port_to_send_from().then(|| self.inbox())?
     }
 
     pub fn listen(&self) -> Option<()> {
@@ -395,19 +394,21 @@ impl Socket {
             return Some(());
         }
         self.stream()?;
-        if self.port() == 0 {
-            self.bind(0).ok()?;
-        }
-        stream::listen(self.port())?;
-        self.replace(State::Server { port: self.port() });
+        _ = self.bind(NOWHERE_YET);
+        let State::Stream { place: place @ (_, 1..), .. } = self.state() else { return None };
+        stream::listen(place)?;
+        self.replace(State::Server { place });
         Some(())
     }
 
-    pub fn set_peer(&self, to: Place) -> Option<()> {
-        if let State::Datagrams { peer, .. } = &mut *self.state.lock() {
-            *peer = Some(to);
+    pub fn set_peer(&self, to: Option<Place>) -> Option<()> {
+        if let Some(inbox) = self.inbox().filter(|inbox| inbox.peer.is_some()) {
+            datagrams::forget_all_but_from_the_peer(inbox);
         }
-        self.port_to_send_from().map(|_| ())
+        if let State::Datagrams { peer, .. } = &mut *self.state.lock() {
+            *peer = to;
+        }
+        self.has_port_to_send_from().then_some(())
     }
 
     pub fn peer(&self) -> Option<Place> {
@@ -420,8 +421,11 @@ impl Socket {
 
     pub fn own_place(&self) -> Option<Place> {
         match self.state() {
-            State::Datagrams { port, .. } => Some((own_address(), port)),
-            State::Stream { socket, .. } => Some(sockets::own_place(socket).unwrap_or_else(|| (own_address(), 0))),
+            State::Datagrams { place: (Address::NONE, port), peer: Some((peer, _)), .. } => {
+                Some((own_address_towards(peer), port))
+            }
+            State::Datagrams { place, .. } | State::Server { place } | State::Accepted { place, .. } => Some(place),
+            State::Stream { socket, place } => Some(sockets::own_place(socket).unwrap_or(place)),
             _ => None,
         }
     }
@@ -438,7 +442,7 @@ impl State {
             Self::LocalServer { listener } => {
                 socket::stop_listening(listener);
             }
-            Self::Server { port } => stream::stop_listening(port),
+            Self::Server { place } => stream::stop_listening(place),
             Self::Mailbox { number, .. } => mailbox::close(number),
             Self::Datagrams { .. } | Self::Local { end: None } | Self::Netlink { .. } => {}
         }
@@ -499,10 +503,10 @@ impl Socket {
 impl File for Socket {
     fn read(&self, by: Caller, out: &mut [u8]) -> Step {
         match self.state() {
-            State::Datagrams { port: 0, .. } => Step::LookAgain { after_ms: LOOK_AGAIN_MS },
-            State::Datagrams { port, is_echo, .. } => {
-                Step::Slow(Slow::Datagrams { line: line(port, is_echo), to: None })
-            }
+            State::Datagrams { .. } => match self.inbox() {
+                Some(inbox) => Step::Slow(Slow::Datagrams { inbox, to: None }),
+                None => Step::LookAgain { after_ms: LOOK_AGAIN_MS },
+            },
             State::Stream { socket, .. } if !sockets::has_stream(socket) => Step::Done(Err(Refusal::NotConnected)),
             State::Stream { socket, .. } => Step::Slow(Slow::Stream(socket)),
             State::Server { .. } => Step::Done(Err(Refusal::NotConnected)),
@@ -535,8 +539,7 @@ impl File for Socket {
         match self.state() {
             State::Datagrams { peer: None, .. } => Step::Done(Err(Refusal::NoDestination)),
             State::Datagrams { peer, .. } => {
-                let place = peer.and_then(|peer| Some((self.line_to_send_from()?, peer)));
-                place.map_or(FAILED, |(line, peer)| Step::Slow(Slow::Datagrams { line, to: Some(peer) }))
+                self.inbox_to_send_from().map_or(FAILED, |inbox| Step::Slow(Slow::Datagrams { inbox, to: peer }))
             }
             State::Stream { socket, .. } => Step::Slow(Slow::Stream(socket)),
             State::Accepted { stream, .. } => Step::Slow(Slow::Accepted(stream)),
@@ -564,11 +567,11 @@ impl File for Socket {
 
     fn can_read(&self, _: Process) -> bool {
         match self.state() {
-            State::Datagrams { port, is_echo, .. } => port != 0 && datagrams::next_len(line(port, is_echo)).is_some(),
+            State::Datagrams { .. } => self.inbox().and_then(datagrams::next_len).is_some(),
             State::Stream { socket, .. } => sockets::can_read(socket),
-            State::Server { port } => {
-                server::announce(port);
-                stream::has_request(port)
+            State::Server { place } => {
+                server::announce(place.1);
+                stream::has_request(place)
             }
             State::Accepted { stream, .. } => stream.is_readable(),
             State::Local { end } => end.is_some_and(socket::can_read),
@@ -601,7 +604,7 @@ impl File for Socket {
 
     fn unread(&self, _: Process) -> Result<usize, NoCount> {
         match self.state() {
-            State::Datagrams { port, is_echo, .. } => Ok(datagrams::next_len(line(port, is_echo)).unwrap_or(0)),
+            State::Datagrams { .. } => Ok(self.inbox().and_then(datagrams::next_len).unwrap_or(0)),
             State::Stream { socket, .. } => sockets::unread(socket).ok_or(NoCount::NotConnected),
             State::Accepted { stream, .. } => Ok(stream.unread()),
             State::Local { end } => Ok(end.and_then(socket::unread).unwrap_or(0)),
@@ -613,12 +616,14 @@ impl File for Socket {
 
     fn print(&self, out: &mut dyn Write) -> fmt::Result {
         match self.state() {
-            State::Datagrams { port, .. } => write!(out, "datagram socket port={port}"),
-            State::Stream { socket, port } => {
-                write!(out, "stream socket {socket} port={port} unread={:?}", sockets::unread(socket))
+            State::Datagrams { place: (at, port), .. } => write!(out, "datagram socket at {at}:{port}"),
+            State::Stream { socket, place: (at, port) } => {
+                write!(out, "stream socket {socket} at {at}:{port} unread={:?}", sockets::unread(socket))
             }
-            State::Server { port } => write!(out, "listening on port {port}"),
-            State::Accepted { stream, port } => write!(out, "accepted on port {port} unread={}", stream.unread()),
+            State::Server { place: (at, port) } => write!(out, "listening at {at}:{port}"),
+            State::Accepted { stream, place: (at, port) } => {
+                write!(out, "accepted at {at}:{port} unread={}", stream.unread())
+            }
             State::Local { end: None } => write!(out, "local socket"),
             State::Local { end: Some(end) } => {
                 let (unread, room) = (socket::unread(end), socket::room_to_write(end));

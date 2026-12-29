@@ -27,8 +27,9 @@ impl Address {
     pub const THIS_COMPUTER: Self = Self([127, 0, 0, 1]);
     pub const EVERYONE: Self = Self([255; 4]);
 
-    pub fn is_inside(self) -> bool {
-        self.0[0] == Self::THIS_COMPUTER.0[0]
+    /// As the address of a socket, `NONE` stands for every address of this computer.
+    pub fn takes_in(self, to: Self) -> bool {
+        self == Self::NONE || self == to
     }
 
     pub fn parse(text: &[u8]) -> Option<Self> {
