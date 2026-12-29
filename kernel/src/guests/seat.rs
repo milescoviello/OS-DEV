@@ -7,7 +7,9 @@ use crate::lock::Lock;
 use crate::wait::Waiters;
 
 const NOWHERE: i32 = -1;
-const NO_VECTOR: u32 = u32::MAX;
+const NO_MESSAGE: u32 = 0;
+const RESET: u32 = 1 << 8;
+const START: u32 = 1 << 9;
 
 pub mod mode {
     pub const RUNS: u8 = 0;
@@ -20,8 +22,8 @@ pub struct Seat {
     pub apic: Lock<LocalApic>,
     pub mode: AtomicU8,
     pub has_nmi: AtomicBool,
-    has_reset: AtomicBool,
-    start_vector: AtomicU32,
+    /// Both messages in one word: a start that is seen without the reset before it would be ignored.
+    messages: AtomicU32,
     runs_on: AtomicI32,
     waiters: Lock<Waiters>,
 }
@@ -32,8 +34,7 @@ impl Seat {
             apic: Lock::new(LocalApic::new(number)),
             mode: AtomicU8::new(mode),
             has_nmi: AtomicBool::new(false),
-            has_reset: AtomicBool::new(false),
-            start_vector: AtomicU32::new(NO_VECTOR),
+            messages: AtomicU32::new(NO_MESSAGE),
             runs_on: AtomicI32::new(NOWHERE),
             waiters: Lock::new(Waiters::new()),
         }
@@ -66,23 +67,38 @@ impl Seat {
     }
 
     pub fn reset(&self) {
-        self.start_vector.store(NO_VECTOR, SeqCst);
-        self.has_reset.store(true, SeqCst);
+        self.messages.store(RESET, SeqCst);
     }
 
     pub fn start(&self, vector: u8) {
-        self.start_vector.store(vector.into(), SeqCst);
+        self.messages.update(SeqCst, SeqCst, |messages| messages & RESET | START | u32::from(vector));
     }
 
-    pub fn take_reset(&self) -> bool {
-        self.has_reset.swap(false, SeqCst)
-    }
-
-    pub fn take_start(&self) -> Option<u8> {
-        u8::try_from(self.start_vector.swap(NO_VECTOR, SeqCst)).ok()
+    pub fn take_reset_and_start(&self) -> (bool, Option<u8>) {
+        let messages = self.messages.swap(NO_MESSAGE, SeqCst);
+        (messages & RESET != 0, (messages & START != 0).then_some(messages as u8))
     }
 
     pub fn has_message(&self) -> bool {
-        self.has_reset.load(SeqCst) || self.start_vector.load(SeqCst) != NO_VECTOR
+        self.messages.load(SeqCst) != NO_MESSAGE
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_start_never_comes_without_the_reset_before_it() {
+        let seat = Seat::new(1, mode::IS_NEW);
+        assert_eq!((seat.has_message(), seat.take_reset_and_start()), (false, (false, None)));
+        seat.reset();
+        seat.start(9);
+        assert_eq!((seat.has_message(), seat.take_reset_and_start()), (true, (true, Some(9))));
+        seat.start(0);
+        assert_eq!(seat.take_reset_and_start(), (false, Some(0)));
+        seat.start(7);
+        seat.reset();
+        assert_eq!(seat.take_reset_and_start(), (true, None));
     }
 }

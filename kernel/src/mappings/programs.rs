@@ -48,6 +48,8 @@ pub fn report_residency(process: Process, start: u64, len: u64, out: u64) -> Opt
 
 fn advise(process: Process, start: u64, len: u64, advice: c_int) -> Option<u64> {
     const NOT_NEEDED: c_int = 4;
+    const HUGE_PAGES: c_int = 14;
+    const ONLY_SMALL_PAGES: c_int = 15;
     const COLD: c_int = 20;
     const SWAP_OUT: c_int = 21;
     const JOIN: c_int = 25;
@@ -56,6 +58,8 @@ fn advise(process: Process, start: u64, len: u64, advice: c_int) -> Option<u64> 
     }
     match advice {
         NOT_NEEDED => change::discard(process, start, len),
+        HUGE_PAGES => change::allow_huge_pages(process, start, len, true),
+        ONLY_SMALL_PAGES => change::allow_huge_pages(process, start, len, false),
         COLD => change::mark_unused(process, start, len),
         SWAP_OUT => change::swap_out(process, start, len),
         JOIN => Some(change::join_pages(process, start, len).unwrap_or(0)),
@@ -140,7 +144,7 @@ pub fn sbrk(more: c_long) -> u64 {
 }
 
 pub fn mmap(len: u64) -> u64 {
-    address(own(|process| map::map_zeros(process, ANYWHERE, len, false)))
+    address(own(|process| map::map_zeros(process, ANYWHERE, len, false, false)))
 }
 
 pub fn map_memory_file(

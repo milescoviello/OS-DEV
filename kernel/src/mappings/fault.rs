@@ -112,15 +112,42 @@ fn map_empty(root: u64, page: u64, access: u8) -> Option<()> {
     Some(())
 }
 
-fn map_empty_huge(root: u64, address: u64) -> Option<()> {
+/// The pages of a program that uses much memory take fewer entries this way, which the CPU has only a few of. A small
+/// program would only wait for the zeros.
+fn wants_huge_page(space: &Space, mapping: &Mapping, root: u64, address: u64) -> bool {
+    const PAGES_BEFORE: u32 = 2048;
+    const SHARE_THAT_STAYS_FREE: u64 = 8;
+    let start = address & !(HUGE_PAGE - 1);
+    let is_right = !mapping.is_shared && !mapping.has_only_small_pages && !mapping.is_locked;
+    is_right
+        && space.pages_filled.load(Relaxed) >= PAGES_BEFORE
+        && start >= mapping.start
+        && start + HUGE_PAGE <= mapping.end
+        && !tables::has_pages(root, address)
+        && frames::bytes_free() > frames::bytes_of_ram() / SHARE_THAT_STAYS_FREE
+}
+
+fn map_zeros(process: Process, space: &Space, mapping: &Mapping, root: u64, address: u64) -> Option<()> {
+    let is_huge = wants_huge_page(space, mapping, root, address);
+    if is_huge && map_empty_huge(process, root, address, mapping.access).is_some() {
+        return Some(());
+    }
+    space.pages_filled.fetch_add(1, Relaxed);
+    map_empty(root, page_of(address), mapping.access)
+}
+
+fn map_empty_huge(process: Process, root: u64, address: u64, access: u8) -> Option<()> {
     let run = frames::huge_run()?;
     // SAFETY: nobody else knows these frames yet.
     unsafe { window::<u8>(run).write_bytes(0, HUGE_PAGE as usize) };
-    let is_mapped = tables::map_huge(root, address & !(HUGE_PAGE - 1), run, page_flags(READ | WRITE));
-    if is_mapped.is_none() {
+    let Some(table_before) = tables::map_huge(root, address & !(HUGE_PAGE - 1), run, page_flags(access)) else {
         frames::release_run(run, HUGE_PAGE / PAGE);
+        return None;
+    };
+    if let Some(table) = table_before {
+        Leaving::new(process).add(table.into_address());
     }
-    is_mapped
+    Some(())
 }
 
 pub(super) fn flags_of_shared_page(mapping: &Mapping) -> u64 {
@@ -202,8 +229,8 @@ fn resolve(process: Process, space: &Space, root: u64, address: u64, access: u8)
         return Step::AskProgram;
     }
     match &mapping.content {
-        Content::Zeros => done(map_empty(root, page, mapping.access)),
-        Content::HugeZeros => done(map_empty_huge(root, address)),
+        Content::Zeros => done(map_zeros(process, space, mapping, root, address)),
+        Content::HugeZeros => done(map_empty_huge(process, root, address, READ | WRITE)),
         Content::MemoryFile { .. } => done(map_memory_file(root, mapping, page)),
         Content::File { .. } => match map_known(root, mapping, page, access) {
             Some(()) => Step::Done,

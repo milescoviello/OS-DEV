@@ -349,6 +349,8 @@ fn check_storm(report: &mut Report) {
 
 fn check_chips(report: &mut Report) {
     const SIGNAL: i32 = 10;
+    /// A stop of the guest takes a millisecond when this system runs in a virtual machine itself.
+    const ALARM: Duration = Duration::from_secs(10);
     const PORT: u16 = 0x3F8;
     const LINE_OF_BOTH: u32 = 5;
     const OLD_LINE: u32 = 6;
@@ -381,7 +383,7 @@ fn check_chips(report: &mut Report) {
             }
         });
         let alarm = scope.spawn(|| {
-            while !is_over.load(SeqCst) && start.elapsed() < Duration::from_secs(10) {
+            while !is_over.load(SeqCst) && start.elapsed() < ALARM {
                 sleep(Duration::from_millis(5));
             }
             if !is_over.load(SeqCst) {
@@ -412,7 +414,8 @@ fn check_chips(report: &mut Report) {
     report.check(counts[0] >= 5, format_args!("...wakes up for {} ticks of its timer", counts[0]));
     report.check_eq([counts[1], counts[2]], [1, 1], "...and for the lines of devices, new and old");
     report.check_eq(last, Some(Err(EINTR)), "a CPU that halts for good stays in the kernel until a signal");
-    report.check(start.elapsed() < Duration::from_secs(2), format_args!("all that takes {:.0?}", start.elapsed()));
+    let time = start.elapsed();
+    report.check(time < ALARM * 8 / 10, format_args!("all that takes {time:.0?}"));
 }
 
 fn check_refusals(report: &mut Report) {

@@ -3,7 +3,8 @@ use core::sync::atomic::{AtomicU64, Ordering::*};
 use super::frames::{self, Frame};
 use super::tables::{
     ACCESSED, ADDRESS, COPY_ON_WRITE, DIRTY, ENTRIES, HUGE, HUGE_PAGE, NO_EXECUTE, PRESENT, SWAPPED, Table, USER,
-    UserPage, WRITABLE, forget_all, map, map_window, pages_below, root, store, table, user_page_in,
+    UserPage, WRITABLE, forget_all, map, map_window, pages_below, root, split_everything_in, store, table,
+    user_page_in,
 };
 use super::{PAGE, swap, window};
 
@@ -36,11 +37,14 @@ fn user_tables(root: u64) -> impl Iterator<Item = (u64, u64)> {
     children(table(root)).take_while(|(at, _)| *at < USER_HALF as u64)
 }
 
-fn user_page_tables(root: u64) -> impl Iterator<Item = (u64, u64)> {
-    let directories = user_tables(root).flat_map(|(top, tables)| {
+fn user_directories(root: u64) -> impl Iterator<Item = (u64, u64)> {
+    user_tables(root).flat_map(|(top, tables)| {
         children(table(tables)).map(move |(middle, directory)| (top << 39 | middle << 30, directory))
-    });
-    directories.flat_map(|(start, directory)| {
+    })
+}
+
+fn user_page_tables(root: u64) -> impl Iterator<Item = (u64, u64)> {
+    user_directories(root).flat_map(|(start, directory)| {
         children(table(directory)).map(move |(at, pages)| (start + at * HUGE_PAGE, pages))
     })
 }
@@ -49,8 +53,14 @@ fn user_entries(root: u64) -> impl Iterator<Item = (u64, &'static AtomicU64)> {
     user_page_tables(root).flat_map(|(start, pages)| (start..).step_by(PAGE as usize).zip(table(pages)))
 }
 
-fn user_pages(root: u64) -> impl Iterator<Item = (u64, &'static AtomicU64)> {
-    user_entries(root).filter(|(_, entry)| entry.load(Relaxed) & (PRESENT | USER) == PRESENT | USER)
+fn user_pages(root: u64) -> impl Iterator<Item = &'static AtomicU64> {
+    let huge = user_directories(root).flat_map(|(_, directory)| table(directory).iter().filter(|entry| is_huge(entry)));
+    let is_user = |entry: &&AtomicU64| entry.load(Relaxed) & (PRESENT | USER) == PRESENT | USER;
+    user_entries(root).map(|(_, entry)| entry).chain(huge).filter(is_user)
+}
+
+fn is_huge(entry: &AtomicU64) -> bool {
+    entry.load(Relaxed) & (PRESENT | HUGE) == PRESENT | HUGE
 }
 
 fn swap_slot(entry: u64) -> Option<usize> {
@@ -79,7 +89,7 @@ pub fn destroy(space: u64) {
                 let value = entry.load(Relaxed);
                 match (value & PRESENT != 0, value & HUGE != 0) {
                     (false, _) => {}
-                    (true, true) => frames::release_run(value & ADDRESS & !(HUGE_PAGE - 1), ENTRIES as u64),
+                    (true, true) => frames::release_huge(value & ADDRESS & !(HUGE_PAGE - 1)),
                     (true, false) => {
                         let pages = || table(value & ADDRESS).iter().map(|entry| entry.load(Relaxed));
                         let present = pages().filter(|page| page & PRESENT != 0);
@@ -144,6 +154,7 @@ fn share_table(child: u64, start: u64, pages: &'static Table) -> Option<()> {
 
 /// The running program's pages become its child's too.
 pub fn fork(child: u64) -> Option<()> {
+    user_directories(root()).try_for_each(|(_, directory)| split_everything_in(directory))?;
     let is_shared = user_page_tables(root()).try_for_each(|(start, pages)| share_table(child, start, table(pages)));
     forget_all();
     is_shared
@@ -158,7 +169,7 @@ pub fn user_byte(space: u64, address: u64) -> Option<u8> {
 }
 
 pub fn clear_accessed(space: u64) {
-    for (_, entry) in user_pages(space & ADDRESS) {
+    for entry in user_pages(space & ADDRESS) {
         entry.fetch_and(!ACCESSED, Relaxed);
     }
     if space & ADDRESS == root() {
@@ -168,12 +179,13 @@ pub fn clear_accessed(space: u64) {
 
 pub fn working_set(space: u64) -> WorkingSet {
     let mut pages = WorkingSet { resident: 0, referenced: 0, dirty: 0, writable: 0 };
-    for (_, entry) in user_pages(space & ADDRESS) {
+    for entry in user_pages(space & ADDRESS) {
         let value = entry.load(Relaxed);
-        pages.resident += 1;
-        pages.referenced += u64::from(value & ACCESSED != 0);
-        pages.dirty += u64::from(value & DIRTY != 0);
-        pages.writable += u64::from(value & WRITABLE != 0);
+        let count = |bit| if value & bit != 0 { if is_huge(entry) { ENTRIES as u64 } else { 1 } } else { 0 };
+        pages.resident += count(PRESENT);
+        pages.referenced += count(ACCESSED);
+        pages.dirty += count(DIRTY);
+        pages.writable += count(WRITABLE);
     }
     pages
 }

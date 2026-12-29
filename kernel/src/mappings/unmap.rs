@@ -18,6 +18,7 @@ impl Space {
             return Err(Refused);
         }
         self.ranges.split_around(range)?;
+        split_huge_at_ends(process, range).ok_or(Refused)?;
         self.write_back(&Tables::of(process), range);
         for mapping in self.ranges.within(range) {
             drop_pages(process, mapping.start..mapping.end);
@@ -27,7 +28,14 @@ impl Space {
     }
 }
 
+pub fn split_huge_at_ends(process: Process, range: &Range<u64>) -> Option<()> {
+    [range.start, range.end].into_iter().try_for_each(|end| tables::split_at(root_of(process), end))
+}
+
 pub fn drop_pages(process: Process, range: Range<u64>) -> u64 {
+    if split_huge_at_ends(process, &range).is_none() {
+        return 0;
+    }
     let mut leaving = Leaving::new(process);
     let mut count = 0;
     for (address, entry) in tables::pages(root_of(process), range) {

@@ -6,16 +6,22 @@ use super::load::{self, File, Loaded};
 use super::names::ROOM_FOR_ARGUMENT;
 use super::{MOST, Process, embedded, names, screen, threads, tracees, wait};
 use crate::cpu::Registers;
+use crate::cpu::segments::{USER_CODE, USER_DATA};
 use crate::lock::Lock;
 use crate::{descriptors, signals, task, window};
 
 pub fn first_registers(loaded: &Loaded) -> Registers {
-    const CODE: u64 = 0x1B;
-    const DATA: u64 = 0x23;
     const FLAGS: u64 = 0x202;
     // SAFETY: the registers are plain numbers.
     let zeros = unsafe { core::mem::zeroed::<Registers>() };
-    Registers { rip: loaded.entry, rsp: loaded.stack, rflags: FLAGS, cs: CODE, ss: DATA, ..zeros }
+    Registers {
+        rip: loaded.entry,
+        rsp: loaded.stack,
+        rflags: FLAGS,
+        cs: USER_CODE.into(),
+        ss: USER_DATA.into(),
+        ..zeros
+    }
 }
 
 /// Not on the stack, because another thread can end this one while it waits for the others.

@@ -41,10 +41,9 @@ pub mod waiting;
 
 pub use system::host_name;
 
-use core::arch::x86_64::_rdtsc;
 use core::sync::atomic::{AtomicU64, Ordering::Relaxed};
 
-use crate::cpu::Registers;
+use crate::cpu::{Registers, time_stamp};
 use crate::lock::with_interrupts;
 use crate::memory::flush;
 use crate::native_calls::Answer;
@@ -173,7 +172,7 @@ fn run(registers: &mut Registers) -> u64 {
     if call.can_wait { with_interrupts(|| (call.run)(arguments)) } else { (call.run)(arguments) }
 }
 
-fn dispatch(registers: &mut Registers) {
+fn dispatch(registers: &mut Registers, start: u64) {
     let Some(process) = Process::current() else { return };
     flush::pay();
     let is_made = !tracees::is_traced() || tracees::before_call(registers);
@@ -181,7 +180,7 @@ fn dispatch(registers: &mut Registers) {
     if is_made {
         deliver::no_handler_yet();
         match filters::judge(process, registers) {
-            Verdict::Runs => make_call(process, registers),
+            Verdict::Runs => make_call(process, registers, start),
             Verdict::Answers(answer) => registers.rax = answer,
             Verdict::IsOver => return deliver::deliver_after_call(registers, None),
         }
@@ -195,20 +194,17 @@ fn dispatch(registers: &mut Registers) {
     deliver::deliver_after_call(registers, is_interrupted.then_some(Interrupted { call, goes_on_after_handler }));
 }
 
-fn make_call(process: Process, registers: &mut Registers) {
+fn make_call(process: Process, registers: &mut Registers, start: u64) {
     let number = registers.rax as usize;
     count_linux_call(process, number);
     let order = record::start(process, registers);
-    // SAFETY: reads a counter.
-    let start = unsafe { _rdtsc() };
     registers.rax = run(registers);
-    // SAFETY: as above.
-    record::end(order, number, registers.rax, unsafe { _rdtsc() } - start);
+    record::end(order, number, registers.rax, time_stamp().saturating_sub(start));
 }
 
 extern "C" fn handle(registers: &mut Registers) {
-    task::enter_kernel();
-    dispatch(registers);
+    let start = task::enter_kernel();
+    dispatch(registers, start);
     task::leave_kernel();
 }
 

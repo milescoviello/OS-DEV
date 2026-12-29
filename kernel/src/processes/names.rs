@@ -56,7 +56,14 @@ impl<const SIZE: usize> Name<SIZE> {
         Self([const { AtomicU8::new(0) }; SIZE])
     }
 
+    fn is_empty(&self) -> bool {
+        self.0[0].load(Relaxed) == 0
+    }
+
     pub fn set(&self, text: &[u8]) {
+        if text.is_empty() && self.is_empty() {
+            return;
+        }
         let bytes = text.iter().take(SIZE - 1).copied().chain(core::iter::repeat(0));
         self.0.iter().zip(bytes).for_each(|(place, byte)| place.store(byte, Relaxed));
     }

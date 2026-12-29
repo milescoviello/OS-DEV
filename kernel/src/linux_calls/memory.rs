@@ -10,6 +10,7 @@ use crate::user;
 const SHARED: u64 = 0x1;
 const FIXED: u64 = 0x10;
 const ANONYMOUS: u64 = 0x20;
+const STACK: u64 = 0x2_0000;
 const FIXED_IF_FREE: u64 = 0x10_0000;
 
 fn place(a: &Arguments) -> At {
@@ -21,7 +22,7 @@ fn place(a: &Arguments) -> At {
 }
 
 fn map_zeros(a: &Arguments, len: u64) -> Option<u64> {
-    let map = |at| crate::mappings::map_zeros(a.process().ok()?, at, len, a.flag(3, SHARED));
+    let map = |at| crate::mappings::map_zeros(a.process().ok()?, at, len, a.flag(3, SHARED), a.flag(3, STACK));
     let wanted = a.word(0);
     let has_wish = !a.flag(3, FIXED | FIXED_IF_FREE) && wanted != 0 && wanted.is_multiple_of(PAGE);
     if has_wish { map(At::IfFree(wanted)).or_else(|| map(ANYWHERE)) } else { map(place(a)) }

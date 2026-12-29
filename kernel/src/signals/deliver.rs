@@ -231,6 +231,9 @@ fn die_if_killed(process: Process, now: &Registers) {
 pub fn is_any_deliverable() -> bool {
     let (Some(process), Some(task)) = (Process::current(), own_task()) else { return false };
     let waiting = (pending(process).load(Acquire) | pending_of(task).load(Acquire)) & !task.sig_blocked;
+    if waiting == 0 {
+        return false;
+    }
     let is_traced = tracees::is_traced();
     Signal::all().filter(|signal| signal.is_in(waiting)).any(|signal| {
         let action = action_of(process, signal);

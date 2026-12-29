@@ -7,11 +7,13 @@ use super::{MOST_CPUS, this};
 
 pub const KERNEL_CODE: u16 = 0x08;
 pub const KERNEL_DATA: u16 = 0x10;
-pub const USER_CODE: u16 = 0x18 | 3;
-pub const USER_DATA: u16 = 0x20 | 3;
-const FIRST_TASK_STATE: u16 = 0x28;
+/// The numbers of Linux, which debuggers know. `sysret` wants the code right behind the data.
+pub const USER_DATA: u16 = 0x28 | 3;
+pub const USER_CODE: u16 = 0x30 | 3;
+pub const BEFORE_USER_SEGMENTS: u16 = USER_DATA - 8;
+const FIRST_TASK_STATE: u16 = 0x38;
 
-const SEGMENTS: usize = 5;
+const SEGMENTS: usize = 7;
 const SLOTS: usize = SEGMENTS + 2 * MOST_CPUS;
 
 const TASK_STATE_WORDS: usize = 26;
@@ -68,8 +70,10 @@ fn fill() {
         0,
         descriptor(0, 0xFFFFF, 0x9A, 0xA),
         descriptor(0, 0xFFFFF, 0x92, 0xC),
-        descriptor(0, 0xFFFFF, 0xFA, 0xA),
+        0,
+        0,
         descriptor(0, 0xFFFFF, 0xF2, 0xC),
+        descriptor(0, 0xFFFFF, 0xFA, 0xA),
     ];
     for (slot, segment) in DESCRIPTORS.iter().zip(segments) {
         slot.store(segment, Relaxed);
