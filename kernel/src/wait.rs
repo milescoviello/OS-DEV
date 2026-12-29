@@ -1,5 +1,6 @@
 use alloc::vec::Vec;
 use core::ptr::null_mut;
+use core::sync::atomic::{AtomicI32, Ordering::*};
 
 use crate::lock::Lock;
 use crate::processes::Process;
@@ -17,6 +18,22 @@ pub struct Waiters {
 
 // SAFETY: the tasks are only used to wake them, which any CPU may do.
 unsafe impl Send for Waiters {}
+
+/// How many lists a task is in, because most tasks end in none of the thousands there are. A list counts a task down as
+/// the last thing it does with it: whoever frees the task waits for the locks of the lists until then.
+fn count_list(task: *mut Task, change: i32) {
+    if !task.is_null() {
+        // SAFETY: a task leaves every list before it is freed. Other CPUs change the number at the same time.
+        unsafe { AtomicI32::from_ptr(&raw mut (*task).lists) }.fetch_add(change, AcqRel);
+    }
+}
+
+/// # Safety
+/// `task` is allocated.
+pub unsafe fn is_in_a_list(task: *mut Task) -> bool {
+    // SAFETY: passed on to the caller.
+    unsafe { AtomicI32::from_ptr(&raw mut (*task).lists) }.load(Acquire) != 0
+}
 
 impl Waiters {
     pub const fn new() -> Self {
@@ -38,8 +55,9 @@ impl Waiters {
         } else if self.more.try_reserve(1).is_ok() {
             self.more.push(task);
         } else {
-            task::wait_only_shortly();
+            return task::wait_only_shortly();
         }
+        count_list(task, 1);
     }
 
     pub fn join_if(&mut self, wait: Wait) {
@@ -55,6 +73,7 @@ impl Waiters {
     pub fn forget(&mut self, task: *mut Task) {
         if let Some(index) = self.position(task).filter(|_| !task.is_null()) {
             self.remove(index);
+            count_list(task, -1);
         }
     }
 
@@ -72,6 +91,7 @@ impl Waiters {
         for task in usual.into_iter().chain(more).take_while(|task| !task.is_null()) {
             // SAFETY: a task leaves every list before it is freed.
             unsafe { task::wake(task) };
+            count_list(task, -1);
         }
     }
 
@@ -81,6 +101,7 @@ impl Waiters {
             self.remove(0);
             // SAFETY: as in `wake`.
             unsafe { task::wake(first) };
+            count_list(first, -1);
         }
     }
 }

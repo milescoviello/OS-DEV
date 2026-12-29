@@ -10,6 +10,7 @@ os.chdir(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 KERNEL = 'build/kernel.elf'
 DEFAULT_STACK = 16 << 10
 LARGE_STACK = 256 << 10
+STACK_OF_THREADS = 128 << 10
 LIMIT_PERCENT = 75
 SAVED_BY_INTERRUPT = 22 * 8
 PAGE = 0x1000
@@ -187,7 +188,7 @@ def main():
     follow_table(functions, interrupt, 'native_calls')
 
     start = next(address for name, address in by_name.items() if name.endswith('start::start_kernel'))
-    stacks = {interrupt: LARGE_STACK, start: LARGE_STACK, linux: LARGE_STACK}
+    stacks = {interrupt: STACK_OF_THREADS, start: LARGE_STACK, linux: STACK_OF_THREADS}
     missing = []
     for path, source, _, arguments in calls_in_sources('create', 'spawn'):
         name = function_name(arguments[0])

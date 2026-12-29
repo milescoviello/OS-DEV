@@ -3,7 +3,7 @@ use core::sync::atomic::{AtomicU64, Ordering::Relaxed};
 
 use super::PAGE;
 use super::frames::{self, Frame};
-use super::tables::{NO_EXECUTE, WRITABLE, map, root, translate, unmap};
+use super::tables::{NO_EXECUTE, WRITABLE, map, root, take_pages, translate};
 use crate::log;
 
 const WINDOW: Range<u64> = 0xFFFF_9040_0000_0000..0xFFFF_9080_0000_0000;
@@ -17,12 +17,15 @@ fn pages(start: u64, size: u64) -> impl Iterator<Item = u64> {
 }
 
 pub fn free(start: u64, size: u64) {
-    for page in pages(start, size) {
-        let frame = translate(root(), page);
-        unmap(page);
-        if let Some(frame) = frame {
-            frames::release(frame);
+    const AT_ONCE: usize = 64;
+    let mut given = [0; AT_ONCE];
+    let mut rest = start..start + size.next_multiple_of(PAGE);
+    loop {
+        let count = take_pages(&mut rest, &mut given);
+        if count == 0 {
+            return;
         }
+        frames::release_each(given[..count].iter().copied());
     }
 }
 

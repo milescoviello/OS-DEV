@@ -186,6 +186,21 @@ pub fn map_huge(root: u64, address: u64, frame: u64, flags: u64) -> Option<Optio
     Some((before & (PRESENT | HUGE) == PRESENT).then(|| Frame::from_address(before & ADDRESS)))
 }
 
+pub fn take_pages(range: &mut Range<u64>, taken: &mut [u64]) -> usize {
+    let _changes = CHANGES.lock();
+    let mut count = 0;
+    let mut pages = pages(root(), range.clone());
+    while count < taken.len()
+        && let Some((address, entry)) = pages.next()
+    {
+        taken[count] = entry.swap(0, AcqRel) & ADDRESS;
+        forget(address);
+        range.start = address + PAGE;
+        count += 1;
+    }
+    count
+}
+
 pub fn unmap(address: u64) {
     let _changes = CHANGES.lock();
     if let Some(entry) = find_page(root(), address) {
