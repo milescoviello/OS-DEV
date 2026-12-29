@@ -1,5 +1,6 @@
 use core::num::NonZero;
 use core::ops::{Range, RangeInclusive};
+use core::sync::atomic::Ordering::Relaxed;
 
 use super::features::LARGE_FILES;
 use super::{BlockNumber, Error, InodeNumber, LARGEST_BLOCK, Result, SUPERBLOCK, Volume, read_checked};
@@ -9,13 +10,14 @@ const INODE_TABLE: usize = 8;
 const DIRECTORIES: usize = 16;
 
 struct Pool {
+    number: usize,
     bitmap: usize,
     free_in_group: usize,
     free_in_all: usize,
 }
 
-const BLOCKS: Pool = Pool { bitmap: 0, free_in_group: 12, free_in_all: 12 };
-const INODES: Pool = Pool { bitmap: 4, free_in_group: 14, free_in_all: 16 };
+const BLOCKS: Pool = Pool { number: 0, bitmap: 0, free_in_group: 12, free_in_all: 12 };
+const INODES: Pool = Pool { number: 1, bitmap: 4, free_in_group: 14, free_in_all: 16 };
 
 fn find_free(bitmap: &[u8], within: Range<u32>, count: u32) -> Option<u32> {
     let (mut bit, mut run) = (within.start, 0);
@@ -156,6 +158,7 @@ impl<D: Disk> Volume<D> {
     }
 
     fn give_back(&self, pool: &Pool, group: u32, bits: Range<u32>) -> Result<()> {
+        self.full_groups[pool.number].fetch_min(group, Relaxed);
         let count = bits.len();
         let (at, offset, mut descriptors) = self.read_descriptors(group)?;
         let map = self.block_at(u32_at(&descriptors, offset + pool.bitmap))?.ok_or(Error::Damaged)?;
@@ -169,17 +172,30 @@ impl<D: Disk> Volume<D> {
         self.change_free_in_all(pool, count as i32)
     }
 
+    /// A volume that is half full has hundreds of full groups at its start.
+    fn first_group_with_free(&self, pool: &Pool) -> u32 {
+        self.full_groups[pool.number].load(Relaxed)
+    }
+
+    fn note_full_group(&self, pool: &Pool, group: u32) {
+        _ = self.full_groups[pool.number].compare_exchange(group, group + 1, Relaxed, Relaxed);
+    }
+
     pub(super) fn allocate_run(&self, count: u32) -> Result<BlockNumber> {
         self.allocate_some(count, count).map(|(first, _)| first)
     }
 
     pub(super) fn allocate_some(&self, least: u32, most: u32) -> Result<(BlockNumber, u32)> {
         let all = self.blocks - self.first_block;
-        for (group, before) in (0..self.groups()).zip((0..all).step_by(self.blocks_per_group as usize)) {
+        for group in self.first_group_with_free(&BLOCKS)..self.groups() {
+            let before = group * self.blocks_per_group;
             let within = 0..self.blocks_per_group.min(all - before);
             if let Some((index, count)) = self.take(&BLOCKS, group, within, least..=most)? {
                 let first = self.block_at(self.first_block + before + index)?.ok_or(Error::Damaged)?;
                 return Ok((first, count));
+            }
+            if least == 1 {
+                self.note_full_group(&BLOCKS, group);
             }
         }
         Err(Error::Full)
@@ -203,12 +219,13 @@ impl<D: Disk> Volume<D> {
     }
 
     pub(super) fn allocate_inode(&self) -> Result<InodeNumber> {
-        for group in 0..self.groups() {
+        for group in self.first_group_with_free(&INODES)..self.groups() {
             let first = if group == 0 { self.first_inode.saturating_sub(1) } else { 0 };
             if let Some((index, _)) = self.take(&INODES, group, first..self.inodes_per_group, 1..=1)? {
                 let number = group.checked_mul(self.inodes_per_group).and_then(|before| before.checked_add(index + 1));
                 return number.and_then(NonZero::new).map(InodeNumber).ok_or(Error::Damaged);
             }
+            self.note_full_group(&INODES, group);
         }
         Err(Error::Full)
     }

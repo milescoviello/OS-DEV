@@ -1,3 +1,4 @@
+use core::hint::spin_loop;
 use core::sync::atomic::{AtomicBool, AtomicU8, AtomicU32, Ordering::*};
 
 use crate::cpu::Registers;
@@ -139,12 +140,23 @@ pub fn send_later() {
     SENDS_LATER.store(true, Relaxed);
 }
 
-/// The machine is about to stop, and the CPU that was sending may stand still already.
+/// The machine is about to stop. While another CPU sends, there can seem to be nothing left, but that CPU may also stand
+/// still already.
 pub fn send_all_now() {
     SENDS_LATER.store(false, Relaxed);
+    take_all_waiting(send);
+}
+
+fn take_all_waiting(mut send: impl FnMut(u8)) {
+    const MOST_WAIT_MS: u64 = 20;
+    let is_over = timer::time_limit(MOST_WAIT_MS, timer::cycles_per_ms());
+    while IS_SENDING.swap(true, Acquire) && !is_over() {
+        spin_loop();
+    }
     while let Some(byte) = next_waiting() {
         send(byte);
     }
+    IS_SENDING.store(false, Release);
 }
 
 unsafe extern "C" fn receive(_: *mut Registers) {
@@ -170,6 +182,24 @@ mod tests {
         let sent: Vec<u8> = core::iter::from_fn(next_waiting).collect();
         assert_eq!(sent, b"[ ok ] a line\n");
         assert_eq!(next_waiting(), None);
+    }
+
+    #[test]
+    fn nothing_stays_behind_when_another_cpu_is_just_sending() {
+        let _turn = crate::cpu::TEST_TURN.lock();
+        send_later();
+        b"abc".iter().copied().for_each(put);
+        IS_SENDING.store(true, Relaxed);
+        slot(SENT.load(Relaxed)).store(NOTHING, Relaxed);
+        let sender = std::thread::spawn(|| {
+            std::thread::sleep(std::time::Duration::from_millis(2));
+            SENT.fetch_add(1, Relaxed);
+            IS_SENDING.store(false, Release);
+        });
+        let mut sent = Vec::new();
+        take_all_waiting(|byte| sent.push(byte));
+        sender.join().unwrap();
+        assert_eq!(sent, b"bc");
     }
 
     #[test]

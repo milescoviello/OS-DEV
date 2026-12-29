@@ -511,7 +511,7 @@ xhcitest: $(KERNEL) $(DISK)
 usbsecondtest: $(KERNEL) $(DISK)
 	@tests/run-usb-second-tests.sh
 
-usbroottest: $(KERNEL) $(DISK)
+usbroottest: $(KERNEL) $(DISK) $(LXROOT)/lxprobes
 	@tests/run-usb-root-tests.sh
 
 usbprogramstest: $(KERNEL) $(DISK) $(LXROOT)/lxprobes

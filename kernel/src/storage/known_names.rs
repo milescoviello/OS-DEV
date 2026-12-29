@@ -126,6 +126,10 @@ impl KnownNames for Names {
     }
 }
 
+pub fn forget_all() {
+    NAMES.sets.done().into_iter().flatten().for_each(|set| *set.lock() = [None; PLACES]);
+}
+
 pub fn start() {
     let sets = ((frames::bytes_free() * SETS_PER_GIB) >> 30).clamp(SETS_PER_GIB, MOST_SETS);
     NAMES.make_room(sets as usize);

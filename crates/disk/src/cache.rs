@@ -244,9 +244,10 @@ impl Cache {
         }
     }
 
+    /// What waits for the disk is nowhere else yet, so it stays.
     pub fn forget_where(&mut self, is_old: impl Fn(Key) -> bool) {
         for at in 0..self.slots.len() {
-            if self.slots[at].key.is_some_and(&is_old) {
+            if !self.slots[at].waits() && self.slots[at].key.is_some_and(&is_old) {
                 self.remove(at);
             }
         }
@@ -258,6 +259,21 @@ mod tests {
     use super::*;
     use alloc::vec;
     use testkit::{Fold, Recording, Rng};
+
+    #[test]
+    fn sectors_that_wait_for_the_disk_are_not_forgotten() {
+        let mut cache = Cache::new(64).unwrap();
+        let key = |sector| Key { owner: 1, sector };
+        cache.put(key(1), &[1; SECTOR]);
+        assert!(cache.put_waiting(key(2), &[2; SECTOR]));
+        cache.forget_where(|_| true);
+        assert_eq!(cache.get(key(1)), None);
+        assert_eq!(cache.get(key(2)), Some(&[2; SECTOR]));
+        let mut out = [[0; SECTOR]];
+        assert_eq!((cache.take_waiting(1, &mut out), out), (Some((2, 1)), [[2; SECTOR]]));
+        cache.forget_where(|_| true);
+        assert_eq!(cache.get(key(2)), None);
+    }
 
     #[test]
     fn it_keeps_and_drops_the_same_sectors_as_the_c() {

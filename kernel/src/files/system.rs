@@ -58,7 +58,7 @@ const VERSION: &str = "OS-DEV version 1.0 (x86_64) - a from-scratch kernel\n";
 
 type Print = fn(&mut Window) -> fmt::Result;
 
-const FILES: [(&[u8], Print); 48] = [
+const FILES: [(&[u8], Print); 49] = [
     (b"sys/kernel/hostname", |out| writeln!(out, "{}", kernel::Text(&crate::linux_calls::host_name()))),
     (b"cmdline", |out| print_command_line(out, &next::command_line(b""))),
     (b"trial", |out| writeln!(out, "{}", trial::seconds_left().unwrap_or(0))),
@@ -93,6 +93,7 @@ const FILES: [(&[u8], Print); 48] = [
     (b"net/tcp", |out| net::print_connections(out)),
     (b"net/route", |out| net::print_routes(out)),
     (b"sys/kernel/random/boot_id", print_boot_id),
+    (b"sys/vm/drop_caches", |out| writeln!(out, "0")),
     (b"fsevents", |out| trace::print_changes(out)),
     (b"profile", |out| profile::print(out)),
     (b"screen", |out| display::print_screen(out)),
@@ -385,7 +386,13 @@ fn write_kernel(name: &[u8], data: &[u8]) -> Option<()> {
             net::filter::control(line);
         }
         b"sysrq-trigger" => answer_key(data.first()),
-        b"trial" | b"wifi" | b"volume" | b"screen" if data.is_empty() => {}
+        b"trial" | b"wifi" | b"volume" | b"screen" | b"sys/vm/drop_caches" if data.is_empty() => {}
+        b"sys/vm/drop_caches" => match first_word(data) {
+            b"1" => storage::drop_caches(true, false),
+            b"2" => storage::drop_caches(false, true),
+            b"3" => storage::drop_caches(true, true),
+            _ => return None,
+        },
         b"screen" => data.split(|&byte| byte == b'\n').try_for_each(input::control)?,
         b"wifi" => wifi::ask(data)?,
         b"volume" => audio::volume::ask(first_word(data))?,

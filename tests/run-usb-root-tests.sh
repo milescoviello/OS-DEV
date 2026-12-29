@@ -2,12 +2,15 @@
 set -e
 . "$(dirname "$0")/guest.sh"
 for tool in mke2fs e2fsck sfdisk; do command -v $tool >/dev/null 2>&1 || skip "$tool not found"; done
+[ -x build/lxroot/lxprobes ] || skip "build/lxroot/lxprobes is missing"
 "$QEMU" -cpu help | grep -q "^  max" || skip "this QEMU has no -cpu max"
 
 FILES=$(mktemp -d /tmp/osdev_root.XXXXXX)
 trap 'code=$?; stop; rm -f "$LOG"; rm -rf "$FILES"; exit $code' EXIT
 mkdir "$FILES/root"
 tools/stage-linux-tool.sh "$FILES/root" bash >/dev/null
+tools/stage-linux-tool.sh "$FILES/root" lxprobes "$PWD/build/lxroot/lxprobes" >/dev/null
+tools/stage-linux-tool.sh "$FILES/root" sync >/dev/null
 cat > "$FILES/root/mark.sh" <<'SH'
 marks=0 wrong=0 count=0
 while read -r mark; do marks=$((marks + 1)); done < /marks
@@ -15,6 +18,7 @@ while read -r number; do [ "$number" = $count ] || wrong=$((wrong + 1)); count=$
 echo "[mark] start $marks, $count numbers, $wrong wrong"
 [ $count -gt 0 ] || while [ $count -lt 60000 ]; do echo $count; count=$((count + 1)); done > /numbers
 echo started >> /marks
+[ $marks -ge 3 ] || /usr/bin/lxprobes lxcold
 SH
 touch "$FILES/root/marks" "$FILES/root/numbers"
 FEATURES=^resize_inode,^dir_index,^ext_attr,^has_journal,^extent
@@ -33,6 +37,7 @@ for bus in qemu-xhci usb-ehci qemu-xhci; do
     expect "\[mount\] disk4 = blockdev . \(usb-.hci\) at LBA 2048" "$bus: the volume before it gets a later number"
     left=100
     until grep -aq "guest exited" "$LOG" || [ $left -eq 0 ]; do left=$((left - 1)); sleep 0.2; done
+    expect_probes LXCOLD
     # What programs write goes to the disk within two seconds.
     sleep 3
     grep -a "^\[mark\]" "$LOG" | tr -d '\r' >> "$FILES/seen"

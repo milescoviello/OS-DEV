@@ -105,6 +105,8 @@ pub struct Volume<D> {
     descriptor_size: usize,
     features: Features,
     names_version: AtomicU32,
+    /// Of blocks and of inodes. The groups before these have none that is free.
+    full_groups: [AtomicU32; 2],
     name: [u8; LONGEST_NAME],
     number: u32,
     is_open: IsOpen,
@@ -132,6 +134,7 @@ impl<D: Disk> Volume<D> {
             descriptor_size: features.descriptor_size(&superblock),
             features,
             names_version: AtomicU32::new(0),
+            full_groups: [const { AtomicU32::new(0) }; 2],
             name: core::array::from_fn(|index| superblock[NAME_AT + index]),
             number: 0,
             is_open: |_, _| false,
