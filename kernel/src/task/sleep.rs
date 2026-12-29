@@ -179,6 +179,10 @@ fn end_the_turn_of_one_ahead_of(task: &Task) {
 
 /// The regular ticks come once per millisecond, which would be the mean error of every sleep.
 fn ring_for_the_next(now: u64) {
+    // The clock stands still until that tick comes, and rings without an end would keep it out: they go before it.
+    if timer::is_tick_overdue() {
+        return RINGS_FOR.store(0, Relaxed);
+    }
     let next = NEXT_WAKE.load(Relaxed);
     if next != 0 && RINGS_FOR.swap(next, Relaxed) != next && !local_apic::ring_in(next.saturating_sub(now)) {
         RINGS_FOR.store(0, Relaxed);

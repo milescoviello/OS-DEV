@@ -89,6 +89,14 @@ pub fn start() {
     crate::cpu::install_line(0, Some(tick));
 }
 
+fn is_overdue(cycles_since_tick: u64, cycles_per_tick: u64) -> bool {
+    cycles_per_tick != 0 && cycles_since_tick >= cycles_per_tick
+}
+
+pub fn is_tick_overdue() -> bool {
+    is_overdue(time_stamp().saturating_sub(LAST_TICK_STAMP.load(Acquire)), CYCLES_PER_TICK.load(Relaxed))
+}
+
 fn part_of_ns_per_cycle(cycles_per_tick: u64) -> u64 {
     (TICK_NS << FRACTION_BITS) / cycles_per_tick
 }
@@ -230,6 +238,17 @@ mod tests {
         assert_eq!(ns_since_tick(0, cycles_per_tick, ns_per_cycle), 0);
         assert_eq!(ns_since_tick(12_500_000, cycles_per_tick, ns_per_cycle), 4_999_923);
         assert!(ns_since_tick(u64::MAX, cycles_per_tick, ns_per_cycle) < TICK_NS);
+    }
+
+    #[test]
+    fn a_tick_is_overdue_as_soon_as_the_clock_stands_still() {
+        let (cycles_per_tick, ns_per_cycle) = (25_000_000, part_of_ns_per_cycle(25_000_000));
+        let time_at = |cycles| ns_since_tick(cycles, cycles_per_tick, ns_per_cycle);
+        for cycles in [cycles_per_tick - 1, cycles_per_tick, cycles_per_tick + 1, u64::MAX] {
+            let stands_still = time_at(cycles) == time_at(u64::MAX) && cycles >= cycles_per_tick;
+            assert_eq!(is_overdue(cycles, cycles_per_tick), stands_still, "{cycles}");
+        }
+        assert!(!is_overdue(u64::MAX, 0), "without a measured clock nothing is late");
     }
 
     #[test]
