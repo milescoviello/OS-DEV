@@ -1,10 +1,11 @@
+use std::hint::spin_loop;
 use std::io::{Read, Write, pipe};
 use std::os::fd::AsRawFd;
 use std::os::unix::fs::PermissionsExt;
 use std::os::unix::net::UnixStream;
 use std::process::{Command, Stdio};
 use std::sync::Mutex;
-use std::sync::atomic::{AtomicU32, Ordering::SeqCst};
+use std::sync::atomic::{AtomicBool, AtomicU32, Ordering::SeqCst};
 use std::thread::{scope, sleep, spawn};
 use std::time::{Duration, Instant};
 
@@ -231,9 +232,43 @@ fn check_short_waits(report: &mut Report) {
     report.check(is_right, format_args!("poll, a futex and two ways to sleep never end early: {shortest:?}"));
 }
 
+fn check_late_waits(report: &mut Report) {
+    const WAIT: Duration = Duration::from_micros(1500);
+    const SOON: Duration = Duration::from_micros(400);
+    const TRIES: usize = 101;
+    let usual_delay = || {
+        let mut late: Vec<_> = (0..TRIES)
+            .map(|_| {
+                let start = Instant::now();
+                sleep(WAIT);
+                start.elapsed() - WAIT
+            })
+            .collect();
+        late.sort();
+        late[TRIES / 2]
+    };
+    let alone = usual_delay();
+    let is_over = AtomicBool::new(false);
+    let beside_others = scope(|scope| {
+        for _ in 0..std::thread::available_parallelism().map_or(1, usize::from) {
+            scope.spawn(|| {
+                while !is_over.load(SeqCst) {
+                    spin_loop();
+                }
+            });
+        }
+        let delay = usual_delay();
+        is_over.store(true, SeqCst);
+        delay
+    });
+    let is_right = alone < SOON && beside_others < SOON;
+    report.check(is_right, format_args!("sleep ends {alone:?} late, and {beside_others:?} next to busy threads"));
+}
+
 pub fn lxtime(_: &[String]) -> i32 {
     let mut report = Report::new("LXTIME");
     check_short_waits(&mut report);
+    check_late_waits(&mut report);
     let word = AtomicU32::new(0);
     let place = word.as_ptr().addr();
     wait_with_a_deadline(&mut report, "FUTEX_WAIT", |wait| futex_wait(place, 0, Some(wait)).map(drop));

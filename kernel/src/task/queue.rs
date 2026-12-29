@@ -1,5 +1,6 @@
 use super::*;
 use crate::lock::Lock;
+use crate::timer::NS_PER_MS;
 
 /// Every task is on one ring, whatever its state. The lock guards the ring and each task's state and place in time.
 pub static QUEUE: Lock<Queue> = Lock::new(Queue::new());
@@ -16,7 +17,10 @@ pub fn note_change() {
 
 /// How far a task can run ahead of the others. Without a limit, one that gave way a million times would wait until they
 /// have used as much time.
-const MOST_AHEAD: u64 = 150;
+const MOST_AHEAD: u64 = 150 * NS_PER_MS;
+
+/// Tasks that mostly wait, such as those behind a window, have to run before those that never do.
+const HEAD_START: u64 = 3 * NS_PER_MS;
 
 pub struct Queue {
     least_runtime: u64,
@@ -61,11 +65,35 @@ pub fn catch_up(task: &mut Task) {
 
 impl Task {
     fn may_run_here(&self) -> bool {
-        let here = cpu::this();
-        match (self.is_floor != 0, usize::try_from(self.pin_core)) {
-            (true, _) => false,
-            (false, Ok(only)) => only == here,
-            (false, Err(_)) => self.affinity >> here & 1 != 0,
+        self.is_floor == 0 && self.may_run_on(cpu::this())
+    }
+
+    fn weighted(&self, ns: u64) -> u64 {
+        let weight = u64::from(if self.weight == 0 { NORMAL_WEIGHT } else { self.weight });
+        ns * u64::from(NORMAL_WEIGHT) / weight
+    }
+
+    /// The numbers of a running task are as old as its turn.
+    fn vruntime_at(&self, now: u64) -> u64 {
+        self.vruntime + self.weighted(now.saturating_sub(self.last_in))
+    }
+
+    pub fn is_ahead_of(&self, other: &Self, now: u64) -> Option<u64> {
+        const WORTH_A_SWITCH: u64 = NS_PER_MS;
+        match (self.policy, other.policy) {
+            (NORMAL, NORMAL) => {
+                self.vruntime_at(now).checked_sub(other.vruntime).filter(|&ahead| ahead >= WORTH_A_SWITCH)
+            }
+            (NORMAL, _) => Some(u64::MAX),
+            (_, NORMAL) => None,
+            _ => (self.rt_priority < other.rt_priority).then_some(u64::MAX - 1),
+        }
+    }
+
+    pub fn may_run_on(&self, cpu: usize) -> bool {
+        match usize::try_from(self.pin_core) {
+            Ok(only) => only == cpu,
+            Err(_) => self.affinity >> cpu & 1 != 0,
         }
     }
 
@@ -83,13 +111,17 @@ impl Queue {
         self.least_runtime
     }
 
+    pub fn is_at_the_limit(&self, task: &Task) -> bool {
+        task.vruntime >= self.least_runtime + MOST_AHEAD
+    }
+
     pub fn make_ready(&self, task: &mut Task) {
         note_change();
         task.wake_at = 0;
         task.state = READY;
         task.ready_since = timer::ms();
         // A task that slept long would otherwise run alone until it has used as much time as the others.
-        task.vruntime = task.vruntime.max(self.least_runtime);
+        task.vruntime = task.vruntime.max(self.least_runtime.saturating_sub(HEAD_START));
     }
 
     /// A wake-up that came while the task's stack was still in use has waited for this.
@@ -110,17 +142,15 @@ impl Queue {
         false
     }
 
-    /// Always charges something, so that a task which only gives way cannot keep out one that holds what it waits for.
-    pub fn charge(&self, task: &mut Task, now: u64) {
-        let used = now - task.last_in;
+    pub fn charge(&self, task: &mut Task, now: u64, least: u64) {
+        let used = now.saturating_sub(task.last_in);
         task.last_in = now;
-        task.run_ms += used;
+        task.run_ns += used;
         task.count_cycles();
         if task.is_floor == 0 {
-            let weight = u64::from(if task.weight == 0 { NORMAL_WEIGHT } else { task.weight });
-            let charged = task.vruntime + (used * u64::from(NORMAL_WEIGHT) / weight).max(1);
+            let charged = task.vruntime + task.weighted(used.max(least));
             let most = task.vruntime.max(self.least_runtime + MOST_AHEAD);
-            task.vruntime = charged.min(most).max(self.least_runtime);
+            task.vruntime = charged.min(most).max(self.least_runtime.saturating_sub(HEAD_START));
         }
         if task.policy == ROUND_ROBIN && task.rt_ticks > 0 {
             task.rt_ticks -= 1;

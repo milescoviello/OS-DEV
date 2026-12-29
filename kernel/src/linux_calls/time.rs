@@ -40,6 +40,20 @@ pub fn ms_rounded_up([seconds, ns]: Time) -> i64 {
     ms_of([seconds, ns.saturating_add(NS_PER_MS - 1)])
 }
 
+/// The kernel counts every wait on the clock that starts with it.
+pub fn end_of_wait([seconds, ns]: Time, is_absolute: bool, is_real_time: bool) -> Result<Deadline, Errno> {
+    if seconds < 0 || !(0..NS_PER_SECOND).contains(&ns) {
+        return Err(EINVAL);
+    }
+    let ns = seconds.saturating_mul(NS_PER_SECOND).saturating_add(ns).cast_unsigned();
+    let start = u64::from(clock_chip::seconds_at_start()) * NS_PER_SECOND.cast_unsigned();
+    Ok(match (is_absolute, is_real_time) {
+        (false, _) => Deadline::after_ns(ns),
+        (true, false) => Deadline::at_ns(ns),
+        (true, true) => Deadline::at_ns(ns.saturating_sub(start)),
+    })
+}
+
 pub fn time_of(ms: i64) -> Time {
     [ms / MS_PER_SECOND, ms % MS_PER_SECOND * NS_PER_MS]
 }
@@ -88,23 +102,17 @@ fn now(process: Process, clock: i32) -> Result<Time, Errno> {
 }
 
 fn sleep(a: &Arguments, clock: i32, is_absolute: bool, times_at: usize) -> Result<(), Errno> {
-    const LONGEST_WAIT_MS: u64 = 60_000;
-    let asked = ms_rounded_up(a.read::<Time>(times_at)?);
-    let ms = if is_absolute { asked.saturating_sub(now_ms(clock == REAL_TIME)) } else { asked };
-    let end = Deadline::after_ms(ms.max(0) as u64);
-    loop {
-        let left = end.left_ms();
-        if left == 0 {
-            return Ok(());
-        }
+    let end = end_of_wait(a.read::<Time>(times_at)?, is_absolute, clock == REAL_TIME)?;
+    while !end.is_over() {
         if is_interrupted() {
             if !is_absolute {
-                a.write_if_wanted(times_at + 1, time_of(left.cast_signed()))?;
+                a.write_if_wanted(times_at + 1, time_of_ns(end.left_ns()))?;
             }
             return Err(EINTR);
         }
-        task::sleep_until_woken(left.min(LONGEST_WAIT_MS));
+        task::sleep_until(end);
     }
+    Ok(())
 }
 
 fn set_alarm(a: &Arguments) -> u64 {

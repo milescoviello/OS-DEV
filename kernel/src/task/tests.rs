@@ -4,6 +4,7 @@ use super::new::{Plan, adopt_first_cpu, adopt_this_cpu, create, free};
 use super::queue::Queue;
 use super::*;
 use crate::cpu::TEST_CPU;
+use crate::timer::NS_PER_MS;
 
 const TEST_CPUS: u32 = 3;
 const MOST_TASKS: usize = 40;
@@ -151,7 +152,7 @@ fn tasks_run_in_the_recorded_order() {
         // SAFETY: the tasks are allocated, and nothing else runs.
         unsafe {
             for task in queue::ring(current()) {
-                let info = account::describe(&*task, timer::ms());
+                let info = account::describe(&*task, timer::ns());
                 fold.number(info.id);
                 fold.number(info.state);
                 fold.number(info.run_ms as i64);
@@ -184,11 +185,11 @@ impl TwoCpus {
         let running = self.running[cpu];
         // SAFETY: the tasks live as long as the test, and only this thread uses them.
         unsafe {
-            self.queue.charge(&mut *running, self.ms);
+            self.queue.charge(&mut *running, self.ms * NS_PER_MS, NS_PER_MS);
             let next = self.queue.choose(running).unwrap();
             (*running).state = READY;
             (*next).state = RUNNING;
-            (*next).last_in = self.ms;
+            (*next).last_in = self.ms * NS_PER_MS;
             self.running[cpu] = next;
         }
     }
@@ -315,7 +316,7 @@ fn a_cpu_leaves_its_own_loop_for_a_task_that_ran_far_ahead() {
             (*task).state = state;
         }
         let mut cpus = TwoCpus { queue: Queue::new(), running: [own_loop, elsewhere], ms: 1 };
-        (0..1000).for_each(|_| cpus.queue.charge(&mut *ahead, 0));
+        (0..1000).for_each(|_| cpus.queue.charge(&mut *ahead, 0, NS_PER_MS));
         cpus.queue.put_last(own_loop);
         cpus.choose(0);
         assert_eq!(cpus.running[0], ahead);
@@ -365,4 +366,35 @@ fn a_task_goes_on_until_it_let_go_of_everything() {
     drop(guard);
     assert_eq!(running.locks, 0);
     this_cpu().current.store(before, Relaxed);
+}
+
+#[test]
+fn a_task_that_mostly_waits_runs_as_soon_as_it_wakes_up() {
+    const SHORT: u64 = NS_PER_MS / 50;
+    let _turn = crate::cpu::TEST_TURN.lock();
+    // SAFETY: a task of zeros is valid.
+    let [mut busy, mut waiter]: [Task; 2] = [const { unsafe { core::mem::zeroed() } }; 2];
+    (busy.next, waiter.next) = (&raw mut waiter, &raw mut busy);
+    (busy.affinity, waiter.affinity) = (u32::MAX, u32::MAX);
+    (busy.state, waiter.state) = (RUNNING, BLOCKED);
+    let mut queue = Queue::new();
+    let mut now = 0;
+    use_cpu(0);
+    for turn in 0..1000 {
+        now += 2 * NS_PER_MS;
+        queue.make_ready(&mut waiter);
+        assert!(busy.is_ahead_of(&waiter, now).is_some(), "turn {turn}");
+        queue.charge(&mut busy, now, 0);
+        // SAFETY: both tasks live as long as the test, and only this thread uses them.
+        assert_eq!(unsafe { queue.choose(&raw mut busy) }, Some(&raw mut waiter), "turn {turn}");
+        waiter.last_in = now;
+        now += SHORT;
+        queue.charge(&mut waiter, now, 0);
+        (waiter.state, busy.last_in) = (BLOCKED, now);
+    }
+    waiter.vruntime = busy.vruntime;
+    assert_eq!(busy.is_ahead_of(&waiter, now + SHORT), None, "not worth a switch yet");
+    assert!(busy.is_ahead_of(&waiter, now + 2 * NS_PER_MS).is_some());
+    waiter.policy = ROUND_ROBIN;
+    assert!(busy.is_ahead_of(&waiter, now).is_some() && waiter.is_ahead_of(&busy, now).is_none());
 }

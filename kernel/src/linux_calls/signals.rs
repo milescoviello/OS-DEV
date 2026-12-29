@@ -3,13 +3,13 @@ use core::ffi::c_int;
 use super::descriptors::set_flags;
 use super::errors::*;
 use super::files::{CLOSE_AT_EXEC, DO_NOT_WAIT};
-use super::time::{NS_PER_SECOND, Time};
+use super::time::{Time, end_of_wait};
 use super::{Arguments, calls};
 use crate::descriptors::process_of;
 use crate::descriptors::programs::read_signals;
 use crate::processes::{Process, identity, wait};
 use crate::signals::{self, CHILD, Ended, Outcome, Sent, Signal, send, settings};
-use crate::{task, timer, user};
+use crate::{task, user};
 
 const SET: c_int = 2;
 const CHANGE_NOTHING: c_int = 3;
@@ -128,15 +128,8 @@ const INFO_WORDS: usize = 16;
 
 fn wait_for_any(a: &Arguments) -> Result<c_int, Errno> {
     let wanted = own_mask(a.read::<u64>(0)?);
-    let longest = if a.has(2) { Some(a.read::<Time>(2)?) } else { None };
-    if longest.is_some_and(|[seconds, ns]| seconds < 0 || !(0..NS_PER_SECOND).contains(&ns)) {
-        return Err(EINVAL);
-    }
-    let until = longest.map(|[seconds, ns]| {
-        let ns = seconds.saturating_mul(NS_PER_SECOND).saturating_add(ns);
-        timer::ns().saturating_add(ns.cast_unsigned())
-    });
-    let Sent { signal, code, value, who } = signals::wait_for_any(wanted, until).map_err(|ended| match ended {
+    let end = a.has(2).then(|| end_of_wait(a.read::<Time>(2)?, false, false)).transpose()?;
+    let Sent { signal, code, value, who } = signals::wait_for_any(wanted, end).map_err(|ended| match ended {
         Ended::TooLate => EAGAIN,
         Ended::Interrupted => EINTR,
     })?;

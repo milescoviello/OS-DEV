@@ -101,6 +101,11 @@ pub fn is_on_io_apic(line: u8) -> bool {
 /// The interrupt is acknowledged before the scheduler runs, because another task may continue here for a long time.
 fn cpu_tick(registers: &mut Registers) {
     local_apic::acknowledge();
+    if !local_apic::rings_as_usual() {
+        task::wake_sleepers_at_ring();
+        signals::deliver_pending(registers);
+        return;
+    }
     task::wake_sleepers();
     serial::fill_port();
     let ticks = &CPU_TICKS[this()];

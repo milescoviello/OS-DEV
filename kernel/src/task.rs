@@ -25,8 +25,8 @@ pub use record::{Interrupted, PassesBack, Task};
 #[cfg(test)]
 pub use sleep::WouldWait;
 pub use sleep::{
-    can_block, forget_wake, interrupt, look_again, sleep_ms, sleep_until_woken, wait as block, wait_only_shortly, wake,
-    wake_sleepers,
+    can_block, forget_wake, interrupt, look_again, sleep_ms, sleep_until, sleep_until_woken, wait as block,
+    wait_only_shortly, wake, wake_sleepers, wake_sleepers_at_ring,
 };
 pub use stop::{enter_kernel, free_gone, is_gone, is_off_its_stack, leave_kernel, pause, report, resume, stop};
 pub use switch::{change_tables, exit, give_way, give_way_to_all, reschedule, tick, uses_tables};
