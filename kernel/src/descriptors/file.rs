@@ -6,7 +6,7 @@ use core::sync::atomic::{AtomicI64, Ordering::Relaxed};
 
 use super::kinds::{Caller, FAILED, File, NoCount, Refusal, Step};
 use crate::files::open_path::OpenPath;
-use crate::files::{self, Error, Status, binds, records, shared_pages, watch};
+use crate::files::{self, Error, Status, binds, records, watch};
 use crate::lock::Lock;
 use crate::processes::Process;
 use crate::processes::limits::{self, Limit};
@@ -119,7 +119,7 @@ impl RegularFile {
     }
 
     pub fn read_at(&self, at: u64, out: &mut [u8]) -> Option<usize> {
-        shared_pages::read_at(self.path.bytes(), at, out).ok()
+        files::read_at(self.path.bytes(), at, out).ok()
     }
 
     pub fn next_records(&self, room: usize) -> Option<Vec<u8>> {
@@ -150,7 +150,7 @@ impl RegularFile {
         let len = self.read_at(0, &mut whole).unwrap_or(0);
         whole[len..].fill(0);
         whole[at as usize..end as usize].copy_from_slice(data);
-        shared_pages::write(self.path.bytes(), &whole).ok()?;
+        files::write(self.path.bytes(), &whole).ok()?;
         Some(data.len())
     }
 
@@ -162,7 +162,7 @@ impl RegularFile {
             signals::send_or_end(process, FILE_TOO_LARGE);
             return Err(Refusal::Failed);
         }
-        let len = match shared_pages::write_at(self.path.bytes(), at, data) {
+        let len = match files::write_at(self.path.bytes(), at, data) {
             Err(Error::Unsupported) => self.rewrite(at, data).ok_or(Refusal::Failed),
             Err(Error::Full) => Err(Refusal::IsFull),
             written => written.map_err(|_| Refusal::Failed),
@@ -174,7 +174,7 @@ impl RegularFile {
     }
 
     pub fn resize(&self, size: u64) -> Option<()> {
-        shared_pages::resize(self.path.bytes(), size).ok()?;
+        files::resize(self.path.bytes(), size).ok()?;
         self.tell(watch::WRITTEN);
         Some(())
     }

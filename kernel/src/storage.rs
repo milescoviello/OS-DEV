@@ -7,12 +7,12 @@ pub mod cd;
 pub mod check;
 mod driver;
 pub mod floppy;
+pub mod known_names;
 pub mod list;
 pub mod memory;
 pub mod mount;
 pub mod names;
 pub mod nvme;
-pub mod paths;
 pub mod raid;
 pub mod readers;
 pub mod removable;
@@ -262,6 +262,7 @@ pub fn flush_regularly() {
     loop {
         task::sleep_ms(EVERY_MS);
         crate::files::open_path::delete_unused();
+        crate::files::shared_pages::make_room_regularly();
         devices().for_each(Device::write_waiting);
     }
 }

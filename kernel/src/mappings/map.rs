@@ -112,8 +112,8 @@ pub fn map_huge_zeros(process: Process, len: u64) -> Option<u64> {
 
 pub fn map_file(process: Process, at: At, path: Arc<OpenPath>, len: u64, offset: u64, is_shared: bool) -> Option<u64> {
     let len = whole_pages(len).filter(|_| offset.is_multiple_of(PAGE))?;
-    let shared = if is_shared { Some(SharedPages::of(&path)?) } else { None };
-    let content = Content::File { path, offset, filled: None, shared };
+    let pages = if is_shared { Some(SharedPages::to_write(&path)?) } else { SharedPages::to_read(&path) };
+    let content = Content::File { path, offset, filled: None, pages, _runs: None };
     space(process).map(process, at, len, content, |mapping| mapping.is_shared = is_shared)
 }
 

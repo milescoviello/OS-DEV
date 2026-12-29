@@ -53,6 +53,10 @@ self-test), `gdbstub` (wait for GDB).
 Linux programs that cannot move load where they ask to. With a fixed address they can map anything above 64 KiB, which
 the sanitizers of compilers need.
 
+All programs that map a file have the same pages of it in memory (`kernel/src/files/shared_pages.rs`), and a private
+mapping copies a page when its program writes there. When nobody uses a file any more, its pages stay for the next
+program until memory runs low.
+
 ## Tasks and system calls
 
 One run queue serves every CPU. The scheduler picks the task that has had the least weighted CPU time; real-time

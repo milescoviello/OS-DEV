@@ -1,4 +1,4 @@
-use crate::files::open_path::OpenPath;
+use crate::files::{open_path::OpenPath, shared_pages::SharedPages};
 use alloc::sync::Arc;
 use alloc::vec::Vec;
 
@@ -25,6 +25,7 @@ pub struct Loaded {
 
 pub struct File {
     path: Arc<OpenPath>,
+    pages: Option<Arc<SharedPages>>,
     size: u64,
     bytes: Vec<u8>,
 }
@@ -59,7 +60,8 @@ impl File {
     pub fn open(path: &[u8]) -> Option<Self> {
         let (status, _) = files::status(path, true).ok()?;
         let bytes = read(path, status.size.min(HEADERS))?;
-        let file = Self { path: Arc::new(OpenPath::new(path)?), size: status.size, bytes };
+        let path = Arc::new(OpenPath::new(path)?);
+        let file = Self { pages: SharedPages::to_read(&path), path, size: status.size, bytes };
         file.image().is_some().then_some(file)
     }
 
@@ -95,7 +97,7 @@ fn copy_in(memory: &mut Fresh, image: &Image, bytes: &[u8], base: u64) -> Option
     Some(())
 }
 
-fn map_in(memory: &mut Fresh, file: &File, base: u64) -> Option<()> {
+fn map_in(memory: &mut Fresh, file: &File, base: u64, is_program: bool) -> Option<()> {
     for segment in file.image()?.segments(base) {
         let segment = segment.ok()?;
         let (access, pages) = (access_of(&segment), segment.pages_with_data());
@@ -105,15 +107,17 @@ fn map_in(memory: &mut Fresh, file: &File, base: u64) -> Option<()> {
         }
         memory.add_zeros(pages.end..segment.pages().end, access)?;
         if !pages.is_empty() {
-            let (offset, filled) = (segment.offset - before, before + segment.size_in_file);
-            memory.add_file(pages, access, &Source { path: &file.path, offset, filled })?;
+            let offset = segment.offset - before;
+            let filled = (segment.size > segment.size_in_file).then_some(before + segment.size_in_file);
+            let source = Source { path: &file.path, pages: file.pages.as_ref(), offset, filled, is_program };
+            memory.add_file(pages, access, &source)?;
         }
     }
     Some(())
 }
 
 fn add_stack(memory: &mut Fresh, layout: &Layout, content: &[u8]) -> Option<u64> {
-    const READY: u64 = 64 * PAGE;
+    const READY: u64 = 8 * PAGE;
     let stack = &layout.stack;
     let start = stack.end.checked_sub(content.len() as u64)?;
     let ready = (start & !(PAGE - 1)).min(stack.end - READY);
@@ -155,12 +159,12 @@ pub fn linux(file: &File, who: &Identity, arguments: &[&[u8]], variables: &[&[u8
     let (entry, base) = match image.interpreter() {
         Some(linker) => {
             let linker = find_linker(file.path.bytes(), linker)?;
-            map_in(&mut memory, file, own_base)?;
-            map_in(&mut memory, &linker, LINUX_LINKER)?;
+            map_in(&mut memory, file, own_base, true)?;
+            map_in(&mut memory, &linker, LINUX_LINKER, false)?;
             (linker.image()?.entry(LINUX_LINKER), LINUX_LINKER)
         }
         None => {
-            map_in(&mut memory, file, own_base)?;
+            map_in(&mut memory, file, own_base, true)?;
             (own_entry, own_base)
         }
     };

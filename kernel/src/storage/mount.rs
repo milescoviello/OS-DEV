@@ -9,6 +9,7 @@ use disk::ext2::{Space, Volume};
 use disk::{Disk, fat, iso};
 use ext2::Files;
 
+use super::known_names::NAMES;
 use super::list::volume_starts;
 use super::memory::{Memory, loaded};
 use super::{Device, cache, devices, find_all_once};
@@ -103,7 +104,9 @@ fn add(source: Source, start: u64) -> Option<&'static Mount> {
     let _turn = ADDING.lock();
     let index = COUNT.load(Relaxed);
     let format = match format {
-        Format::Ext2(volume) => Format::Ext2(volume.keep_open_files(index as u32, open_path::is_open)),
+        Format::Ext2(volume) => {
+            Format::Ext2(volume.keep_open_files(index as u32, open_path::is_open).remember_names(&NAMES))
+        }
         other => other,
     };
     let mount = MOUNTS.get(index)?.get(|| Mount { index, source, start, format });
@@ -240,7 +243,7 @@ impl Mount {
 
     fn ext2(&self) -> Result<Files<'_>> {
         let Format::Ext2(volume) = &self.format else { return Err(Error::Failed) };
-        Ok(Files { mount: self, volume })
+        Ok(Files { volume })
     }
 
     fn find(&self, path: &[u8]) -> Option<(u32, bool)> {
@@ -284,9 +287,8 @@ impl FileSystem for Mount {
         Some(Place { mount: self.index, inode })
     }
 
-    fn place_of(&self, path: &Path) -> Option<Place> {
-        let inode = self.ext2().ok()?.regular_file(path)?;
-        Some(Place { mount: self.index, inode })
+    fn mount_with_inodes(&self) -> Option<usize> {
+        self.ext2().ok().map(|_| self.index)
     }
 
     fn read(&self, path: &Path, offset: u64, out: &mut [u8]) -> Result<usize> {

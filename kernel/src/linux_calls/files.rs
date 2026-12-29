@@ -415,21 +415,24 @@ fn check_open(process: Process, path: &Path, flags: u64) -> Result<(), Errno> {
     check_path(process, path, reads | writes)
 }
 
-fn open_path(path: &Path, flags: u64) -> Result<c_int, Errno> {
-    let found = status(path, false).ok();
-    if found.is_some() && flags & (CREATE | ONLY_NEW) == CREATE | ONLY_NEW {
+fn open_path(path: &Path, flags: u64, itself: Option<Status>, found: Option<Status>) -> Result<c_int, Errno> {
+    if itself.is_some() && flags & (CREATE | ONLY_NEW) == CREATE | ONLY_NEW {
         return Err(EEXIST);
     }
-    let is_link_itself = found.is_some_and(|found| found.is_link()) && flags & REFUSE_LINKS != 0;
+    let is_link_itself = itself.is_some_and(|itself| itself.is_link()) && flags & REFUSE_LINKS != 0;
+    let opened = if is_link_itself { itself } else { found };
     if is_link_itself && flags & ONLY_THE_PLACE == 0 {
         return Err(ELOOP);
     }
-    if flags & DIRECTORY != 0 && !status(path, !is_link_itself)?.is_directory() {
+    if flags & DIRECTORY != 0 && !opened.ok_or(ENOENT)?.is_directory() {
         return Err(ENOTDIR);
     }
     if flags & ONLY_THE_PLACE != 0 {
-        status(path, !is_link_itself)?;
+        opened.ok_or(ENOENT)?;
         return open_files::open_place(path, is_link_itself).ok_or(EMFILE);
+    }
+    if found.is_none() && flags & CREATE == 0 && !path.bytes().starts_with(b"/dev/") {
+        return Err(ENOENT);
     }
     open_files::open(path.as_c(), own_flags(flags)).ok_or_else(|| match status(path, true) {
         Ok(_) if path.bytes() == b"/dev/dsp" => EBUSY,
@@ -533,11 +536,16 @@ fn open_as(a: &Arguments, directory: i32, name: &[u8], flags: u64, permissions: 
         let path = paths::without_ups(paths::translate_at(a.process()?, directory, name)?)?;
         let path = if flags & (REFUSE_LINKS | ONLY_THE_PLACE) == 0 { paths::as_followed(path)? } else { path };
         check_open(a.process()?, &path, flags)?;
-        let is_new = flags & (CREATE | ONLY_THE_PLACE) == CREATE && status(&path, true).is_err();
-        let number = if flags & ONLY_THE_PLACE == 0 && status(&path, true).is_ok_and(|found| found.is_pipe()) {
+        let itself = status(&path, false).ok();
+        let found = if itself.is_some_and(|itself| itself.is_link()) { status(&path, true).ok() } else { itself };
+        if flags & (WRITE_ONLY | READ_AND_WRITE) != 0 && shared_pages::is_running(path.bytes()) {
+            return Err(ETXTBSY);
+        }
+        let is_new = flags & (CREATE | ONLY_THE_PLACE) == CREATE && found.is_none();
+        let number = if flags & ONLY_THE_PLACE == 0 && found.is_some_and(|found| found.is_pipe()) {
             open_pipe(&path, flags)?
         } else {
-            open_path(&path, flags)?
+            open_path(&path, flags, itself, found)?
         };
         if let Some(terminal) = open_files::terminal_in_path(path.bytes()).filter(|_| flags & NOT_AS_OWN == 0) {
             a.process()?.adopt_terminal(terminal);
@@ -600,7 +608,7 @@ calls! {
     truncate 76 |a| => {
         let path = a.path(0)?;
         check_path(a.process()?, &path, WRITE)?;
-        shared_pages::resize(path.bytes(), a.word(1)).map_err(|_| ENOENT)?;
+        files::resize(path.bytes(), a.word(1)).map_err(|_| ENOENT)?;
     };
     creat 85 |a| => create(a)?;
     chroot 161 |a| => change_root(a)?;

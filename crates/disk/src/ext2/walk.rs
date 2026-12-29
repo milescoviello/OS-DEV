@@ -1,6 +1,6 @@
 use super::directory::{Name, entries, is_dots};
 use super::unnamed::number_in;
-use super::{Error, Inode, InodeNumber, LARGEST_BLOCK, Node, Result, Volume};
+use super::{Child, Error, Inode, InodeNumber, Kind, LARGEST_BLOCK, NameIn, Node, Result, Volume};
 use crate::Disk;
 
 const MOST_LINKS: usize = 8;
@@ -26,35 +26,62 @@ impl Place {
 }
 
 impl<D: Disk> Volume<D> {
-    pub(super) fn child(&self, directory: &Node, name: &[u8]) -> Result<Option<Node>> {
-        if !directory.inode.is_directory() {
+    fn child(&self, directory: InodeNumber, name: &[u8]) -> Result<Option<Child>> {
+        let place = NameIn { volume: self.number, directory, name };
+        if let Some(known) = self.known.get(place) {
+            return Ok(known);
+        }
+        let version = self.names_version();
+        let inode = self.read_inode(directory)?;
+        if !inode.is_directory() {
             return Err(Error::NotDirectory);
         }
-        self.lookup(&directory.inode, name)?.map(|number| self.node(number)).transpose()
+        let node = self.lookup(&inode, name)?.map(|number| self.node(number)).transpose()?;
+        let child = node.map(|node| node.as_child());
+        // A new directory gets these without a change of a name.
+        if !is_dots(name) {
+            self.known.keep(place, child, &|| self.names_version() == version);
+        }
+        Ok(child)
+    }
+
+    /// When a name changes in the meantime, the inode can belong to another file by then.
+    fn find_steadily(&self, find: impl Fn() -> Result<Node>) -> Result<Node> {
+        loop {
+            let version = self.names_version();
+            let found = find();
+            if self.names_version() == version {
+                return found;
+            }
+        }
     }
 
     pub fn find(&self, path: &[u8]) -> Result<Node> {
         if let Some(number) = number_in(path) {
             return self.node(number);
         }
-        self.find_from(InodeNumber::ROOT, path, 0)
+        self.find_steadily(|| self.node(self.find_from(InodeNumber::ROOT, path, 0)?))
     }
 
-    fn find_from(&self, start: InodeNumber, path: &[u8], links: usize) -> Result<Node> {
+    fn find_from(&self, start: InodeNumber, path: &[u8], links: usize) -> Result<InodeNumber> {
         let start = if path.starts_with(b"/") { InodeNumber::ROOT } else { start };
-        let mut node = self.node(start)?;
+        let mut at = Child { number: start, kind: Kind::Directory };
         for name in path.split(|&byte| byte == b'/').filter(|name| !name.is_empty()) {
-            let child = self.child(&node, name)?.ok_or(Error::NotFound)?;
-            node = if child.inode.is_symlink() {
+            if at.kind != Kind::Directory {
+                return Err(Error::NotDirectory);
+            }
+            let child = self.child(at.number, name)?.ok_or(Error::NotFound)?;
+            at = if child.kind == Kind::Symlink {
                 if links == MOST_LINKS {
                     return Err(Error::TooManyLinks);
                 }
-                self.find_from(node.number, &self.target(&child.inode)?, links + 1)?
+                let target = self.target(&self.read_inode(child.number)?)?;
+                self.node(self.find_from(at.number, &target, links + 1)?)?.as_child()
             } else {
                 child
             };
         }
-        Ok(node)
+        Ok(at.number)
     }
 
     fn place_from(&self, start: InodeNumber, path: &[u8]) -> Result<Place> {
@@ -62,8 +89,8 @@ impl<D: Disk> Volume<D> {
         let (parent, name) = path.split_at(split);
         let name = Name::new(name)?;
         let directory = self.find_from(start, parent, 0)?;
-        let existing = self.child(&directory, name.bytes())?;
-        Ok(Place { directory: directory.number, name, existing })
+        let existing = self.child(directory, name.bytes())?.map(|child| self.node(child.number)).transpose()?;
+        Ok(Place { directory, name, existing })
     }
 
     pub(super) fn place(&self, path: &[u8]) -> Result<Place> {
@@ -89,10 +116,16 @@ impl<D: Disk> Volume<D> {
         Err(Error::TooManyLinks)
     }
 
+    pub fn find_without_following(&self, path: &[u8]) -> Result<Node> {
+        if path.is_empty() || path.ends_with(b"/") || number_in(path).is_some() {
+            return self.find(path);
+        }
+        self.find_steadily(|| self.place(path)?.into_existing())
+    }
+
     pub fn find_link(&self, path: &[u8]) -> Result<Node> {
-        self.place(path)?
-            .into_existing()
-            .and_then(|node| if node.inode.is_symlink() { Ok(node) } else { Err(Error::NotSymlink) })
+        let node = self.find_steadily(|| self.place(path)?.into_existing())?;
+        if node.inode.is_symlink() { Ok(node) } else { Err(Error::NotSymlink) }
     }
 
     pub fn list(&self, directory: &Node, mut wants_more: impl FnMut(&[u8], &Node) -> bool) -> Result<()> {
@@ -128,15 +161,15 @@ impl<D: Disk> Volume<D> {
     }
 
     pub(super) fn is_below(&self, directory: InodeNumber, ancestor: InodeNumber) -> Result<bool> {
-        let mut at = self.node(directory)?;
+        let mut at = directory;
         for _ in 0..self.inodes_per_group {
-            if at.number == ancestor {
+            if at == ancestor {
                 return Ok(true);
             }
-            if at.number == InodeNumber::ROOT {
+            if at == InodeNumber::ROOT {
                 return Ok(false);
             }
-            at = self.child(&at, Name::PARENT)?.ok_or(Error::Damaged)?;
+            at = self.child(at, Name::PARENT)?.ok_or(Error::Damaged)?.number;
         }
         Err(Error::Damaged)
     }

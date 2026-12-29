@@ -14,7 +14,7 @@ use super::sound::Sound;
 use super::*;
 use crate::camera::Handle;
 use crate::files::open_path::OpenPath;
-use crate::files::{self, Path, shared_pages, watch};
+use crate::files::{self, Path, watch};
 use crate::guests;
 use crate::ipc::file_lock::{Owner, READ_RANGE, WRITE_RANGE};
 use crate::ipc::{named_pipe, pipe, terminal};
@@ -56,19 +56,22 @@ fn number_in_path(path: &[u8]) -> Option<usize> {
 
 fn open_file(path: &[u8], flags: c_int) -> Option<RegularFile> {
     let (may_write, appends) = (flags & O_WRONLY != 0, flags & O_APPEND != 0);
-    let found = files::status(path, true).ok().map(|(status, _)| status);
-    if found.is_none() {
+    let (found, place) = files::status_and_place(path).map_or((None, None), |(status, place)| (Some(status), place));
+    let place = if found.is_none() {
         (flags & O_CREAT != 0).then_some(())?;
-        shared_pages::write(path, &[]).ok()?;
-    }
+        files::write(path, &[]).ok()?;
+        files::status_and_place(path).ok()?.1
+    } else {
+        place
+    };
     let is_cut = found.is_some() && may_write && flags & O_TRUNC != 0;
     let size = found.as_ref().filter(|_| !is_cut).map_or(0, |status| status.size);
     let is_flushed = flags & FLUSHED != 0;
     let access = Access { may_read: flags & NOT_TO_READ == 0, may_write, appends, is_flushed, is_link_itself: false };
-    let file = RegularFile::new(OpenPath::new(path)?, if appends { size } else { 0 }, access);
+    let file = RegularFile::new(OpenPath::at(path, place)?, if appends { size } else { 0 }, access);
     let file = file.tells_watchers(found.is_some_and(|status| status.is_directory()));
     if is_cut {
-        shared_pages::write(path, &[]).ok()?;
+        files::write(path, &[]).ok()?;
     }
     Some(file)
 }

@@ -5,6 +5,7 @@ mod features;
 mod file;
 mod groups;
 mod inode;
+mod known;
 mod map;
 mod names;
 #[cfg(test)]
@@ -16,6 +17,7 @@ use features::Features;
 pub use file::Run;
 pub use groups::Space;
 pub use inode::{Inode, InodeNumber, Node};
+pub use known::{Child, Kind, KnownNames, NameIn};
 pub use unnamed::{IsOpen, path_of};
 
 use core::num::NonZero;
@@ -106,6 +108,7 @@ pub struct Volume<D> {
     name: [u8; LONGEST_NAME],
     number: u32,
     is_open: IsOpen,
+    known: &'static dyn KnownNames,
 }
 
 impl<D: Disk> Volume<D> {
@@ -132,6 +135,7 @@ impl<D: Disk> Volume<D> {
             name: core::array::from_fn(|index| superblock[NAME_AT + index]),
             number: 0,
             is_open: |_, _| false,
+            known: &known::Nothing,
         };
         let bits_per_block = 1..=block_size as u32 * 8;
         let is_sane = block_size <= LARGEST_BLOCK
@@ -148,8 +152,12 @@ impl<D: Disk> Volume<D> {
         self.name.split(|&byte| byte == 0).next().unwrap_or_default()
     }
 
-    /// What a path led to stays true while this number stays the same.
-    pub fn names_version(&self) -> u32 {
+    pub fn remember_names(mut self, known: &'static dyn KnownNames) -> Self {
+        self.known = known;
+        self
+    }
+
+    fn names_version(&self) -> u32 {
         self.names_version.load(Acquire)
     }
 

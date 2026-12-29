@@ -1,4 +1,5 @@
-use crate::files::{open_path::OpenPath, shared_pages::SharedPages};
+use crate::files::open_path::OpenPath;
+use crate::files::shared_pages::{Running, SharedPages};
 use alloc::sync::Arc;
 use alloc::vec::Vec;
 use core::ops::Range;
@@ -21,7 +22,8 @@ pub enum Content {
         path: Arc<OpenPath>,
         offset: u64,
         filled: Option<u64>,
-        shared: Option<Arc<SharedPages>>,
+        pages: Option<Arc<SharedPages>>,
+        _runs: Option<Running>,
     },
     MemoryFile {
         file: Shared,

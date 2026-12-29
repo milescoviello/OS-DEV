@@ -76,16 +76,16 @@ pub struct Totals {
     pub cpus: usize,
 }
 
-pub fn memory(out: &mut impl Write, total: u64, free: u64) -> fmt::Result {
-    let (total, free) = (total / KIB, free / KIB);
+pub fn memory(out: &mut impl Write, total: u64, free: u64, cached: u64) -> fmt::Result {
+    let [total, free, cached] = [total, free, cached].map(|bytes| bytes / KIB);
     let used = total - free;
     for (name, amount) in [
         ("MemTotal:", total),
         ("MemFree:", free),
         ("MemUsed:", used),
-        ("MemAvailable:", free),
+        ("MemAvailable:", free + cached),
         ("Buffers:", 0),
-        ("Cached:", 0),
+        ("Cached:", cached),
         ("SwapCached:", 0),
         ("Active:", used),
         ("Inactive:", 0),

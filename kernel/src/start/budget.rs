@@ -5,7 +5,7 @@ use core::sync::atomic::{AtomicU64, Ordering::Relaxed};
 use crate::cpu::{self, fault, start as other_cpus};
 use crate::linux_calls::waiting;
 use crate::mappings::fault::COUNTS;
-use crate::storage::{ata::STATISTICS, paths};
+use crate::storage::{ata::STATISTICS, known_names};
 use crate::task::{self, account};
 use crate::{cards, display, log};
 
@@ -164,7 +164,7 @@ pub fn report(when: &str) {
     let faults = report_faults();
     report_stacks();
     waiting::log_naps();
-    paths::log_use();
+    known_names::log_use();
     let named = disk.max(faults) + report_console();
     log!("[budget]   running under: {Hypervisor}");
     if busy > 0 {

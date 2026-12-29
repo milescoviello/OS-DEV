@@ -44,7 +44,7 @@ fn tasks(values: &[u64; 64]) -> Vec<kernel::Task> {
 fn print_kernel(fold: &mut Fold, values: &[u64; 64], cpus: usize) {
     let (free, total, uptime_ms, tasks) = (values[0], values[0] + values[1], values[2], tasks(values));
     let [count, running, blocked] = [4, 5, 6].map(|index| values[index] % 100);
-    add(fold, |out| kernel::memory(out, total, free));
+    add(fold, |out| kernel::memory(out, total, free, 0));
     add(fold, |out| kernel::uptime(out, uptime_ms));
     add(fold, |out| kernel::load(out, [10, 11, 12].map(|index| values[index] % 20_000), running, count));
     add(fold, |out| kernel::processes(out, &tasks));

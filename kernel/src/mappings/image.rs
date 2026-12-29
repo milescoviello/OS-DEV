@@ -3,6 +3,7 @@ use alloc::sync::Arc;
 use super::layout::Layout;
 use super::*;
 use crate::files::open_path::OpenPath;
+use crate::files::shared_pages::{Running, SharedPages};
 use crate::memory::frames::Frame;
 use crate::memory::space::{self as address_space, fork as share_pages};
 use crate::memory::{tables, time_page, window};
@@ -23,8 +24,10 @@ impl Drop for Fresh {
 
 pub struct Source<'a> {
     pub path: &'a Arc<OpenPath>,
+    pub pages: Option<&'a Arc<SharedPages>>,
     pub offset: u64,
-    pub filled: u64,
+    pub filled: Option<u64>,
+    pub is_program: bool,
 }
 
 impl Fresh {
@@ -43,8 +46,9 @@ impl Fresh {
         let content = Content::File {
             path: source.path.clone(),
             offset: source.offset,
-            filled: Some(source.filled),
-            shared: None,
+            filled: source.filled,
+            pages: source.pages.cloned(),
+            _runs: source.pages.filter(|_| source.is_program).map(Running::new),
         };
         self.ranges.insert(Mapping::new(range, content, access)).ok()
     }
