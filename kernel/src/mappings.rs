@@ -17,6 +17,7 @@ mod unmap;
 mod write_back;
 
 use core::ops::Range;
+use core::sync::atomic::AtomicU32;
 
 use crate::lock::{TaskGuard, TaskLock};
 use crate::log;
@@ -41,10 +42,13 @@ struct Space {
     ranges: Ranges,
     first_choice: u64,
     locks_new: bool,
+    pages_filled: AtomicU32,
 }
 
 impl Space {
-    const EMPTY: Self = Self { ranges: Ranges::new(), first_choice: AREA.start, locks_new: false };
+    #[expect(clippy::declare_interior_mutable_const, reason = "only the start value")]
+    const EMPTY: Self =
+        Self { ranges: Ranges::new(), first_choice: AREA.start, locks_new: false, pages_filled: AtomicU32::new(0) };
 }
 
 pub fn has_mapping(process: Process, address: u64) -> bool {
@@ -161,7 +165,7 @@ impl Leaving {
         }
         self.pages[..count].iter().for_each(|&frame| frames::release(frame));
         if let Some(frame) = huge {
-            frames::release_run(frame, HUGE_PAGE / PAGE);
+            frames::release_huge(frame);
         }
     }
 }

@@ -216,7 +216,11 @@ impl Task {
     }
 
     fn cycles_used(&self) -> u64 {
-        let since = if self.state == RUNNING { cpu::time_stamp().saturating_sub(self.in_since_cycle) } else { 0 };
+        self.cycles_used_at(cpu::time_stamp())
+    }
+
+    fn cycles_used_at(&self, now: u64) -> u64 {
+        let since = if self.state == RUNNING { now.saturating_sub(self.in_since_cycle) } else { 0 };
         self.run_cycles + since
     }
 

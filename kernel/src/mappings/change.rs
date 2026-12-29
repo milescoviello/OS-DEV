@@ -1,7 +1,7 @@
 use core::sync::atomic::{AtomicU32, Ordering::*};
 
 use super::layout::Layout;
-use super::unmap::drop_pages;
+use super::unmap::{drop_pages, split_huge_at_ends};
 use super::*;
 use crate::memory::space::swapped;
 use crate::memory::swap;
@@ -29,6 +29,7 @@ pub fn protect(process: Process, start: u64, len: u64, access: u8) -> Option<()>
     let is_free = !space.ranges.within(&range).iter().any(|mapping| mapping.is_sealed) && !space.cuts_huge(&range);
     (is_free && (space.ranges.is_covered(&range) || range.end <= Layout::of(process).area.end)).then_some(())?;
     space.ranges.split_around(&range).ok()?;
+    split_huge_at_ends(process, &range)?;
     space.ranges.within_mut(&range).iter_mut().for_each(|mapping| mapping.access = access);
     let flags = page_flags(access);
     for (address, entry) in tables::pages(root_of(process), range.clone()) {
@@ -107,6 +108,15 @@ pub fn discard(process: Process, start: u64, len: u64) -> Option<u64> {
         count += drop_pages(process, start.next_multiple_of(unit)..end - end % unit);
     }
     Some(count)
+}
+
+pub fn allow_huge_pages(process: Process, start: u64, len: u64, is_allowed: bool) -> Option<u64> {
+    let range = pages_around(start, len)?;
+    let mut space = space(process);
+    space.ranges.split_around(&range).ok()?;
+    space.ranges.within_mut(&range).iter_mut().for_each(|mapping| mapping.has_only_small_pages = !is_allowed);
+    space.ranges.join_around(&range);
+    Some(0)
 }
 
 pub fn mark_unused(process: Process, start: u64, len: u64) -> Option<u64> {
@@ -203,6 +213,8 @@ pub fn join_pages(process: Process, start: u64, len: u64) -> Option<u64> {
 
 fn move_pages(process: Process, from: Range<u64>, to: u64) -> Option<()> {
     let root = root_of(process);
+    let inside = (from.start..from.end).step_by(HUGE_PAGE as usize).map(|address| address | PAGE);
+    inside.chain([from.end]).try_for_each(|address| tables::split_at(root, address))?;
     for (address, entry) in tables::pages(root, from.clone()) {
         tables::store(root, to + (address - from.start), entry.load(Relaxed))?;
         entry.store(0, Release);

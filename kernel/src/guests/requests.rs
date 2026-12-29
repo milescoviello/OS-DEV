@@ -492,8 +492,7 @@ fn set_run_state(cpu: &Cpu, inner: &mut Inner, state: u32) -> Result<(), Errno> 
     if state != mode::RUNS && !cpu.has_chips {
         return Err(EINVAL);
     }
-    cpu.seat.take_reset();
-    cpu.seat.take_start();
+    cpu.seat.take_reset_and_start();
     cpu.seat.mode.store(state, SeqCst);
     inner.waits = Waits::Nothing;
     Ok(())

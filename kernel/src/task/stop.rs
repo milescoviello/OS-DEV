@@ -3,7 +3,7 @@ use core::sync::atomic::AtomicI32;
 use super::queue::{QUEUE, is_on_a_cpu, remove, ring};
 use super::sleep::{wake, wake_when_off};
 use super::*;
-use crate::cpu::local_apic;
+use crate::cpu::{local_apic, time_stamp};
 use crate::log;
 use crate::processes::stops;
 
@@ -108,13 +108,16 @@ pub fn resume(task: &mut Task) {
     local_apic::poke_an_idle_cpu();
 }
 
-pub fn enter_kernel() {
+/// Returns the time, because reading the clock is a good part of a short call.
+pub fn enter_kernel() -> u64 {
+    let now = time_stamp();
     with_current((), |task| {
         if task.in_kernel == 0 {
-            task.kernel_since = task.cycles_used();
+            task.kernel_since = task.cycles_used_at(now);
         }
         task.in_kernel += 1;
     });
+    now
 }
 
 pub fn leave_kernel() {

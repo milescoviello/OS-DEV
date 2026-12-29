@@ -119,6 +119,11 @@ impl Frame {
         self.0
     }
 
+    /// Of a frame that `into_address` let go.
+    pub fn from_address(address: u64) -> Self {
+        Self(address)
+    }
+
     /// Whoever gets the address gives the frame back with `release`.
     pub fn into_address(self) -> u64 {
         core::mem::ManuallyDrop::new(self).0
@@ -185,6 +190,11 @@ pub fn has_others(address: u64) -> bool {
 pub fn huge_run() -> Option<u64> {
     const PAGES: u64 = HUGE_PAGE / PAGE;
     FRAMES.lock().take_run(PAGES, PAGES).map(|frame| frame * PAGE)
+}
+
+/// A virtual machine can have a share of some of these frames.
+pub fn release_huge(address: u64) {
+    release_each((address..address + HUGE_PAGE).step_by(PAGE as usize));
 }
 
 pub fn zeroed_run(len: u64) -> Option<u64> {

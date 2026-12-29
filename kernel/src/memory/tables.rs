@@ -111,9 +111,40 @@ fn split(entry: &AtomicU64, address: u64) -> Option<()> {
         entry.store(page | flags, Relaxed);
     }
     entry.store(pages.into_address() | PRESENT | WRITABLE | value & USER, Release);
-    let start = address & !HUGE_OFFSET;
-    (start..start + HUGE_PAGE).step_by(PAGE as usize).for_each(forget);
+    // One address is enough for all of a huge page, even if the CPU remembers it in parts.
+    forget(address);
     Some(())
+}
+
+/// A change up to an address may not reach into the huge page that goes on behind it.
+pub fn split_at(root: u64, address: u64) -> Option<()> {
+    let _changes = CHANGES.lock();
+    match find(root, address) {
+        Some(Place::Huge(entry)) if !address.is_multiple_of(HUGE_PAGE) => split(entry, address),
+        _ => Some(()),
+    }
+}
+
+pub fn split_everything_in(directory: u64) -> Option<()> {
+    let _changes = CHANGES.lock();
+    let huge = table(directory).iter().filter(|entry| entry.load(Relaxed) & (PRESENT | HUGE) == PRESENT | HUGE);
+    huge.into_iter().try_for_each(|entry| split(entry, 0))
+}
+
+/// The table of pages that were all given back stays there, empty.
+pub fn has_pages(root: u64, address: u64) -> bool {
+    let mut level = table(root);
+    for shift in [39, 30, DIRECTORY] {
+        let value = level[index(address, shift)].load(Acquire);
+        if value & PRESENT == 0 {
+            return false;
+        }
+        if value & HUGE != 0 {
+            return true;
+        }
+        level = table(value & ADDRESS);
+    }
+    level.iter().any(|entry| entry.load(Relaxed) != 0)
 }
 
 fn table_below(entry: &AtomicU64, flags: u64) -> Option<&'static Table> {
@@ -146,11 +177,13 @@ pub fn map(root: u64, address: u64, frame: u64, flags: u64) -> Option<()> {
     Some(())
 }
 
-pub fn map_huge(root: u64, address: u64, frame: u64, flags: u64) -> Option<()> {
+/// The empty table that was there can still be in use by the walk of another CPU, so the caller gives it back.
+pub fn map_huge(root: u64, address: u64, frame: u64, flags: u64) -> Option<Option<Frame>> {
     let _changes = CHANGES.lock();
-    directory(root, address, flags)?.store(frame & !HUGE_OFFSET | PRESENT | HUGE | flags, Release);
+    let entry = directory(root, address, flags)?;
+    let before = entry.swap(frame & !HUGE_OFFSET | PRESENT | HUGE | flags, AcqRel);
     forget(address);
-    Some(())
+    Some((before & (PRESENT | HUGE) == PRESENT).then(|| Frame::from_address(before & ADDRESS)))
 }
 
 pub fn unmap(address: u64) {
@@ -168,7 +201,8 @@ pub fn protect_entry(address: u64, entry: &AtomicU64, flags: u64) -> Option<()> 
     if value & PRESENT == 0 {
         return None;
     }
-    let is_new_writer = flags & WRITABLE != 0 && value & WRITABLE == 0;
+    // A fork splits huge pages first, so nobody else has one of them.
+    let is_new_writer = flags & WRITABLE != 0 && value & (WRITABLE | HUGE) == 0;
     let copy = if is_new_writer && frames::has_others(value & ADDRESS) { COPY_ON_WRITE } else { value & COPY_ON_WRITE };
     let flags = if copy != 0 { flags & !WRITABLE } else { flags };
     entry.store(value & (ADDRESS | DIRTY | ACCESSED | HUGE) | copy | PRESENT | flags, Release);

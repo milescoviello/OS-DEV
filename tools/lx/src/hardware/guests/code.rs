@@ -228,7 +228,7 @@ guest_code! {
         "jne 2b"
         "mov dword ptr [rbx + 0x3E0], 0xB"
         "mov dword ptr [rbx + 0x320], 0x20040"
-        "mov dword ptr [rbx + 0x380], 2000000"
+        "mov dword ptr [rbx + 0x380], 20000000"
         "sti"
         "3:"
         "hlt"

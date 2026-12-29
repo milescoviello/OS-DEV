@@ -16,9 +16,6 @@ const CHANGEABLE_FLAGS: u64 = 0x0CD5;
 const ALWAYS_SET: u64 = 0x202;
 const END_OF_PROGRAMS: u64 = 1 << 47;
 const NO_CALL: u64 = u64::MAX;
-/// Debuggers tell a program with 64 bits from one with 32 by this number.
-const CODE_ON_LINUX: u64 = 0x33;
-const DATA_ON_LINUX: u64 = 0x2B;
 const SMALL_STATE: usize = 512;
 const ENABLED_PARTS: usize = 464;
 
@@ -70,10 +67,10 @@ impl Tracee {
             now.rdi,
             call,
             now.rip,
-            CODE_ON_LINUX,
+            now.cs,
             now.rflags & !STEP,
             now.rsp,
-            DATA_ON_LINUX,
+            now.ss,
             task.fs_base,
             task.gs_base,
             0,

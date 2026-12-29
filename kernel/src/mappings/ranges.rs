@@ -40,6 +40,7 @@ pub struct Mapping {
     pub is_shared: bool,
     pub is_sealed: bool,
     pub is_locked: bool,
+    pub has_only_small_pages: bool,
     /// Another thread supplies its pages.
     pub is_watched: bool,
 }
@@ -87,6 +88,7 @@ impl Mapping {
             is_shared: false,
             is_sealed: false,
             is_locked: false,
+            has_only_small_pages: false,
             is_watched: false,
         }
     }
@@ -113,7 +115,14 @@ impl Mapping {
 
     fn continues_as(&self, next: &Self) -> bool {
         let rules = |mapping: &Self| {
-            (mapping.access, mapping.is_shared, mapping.is_sealed, mapping.is_locked, mapping.is_watched)
+            (
+                mapping.access,
+                mapping.is_shared,
+                mapping.is_sealed,
+                mapping.is_locked,
+                mapping.has_only_small_pages,
+                mapping.is_watched,
+            )
         };
         self.end == next.start && rules(self) == rules(next) && self.content.continues_as(&next.content, self.len())
     }

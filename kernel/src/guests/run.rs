@@ -96,14 +96,14 @@ impl Cpu {
     }
 
     fn take_messages(&self, inner: &mut Inner) -> Result<(), Failed> {
-        if self.seat.take_reset() {
+        let (has_reset, start) = self.seat.take_reset_and_start();
+        if has_reset {
             let session = inner.session(self.support).ok_or(Failed::HasNoUnit)?;
             inner.reset(&session);
             self.seat.apic.lock().reset(self.number as u8);
             let next = if self.number == 0 { mode::RUNS } else { mode::WAITS_FOR_START };
             self.seat.mode.store(next, SeqCst);
         }
-        let start = self.seat.take_start();
         if let Some(vector) = start.filter(|_| self.seat.mode.load(SeqCst) == mode::WAITS_FOR_START) {
             let session = inner.session(self.support).ok_or(Failed::HasNoUnit)?;
             inner.start_at(&session, vector);
