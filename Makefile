@@ -24,7 +24,8 @@ MKE2FS    := $(shell command -v mke2fs 2>/dev/null)
 CLAUDE_BIN ?= $(shell readlink -f "$$(command -v claude 2>/dev/null)" 2>/dev/null)
 FIREFOX_DIR ?= $(firstword $(wildcard /usr/lib64/firefox /usr/lib/firefox))
 JDK_DIR ?= $(firstword $(wildcard /opt/openjdk-bin-25 /usr/lib/jvm/java-25-openjdk-amd64 /usr/lib/jvm/java-25-openjdk))
-LXJAVAC := $(if $(JDK_DIR),$(JDK_DIR)/bin/javac)
+LXJAVAC := $(if $(JDK_DIR),$(wildcard $(JDK_DIR)/bin/javac))
+HAS_GTK := $(shell pkg-config --exists gtk+-3.0 wayland-client 2>/dev/null && echo yes)
 MESA_SRC ?= $(lastword $(sort $(wildcard /var/cache/distfiles/mesa-[0-9]*.tar.xz)))
 GCC_TARGET := $(shell $(CC) -dumpmachine)
 GCC_MAJOR := $(shell $(CC) -dumpversion | cut -d. -f1)
@@ -171,7 +172,7 @@ $(LXROOT)/hellofree: tools/lx/hellofree.rs
 	@mkdir -p $(LXROOT)
 	$(SHAPE) -C panic=abort -C link-arg=-nostartfiles -C link-arg=-nostdlib -C target-feature=+crt-static -o $@ $<
 
-LXBINS := $(addprefix $(LXROOT)/,lxprobes lxdyn lxstatic lxnopie lxnopiedyn lxrelolib.so hellofree lxwl lxgl lxgtk3)
+LXBINS := $(addprefix $(LXROOT)/,lxprobes lxdyn lxstatic lxnopie lxnopiedyn lxrelolib.so hellofree lxwl lxgl $(if $(HAS_GTK),lxgtk3))
 
 LXTOOLS := as ld objcopy bash git grep sed awk find ps wc head tail cut sort uniq xargs tr env
 
@@ -223,9 +224,8 @@ $(LXROOT)/ffpage.html: tools/lx/ffpage.html
 
 $(LXROOT)/lxgtk3: tools/lx/lxgtk3.c
 	@mkdir -p $(LXROOT)
-	@if pkg-config --exists gtk+-3.0 wayland-client; then \
-	    $(CC) -O2 -o $@ $< $$(pkg-config --cflags --libs gtk+-3.0) -lwayland-client && echo "  HOSTCC  $@ (a GTK 3 client)"; \
-	 else echo "  SKIP    $@ (no GTK 3 headers)"; fi
+	@$(CC) -O2 -o $@ $< $$(pkg-config --cflags --libs gtk+-3.0) -lwayland-client
+	@echo "  HOSTCC  $@ (a GTK 3 client)"
 
 $(LXROOT)/big.s: user/quake/menu.c
 	@mkdir -p $(LXROOT)
@@ -254,9 +254,8 @@ $(LXROOT)/.jdk-staged:
 
 $(LXROOT)/opt/lxjava/LxJava.class: tools/lx/LxJava.java
 	@mkdir -p $(dir $@)
-	@if [ -x "$(LXJAVAC)" ]; then $(LXJAVAC) --release 25 -d $(dir $@) $< && \
-	    echo "  JAVAC   $@ (a JVM doing on purpose what Minecraft makes it do)"; \
-	 else echo "  SKIP    LxJava (no javac; set JDK_DIR=)"; fi
+	@$(LXJAVAC) --release 25 -d $(dir $@) $<
+	@echo "  JAVAC   $@ (a JVM doing on purpose what Minecraft makes it do)"
 
 $(LXROOT)/.mesa-staged: tools/build-mesa-virgl.sh $(MESA_SRC) $(LXROOT)/.tools-staged
 	@MESA_SRC="$(MESA_SRC)" tools/build-mesa-virgl.sh >/dev/null || { echo "  MESA    FAILED -- see tools/build-mesa-virgl.sh"; exit 1; }
@@ -327,7 +326,7 @@ $(LXROOT)/.fw-staged: $(LXROOT)/.tools-staged
 	fi
 	@touch $@
 
-EXT2_DEPS := $(BUILD)/guest-options $(if $(CLAUDE_CREDS),$(GUEST_LOGIN)) $(FFURL_DST) $(LXBINS) $(LXROOT)/.tools-staged $(if $(MESA_SRC),$(LXROOT)/.mesa-staged) $(LXROOT)/hello.s $(LXROOT)/hello.c $(LXROOT)/Makefile.guest $(LXROOT)/big.s $(LXROOT)/doom/p_enemy.c $(LXROOT)/ffpage.html $(LXROOT)/.src-staged $(LXROOT)/.fw-staged $(LXROOT)/.jdk-staged $(LXROOT)/opt/lxjava/LxJava.class
+EXT2_DEPS := $(BUILD)/guest-options $(if $(CLAUDE_CREDS),$(GUEST_LOGIN)) $(FFURL_DST) $(LXBINS) $(LXROOT)/.tools-staged $(if $(MESA_SRC),$(LXROOT)/.mesa-staged) $(LXROOT)/hello.s $(LXROOT)/hello.c $(LXROOT)/Makefile.guest $(LXROOT)/big.s $(LXROOT)/doom/p_enemy.c $(LXROOT)/ffpage.html $(LXROOT)/.src-staged $(LXROOT)/.fw-staged $(LXROOT)/.jdk-staged $(if $(LXJAVAC),$(LXROOT)/opt/lxjava/LxJava.class)
 MKE2FS_FLAGS := -F -q -b 4096 -O ^resize_inode,^dir_index,^ext_attr,^has_journal,^extent
 
 .PHONY: lxroot-ready
@@ -339,6 +338,8 @@ print-%:
 $(BUILD)/ext2.img: $(EXT2_DEPS)
 	@[ -n "$(CLAUDE_CREDS)" ] || [ ! -e $(GUEST_LOGIN) ] || { \
 	    echo "  FATAL   $(GUEST_LOGIN) is left from an earlier build; delete it or run make clean"; exit 1; }
+	@[ -n "$(HAS_GTK)" ] || echo "  SKIP    lxgtk3 (no GTK 3 headers)"
+	@[ -n "$(LXJAVAC)" ] || echo "  SKIP    LxJava (no javac; set JDK_DIR=)"
 	@[ -n "$(MESA_SRC)" ] || echo "  SKIP    mesa, so no OpenGL in the guest (MESA_SRC= names a source tarball)"
 	@mkdir -p $(BUILD)
 	@rm -f $@ && truncate -s $(EXT2SIZE) $@

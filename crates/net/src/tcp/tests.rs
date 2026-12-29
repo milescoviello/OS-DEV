@@ -299,3 +299,18 @@ fn connections_that_get_no_answer_end() {
     (0..60_000).for_each(|now| connection.tick(now, &mut |_| {}));
     assert_eq!(connection.end(), Some(End::TimedOut));
 }
+
+#[test]
+fn who_talks_to_no_connection_hears_it_and_believes_it() {
+    let mut asked = Vec::new();
+    let mut connection = Connection::ask(1, 2, Sequence(99), 0, &mut |segment| asked.extend(refusal_of(segment)));
+    connection.receive(&asked[0], 0, &mut |_| {});
+    assert_eq!(connection.end(), Some(End::Refused));
+
+    let (mut connection, _) = open();
+    let mut answers = Vec::new();
+    connection.write(&[1; 10], 0, &mut |segment| answers.extend(refusal_of(segment)));
+    assert_eq!(refusal_of(&answers[0]), None, "two that know of no connection would never stop");
+    connection.receive(&answers[0], 0, &mut |_| {});
+    assert_eq!(connection.end(), Some(End::Reset));
+}

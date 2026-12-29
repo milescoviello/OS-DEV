@@ -42,11 +42,17 @@ pub fn sleep_until_woken(most_ms: u64) {
 
 fn both_ends(port: u16) -> (Stream, Stream) {
     let here = Address([127, 0, 0, 1]);
+    let server = (Address::NONE, port);
+    let is_new = stream::listen(server).is_some();
     let client = with(|network, now| {
         let route = network.wire.route_inside(here).unwrap();
         network.ask_for_connection(route, None, port, now).unwrap()
     });
-    (Stream(client), Stream::accept((Address::NONE, port), 1000).unwrap())
+    let accepted = Stream::accept(server, 1000).unwrap();
+    if is_new {
+        stream::stop_listening(server);
+    }
+    (Stream(client), accepted)
 }
 
 /// The frames that the last look at the network leaves behind are not the task's.
@@ -188,6 +194,18 @@ fn what_only_this_computer_can_send_does_not_come_from_outside() {
     assert_eq!([arrives(other, own, false), arrives(here, here, true), arrives(own, own, true)], [true; 3]);
     assert_eq!([arrives(other, here, false), arrives(here, own, false), arrives(own, own, false)], [false; 3]);
     with(|network, _| network.wire.settings.own = before);
+}
+
+#[test]
+fn a_port_without_a_server_refuses_at_once() {
+    let _alone = crate::cpu::TEST_TURN.lock();
+    let start = timer::ms();
+    let client = with(|network, now| {
+        let route = network.wire.route_inside(Address::THIS_COMPUTER).unwrap();
+        Stream(network.ask_for_connection(route, None, 12, now).unwrap())
+    });
+    assert_eq!((client.wait_for_answer(), timer::ms()), (Err(stream::Failure::Refused), start));
+    client.close();
 }
 
 #[test]
