@@ -6,9 +6,25 @@ use core::ops::Deref;
 
 use super::{Error, Result};
 
-/// Shared, so a copy costs nothing. Always ends with a zero.
-#[derive(Clone, PartialEq, Eq)]
-pub struct Path(Option<Arc<Vec<u8>>>);
+const MOST_INSIDE: usize = 126;
+
+/// Each step of a system call makes a path, so the usual ones need no memory of the heap.
+#[derive(Clone)]
+enum Bytes {
+    Inside { len: u8, bytes: [u8; MOST_INSIDE] },
+    Shared(Arc<Vec<u8>>),
+}
+
+#[derive(Clone)]
+pub struct Path(Bytes);
+
+impl PartialEq for Path {
+    fn eq(&self, other: &Self) -> bool {
+        self.bytes() == other.bytes()
+    }
+}
+
+impl Eq for Path {}
 
 impl Deref for Path {
     type Target = [u8];
@@ -27,13 +43,21 @@ impl fmt::Display for Path {
 impl Path {
     /// With the zero, as in Linux.
     pub const MOST: usize = 4096;
-    pub const EMPTY: Self = Self(None);
+    pub const EMPTY: Self = Self(Bytes::Inside { len: 0, bytes: [0; MOST_INSIDE] });
     const LONGEST_NAME: usize = 255;
 
     pub fn new(parts: &[&[u8]]) -> Result<Self> {
         let len: usize = parts.iter().map(|part| part.len()).sum();
         if len >= Self::MOST || parts.iter().any(|part| part.contains(&0)) {
             return Err(Error::Failed);
+        }
+        if len < MOST_INSIDE {
+            let mut bytes = [0; MOST_INSIDE];
+            let mut rest = &mut bytes[..];
+            for part in parts {
+                rest.split_off_mut(..part.len()).ok_or(Error::Failed)?.copy_from_slice(part);
+            }
+            return Ok(Self(Bytes::Inside { len: len as u8, bytes }));
         }
         let mut path = Vec::new();
         path.try_reserve_exact(len + 1).map_err(|_| Error::Failed)?;
@@ -42,7 +66,7 @@ impl Path {
             return Err(Error::Failed);
         }
         path.push(0);
-        Ok(Self(Some(Arc::new(path))))
+        Ok(Self(Bytes::Shared(Arc::new(path))))
     }
 
     pub fn inside(directory: &[u8], name: &[u8]) -> Result<Self> {
@@ -51,7 +75,10 @@ impl Path {
     }
 
     fn with_zero(&self) -> &[u8] {
-        self.0.as_deref().map_or(&[0], Vec::as_slice)
+        match &self.0 {
+            Bytes::Inside { len, bytes } => &bytes[..=usize::from(*len)],
+            Bytes::Shared(path) => path,
+        }
     }
 
     pub fn bytes(&self) -> &[u8] {

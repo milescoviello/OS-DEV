@@ -1,7 +1,7 @@
 use alloc::vec::Vec;
 use core::num::NonZero;
 
-use super::{BlockNumber, Error, Result, Volume};
+use super::{BlockNumber, Child, Error, Kind, Result, Volume};
 use crate::{Disk, SECTOR, put_u16, put_u32, u16_at, u32_at};
 
 const LARGEST_INODE: usize = 256;
@@ -18,7 +18,7 @@ pub(super) const PIPE: u16 = 0x1000;
 pub(super) const SYMLINK: u16 = 0xA000;
 pub(super) const SOCKET: u16 = 0xC000;
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
 pub struct InodeNumber(pub(super) NonZero<u32>);
 
 impl InodeNumber {
@@ -40,6 +40,17 @@ pub struct Inode(pub(super) [u8; LARGEST_INODE]);
 pub struct Node {
     pub number: InodeNumber,
     pub inode: Inode,
+}
+
+impl Node {
+    pub(super) fn as_child(&self) -> Child {
+        let kind = match &self.inode {
+            inode if inode.is_directory() => Kind::Directory,
+            inode if inode.is_symlink() => Kind::Symlink,
+            _ => Kind::Other,
+        };
+        Child { number: self.number, kind }
+    }
 }
 
 impl Inode {

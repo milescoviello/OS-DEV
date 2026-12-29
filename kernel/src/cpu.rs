@@ -1,3 +1,4 @@
+mod bytes;
 pub mod fault;
 pub mod fpu;
 pub mod gdb;

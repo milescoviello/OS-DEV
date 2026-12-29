@@ -1,10 +1,12 @@
 mod copies;
+mod file_pages;
 mod files;
 mod places;
 mod shared_files;
 mod sharing;
 
 pub use copies::*;
+pub use file_pages::lxpages;
 pub use files::*;
 pub use places::*;
 pub use shared_files::*;

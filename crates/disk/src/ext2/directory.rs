@@ -1,7 +1,7 @@
 use core::sync::atomic::Ordering::*;
 
 use super::map::Mapped;
-use super::{Block, BlockNumber, Error, Inode, InodeNumber, LARGEST_BLOCK, Result, Volume};
+use super::{Block, BlockNumber, Error, Inode, InodeNumber, LARGEST_BLOCK, NameIn, Result, Volume};
 use crate::{Disk, put_u16, put_u32, u16_at, u32_at};
 
 const HEADER: usize = 8;
@@ -129,16 +129,22 @@ impl<D: Disk> Volume<D> {
         })
     }
 
-    fn change_names(
+    fn name_has_changed(&self, directory: InodeNumber, name: &[u8]) {
+        self.names_version.fetch_add(1, AcqRel);
+        self.known.forget(NameIn { volume: self.number, directory, name });
+    }
+
+    fn change_name_in(
         &self,
-        directory: &Inode,
+        (number, directory): (InodeNumber, &Inode),
+        name: &[u8],
         mut change: impl FnMut(&mut [u8]) -> Result<Option<()>>,
     ) -> Result<Option<()>> {
         let mut content = [0; LARGEST_BLOCK];
         let block = self.search(directory, &mut content, |block, content| Ok(change(content)?.map(|()| block)))?;
         let Some(block) = block else { return Ok(None) };
         let result = self.write_block(block, &content);
-        self.names_version.fetch_add(1, AcqRel);
+        self.name_has_changed(number, name);
         result.map(Some)
     }
 
@@ -149,7 +155,7 @@ impl<D: Disk> Volume<D> {
             inode.drop_index();
             self.write_inode(directory, &inode)?;
         }
-        let added = self.change_names(&inode, |content| {
+        let added = self.change_name_in((directory, &inode), name, |content| {
             let has_room = |entry: &Entry| entry.space >= entry.used() + size_with(name);
             let Some(Entry { at, space, inode, name: before, .. }) = find_entry(content, has_room)? else {
                 return Ok(None);
@@ -172,13 +178,13 @@ impl<D: Disk> Volume<D> {
         put_entry(&mut content, (0, self.block_size), number, kind, name);
         self.write_block(block, &content)?;
         inode.set_size(size);
-        self.write_inode(directory, &inode)?;
-        self.names_version.fetch_add(1, AcqRel);
-        Ok(())
+        let result = self.write_inode(directory, &inode);
+        self.name_has_changed(directory, name);
+        result
     }
 
     pub(super) fn remove_name(&self, directory: InodeNumber, name: &[u8]) -> Result<()> {
-        let removed = self.change_names(&self.read_inode(directory)?, |content| {
+        let removed = self.change_name_in((directory, &self.read_inode(directory)?), name, |content| {
             let mut before = None;
             let wanted = entries(content).find_map(|entry| match entry {
                 Err(error) => Some(Err(error)),
@@ -199,7 +205,7 @@ impl<D: Disk> Volume<D> {
     }
 
     pub(super) fn change_name(&self, directory: InodeNumber, name: &[u8], number: InodeNumber, kind: u8) -> Result<()> {
-        let changed = self.change_names(&self.read_inode(directory)?, |content| {
+        let changed = self.change_name_in((directory, &self.read_inode(directory)?), name, |content| {
             let Some(Entry { at, .. }) = find_entry(content, |entry| entry.is(name))? else { return Ok(None) };
             put_u32(content, at, number.get());
             content[at + 7] = self.shown_kind(kind);

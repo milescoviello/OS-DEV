@@ -21,6 +21,7 @@ pub use directory::boot_cluster;
 use disk::ext2::Space;
 use open_path::Place;
 pub use path::Path;
+pub use shared_pages::{punch, read_at, resize, write, write_at};
 pub use system::window::Window;
 
 #[derive(Clone, Copy, Debug)]
@@ -165,7 +166,7 @@ pub trait FileSystem: Sync {
     fn target(&self, _: &Path) -> Option<Path> {
         None
     }
-    fn place_of(&self, _: &Path) -> Option<Place> {
+    fn mount_with_inodes(&self) -> Option<usize> {
         None
     }
     fn place_of_link(&self, _: &Path) -> Option<Place> {
@@ -193,6 +194,10 @@ impl Status {
 
     pub fn is_directory(&self) -> bool {
         self.mode & Self::KIND == 0x4000
+    }
+
+    fn is_file(&self) -> bool {
+        self.mode & Self::KIND == 0x8000
     }
 
     fn shown(&self, path: &Path) -> statx {
@@ -298,7 +303,7 @@ fn on_target<T>(name: &[u8], run: impl FnOnce(&dyn FileSystem, &Path) -> Result<
     Err(Error::Failed)
 }
 
-pub fn read_at(name: &[u8], offset: u64, out: &mut [u8]) -> Result<usize> {
+fn read_stored(name: &[u8], offset: u64, out: &mut [u8]) -> Result<usize> {
     on_target(name, |system, path| system.read(path, offset, out))
 }
 
@@ -306,7 +311,7 @@ pub fn read_once(name: &[u8], out: &mut [u8]) -> Result<usize> {
     on_target(name, |system, path| system.read_once(path, out))
 }
 
-pub fn write(name: &[u8], data: &[u8]) -> Result<usize> {
+fn store(name: &[u8], data: &[u8]) -> Result<usize> {
     let is_new = watch::is_anything_wanted() && status(name, true).is_err();
     let len =
         change(name, if is_new { Change::Made } else { Change::Content }, |system, path| system.write(path, data))?;
@@ -316,11 +321,11 @@ pub fn write(name: &[u8], data: &[u8]) -> Result<usize> {
     Ok(len)
 }
 
-pub fn write_at(name: &[u8], offset: u64, data: &[u8]) -> Result<usize> {
+fn store_at(name: &[u8], offset: u64, data: &[u8]) -> Result<usize> {
     on(name, |system, path| system.write_at(path, offset, data))
 }
 
-pub fn resize(name: &[u8], size: u64) -> Result<()> {
+fn resize_stored(name: &[u8], size: u64) -> Result<()> {
     change(name, Change::Content, |system, path| system.resize(path, size))
 }
 
@@ -356,6 +361,14 @@ pub fn status(name: &[u8], follows: bool) -> Result<(Status, Path)> {
     let name = binds::resolve(name)?;
     let (system, path) = directory::find(&name)?;
     Ok((system.status(&path, follows)?, name))
+}
+
+pub fn status_and_place(name: &[u8]) -> Result<(Status, Option<Place>)> {
+    on(name, |system, path| {
+        let status = system.status(path, true)?;
+        let mount = system.mount_with_inodes().filter(|_| status.is_file());
+        Ok((status, mount.map(|mount| Place { mount, inode: status.inode })))
+    })
 }
 
 pub fn forget_cached(name: &[u8]) {
@@ -418,7 +431,7 @@ pub fn set_owner(name: &[u8], user: c_long, group: c_long) -> Result<()> {
     change(name, Change::Facts, |system, path| system.set_owner(path, user, group))
 }
 
-pub fn punch(name: &[u8], offset: u64, len: u64) -> Result<i64> {
+fn punch_stored(name: &[u8], offset: u64, len: u64) -> Result<i64> {
     change(name, Change::Content, |system, path| system.punch(path, offset, len)).map(i64::from)
 }
 

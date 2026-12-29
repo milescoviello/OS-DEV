@@ -10,7 +10,7 @@ use crate::memory::{flush, frames};
 use crate::processes::{end, start};
 use crate::{files, log, net, task};
 
-const PROBES: [&str; 62] = [
+const PROBES: [&str; 63] = [
     "lxzero",
     "lxnone",
     "lxsigctx",
@@ -71,6 +71,7 @@ const PROBES: [&str; 62] = [
     "lxsplice",
     "lxkeyed",
     "lxusage",
+    "lxpages",
     "lxmount",
     "lxfilter",
 ];
@@ -123,6 +124,7 @@ fn clean_up() {
     const UNTIL_THEY_HAVE_ENDED_MS: u64 = 200;
     task::sleep_ms(UNTIL_THEY_HAVE_ENDED_MS);
     end::clean_up();
+    files::shared_pages::make_room(|| false);
 }
 
 fn count_lost_memory() {

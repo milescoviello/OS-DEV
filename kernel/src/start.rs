@@ -20,7 +20,7 @@ use crate::display::{self, virtio_gpu, vmware};
 use crate::files;
 use crate::input::{keyboard, mouse};
 use crate::memory::{flush, frames, heap, image, space, stacks, time_page};
-use crate::storage::{ahci, ata, boot_volume, cache, cd, floppy, list, nvme, raid, readers, sdhci};
+use crate::storage::{ahci, ata, boot_volume, cache, cd, floppy, known_names, list, nvme, raid, readers, sdhci};
 use crate::task::{self, new::Plan};
 use crate::timer::{self, clock_chip, hpet};
 use crate::usb::{ehci, keyboard as usb_keyboard, tablet, uhci, xhci};
@@ -64,6 +64,7 @@ unsafe extern "C" fn start_kernel(info: u32, magic: u32) -> ! {
     start_devices(&options);
     start_network(&options);
     cache::start();
+    known_names::start();
     task::new::spawn(storage::flush_regularly, Plan { stack_size: SMALL_STACK, ..Plan::KERNEL });
     block::start();
     nvme::start();

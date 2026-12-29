@@ -1,9 +1,10 @@
 extern crate std;
 
 use core::cell::RefCell;
-use std::collections::HashMap;
+use std::collections::{BTreeMap, HashMap};
 use std::format;
 use std::string::String;
+use std::sync::Mutex;
 use std::vec::Vec;
 
 use super::*;
@@ -12,6 +13,30 @@ use crate::{put_u16, put_u32};
 use testkit::{Fold, Recording, Rng};
 
 const NOW: u32 = 1_700_000_000;
+
+type Place = (u32, InodeNumber, Vec<u8>);
+
+struct Remembered(Mutex<BTreeMap<Place, Option<Child>>>);
+
+fn place_of(name: NameIn) -> Place {
+    (name.volume, name.directory, name.name.to_vec())
+}
+
+impl KnownNames for Remembered {
+    fn get(&self, name: NameIn) -> Option<Option<Child>> {
+        self.0.lock().unwrap().get(&place_of(name)).copied()
+    }
+
+    fn keep(&self, name: NameIn, child: Option<Child>, is_true: &dyn Fn() -> bool) {
+        assert!(is_true());
+        self.0.lock().unwrap().insert(place_of(name), child);
+    }
+
+    fn forget(&self, name: NameIn) {
+        self.0.lock().unwrap().remove(&place_of(name));
+    }
+}
+
 const DIRECTORIES: [&str; 6] = ["", "/", "sub/", "/sub/deep/", "other/", "link/"];
 const NAMES: [&str; 12] = [
     "a",
@@ -325,7 +350,7 @@ fn look(rng: &mut Rng, fold: &mut Fold, volume: &Volume<impl Disk>, kind: usize,
     }
 }
 
-fn change_much(recording: &mut Recording, rng: &mut Rng, content: &[u8], round: usize) {
+fn change_much(recording: &mut Recording, rng: &mut Rng, content: &[u8], round: usize, known: &'static dyn KnownNames) {
     let shape = Shape {
         block_size: 1024 << (round % 3),
         inode_size: 128 << (round % 2),
@@ -336,7 +361,7 @@ fn change_much(recording: &mut Recording, rng: &mut Rng, content: &[u8], round: 
         full_groups: 0,
     };
     let disk = shape.small_disk();
-    let volume = Volume::open(&disk, 0).unwrap();
+    let volume = Volume::open(&disk, 0).unwrap().keep_open_files(round as u32, |_, _| false).remember_names(known);
     let mut fold = Fold::default();
     for step in 0..400 {
         let kind = rng.below(30);
@@ -395,11 +420,15 @@ fn use_the_end(recording: &mut Recording, content: &[u8]) {
 
 #[test]
 fn changes_leave_the_recorded_disk() {
-    let mut recording = Recording::open("ext2_changes");
-    let (content, mut rng) = (content(), Rng::new(43));
-    (0..12).for_each(|round| change_much(&mut recording, &mut rng, &content, round));
-    use_the_end(&mut recording, &content);
-    recording.finish();
+    static REMEMBERED: Remembered = Remembered(Mutex::new(BTreeMap::new()));
+    for known in [&known::Nothing as &dyn KnownNames, &REMEMBERED] {
+        let mut recording = Recording::open("ext2_changes");
+        let (content, mut rng) = (content(), Rng::new(43));
+        (0..12).for_each(|round| change_much(&mut recording, &mut rng, &content, round, known));
+        use_the_end(&mut recording, &content);
+        recording.finish();
+    }
+    assert!(REMEMBERED.0.lock().unwrap().len() > 100);
 }
 
 /// Where the C carried on with what it could not read, an error may take the place of its answer.

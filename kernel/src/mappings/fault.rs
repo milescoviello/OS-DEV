@@ -1,6 +1,7 @@
 use core::sync::atomic::{AtomicU64, Ordering::*};
 
 use super::*;
+use crate::files::shared_pages;
 use crate::memory::frames::Frame;
 use crate::memory::swap;
 use crate::memory::tables::{self, COPY_ON_WRITE, HUGE, PRESENT, SWAPPED};
@@ -10,7 +11,9 @@ use crate::task;
 
 const WRITES: u64 = 1 << 1;
 const FETCHES: u64 = 1 << 4;
-const PAGES_AROUND: u64 = 16;
+pub(super) const PAGES_AROUND: u64 = 16;
+/// The space is not locked while a file is read, so the page can be gone again.
+const TRIES: usize = 3;
 
 pub struct Counts {
     pub from_files: AtomicU64,
@@ -68,7 +71,7 @@ fn copy_page(process: Process, mapping: Option<&Mapping>, page: u64, entry: &Ato
         tables::forget(page);
         return Step::Done;
     }
-    let Some(new) = Frame::new() else { return Step::Refused };
+    let Some(new) = new_frame(Frame::new) else { return Step::Refused };
     // SAFETY: both frames are mapped in the window, and nobody else knows the new one.
     unsafe { window::<u8>(new.address()).copy_from_nonoverlapping(window(old), PAGE as usize) };
     entry.store(new.into_address() | value & (USER | NO_EXECUTE) | PRESENT | WRITABLE, Release);
@@ -102,7 +105,7 @@ fn bring_back(root: u64, page: u64, mapping: Option<&Mapping>, value: u64) -> Op
 }
 
 fn map_empty(root: u64, page: u64, access: u8) -> Option<()> {
-    let frame = Frame::zeroed()?;
+    let frame = new_frame(Frame::zeroed)?;
     tables::map(root, page, frame.address(), page_flags(access))?;
     frame.into_address();
     COUNTS.empty.fetch_add(1, Relaxed);
@@ -120,11 +123,52 @@ fn map_empty_huge(root: u64, address: u64) -> Option<()> {
     is_mapped
 }
 
+pub(super) fn flags_of_shared_page(mapping: &Mapping) -> u64 {
+    let flags = page_flags(mapping.access);
+    if mapping.is_shared || flags & WRITABLE == 0 { flags } else { flags & !WRITABLE | COPY_ON_WRITE }
+}
+
+fn new_frame(take: fn() -> Option<Frame>) -> Option<Frame> {
+    const ROOM: u64 = 8 << 20;
+    take().or_else(|| {
+        shared_pages::make_room(|| frames::bytes_free() >= ROOM);
+        take()
+    })
+}
+
+fn map_copy(root: u64, page: u64, of: &Frame, flags: u64) -> Option<()> {
+    let copy = new_frame(Frame::new)?;
+    // SAFETY: both frames are mapped in the window, and nobody else knows the new one.
+    unsafe { window::<u8>(copy.address()).copy_from_nonoverlapping(window(of.address()), PAGE as usize) };
+    tables::map(root, page, copy.address(), flags)?;
+    copy.into_address();
+    COUNTS.copied.fetch_add(1, Relaxed);
+    Some(())
+}
+
+/// The pages around come along if some program had them before, as on Linux.
+fn map_known(root: u64, mapping: &Mapping, page: u64, access: u8) -> Option<()> {
+    let Content::File { offset, pages: Some(pages), .. } = &mapping.content else { return None };
+    for address in fill::block_around(mapping, page)?.step_by(PAGE as usize) {
+        let at = address - mapping.start;
+        if !fill::is_all_from_file(mapping, at) || tables::entry_in(root, address) != 0 {
+            continue;
+        }
+        let Some(frame) = pages.present((offset + at) / PAGE) else { continue };
+        if address == page && access == WRITE && !mapping.is_shared {
+            map_copy(root, page, &frame, page_flags(mapping.access))?;
+        } else {
+            tables::map(root, address, frame.address(), flags_of_shared_page(mapping))?;
+            frame.into_address();
+        }
+    }
+    (tables::entry_in(root, page) != 0).then_some(())
+}
+
 /// A program that uses a buffer usually uses all of it, so the pages behind come along.
 fn map_memory_file(root: u64, mapping: &Mapping, page: u64) -> Option<()> {
     let Content::MemoryFile { file, offset } = &mapping.content else { return None };
-    let flags = page_flags(mapping.access);
-    let flags = if mapping.is_shared || flags & WRITABLE == 0 { flags } else { flags & !WRITABLE | COPY_ON_WRITE };
+    let flags = flags_of_shared_page(mapping);
     let end = mapping.end.min(page + PAGES_AROUND * PAGE);
     let mut count = 0;
     for address in (page..end).step_by(PAGE as usize) {
@@ -161,7 +205,10 @@ fn resolve(process: Process, space: &Space, root: u64, address: u64, access: u8)
         Content::Zeros => done(map_empty(root, page, mapping.access)),
         Content::HugeZeros => done(map_empty_huge(root, address)),
         Content::MemoryFile { .. } => done(map_memory_file(root, mapping, page)),
-        Content::File { .. } => Step::ReadFile(mapping.clone()),
+        Content::File { .. } => match map_known(root, mapping, page, access) {
+            Some(()) => Step::Done,
+            None => Step::ReadFile(mapping.clone()),
+        },
     }
 }
 
@@ -191,23 +238,33 @@ pub fn handle(address: u64, error: u64) -> bool {
     if task::repair_thread_pointer() {
         return true;
     }
-    let step = resolve(process, &space(process), tables::root(), address, access_of(error));
-    match step {
-        Step::Done => count_for(process, false),
-        Step::Refused => return false,
-        Step::AskProgram => supply::ask_for(page_of(address)),
-        Step::ReadFile(mapping) => {
-            count_for(process, true);
-            COUNTS.from_files.fetch_add(1, Relaxed);
-            return fill::from_file(process, &mapping, page_of(address)).is_some();
+    for _ in 0..TRIES {
+        let step = resolve(process, &space(process), tables::root(), address, access_of(error));
+        match step {
+            Step::Done => {
+                count_for(process, false);
+                return true;
+            }
+            Step::Refused => return false,
+            Step::AskProgram => {
+                supply::ask_for(page_of(address));
+                return true;
+            }
+            Step::ReadFile(mapping) => {
+                count_for(process, true);
+                COUNTS.from_files.fetch_add(1, Relaxed);
+                let page = page_of(address);
+                if fill::is_known_now(&mapping, page) {
+                    continue;
+                }
+                return fill::one_page(process, &mapping, page).is_some();
+            }
         }
     }
     true
 }
 
-/// The space is not locked while a file is read, so the byte can be gone again, and this tries more than once.
 fn prepare_for_other(process: Process, address: u64, access: u8) -> Option<()> {
-    const TRIES: usize = 3;
     let root = root_of(process);
     (0..TRIES).find_map(|_| {
         let step = resolve(process, &space(process), root, address, access);

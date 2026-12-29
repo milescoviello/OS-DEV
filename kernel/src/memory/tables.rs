@@ -161,15 +161,17 @@ pub fn unmap(address: u64) {
     }
 }
 
-/// A shared page stays read-only until the fault that copies it, whatever the new flags say.
+/// A page that others have too stays read-only until the fault that copies it, whatever the new flags say.
 pub fn protect_entry(address: u64, entry: &AtomicU64, flags: u64) -> Option<()> {
     let _changes = CHANGES.lock();
     let value = entry.load(Relaxed);
     if value & PRESENT == 0 {
         return None;
     }
-    let flags = if value & COPY_ON_WRITE != 0 { flags & !WRITABLE } else { flags };
-    entry.store(value & (ADDRESS | COPY_ON_WRITE | DIRTY | ACCESSED | HUGE) | PRESENT | flags, Release);
+    let is_new_writer = flags & WRITABLE != 0 && value & WRITABLE == 0;
+    let copy = if is_new_writer && frames::has_others(value & ADDRESS) { COPY_ON_WRITE } else { value & COPY_ON_WRITE };
+    let flags = if copy != 0 { flags & !WRITABLE } else { flags };
+    entry.store(value & (ADDRESS | DIRTY | ACCESSED | HUGE) | copy | PRESENT | flags, Release);
     forget(address);
     Some(())
 }

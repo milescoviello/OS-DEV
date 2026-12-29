@@ -4,10 +4,9 @@ use core::sync::atomic::{AtomicPtr, AtomicU64, Ordering::Relaxed};
 
 use disk::ext2::{self, Node, Volume};
 
-use super::{Mount, Source};
+use super::Source;
 use crate::files::{self, Entry, Kind, Path, Run, Status};
 use crate::lock::{TaskGuard, TaskLock};
-use crate::storage::paths;
 use crate::timer::clock_chip;
 
 const KEEPS_TARGET: c_int = 1;
@@ -36,7 +35,6 @@ type Result<T> = files::Result<T>;
 
 #[derive(Clone, Copy)]
 pub(super) struct Files<'a> {
-    pub(super) mount: &'a Mount,
     pub(super) volume: &'a Volume<Source>,
 }
 
@@ -63,19 +61,12 @@ pub fn stop_changes() -> TaskGuard<'static, ()> {
 
 impl Files<'_> {
     fn find(self, path: &Path) -> Result<Node> {
-        Ok(paths::find(self.mount.index, self.volume, path.bytes())?)
+        Ok(self.volume.find(path.bytes())?)
     }
 
     fn change<T>(self, change: impl FnOnce(&Volume<Source>, u32) -> ext2::Result<T>) -> Result<T> {
         let _turn = TURN.lock();
         Ok(change(self.volume, clock_chip::seconds())?)
-    }
-
-    pub fn regular_file(self, path: &Path) -> Option<u32> {
-        const KIND: u16 = 0xF000;
-        const REGULAR: u16 = 0x8000;
-        let Node { number, inode } = self.find(path).ok()?;
-        (inode.mode() & KIND == REGULAR).then(|| number.get())
     }
 
     pub fn link(self, path: &Path) -> Option<u32> {
@@ -95,8 +86,8 @@ impl Files<'_> {
     }
 
     pub fn status(self, path: &Path, follows: bool) -> Result<Status> {
-        let link = if follows { None } else { self.volume.find_link(path.bytes()).ok() };
-        link.map_or_else(|| self.find(path), Ok).map(|node| status_of(&node))
+        let node = if follows { self.find(path)? } else { self.volume.find_without_following(path.bytes())? };
+        Ok(status_of(&node))
     }
 
     pub fn list(self, path: &Path, show: &mut dyn FnMut(&Entry) -> bool) -> Result<()> {

@@ -3,7 +3,7 @@ use core::ops::Deref;
 
 use disk::ext2;
 
-use super::{Path, binds, directory, watch};
+use super::{Path, binds, directory, shared_pages, watch};
 use crate::lock::Lock;
 use crate::log;
 use crate::storage::mount;
@@ -34,8 +34,20 @@ pub struct OpenPath {
 pub fn is_open(mount: u32, inode: u32) -> bool {
     let place = Place { mount: mount as usize, inode };
     let mut open = OPEN.lock();
-    let found = open.iter_mut().find(|file| file.place == place);
-    found.map(|file| file.lost_its_name = true).is_some()
+    if let Some(file) = open.iter_mut().find(|file| file.place == place) {
+        file.lost_its_name = true;
+        return true;
+    }
+    drop(open);
+    forget_pages(place);
+    false
+}
+
+/// The next file gets the number of one that is deleted.
+fn forget_pages(place: Place) {
+    if let Some(path) = by_number(place) {
+        shared_pages::forget(&path);
+    }
 }
 
 pub fn is_in_use(name: &[u8]) -> bool {
@@ -43,8 +55,7 @@ pub fn is_in_use(name: &[u8]) -> bool {
 }
 
 pub fn place_of(name: &[u8]) -> Option<Place> {
-    let (system, path) = directory::find(&binds::resolve(name).ok()?).ok()?;
-    system.place_of(&path)
+    super::status_and_place(name).ok()?.1
 }
 
 pub fn has_new_name(place: Place, name: &Path) {
@@ -60,6 +71,10 @@ pub fn to_link_itself(name: &Path) -> Path {
         by_number(system.place_of_link(&path)?)
     });
     found.unwrap_or_else(|| name.clone())
+}
+
+pub fn lasting(name: &[u8]) -> Option<Path> {
+    by_number(place_of(name)?)
 }
 
 fn by_number(place: Place) -> Option<Path> {
@@ -84,11 +99,19 @@ impl OpenPath {
     }
 
     pub fn new(name: &[u8]) -> Option<Self> {
+        Self::at(name, place_of(name))
+    }
+
+    pub fn at(name: &[u8], place: Option<Place>) -> Option<Self> {
         let name = Path::new(&[name]).ok()?;
-        let Some(place) = place_of(name.bytes()) else { return Some(Self { path: name, place: None }) };
+        let Some(place) = place else { return Some(Self { path: name, place: None }) };
         let path = by_number(place)?;
         add_user(place, &name)?;
         Some(Self { path, place: Some(place) })
+    }
+
+    pub fn has_inode(&self) -> bool {
+        self.place.is_some()
     }
 
     pub fn name(&self) -> Path {
@@ -137,7 +160,9 @@ impl Drop for OpenPath {
 
 /// The last user can go where nobody may wait for a disk, so a task of its own deletes the files.
 pub fn delete_unused() {
-    while let Some(Place { mount, inode }) = { TO_DELETE.lock().pop() } {
+    while let Some(place) = { TO_DELETE.lock().pop() } {
+        forget_pages(place);
+        let Place { mount, inode } = place;
         if mount::nth(mount).and_then(|mount| mount.delete_unnamed(inode)).is_none() {
             log!("[files] inode {inode} of disk{} could not be deleted", mount + 1);
         }

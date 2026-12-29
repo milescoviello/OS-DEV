@@ -1,7 +1,6 @@
-use alloc::vec::Vec;
-
+use super::fault::{PAGES_AROUND, flags_of_shared_page};
 use super::*;
-use crate::files::{self, Path, shared_pages};
+use crate::files::{self, Path};
 use crate::lock::with_interrupts;
 use crate::memory::frames::Frame;
 use crate::memory::{tables, window};
@@ -13,7 +12,7 @@ const TRIES: usize = 3;
 fn read_part(path: &Path, offset: u64, out: &mut [u8]) -> files::Result<usize> {
     let mut len = 0;
     while len < out.len() {
-        match shared_pages::read_at(path.bytes(), offset + len as u64, &mut out[len..]) {
+        match files::read_at(path.bytes(), offset + len as u64, &mut out[len..]) {
             Ok(0) => break,
             Ok(more) => len += more,
             Err(error) if len == 0 => return Err(error),
@@ -51,8 +50,14 @@ fn filled_at(filled: Option<u64>, offset: u64, len: u64) -> u64 {
 
 impl Space {
     /// The space was free while the file was read, so another thread can have changed the mapping or filled the page.
-    fn put_page(&mut self, root: u64, page: u64, source: (&Mapping, &Path), frame: Frame) -> Option<()> {
-        let (before, path) = source;
+    fn put_page(
+        &mut self,
+        root: u64,
+        page: u64,
+        (before, path): (&Mapping, &Path),
+        frame: Frame,
+        flags: u64,
+    ) -> Option<()> {
         let Some(mapping) = self.ranges.find(page) else { return Some(()) };
         let is_same = match (&mapping.content, &before.content) {
             (Content::File { path: now, offset, .. }, Content::File { offset: old, .. }) => {
@@ -60,63 +65,48 @@ impl Space {
             }
             _ => false,
         };
-        if is_same && tables::entry_in(root, page) == 0 {
-            tables::map(root, page, frame.address(), page_flags(mapping.access))?;
+        if is_same && mapping.access == before.access && tables::entry_in(root, page) == 0 {
+            tables::map(root, page, frame.address(), flags)?;
             frame.into_address();
         }
         Some(())
     }
 }
 
-/// One command of a disk driver carries this much, and costs little more than a single page does.
-fn block_around(mapping: &Mapping, page: u64) -> Option<(u64, u64)> {
-    const PAGES: u64 = 16;
+pub fn block_around(mapping: &Mapping, page: u64) -> Option<Range<u64>> {
     let Content::File { offset, .. } = &mapping.content else { return None };
-    let within = (offset + (page - mapping.start)) / PAGE % PAGES;
+    let within = (offset + (page - mapping.start)) / PAGE % PAGES_AROUND;
     let start = page.saturating_sub(within * PAGE).max(mapping.start);
-    Some((start, mapping.end.min(page + (PAGES - within) * PAGE)))
+    Some(start..mapping.end.min(page + (PAGES_AROUND - within) * PAGE))
 }
 
-fn read_block(process: Process, mapping: &Mapping, page: u64) -> Option<()> {
-    let Content::File { path, offset, filled, .. } = &mapping.content else { return None };
-    let (start, end) = block_around(mapping, page)?;
-    let at = start - mapping.start;
-    let len = filled_at(*filled, at, end - start) as usize;
-    let mut data = Vec::new();
-    data.try_reserve_exact(len).ok()?;
-    data.resize(len, 0);
-    let len = with_interrupts(|| read_part(path, offset + at, &mut data)).ok()?;
-    for (page, part) in (start..).step_by(PAGE as usize).zip(data[..len].chunks(PAGE as usize)) {
-        if tables::entry(page) != 0 {
-            continue;
-        }
-        let frame = Frame::zeroed()?;
-        // SAFETY: nobody else knows the frame yet, and it has room for a page.
-        unsafe { window::<u8>(frame.address()).copy_from_nonoverlapping(part.as_ptr(), part.len()) };
-        space(process).put_page(tables::root(), page, (mapping, path), frame)?;
-    }
-    (tables::entry(page) != 0).then_some(())
+/// Behind the last byte from the file comes memory of the program's own, often in the same page.
+pub fn is_all_from_file(mapping: &Mapping, at: u64) -> bool {
+    matches!(mapping.content, Content::File { filled, .. } if filled.is_none_or(|filled| at + PAGE <= filled))
 }
 
-pub fn from_file(process: Process, mapping: &Mapping, page: u64) -> Option<()> {
-    if !mapping.is_shared && read_block(process, mapping, page).is_some() {
-        return Some(());
-    }
-    one_page(process, mapping, page)
+/// One command of a disk driver carries all pages around, and costs little more than a single page does.
+pub fn is_known_now(mapping: &Mapping, page: u64) -> bool {
+    let Content::File { path, offset, pages: Some(pages), .. } = &mapping.content else { return false };
+    let Some(around) = block_around(mapping, page) else { return false };
+    let number = |address: u64| (offset + (address - mapping.start)) / PAGE;
+    let read = |offset, out: &mut [u8]| read_part(path, offset, out).ok();
+    let is_read = with_interrupts(|| pages.bring_in(number(around.start)..number(around.end), read)).is_some();
+    is_read && is_all_from_file(mapping, page - mapping.start) && pages.present(number(page)).is_some()
 }
 
 pub fn one_page(process: Process, mapping: &Mapping, page: u64) -> Option<()> {
-    let Content::File { path, offset, filled, shared } = &mapping.content else { return None };
+    let Content::File { path, offset, filled, pages, .. } = &mapping.content else { return None };
     let at = page - mapping.start;
-    if let Some(shared) = shared {
+    if let Some(pages) = pages.as_ref().filter(|_| is_all_from_file(mapping, at)) {
         let read = |out: &mut [u8]| read_page(mapping, path, offset + at, out);
-        let frame = with_interrupts(|| shared.page((offset + at) / PAGE, read))?;
-        return space(process).put_page(root_of(process), page, (mapping, path), frame);
+        let frame = with_interrupts(|| pages.page((offset + at) / PAGE, read))?;
+        return space(process).put_page(root_of(process), page, (mapping, path), frame, flags_of_shared_page(mapping));
     }
     let frame = Frame::zeroed()?;
     let len = filled_at(*filled, at, PAGE) as usize;
     // SAFETY: nobody else knows the frame yet, and it has room for a page.
     let out = unsafe { core::slice::from_raw_parts_mut(window::<u8>(frame.address()), len) };
     with_interrupts(|| read_page(mapping, path, offset + at, out))?;
-    space(process).put_page(root_of(process), page, (mapping, path), frame)
+    space(process).put_page(root_of(process), page, (mapping, path), frame, page_flags(mapping.access))
 }

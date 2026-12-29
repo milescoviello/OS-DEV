@@ -26,7 +26,7 @@ use crate::signals;
 use crate::start::{next, trial};
 
 use super::records::{BLOCKS, DEVICE, FILE, LINK};
-use super::{Entry, Error, FileSystem, Kind, Path, Result, Status, binds};
+use super::{Entry, Error, FileSystem, Kind, Path, Result, Status, binds, shared_pages};
 use crate::audio;
 use crate::camera;
 use crate::cpu::{self, interrupt};
@@ -62,7 +62,7 @@ const FILES: [(&[u8], Print); 48] = [
     (b"sys/kernel/hostname", |out| writeln!(out, "{}", kernel::Text(&crate::linux_calls::host_name()))),
     (b"cmdline", |out| print_command_line(out, &next::command_line(b""))),
     (b"trial", |out| writeln!(out, "{}", trial::seconds_left().unwrap_or(0))),
-    (b"meminfo", |out| kernel::memory(out, frames::bytes_of_ram(), frames::bytes_free())),
+    (b"meminfo", |out| kernel::memory(out, frames::bytes_of_ram(), frames::bytes_free(), shared_pages::bytes())),
     (b"uptime", |out| kernel::uptime(out, timer::ms())),
     (b"cpuinfo", print_cpus),
     (b"acpi", |out| acpi::print_objects(out)),
