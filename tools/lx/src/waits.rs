@@ -170,6 +170,10 @@ impl Watch {
         unsafe { result(epoll_create1(0)).map(|file| Self(OwnedFd::from_raw_fd(file))) }
     }
 
+    pub fn file(&self) -> RawFd {
+        self.0.as_raw_fd()
+    }
+
     fn change(&self, command: c_int, file: RawFd, events: u32, mark: u64) -> Result<i32, i32> {
         // SAFETY: the kernel only reads the event.
         result(unsafe { epoll_ctl(self.0.as_raw_fd(), command, file, &mut Event { events, mark }) })

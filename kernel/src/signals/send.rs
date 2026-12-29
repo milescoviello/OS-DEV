@@ -3,9 +3,11 @@ use core::fmt::Write;
 
 use super::*;
 use crate::descriptors::Refusal;
+use crate::lock::Lock;
 use crate::processes::{Process, trace};
 use crate::task::DEAD;
 use crate::text::Text;
+use crate::wait::Waiters;
 use crate::{log, task};
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -25,7 +27,23 @@ fn leave_to_tracer(process: Process, signal: Signal) -> bool {
     true
 }
 
+/// Those that read signals from a file, which blocked signals do not wake.
+static READERS: Lock<Waiters> = Lock::new(Waiters::new());
+
+pub fn forget(task: *mut Task) {
+    READERS.lock().forget(task);
+}
+
+pub fn hear(joins: bool) {
+    READERS.lock().hear(joins);
+}
+
+pub fn times_changed() -> u32 {
+    READERS.lock().times_woken()
+}
+
 fn wake_threads(process: Process, signal: Signal) {
+    READERS.lock().wake();
     process.with_tasks(|tasks| {
         for thread in tasks.filter(|task| !signal.is_in(task.sig_blocked) || signal.is_in(task.sig_awaited)) {
             // SAFETY: the task stays, and waking one that has ended does nothing.
@@ -51,6 +69,7 @@ fn hold_back(process: Process, signal: Signal) {
 /// The caller keeps the task from being freed.
 pub fn mark_for(task: &Task, signal: Signal) {
     pending_of(task).fetch_or(signal.bit(), AcqRel);
+    READERS.lock().wake();
     // SAFETY: the task stays, as the caller promises.
     unsafe { task::wake(core::ptr::from_ref(task).cast_mut()) };
 }
@@ -135,6 +154,7 @@ pub fn send_with_value(process: Process, sent: Sent) -> Option<()> {
     }
     pending(process).fetch_or(sent.signal.bit(), AcqRel);
     process.wake();
+    wake_threads(process, sent.signal);
     Some(())
 }
 
@@ -222,6 +242,7 @@ fn raise_for_task(process: Process, id: c_int, signal: Signal) -> Option<Outcome
         let waits = process.is_linux() && signal != KILL && signal.is_in(found.sig_blocked);
         if action.is_handled() || waits {
             pending_of(found).fetch_or(signal.bit(), AcqRel);
+            READERS.lock().wake();
             // SAFETY: the task stays.
             unsafe { task::wake(task) };
             task::interrupt(task);
@@ -252,13 +273,12 @@ pub fn want_by_descriptor(process: Process, wanted: Set) {
 }
 
 pub fn has_for_descriptor(process: Process, wanted: Set) -> bool {
-    pending(process).load(Acquire) & wanted != 0
+    let of_thread = own_task().map_or(0, |task| pending_of(task).load(Acquire));
+    (pending(process).load(Acquire) | of_thread) & wanted != 0
 }
 
-pub fn take_for_descriptor(process: Process, wanted: Set) -> Option<Signal> {
-    let waiting = pending(process).load(Acquire) & wanted;
-    let signal = Signal::all().find(|signal| signal.is_in(waiting))?;
-    (pending(process).fetch_and(!signal.bit(), AcqRel) & signal.bit() != 0).then_some(signal)
+pub fn take_for_descriptor(process: Process, wanted: Set) -> Option<Sent> {
+    awaited::take_any(process, own_task()?, wanted)
 }
 
 pub fn read_for_descriptor(process: Process, out: &mut [u8]) -> Option<usize> {

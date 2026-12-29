@@ -5,6 +5,7 @@ use crypto::sha1::sha1;
 use crypto::sha2::{sha256, sha512};
 
 use super::{Arguments, calls};
+use crate::descriptors::polling::Again;
 use crate::descriptors::programs::path_of;
 use crate::descriptors::{Refusal, set_times};
 use crate::files::Extent;
@@ -171,7 +172,7 @@ fn wait_until_ready(a: &Arguments) -> Option<usize> {
         names.push(name);
     }
     let ready = || names.iter().position(|name| files::is_ready(name));
-    super::descriptors::look_until(a.signed(2), false, ready)??.into()
+    super::descriptors::look_until(a.signed(2), false, |_| Again::Soon, ready)??.into()
 }
 
 calls! {

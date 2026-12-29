@@ -1,91 +1,35 @@
+use alloc::vec::Vec;
 use core::cell::RefCell;
 use core::ffi::c_int;
-use core::sync::atomic::{AtomicBool, AtomicI32, AtomicU64, Ordering::Relaxed};
+use core::sync::atomic::{AtomicBool, Ordering::Relaxed};
 
 use super::errors::*;
 use super::signals::with_mask;
-use super::time::{Time, ms_of};
+use super::time::{Time, end_of_wait};
 use super::{Arguments, calls};
-use crate::descriptors::{listing, programs as open_files};
+use crate::descriptors::polling::{self, Again};
+use crate::descriptors::{TO_READ, listing, programs as open_files};
 use crate::timer::Deadline;
 use crate::wait::is_interrupted;
-use crate::{log, task, timer, user};
+use crate::{log, task, user};
 use abi::epoll_event;
-
-pub const FOREVER: i64 = -1;
-const NAPPERS: usize = 64;
 
 pub static LOGS_POLLS: AtomicBool = AtomicBool::new(false);
 
-/// Who naps is found by the task's number, because a task that is stopped while it naps gives nothing back.
-static NAPS: [AtomicBool; NAPPERS] = [const { AtomicBool::new(false) }; NAPPERS];
-static NAPPING: AtomicI32 = AtomicI32::new(0);
-
-static TURNS: AtomicU64 = AtomicU64::new(0);
-static NAPS_TAKEN: AtomicU64 = AtomicU64::new(0);
-static NAPS_ENDED_EARLY: AtomicU64 = AtomicU64::new(0);
-static MS_ASKED: AtomicU64 = AtomicU64::new(0);
-static NS_NAPPED: AtomicU64 = AtomicU64::new(0);
-
-pub fn naps(task: c_int) -> bool {
-    NAPS[task as usize % NAPPERS].load(Relaxed)
-}
-
-pub fn is_anyone_napping() -> bool {
-    NAPPING.load(Relaxed) > 0
-}
-
-fn nap(looks: u32) {
-    const TURNS_FIRST: u32 = 8;
-    const SHORT_NAPS: u32 = 512;
-    if looks < TURNS_FIRST {
-        TURNS.fetch_add(1, Relaxed);
-        return task::give_way();
+pub fn look_until<T>(
+    end: Option<Deadline>,
+    hear: impl Fn(bool) -> Again,
+    look: impl FnMut() -> Option<T>,
+    report: impl Fn(),
+) -> Result<Option<T>, Errno> {
+    if LOGS_POLLS.load(Relaxed) {
+        log!("[poll] tid {} waits for:", task::id());
+        report();
     }
-    let ms = if looks < SHORT_NAPS { 1 } else { 5 };
-    let naps = &NAPS[task::id() as usize % NAPPERS];
-    let start = timer::ns();
-    naps.store(true, Relaxed);
-    NAPPING.fetch_add(1, Relaxed);
-    task::sleep_ms(ms);
-    NAPPING.fetch_sub(1, Relaxed);
-    naps.store(false, Relaxed);
-    let napped = timer::ns() - start;
-    NAPS_TAKEN.fetch_add(1, Relaxed);
-    MS_ASKED.fetch_add(ms, Relaxed);
-    NS_NAPPED.fetch_add(napped, Relaxed);
-    if napped + 1_000_000 < ms * 1_000_000 {
-        NAPS_ENDED_EARLY.fetch_add(1, Relaxed);
-    }
+    polling::look_until(end, is_interrupted, hear, look, report).map_err(|_| EINTR)
 }
 
-pub fn look_until<T>(most_ms: i64, mut look: impl FnMut() -> Option<T>, report: impl Fn()) -> Result<Option<T>, Errno> {
-    const LONG_MS: i64 = 3000;
-    let (start, end) = (timer::ms(), u64::try_from(most_ms).ok().map(Deadline::after_ms));
-    let mut looks = 0;
-    let mut is_reported = !LOGS_POLLS.load(Relaxed);
-    loop {
-        if let Some(found) = look() {
-            return Ok(Some(found));
-        }
-        let waited = (timer::ms() - start).cast_signed();
-        if end.is_some_and(Deadline::is_over) {
-            return Ok(None);
-        }
-        if is_interrupted() {
-            return Err(EINTR);
-        }
-        if waited > LONG_MS && !is_reported {
-            is_reported = true;
-            log!("[poll] tid {} has waited for {waited} ms of {most_ms}:", task::id());
-            report();
-        }
-        looks += 1;
-        nap(looks);
-    }
-}
-
-fn poll(a: &Arguments, most_ms: i64) -> Result<usize, Errno> {
+fn poll(a: &Arguments, end: Option<Deadline>) -> Result<usize, Errno> {
     const MOST: usize = 4096;
     const ENTRY: usize = 8;
     let (process, count) = (a.process()?, a.len(1));
@@ -95,6 +39,15 @@ fn poll(a: &Arguments, most_ms: i64) -> Result<usize, Errno> {
     let mut entries = a.output(0, count * ENTRY)?;
     user::read(a.word(0), &mut entries).then_some(()).ok_or(EFAULT)?;
     let entries = RefCell::new(entries);
+    let hear = |joins| {
+        let entries = entries.borrow();
+        let entries = entries.as_chunks::<ENTRY>().0.iter();
+        let again = entries.map(|[n0, n1, n2, n3, w0, w1, ..]| {
+            let number = c_int::from_le_bytes([*n0, *n1, *n2, *n3]);
+            polling::hear(process, number, u16::from_le_bytes([*w0, *w1]).into(), joins)
+        });
+        again.min().unwrap_or(Again::WhenWoken)
+    };
     let look = || {
         let mut ready_count = 0;
         for [n0, n1, n2, n3, w0, w1, found @ ..] in entries.borrow_mut().as_chunks_mut::<ENTRY>().0 {
@@ -112,13 +65,17 @@ fn poll(a: &Arguments, most_ms: i64) -> Result<usize, Errno> {
             listing::report_one(c_int::from_le_bytes([*n0, *n1, *n2, *n3]));
         }
     };
-    let count_ready = look_until(most_ms, look, report)?.unwrap_or(0);
+    let count_ready = look_until(end, hear, look, report)?.unwrap_or(0);
     entries.into_inner().give(count * ENTRY).ok_or(EFAULT)?;
     Ok(count_ready)
 }
 
-fn timeout(a: &Arguments, at: usize) -> Result<i64, Errno> {
-    if a.has(at) { Ok(ms_of(a.read::<Time>(at)?)) } else { Ok(FOREVER) }
+fn after_ms(most_ms: i64) -> Option<Deadline> {
+    u64::try_from(most_ms).ok().map(Deadline::after_ms)
+}
+
+fn end_at(a: &Arguments, at: usize) -> Result<Option<Deadline>, Errno> {
+    a.has(at).then(|| end_of_wait(a.read::<Time>(at)?, false, false)).transpose()
 }
 
 /// Linux packs these two into 12 bytes.
@@ -130,14 +87,18 @@ fn write_event(address: u64, event: &epoll_event) {
     user::write(address, &bytes);
 }
 
-fn wait_for_events(a: &Arguments, most_ms: i64) -> Result<usize, Errno> {
-    const MOST: usize = 64;
+fn wait_for_events(a: &Arguments, end: Option<Deadline>) -> Result<usize, Errno> {
+    const MOST: usize = 1024;
     const SIZE: usize = 12;
     let most = usize::try_from(a.signed(2)).ok().filter(|&most| most > 0).ok_or(EINVAL)?.min(MOST);
     a.can_fill(1, most * SIZE)?;
-    let mut events = [epoll_event { events: 0, data: 0 }; MOST];
-    let look = || Some(open_files::epoll_events(a.int(0), &mut events[..most])).filter(|&count| count != 0);
-    let found = look_until(most_ms, look, || listing::report_one(a.int(0)))?.unwrap_or(0);
+    let process = a.process()?;
+    let mut events = Vec::new();
+    events.try_reserve_exact(most).map_err(|_| ENOMEM)?;
+    events.resize(most, epoll_event { events: 0, data: 0 });
+    let look = || Some(open_files::epoll_events(a.int(0), &mut events)).filter(|&count| count != 0);
+    let hear = |joins| polling::hear(process, a.int(0), TO_READ, joins);
+    let found = look_until(end, hear, look, || listing::report_one(a.int(0)))?.unwrap_or(0);
     let count = usize::try_from(found).map_err(|_| EBADF)?;
     for (address, event) in (a.word(1)..).step_by(SIZE).zip(&events[..count]) {
         write_event(address, event);
@@ -160,23 +121,13 @@ fn new_epoll(a: &Arguments) -> Result<c_int, Errno> {
 }
 
 calls! {
-    poll 7 waits |a| => poll(a, a.signed(2))?;
+    poll 7 waits |a| => poll(a, after_ms(a.int(2).into()))?;
     sched_yield 24 |_a| => task::give_way();
     epoll_create 213 |a| => { if a.int(0) <= 0 { return Err(EINVAL) }; open_files::new_epoll().ok_or(EMFILE)? };
-    epoll_wait 232 waits |a| => wait_for_events(a, a.signed(3))?;
+    epoll_wait 232 waits |a| => wait_for_events(a, after_ms(a.int(3).into()))?;
     epoll_ctl 233 |a| => change_epoll(a)?;
-    ppoll 271 waits |a| => with_mask(a, 3, |a| poll(a, timeout(a, 2)?))?;
-    epoll_pwait 281 waits |a| => with_mask(a, 4, |a| wait_for_events(a, a.signed(3)))?;
+    ppoll 271 waits |a| => with_mask(a, 3, |a| poll(a, end_at(a, 2)?))?;
+    epoll_pwait 281 waits |a| => with_mask(a, 4, |a| wait_for_events(a, after_ms(a.int(3).into())))?;
     epoll_create1 291 |a| => new_epoll(a)?;
-    epoll_pwait2 441 waits |a| => with_mask(a, 4, |a| wait_for_events(a, timeout(a, 3)?))?;
-}
-
-pub fn log_naps() {
-    let [turns, naps, early, asked, napped] =
-        [&TURNS, &NAPS_TAKEN, &NAPS_ENDED_EARLY, &MS_ASKED, &NS_NAPPED].map(|count| count.load(Relaxed));
-    log!(
-        "[perf] poll and epoll gave way {turns} times and napped {naps} times: {asked} ms asked, {} ms slept, \
-         {early} woken early",
-        napped / 1_000_000
-    );
+    epoll_pwait2 441 waits |a| => with_mask(a, 4, |a| wait_for_events(a, end_at(a, 3)?))?;
 }

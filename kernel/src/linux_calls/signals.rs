@@ -6,7 +6,7 @@ use super::files::{CLOSE_AT_EXEC, DO_NOT_WAIT};
 use super::time::{Time, end_of_wait};
 use super::{Arguments, calls};
 use crate::descriptors::process_of;
-use crate::descriptors::programs::read_signals;
+use crate::descriptors::programs::{path_of, read_signals};
 use crate::processes::{Process, identity, wait};
 use crate::signals::{self, CHILD, Ended, Outcome, Sent, Signal, send, settings};
 use crate::{task, user};
@@ -166,11 +166,18 @@ fn send_with_info(a: &Arguments, process: c_int, thread: Option<c_int>, at: usiz
     is_sent.ok_or(EAGAIN)
 }
 
+/// An open directory in `/proc` stands for its process too.
+fn process_of_directory(number: c_int) -> Option<c_int> {
+    let path = path_of(number)?;
+    let name = path.bytes().strip_prefix(b"/proc/")?;
+    if name == b"self" { Process::current().map(Process::id) } else { str::from_utf8(name).ok()?.parse().ok() }
+}
+
 fn send_by_descriptor(a: &Arguments) -> Result<(), Errno> {
     if a.has(3) {
         return Err(EINVAL);
     }
-    let id = process_of(a.int(0)).ok_or(EBADF)?;
+    let id = process_of(a.int(0)).or_else(|| process_of_directory(a.int(0))).ok_or(EBADF)?;
     let to = Process::find(id).filter(|process| !process.has_ended()).ok_or(ESRCH)?;
     if !identity::of(a.process()?).may_signal(&identity::of(to)) {
         return Err(EPERM);

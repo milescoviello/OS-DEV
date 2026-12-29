@@ -3,9 +3,10 @@ use core::ffi::c_int;
 
 use super::errors::*;
 use super::signals::with_mask_from;
-use super::time::{MS_PER_SECOND, NS_PER_MS, Time, ms_rounded_up};
-use super::waiting::{FOREVER, look_until};
+use super::time::{NS_PER_MS, NS_PER_SECOND, Time};
+use super::waiting::look_until;
 use super::{Arguments, calls};
+use crate::descriptors::polling::{self, Again};
 use crate::descriptors::{listing, programs as open_files};
 use crate::timer::Deadline;
 use crate::user;
@@ -49,7 +50,7 @@ fn write_set(address: u64, words: usize, set: &Set) -> Result<(), Errno> {
     user::write(address, &bytes.as_flattened()[..words * 8]).then_some(()).ok_or(EFAULT)
 }
 
-fn select(a: &Arguments, most_ms: i64) -> Result<usize, Errno> {
+fn select(a: &Arguments, end: Option<Deadline>) -> Result<usize, Errno> {
     let count = usize::try_from(a.int(0)).map_err(|_| EINVAL)?.min(MOST);
     let (process, words) = (a.process()?, count.div_ceil(WORD_BITS));
     let addresses = [a.word(1), a.word(2), a.word(3)];
@@ -76,7 +77,13 @@ fn select(a: &Arguments, most_ms: i64) -> Result<usize, Errno> {
         (ready_count > 0).then_some(ready_count)
     };
     let report = || numbers().for_each(|number| listing::report_one(number as c_int));
-    let ready_count = look_until(most_ms, look, report)?.unwrap_or(0);
+    let hear = |joins| {
+        let wanted =
+            |number| ASKS.iter().zip(&asked).filter(|(_, set)| has(set, number)).map(|((wanted, _), _)| wanted).sum();
+        let again = numbers().map(|number| polling::hear(process, number as c_int, wanted(number), joins)).min();
+        again.unwrap_or(Again::WhenWoken)
+    };
+    let ready_count = look_until(end, hear, look, report)?.unwrap_or(0);
     for (address, set) in addresses.into_iter().zip(found.into_inner()) {
         write_set(address, words, &set)?;
     }
@@ -86,15 +93,16 @@ fn select(a: &Arguments, most_ms: i64) -> Result<usize, Errno> {
 /// Linux writes back how much of the time was left, and programs count on it.
 fn with_time(a: &Arguments, units_per_ms: i64) -> Result<usize, Errno> {
     if !a.has(4) {
-        return select(a, FOREVER);
+        return select(a, None);
     }
     let [seconds, part] = a.read::<Time>(4)?;
-    let ns = part.checked_mul(NS_PER_MS / units_per_ms).filter(|_| seconds >= 0 && part >= 0).ok_or(EINVAL)?;
-    let most_ms = ms_rounded_up([seconds, ns]);
-    let end = Deadline::after_ms(most_ms.max(0).cast_unsigned());
-    let result = select(a, most_ms);
-    let left = end.left_ms().cast_signed();
-    a.write(4, [left / MS_PER_SECOND, left % MS_PER_SECOND * units_per_ms])?;
+    let ns_per_unit = NS_PER_MS / units_per_ms;
+    let ns = part.checked_mul(ns_per_unit).filter(|_| seconds >= 0 && part >= 0).ok_or(EINVAL)?;
+    let ns = seconds.saturating_mul(NS_PER_SECOND).saturating_add(ns).cast_unsigned();
+    let end = Deadline::after_ns(ns);
+    let result = select(a, Some(end));
+    let left = end.left_ns().cast_signed();
+    a.write(4, [left / NS_PER_SECOND, left % NS_PER_SECOND / ns_per_unit])?;
     result
 }
 

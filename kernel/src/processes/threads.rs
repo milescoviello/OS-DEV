@@ -4,7 +4,7 @@ use core::ptr::null_mut;
 use core::sync::atomic::Ordering::*;
 
 use super::usage::Used;
-use super::{Process, TASKS_STAY, held_locks, next_id, tracees};
+use super::{Process, Stage, TASKS_STAY, held_locks, next_id, tracees};
 use crate::cpu::Registers;
 use crate::linux_calls::filters;
 use crate::lock::{TaskLock, with_interrupts};
@@ -139,8 +139,7 @@ pub fn stop_others(process: Process) {
 
 /// A signal can have let a task go on after it was stopped. One that is in the kernel is left alone, because it may
 /// just be giving back what the process had.
-pub fn are_others_gone(process: Process) -> bool {
-    let _turn = ADDING.lock();
+fn stop_the_rest(process: Process) -> bool {
     let mut are_gone = true;
     for task in others(process) {
         // SAFETY: as in `stop_others`.
@@ -154,6 +153,22 @@ pub fn are_others_gone(process: Process) -> bool {
         }
     }
     are_gone
+}
+
+pub fn are_others_gone(own: Process) -> bool {
+    let _turn = ADDING.lock();
+    stop_the_rest(own)
+}
+
+/// Whoever cleans up first frees the place, and the next program in it must not lose its threads.
+pub fn are_gone(process: Process) -> bool {
+    let _turn = ADDING.lock();
+    process.is_at(Stage::Ended) && stop_the_rest(process)
+}
+
+pub fn leave(process: Process) -> bool {
+    let _turn = ADDING.lock();
+    process.is_at(Stage::Ended) && stop_the_rest(process) && process.advance(Stage::Ended, Stage::Leaving)
 }
 
 pub fn for_each(process: Process, run: impl FnMut(*mut Task) -> Option<()>) -> Option<()> {

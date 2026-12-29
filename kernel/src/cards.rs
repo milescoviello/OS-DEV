@@ -125,8 +125,12 @@ pub fn address() -> Address {
     known().map_or([0; 6], |card| card.address)
 }
 
+pub fn have_interrupts() -> bool {
+    USES_WIFI.load(Relaxed) || intel::has_interrupts()
+}
+
 pub fn poll_ms() -> u64 {
-    if intel::has_interrupts() { 20 } else { 2 }
+    if have_interrupts() { 20 } else { 2 }
 }
 
 /// What the packet filter refuses counts as sent: the program that sent it must not find out.

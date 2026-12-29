@@ -62,6 +62,7 @@ pub fn forget(task: *mut Task) {
     crate::processes::trace::forget(task);
     crate::processes::tracees::forget(task);
     crate::processes::wait::forget(task);
+    crate::signals::forget(task);
     file_lock::forget(task);
     keyed::forget(task);
     mailbox::forget(task);

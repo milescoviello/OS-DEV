@@ -241,9 +241,26 @@ pub fn send(number: c_int, bytes: &[u8], wait: Wait) -> Step {
         Step::Blocked { moved: 0 }
     });
     if let Step::Done(Ok(1..)) = step {
-        descriptors::note_local_ready(number ^ 1);
+        descriptors::signal_local_change(number ^ 1);
     }
     step
+}
+
+pub fn hear(number: c_int, writes: bool, joins: bool) {
+    with(number, (), |own, _| {
+        own.readers.hear(joins);
+        own.writers.hear(joins && writes);
+    });
+}
+
+pub fn hear_of_callers(index: usize, joins: bool) {
+    if let Some(listener) = ALL.lock().listeners.get_mut(index).and_then(Option::as_mut) {
+        listener.waiting.hear(joins);
+    }
+}
+
+pub fn times_changed(number: c_int) -> u32 {
+    with(number, 0, |own, _| own.readers.times_woken().wrapping_add(own.writers.times_woken()))
 }
 
 pub fn receive(number: c_int, out: &mut [u8], wait: Wait) -> Step {
@@ -350,6 +367,7 @@ pub fn close(number: c_int) -> Option<()> {
     }
     own.is_closed = true;
     peer.readers.wake();
+    own.readers.wake();
     own.writers.wake();
     peer.writers.wake();
     let ended = if peer.is_closed { all.connections[end.connection].take() } else { None };

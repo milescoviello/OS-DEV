@@ -28,6 +28,7 @@ use net::tcp::{Connection, Flags, Options, Segment, Sequence, refusal_of};
 use net::wire::{Arp, Content, Frame, Packet, Received, Route, message_of, parse};
 use net::{Address, Mac, dhcp};
 
+use crate::descriptors::polling::Again;
 use crate::lock::{Lock, TaskLock, with_interrupts};
 use crate::processes::Process;
 use crate::task::Task;
@@ -51,7 +52,8 @@ const MOST_CONNECTIONS: usize = 4096;
 const MOST_LINGERING: usize = 128;
 const REQUEST_MS: u64 = 2000;
 const ABANDONED_MS: u64 = 30_000;
-const SERVICE_MS: u64 = 100;
+/// Also the longest time that an answer is owed when nobody looks at the network.
+const SERVICE_MS: u64 = 40;
 
 pub type Place = (Address, u16);
 
@@ -428,6 +430,12 @@ pub fn wake_waiting() {
 
 fn join_waiting() {
     WAITING.lock().join();
+}
+
+pub fn hear(joins: bool) -> Again {
+    const LOOK_AGAIN_MS: u64 = 2;
+    WAITING.lock().hear(joins);
+    if cards::have_interrupts() { Again::WhenWoken } else { Again::At(Deadline::after_ms(LOOK_AGAIN_MS)) }
 }
 
 fn with<T>(run: impl FnOnce(&mut Network, u64) -> T) -> T {

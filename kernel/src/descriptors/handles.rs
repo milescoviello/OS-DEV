@@ -3,10 +3,11 @@ use core::ffi::c_int;
 use core::fmt::{self, Write};
 
 use super::kinds::{Caller, File, NoCount, Step};
+use super::polling::Again;
 use crate::camera::Handle;
 use crate::console;
 use crate::guests;
-use crate::processes::Process;
+use crate::processes::{Process, wait};
 use crate::render_node::{self, Node};
 use crate::usb::xhci::programs::Device;
 use crate::window::{console as window, write_to};
@@ -64,6 +65,11 @@ impl File for guests::Handle {
 impl File for Program {
     fn can_read(&self, _: Process) -> bool {
         Process::find(self.0).is_none_or(Process::has_ended)
+    }
+
+    fn hear(&self, _: u32, joins: bool) -> Again {
+        wait::hear_of_ends(joins);
+        Again::WhenWoken
     }
 
     fn print(&self, out: &mut dyn Write) -> fmt::Result {

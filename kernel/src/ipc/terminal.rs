@@ -278,6 +278,25 @@ pub fn write(number: c_int, bytes: &[u8]) -> Option<usize> {
     Some(done)
 }
 
+pub fn hear(number: c_int, writes: bool, joins: bool) {
+    with(number, (), |terminal, _| {
+        let [readers, writers, window_readers, window_writers] = terminal.all_waiters();
+        let (readers, writers) =
+            if is_program_side(number) { (readers, writers) } else { (window_readers, window_writers) };
+        readers.hear(joins);
+        writers.hear(joins && writes);
+    });
+}
+
+pub fn times_changed(number: c_int) -> u32 {
+    with(number, 0, |terminal, _| {
+        let [readers, writers, window_readers, window_writers] = terminal.all_waiters();
+        let (readers, writers) =
+            if is_program_side(number) { (readers, writers) } else { (window_readers, window_writers) };
+        readers.times_woken().wrapping_add(writers.times_woken())
+    })
+}
+
 pub fn write_all(number: c_int, bytes: &[u8], wait: Wait) -> Step {
     if is_program_side(number) {
         report_first_output(bytes);

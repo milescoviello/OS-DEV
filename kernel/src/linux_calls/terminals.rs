@@ -195,7 +195,7 @@ fn add_made(made: Made) -> Result<c_int, Errno> {
 
 fn control(a: &Arguments) -> Result<c_int, Errno> {
     let (number, request) = (a.int(0), a.request());
-    let sort = sort(number);
+    let sort = Some(sort(number).ok_or(EBADF)?);
     if let Some(result) = open_files::on_node(number, |node| render_node::control(node, request, a.word(2))) {
         return result;
     }

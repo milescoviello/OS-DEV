@@ -22,10 +22,10 @@ pub use deliver::{
 };
 pub use groups::{foreground, send_to_group};
 pub use send::{
-    Outcome, first_for_descriptor, has_for_descriptor, mark_for, raise_own, read_for_descriptor, refuse_behind, send,
-    send_or_end, send_to_own_thread, take_for_descriptor, want_by_descriptor,
+    Outcome, first_for_descriptor, forget, has_for_descriptor, hear, mark_for, raise_own, read_for_descriptor,
+    refuse_behind, send, send_or_end, send_to_own_thread, take_for_descriptor, times_changed, want_by_descriptor,
 };
-pub use settings::{fork, has_action, ignores_stops, start, start_task};
+pub use settings::{fork, go_on_to_next_program, has_action, ignores_stops, start, start_task};
 
 const COUNT: usize = 65;
 const IGNORE: u64 = 1;

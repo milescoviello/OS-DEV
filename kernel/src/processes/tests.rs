@@ -112,6 +112,25 @@ fn only_one_caller_takes_each_step() {
 }
 
 #[test]
+fn only_an_ended_process_loses_its_threads() {
+    let _turn = take_turn();
+    let process = start(71);
+    // SAFETY: as in `Running::new`.
+    let mut thread: Task = unsafe { core::mem::zeroed() };
+    let place = &raw mut thread;
+    process.0.main.store(place, Release);
+    // SAFETY: no other test has this process or its thread.
+    let state = || unsafe { ((*place).state, (*place).stop_pending) };
+    let before = state();
+    assert!(!threads::are_gone(process) && !threads::leave(process) && state() == before);
+    process.set_stage(Stage::Ended);
+    assert!(!threads::are_gone(process) && state() != before);
+    process.0.main.store(null_mut(), Release);
+    assert!(threads::are_gone(process) && threads::leave(process) && !threads::leave(process));
+    end(process);
+}
+
+#[test]
 fn a_child_is_named_after_its_parent() {
     let _turn = take_turn();
     let [parent, child] = [0, 1].map(|_| Process::claim().unwrap());

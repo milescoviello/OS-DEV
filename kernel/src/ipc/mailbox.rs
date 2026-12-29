@@ -287,6 +287,20 @@ pub fn receive(number: u32, stays: bool, wait: Wait) -> Received {
     received.unwrap_or(Received::NotConnected)
 }
 
+/// Who wants to write waits for room at the other end.
+pub fn hear(number: u32, writes: bool, joins: bool) {
+    let mut all = ALL.lock();
+    let Some(own) = all.get(number) else { return };
+    own.readers.hear(joins);
+    if let Some(there) = own.peer.and_then(|peer| all.get(peer)) {
+        there.writers.hear(joins && writes);
+    }
+}
+
+pub fn times_changed(number: u32) -> u32 {
+    with(number, |own| own.readers.times_woken()).unwrap_or(0)
+}
+
 pub fn can_read(number: u32) -> bool {
     with(number, |own| !own.messages.is_empty() || !own.callers.is_empty() || own.is_over()).unwrap_or(false)
 }
@@ -341,6 +355,7 @@ pub fn close(number: u32) {
     let mut all = ALL.lock();
     let Ok(index) = all.0.binary_search_by_key(&number, |mailbox| mailbox.number) else { return };
     let mut own = all.0.remove(index);
+    own.readers.wake();
     own.writers.wake();
     if let Some(there) = own.peer.filter(|_| own.kind == Kind::Packets).and_then(|peer| all.get(peer)) {
         (there.peer, there.has_lost_its_peer) = (None, true);

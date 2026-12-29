@@ -50,15 +50,19 @@ fn replace(process: Process, loaded: Loaded, caller: &mut Registers, is_linux: b
     *caller = first_registers(&loaded);
     process.0.entry.store(loaded.entry, Relaxed);
     process.0.first_stack.store(loaded.stack, Relaxed);
-    process.0.is_linux.store(is_linux, Relaxed);
+    let was_linux = process.0.is_linux.swap(is_linux, Relaxed);
     let before = loaded.memory.give_to(process, loaded.heap_start);
     task::change_tables(process.root());
     if let Some(before) = before {
         before.leave();
     }
     process.release_parent();
-    signals::start(process);
-    signals::start_task();
+    if was_linux && is_linux {
+        signals::go_on_to_next_program(process);
+    } else {
+        signals::start(process);
+        signals::start_task();
+    }
     task::watchpoints::forget_own();
     task::thread_pointer::change_second(0)?;
     screen::forget(process);

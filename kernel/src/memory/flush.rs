@@ -11,19 +11,21 @@ use crate::{log, task, timer};
 const MOST_MS: u64 = 1000;
 const LEAST_CYCLES_PER_MS: u64 = 1_000_000;
 const TEST_MS: u64 = 10;
+/// A real CPU can take an interrupt at any time and pay by itself, so the self-test asks one that does not exist.
+const NOBODY: usize = MOST_CPUS;
 
 /// A CPU that does not answer in time still has its flush to do, and does it at its next timer tick.
-static OWES_FLUSH: [AtomicBool; MOST_CPUS] = [const { AtomicBool::new(false) }; MOST_CPUS];
+static OWES_FLUSH: [AtomicBool; MOST_CPUS + 1] = [const { AtomicBool::new(false) }; MOST_CPUS + 1];
 static IS_ASKING: AtomicBool = AtomicBool::new(false);
 static ASKED: AtomicU64 = AtomicU64::new(0);
 
-fn others() -> impl Iterator<Item = (usize, &'static AtomicBool)> {
+fn others(is_asked: impl Fn(usize) -> bool) -> impl Iterator<Item = (usize, &'static AtomicBool)> {
     let this = this();
-    OWES_FLUSH.iter().take(cpu::count()).enumerate().filter(move |(cpu, _)| *cpu != this)
+    OWES_FLUSH.iter().enumerate().filter(move |(cpu, _)| *cpu != this && is_asked(*cpu))
 }
 
 fn owing() -> usize {
-    others().filter(|(_, owes)| owes.load(Acquire)).count()
+    others(|_| true).filter(|(_, owes)| owes.load(Acquire)).count()
 }
 
 pub fn pay() {
@@ -42,7 +44,7 @@ fn ask(is_asked: impl Fn(usize) -> bool, interrupts_them: bool, most_ms: u64) ->
     static IS_REPORTED: AtomicBool = AtomicBool::new(false);
     // The changed tables come before the look at who uses them, or a CPU that just begins to could be missed.
     fence(SeqCst);
-    if !others().any(|(cpu, _)| is_asked(cpu)) {
+    if others(&is_asked).next().is_none() {
         return true;
     }
     // A task that is stopped while it has its turn would keep it from the next task on this CPU for good.
@@ -52,7 +54,7 @@ fn ask(is_asked: impl Fn(usize) -> bool, interrupts_them: bool, most_ms: u64) ->
         spin();
     }
     pay();
-    for (cpu, owes) in others().filter(|(cpu, _)| is_asked(*cpu)) {
+    for (cpu, owes) in others(&is_asked) {
         owes.store(true, Release);
         if interrupts_them {
             local_apic::ask_to_flush(cpu);
@@ -75,12 +77,12 @@ fn ask(is_asked: impl Fn(usize) -> bool, interrupts_them: bool, most_ms: u64) ->
 }
 
 pub fn others_forget() -> bool {
-    ask(|_| true, true, MOST_MS)
+    ask(|cpu| cpu < cpu::count(), true, MOST_MS)
 }
 
 /// A CPU forgets a program's pages when it goes on to other tables, so only those that use these now are asked.
 pub fn others_forget_pages_of(root: u64) -> bool {
-    ask(|cpu| task::uses_tables(cpu, root), true, MOST_MS)
+    ask(|cpu| cpu < cpu::count() && task::uses_tables(cpu, root), true, MOST_MS)
 }
 
 pub fn count() -> u64 {
@@ -88,8 +90,7 @@ pub fn count() -> u64 {
 }
 
 pub fn test() -> bool {
-    let count = others().count();
-    if count == 0 {
+    if cpu::count() == 1 {
         log!("[tlbtest] single core: nothing to shoot down (skipped)");
         log!("[tlbtest] TLBSELFTEST PASSED (0 check(s), uniprocessor)");
         return true;
@@ -99,9 +100,8 @@ pub fn test() -> bool {
         log!("[tlbtest] {} {what}", if is_right { "ok  " } else { "FAIL" });
         failures += u32::from(!is_right);
     };
-    // On another CPU the others would be other ones, and the ticks of the first one pay what it owes.
-    let allowed = task::own_affinity();
-    task::set_own_affinity(1);
+    // A tick on this CPU pays what it owes, and others would wait for the one that never answers.
+    let interrupts = NoInterrupts::new();
     let own = &OWES_FLUSH[this()];
     pay();
     check(!own.load(Relaxed), "a discharged core owes nothing");
@@ -109,11 +109,12 @@ pub fn test() -> bool {
     pay();
     check(!own.load(Relaxed), "vmm_tlb_discharge pays this core's own debt");
     let start = time_stamp();
-    check(!ask(|_| true, false, TEST_MS), "a shootdown nobody answered reports failure, not success");
+    check(!ask(|cpu| cpu == NOBODY, false, TEST_MS), "a shootdown nobody answered reports failure, not success");
     let is_whole_wait = time_stamp() - start >= TEST_MS * timer::cycles_per_ms();
     check(is_whole_wait, "it waited for as long as it was told to");
-    check(owing() == count, "all non-acking cores still owe a flush after the timeout");
-    task::set_own_affinity(allowed);
+    let still_owes = OWES_FLUSH[NOBODY].swap(false, AcqRel);
+    check(still_owes, "a core that did not answer still owes a flush after the timeout");
+    drop(interrupts);
     if failures == 0 {
         log!("[tlbtest] TLBSELFTEST PASSED (5 checks)");
     } else {

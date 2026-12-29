@@ -268,6 +268,14 @@ pub fn read(index: usize, out: &mut [u8], wait: Wait) -> Option<Taken> {
     Some(if done == 0 { Taken::NoRoom } else { Taken::Bytes(done) })
 }
 
+pub fn hear(joins: bool) {
+    LISTS.lock().readers.hear(joins);
+}
+
+pub fn times_changed() -> u32 {
+    LISTS.lock().readers.times_woken()
+}
+
 pub fn forget(task: *mut Task) {
     LISTS.lock().readers.forget(task);
 }

@@ -1,8 +1,8 @@
 use core::ffi::{c_int, c_long};
 
-use super::{Action, NEVER_BLOCKED, Signal, Signals, action_of, own_task, pending, with};
+use super::{Action, DEFAULT, NEVER_BLOCKED, Signal, Signals, action_of, own_task, pending, with};
 use crate::processes::Process;
-use crate::task::PassesBack;
+use crate::task::{PassesBack, Task};
 use crate::user;
 
 pub fn set_action(number: c_int, handler: u64, restorer: u64, flags: u32, blocks: Option<u64>) {
@@ -43,9 +43,25 @@ pub fn start(process: Process) {
 
 pub fn start_task() {
     if let Some(task) = own_task() {
-        (task.sig_in, task.sig_uctx, task.sig_pending, task.sig_blocked) = (0, 0, 0, 0);
-        (task.sig_alt_base, task.sig_alt_size) = (0, 0);
-        task.passes_back = PassesBack::default();
+        (task.sig_pending, task.sig_blocked) = (0, 0);
+        forget_handlers(task);
+    }
+}
+
+fn forget_handlers(task: &mut Task) {
+    (task.sig_in, task.sig_uctx, task.sig_alt_base, task.sig_alt_size) = (0, 0, 0, 0);
+    task.passes_back = PassesBack::default();
+}
+
+/// `nohup` counts on it: what a program ignores, blocks and has not seen yet goes on to the one that replaces it.
+pub fn go_on_to_next_program(process: Process) {
+    with(process, |signals| {
+        signals.actions.iter_mut().filter(|action| !action.is_ignored()).for_each(|action| *action = DEFAULT);
+        (signals.restorer, signals.fault) = (0, None);
+        signals.timers.go_on_to_next_program();
+    });
+    if let Some(task) = own_task() {
+        forget_handlers(task);
     }
 }
 

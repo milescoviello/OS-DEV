@@ -66,6 +66,7 @@ unsafe extern "C" fn start_kernel(info: u32, magic: u32) -> ! {
     cache::start();
     known_names::start();
     task::new::spawn(storage::flush_regularly, Plan { stack_size: SMALL_STACK, ..Plan::KERNEL });
+    task::new::spawn(processes::end::clean_up_forever, Plan { stack_size: LARGE_STACK, ..Plan::KERNEL });
     block::start();
     nvme::start();
     sdhci::start();

@@ -72,7 +72,7 @@ pub const IGNORE: usize = 1;
 
 unsafe extern "C" {
     #[link_name = "raise"]
-    fn send_to_self(signal: c_int) -> c_int;
+    pub fn send_to_self(signal: c_int) -> c_int;
     fn pthread_sigmask(how: c_int, new: *const [u64; 16], old: *mut [u64; 16]) -> c_int;
     fn sigpending(set: *mut [u64; 16]) -> c_int;
 }

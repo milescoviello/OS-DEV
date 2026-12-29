@@ -14,6 +14,7 @@ const USUAL: usize = 8;
 pub struct Waiters {
     usual: [*mut Task; USUAL],
     more: Vec<*mut Task>,
+    times_woken: u32,
 }
 
 // SAFETY: the tasks are only used to wake them, which any CPU may do.
@@ -37,7 +38,7 @@ pub unsafe fn is_in_a_list(task: *mut Task) -> bool {
 
 impl Waiters {
     pub const fn new() -> Self {
-        Self { usual: [null_mut(); USUAL], more: Vec::new() }
+        Self { usual: [null_mut(); USUAL], more: Vec::new(), times_woken: 0 }
     }
 
     fn position(&self, task: *mut Task) -> Option<usize> {
@@ -70,6 +71,22 @@ impl Waiters {
         self.forget(task::current());
     }
 
+    pub fn hear(&mut self, joins: bool) {
+        if joins {
+            self.join();
+        } else {
+            self.leave();
+        }
+    }
+
+    pub fn is_empty(&self) -> bool {
+        self.usual[0].is_null()
+    }
+
+    pub fn times_woken(&self) -> u32 {
+        self.times_woken
+    }
+
     pub fn forget(&mut self, task: *mut Task) {
         if let Some(index) = self.position(task).filter(|_| !task.is_null()) {
             self.remove(index);
@@ -87,7 +104,8 @@ impl Waiters {
     }
 
     pub fn wake(&mut self) {
-        let Self { usual, more } = core::mem::replace(self, Self::new());
+        let times_woken = self.times_woken.wrapping_add(1);
+        let Self { usual, more, .. } = core::mem::replace(self, Self { times_woken, ..Self::new() });
         for task in usual.into_iter().chain(more).take_while(|task| !task.is_null()) {
             // SAFETY: a task leaves every list before it is freed.
             unsafe { task::wake(task) };

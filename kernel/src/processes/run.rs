@@ -1,13 +1,21 @@
 use core::ffi::c_int;
-use core::sync::atomic::Ordering::Relaxed;
+use core::sync::atomic::{AtomicBool, Ordering::*};
 
-use super::{MOST, Process, Stage, activity, end, names, report, start, threads};
+use super::{MOST, Process, Stage, activity, end, names, report, start, threads, wait};
 use crate::futex;
 use crate::linux_calls::record::{self, Of};
 use crate::memory::frames;
 use crate::{log, task};
 
 const TIMED_OUT: c_int = -2;
+const LOST: c_int = -3;
+
+static IS_WAITING: AtomicBool = AtomicBool::new(false);
+
+/// The exit code of a program without a parent is only in the table, and is gone once somebody cleans up after it.
+pub fn cleans_up_after(process: Process) -> bool {
+    IS_WAITING.load(Acquire) && wait::parent_of(process).is_none()
+}
 
 fn log_everything(why: &str, calls: usize) {
     for process in Process::all() {
@@ -22,14 +30,13 @@ fn log_everything(why: &str, calls: usize) {
 
 /// Reads the result before the process is taken off the table, because another one can get its place at once.
 fn take_result(process: Process) -> Option<c_int> {
-    if !process.is_at(Stage::Ended) || !threads::are_others_gone(process) {
+    if !threads::are_gone(process) {
         return None;
     }
     let code = process.0.exit_code.load(Relaxed);
     end::clean(process).then_some(code)
 }
 
-/// For the tests that the kernel runs before there is a desktop, so nobody else cleans up behind programs.
 fn wait_for(process: Process, most_ms: u64) -> c_int {
     const STEP_MS: u64 = 5;
     const REPORT_EVERY_MS: u64 = 60_000;
@@ -37,7 +44,7 @@ fn wait_for(process: Process, most_ms: u64) -> c_int {
     let mut faults_before = None;
     for waited in (0..most_ms).step_by(STEP_MS as usize) {
         if process.id() != id || !process.is_used() {
-            return 0;
+            return LOST;
         }
         if let Some(code) = take_result(process) {
             return code;
@@ -61,12 +68,20 @@ fn wait_for(process: Process, most_ms: u64) -> c_int {
     TIMED_OUT
 }
 
+fn run(start: impl FnOnce() -> Option<Process>, most_ms: u64) -> Option<c_int> {
+    IS_WAITING.store(true, Release);
+    let code = start().map(|process| wait_for(process, most_ms));
+    IS_WAITING.store(false, Release);
+    end::call_cleaner(true);
+    code
+}
+
 pub fn run_embedded(name: &[u8], argument: &[u8], most_ms: u64) -> Option<c_int> {
-    start::embedded(name, argument, None).map(|process| wait_for(process, most_ms))
+    run(|| start::embedded(name, argument, None), most_ms)
 }
 
 pub fn run_linux(path: &[u8], arguments: &[&[u8]], most_ms: u64) -> c_int {
-    let Some(process) = start::linux(path, arguments) else {
+    run(|| start::linux(path, arguments), most_ms).unwrap_or_else(|| {
         log!(
             "[runsync] {} WOULD NOT START: {} of {MOST} process slots in use, {}K free. What it prints is missing \
              for that reason, and not because the thing it tests is broken",
@@ -74,7 +89,6 @@ pub fn run_linux(path: &[u8], arguments: &[&[u8]], most_ms: u64) -> c_int {
             Process::all().count(),
             frames::bytes_free() >> 10
         );
-        return -1;
-    };
-    wait_for(process, most_ms)
+        -1
+    })
 }
