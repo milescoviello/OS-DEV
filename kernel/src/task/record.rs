@@ -58,6 +58,7 @@ pub struct Task {
     pub wake_at: u64,
     pub off_cpu: c_int,
     pub wake_pending: c_int,
+    pub lists: c_int,
     pub uframe: *mut Registers,
     pub fs_base: u64,
     pub gs_base: u64,

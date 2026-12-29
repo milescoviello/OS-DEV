@@ -13,7 +13,7 @@ use crate::task::thread_pointer;
 use crate::task::{self, Task};
 use crate::{futex, log, signals, user};
 
-const STACK_SIZE: u64 = 256 * 1024;
+const STACK_SIZE: u64 = 128 * 1024;
 const INTERRUPTS_ON: u64 = 1 << 9;
 
 /// From the search for a place to its use, so that two threads that start others at once never choose the same one.

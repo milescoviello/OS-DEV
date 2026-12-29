@@ -9,7 +9,7 @@ use super::switch::{KERNEL_ROOT, STACK_MARK, exit, finish};
 use super::*;
 use crate::cpu::{local_apic, start};
 use crate::memory::{heap, stacks};
-use crate::user;
+use crate::{user, wait};
 
 const STACK_SIZE: u64 = 16 * 1024;
 const ANY_CPU: c_int = -1;
@@ -78,8 +78,11 @@ fn give_stack(task: &mut Task, size: u64, entry: Entry, argument: *mut c_void) -
 pub unsafe fn free(task: *mut Task) {
     crate::futex::forget(task);
     crate::linux_calls::filters::forget(task);
-    crate::ipc::forget(task);
-    crate::net::forget(task);
+    // SAFETY: passed on to the caller.
+    if unsafe { wait::is_in_a_list(task) } {
+        crate::ipc::forget(task);
+        crate::net::forget(task);
+    }
     crate::user_files::forget(task);
     // SAFETY: passed on to the caller. Each part came from the allocator that takes it back.
     unsafe {
