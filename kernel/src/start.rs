@@ -66,11 +66,14 @@ unsafe extern "C" fn start_kernel(info: u32, magic: u32) -> ! {
     cache::start();
     task::new::spawn(storage::flush_regularly, Plan { stack_size: SMALL_STACK, ..Plan::KERNEL });
     block::start();
+    nvme::start();
+    sdhci::start();
     virtio_gpu::prepare();
     start_usb(&options);
     if let Some(name) = options.root() {
         storage::mount::use_as_root(name);
     }
+    net::lease::disks_are_there();
     if options.starts_linux() {
         linux::run_programs(&options);
     }
@@ -230,7 +233,7 @@ fn start_devices(options: &Options) {
 
 fn use_new_address() {
     net::clock::set();
-    if files::status(b"/disk2/etc", true).is_ok() {
+    if net::lease::has_disks() && files::status(b"/disk2/etc", true).is_ok() {
         linux::name_the_servers();
     }
 }
@@ -243,9 +246,11 @@ fn start_network(options: &Options) {
     let has_card = cards::is_there();
     if !options.netcon || options.starts_linux() {
         let is_leased = has_card && net::lease::get().is_some();
-        let source = if is_leased { "DHCP" } else { "no lease -- SLIRP default, only valid under QEMU user-mode" };
-        let name = if has_card { cards::name() } else { "no NIC" };
-        log!("[net] {name} up, IP = {} ({source})", net::own_address());
+        match (has_card, is_leased) {
+            (true, true) => log!("[net] {} up, IP = {} (DHCP)", cards::name(), net::own_address()),
+            (true, false) => log!("[net] {} up, but no DHCP server gave it an address yet", cards::name()),
+            (false, _) => log!("[net] no NIC"),
+        }
     }
     task::new::spawn(net::serve, Plan { stack_size: SMALL_STACK, ..Plan::KERNEL });
     if has_card {
@@ -312,11 +317,8 @@ fn start_disks(options: &Options) {
     }
     ahci::self_test();
     cd::self_test();
-    block::start();
     entropy::start();
     virtio_console::start();
-    nvme::start();
-    sdhci::start();
     floppy::start();
     if !options.nodisk {
         block::self_test();

@@ -46,8 +46,14 @@ fn check() {
         return log!("[net] no supported NIC found (tried e1000, rtl8139).\n");
     }
     let (own, gateway, is_leased) = settings(|settings| (settings.own, settings.gateway, settings.is_leased));
-    let source = if is_leased { "DHCP" } else { "no lease -- SLIRP default" };
-    log!("[net] {} up. our MAC = {}, IP = {own} ({source})", cards::name(), ShownMac(mac()));
+    if !is_leased {
+        return log!(
+            "[net] {} up. our MAC = {}, and no DHCP server gives it an address",
+            cards::name(),
+            ShownMac(mac())
+        );
+    }
+    log!("[net] {} up. our MAC = {}, IP = {own} (DHCP)", cards::name(), ShownMac(mac()));
     let Some(route) = route_to(gateway) else { return log!("[net] ARP for {gateway} timed out.\n") };
     log!("[net] ARP: {gateway} is at {}", ShownMac(route.mac));
     let answers = (1..=3).filter(|&sequence| {

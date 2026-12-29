@@ -391,7 +391,7 @@ impl Process {
             b"stat" => self.statistics(out),
             b"io" => self.transfers(out),
             b"statm" => sizes(out, &self.usage()),
-            b"wchan" => writeln!(out, "{}", WaitsIn(self.waits_in, "0")),
+            b"wchan" => write!(out, "{}", WaitsIn(self.waits_in, "0")),
             b"cwd" => writeln!(out, "{}", Text(&names(process).directory.get())),
             b"exe" => writeln!(out, "{}", Text(&names(process).path.get())),
             b"root" => writeln!(out, "/"),

@@ -90,11 +90,14 @@ pub fn route_to(to: Address) -> Option<Route> {
     let mut asked_at = None;
     let route = wait(ANSWER_MS, |network, now| {
         let route = network.wire.known_route(to, now);
+        if route.is_none() && !network.wire.settings.is_leased {
+            return Some(None);
+        }
         if route.is_none() && asked_at.is_none_or(|at| now - at >= ASK_AGAIN_MS) {
             asked_at = Some(now);
             network.wire.ask_for_neighbour(to);
         }
-        route
+        route.map(Some)
     });
-    route.or_else(|| super::with(|network, now| network.wire.old_route(to, now)))
+    route.flatten().or_else(|| super::with(|network, now| network.wire.old_route(to, now)))
 }

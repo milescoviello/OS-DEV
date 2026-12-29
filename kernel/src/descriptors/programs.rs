@@ -16,7 +16,8 @@ use crate::camera::Handle;
 use crate::files::open_path::OpenPath;
 use crate::files::{self, Path, shared_pages};
 use crate::guests;
-use crate::ipc::{file_lock, named_pipe, pipe, terminal};
+use crate::ipc::file_lock::{Owner, READ_RANGE, WRITE_RANGE};
+use crate::ipc::{named_pipe, pipe, terminal};
 use crate::lock::with_interrupts;
 use crate::render_node::{self, Node};
 use crate::signals::Signal;
@@ -429,8 +430,30 @@ pub fn is_link_itself(number: c_int) -> bool {
     on_file(number, |file| file.access().is_link_itself).unwrap_or(false)
 }
 
-pub fn lock_owner(number: c_int) -> Option<file_lock::Owner> {
-    Some(file_lock::owner_of_opening(own(number)?.id))
+pub struct Lockable(Arc<Open>);
+
+pub fn lockable(number: c_int) -> Option<Lockable> {
+    own(number).map(Lockable)
+}
+
+impl Lockable {
+    pub fn place(&self) -> Place<'_> {
+        self.0.lock_place()
+    }
+
+    pub fn owner(&self) -> Owner {
+        Owner::Opening(self.0.id)
+    }
+
+    pub fn allows(&self, kind: c_int) -> bool {
+        let Kind::File(file) = &self.0.kind else { return true };
+        let Access { may_read, may_write, .. } = file.access();
+        match kind {
+            READ_RANGE => may_read,
+            WRITE_RANGE => may_write,
+            _ => true,
+        }
+    }
 }
 
 pub fn name_of(number: c_int) -> Option<Path> {

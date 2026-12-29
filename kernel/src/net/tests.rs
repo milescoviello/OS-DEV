@@ -122,6 +122,14 @@ fn a_client_does_not_wait_until_the_server_accepts() {
 }
 
 #[test]
+fn without_an_address_others_are_out_of_reach_at_once() {
+    let _alone = crate::cpu::TEST_TURN.lock();
+    let start = timer::ms();
+    let refusal = Stream::start(Address([192, 0, 2, 1]), 80).map(|_| ()).err();
+    assert!(matches!(refusal, Some(stream::Failure::Unreachable)) && timer::ms() == start);
+}
+
+#[test]
 fn a_transfer_inside_the_machine_waits_for_nothing() {
     let _alone = crate::cpu::TEST_TURN.lock();
     let (client, server) = both_ends(9);

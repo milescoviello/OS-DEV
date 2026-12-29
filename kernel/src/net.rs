@@ -51,6 +51,7 @@ const REQUEST_MS: u64 = 2000;
 const ABANDONED_MS: u64 = 30_000;
 const SERVICE_MS: u64 = 100;
 
+#[derive(Clone, Copy)]
 struct Settings {
     own: Address,
     gateway: Address,
@@ -115,10 +116,10 @@ struct Network {
 static NETWORK: TaskLock<Network> = TaskLock::new(Network {
     wire: Wire {
         settings: Settings {
-            own: Address([10, 0, 2, 15]),
-            gateway: Address([10, 0, 2, 2]),
-            mask: Address([255, 255, 255, 0]),
-            name_server: Address([10, 0, 2, 3]),
+            own: Address::NONE,
+            gateway: Address::NONE,
+            mask: Address::NONE,
+            name_server: Address::NONE,
             is_leased: false,
         },
         neighbours: Neighbours::new(),
@@ -468,7 +469,6 @@ pub fn print_connections(out: &mut impl Write) -> fmt::Result {
     Ok(())
 }
 
-/// Without a lease, the addresses are the ones of QEMU's own network, which are no route on a real one.
 pub fn print_routes(out: &mut impl Write) -> fmt::Result {
     const IS_UP: u32 = 1;
     const HAS_GATEWAY: u32 = 2;
@@ -509,7 +509,7 @@ pub fn gateway() -> Option<Address> {
 }
 
 pub fn links() -> [Link; 2] {
-    let (own, mask, is_leased) = settings(|settings| (settings.own, settings.mask, settings.is_leased));
+    let (own, mask) = settings(|settings| (settings.own, settings.mask));
     let ([bytes_in, frames_in], [bytes_out, frames_out]) = cards::traffic();
     let has_card = cards::is_there();
     [
@@ -531,7 +531,7 @@ pub fn links() -> [Link; 2] {
             is_up: has_card,
             mtu: 1500,
             address: cards::address(),
-            own: if is_leased { own } else { Address([0; 4]) },
+            own,
             prefix: u32::from_be_bytes(mask.0).count_ones() as u8,
             bytes_and_frames_in_and_out: [bytes_in, frames_in, bytes_out, frames_out],
         },

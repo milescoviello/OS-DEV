@@ -22,6 +22,7 @@ RUN apt-get update -qq && apt-get install -y -qq --no-install-recommends \
         xz-utils tmux git gcc libc6-dev binutils make nasm strace gdb \
         libgtk-3-0 libdbus-1-3 libasound2 alsa-utils apulse libx11-xcb1 libxt6 libxtst6 libpci3 \
         fontconfig fonts-dejavu-core fonts-liberation adwaita-icon-theme \
+        libegl1 libgl1 libgles2 libgl1-mesa-dri xwayland openbox x11-utils \
     && echo /usr/lib/x86_64-linux-gnu/apulse > /etc/ld.so.conf.d/apulse.conf && ldconfig \
     && rm -rf /var/lib/apt/lists/* /var/cache/apt/* /usr/share/doc/* /usr/share/man/* /usr/share/locale/*
 
@@ -42,7 +43,7 @@ COPY boot.cfg options.cfg /boot/
 COPY xkb /usr/share/X11/xkb
 COPY firefox-prefs.js /usr/lib64/firefox/browser/defaults/preferences/osdev-prefs.js
 COPY firefox-policies.json /usr/lib64/firefox/distribution/policies.json
-COPY firefox-on-screen /usr/local/bin/
+COPY firefox-on-screen x11 /usr/local/bin/
 RUN mkdir -p /src /etc/openal \
     && python3 -c "open('/boot/grubenv', 'wb').write(b'# GRUB Environment Block\\ntries=0\\nrescue=0\\n'.ljust(1024, b'#'))" \
     && echo 'APT::Sandbox::User "root";' > /etc/apt/apt.conf.d/90osdev \

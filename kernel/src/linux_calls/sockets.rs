@@ -92,9 +92,14 @@ fn bind(a: &Arguments) -> Result<(), Errno> {
     }
 }
 
+/// To Linux, what is sent to no address at all is for this computer.
+fn destination((address, port): Place) -> Place {
+    (if address == Address::NONE { Address::THIS_COMPUTER } else { address }, port)
+}
+
 fn connect(a: &Arguments) -> Result<(), Errno> {
     match family(a)? {
-        INTERNET => own::connect(a.int(0), place(a.read(1)?)).map_err(|error| {
+        INTERNET => own::connect(a.int(0), destination(place(a.read(1)?))).map_err(|error| {
             if !matches!(error, EINPROGRESS | EALREADY) {
                 _ = own::option_value(a.int(0), SOL_SOCKET as c_int, SO_ERROR as c_int);
             }
@@ -261,7 +266,7 @@ pub fn send_to(number: c_int, to: Place, data: &[u8]) -> Result<usize, Errno> {
         return Err(EMSGSIZE);
     }
     let line = own::line_to_send_from(number).ok_or(ENETUNREACH)?;
-    transfer::send_to(line, to, data).map_err(|_| ENETUNREACH)
+    transfer::send_to(line, destination(to), data).map_err(|_| ENETUNREACH)
 }
 
 fn receive(a: &Arguments) -> Result<usize, Errno> {

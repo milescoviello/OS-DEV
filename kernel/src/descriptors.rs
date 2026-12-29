@@ -21,7 +21,7 @@ use alloc::vec::Vec;
 use core::ffi::c_int;
 use core::sync::atomic::{AtomicBool, AtomicI32, AtomicU32, AtomicU64, Ordering::Relaxed};
 
-use crate::ipc::file_lock;
+use crate::ipc::file_lock::{self, Place};
 use crate::lock::Lock;
 use crate::processes::limits::{self, Limit};
 use crate::processes::{MOST as MOST_PROCESSES, Process};
@@ -86,6 +86,10 @@ impl Open {
         if self.waits() { Wait::Join } else { Wait::GiveUp }
     }
 
+    fn lock_place(&self) -> Place<'_> {
+        if let Kind::File(file) = &self.kind { Place::File(file.path().bytes()) } else { Place::Opening(self.id) }
+    }
+
     fn note_change(&self) {
         self.changes.fetch_add(1, Relaxed);
     }
@@ -118,9 +122,7 @@ impl Open {
 
 impl Drop for Open {
     fn drop(&mut self) {
-        if matches!(self.kind, Kind::File(_)) {
-            file_lock::end_opening(self.id);
-        }
+        file_lock::end_opening(self.id);
     }
 }
 
@@ -222,9 +224,7 @@ fn change(process: Process, number: c_int, change: impl FnOnce(&mut Descriptor))
 }
 
 fn give_up(process: Process, descriptor: Descriptor) {
-    if let Kind::File(file) = &descriptor.open.kind {
-        file_lock::end_ranges(file.path().bytes(), process.id());
-    }
+    file_lock::end_ranges(descriptor.open.lock_place(), process.id());
 }
 
 fn close(process: Process, number: c_int) -> Option<()> {

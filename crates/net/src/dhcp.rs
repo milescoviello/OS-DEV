@@ -38,11 +38,24 @@ pub struct Lease {
     pub seconds: Option<u32>,
 }
 
-pub fn write_message(out: &mut [u8; LARGEST_MESSAGE], mac: Mac, transaction: u32, offer: Option<&Lease>) -> usize {
+#[derive(Clone, Copy, Debug)]
+pub enum Question<'a> {
+    Address {
+        before: Option<Address>,
+    },
+    Offered(&'a Lease),
+    /// A server that is asked for a new address instead can find the old one in use, by the one who asks.
+    MayKeep(Address),
+}
+
+pub fn write_message(out: &mut [u8; LARGEST_MESSAGE], mac: Mac, transaction: u32, question: Question) -> usize {
     out.fill(0);
     put(out, 0, &[1, 1, 6]);
     put(out, 4, &transaction.to_be_bytes());
     put(out, 10, &TO_EVERYONE.to_be_bytes());
+    if let Question::MayKeep(address) = question {
+        put(out, 12, &address.0);
+    }
     put(out, 28, &mac);
     put(out, 236, &MAGIC.to_be_bytes());
     let mut len = OPTIONS;
@@ -51,10 +64,15 @@ pub fn write_message(out: &mut [u8; LARGEST_MESSAGE], mac: Mac, transaction: u32
         put(out, len + 2, value);
         len += 2 + value.len();
     };
-    add(KIND, &[if offer.is_some() { Kind::Request } else { Kind::Discover } as u8]);
-    if let Some(offer) = offer {
-        add(WANTED_ADDRESS, &offer.address.0);
-        add(SERVER, &offer.server.unwrap_or_default().0);
+    let kind = if matches!(question, Question::Address { .. }) { Kind::Discover } else { Kind::Request };
+    add(KIND, &[kind as u8]);
+    match question {
+        Question::Address { before } => before.iter().for_each(|address| add(WANTED_ADDRESS, &address.0)),
+        Question::Offered(offer) => {
+            add(WANTED_ADDRESS, &offer.address.0);
+            add(SERVER, &offer.server.unwrap_or_default().0);
+        }
+        Question::MayKeep(_) => {}
     }
     add(WANTED_OPTIONS, &[MASK, ROUTER, NAME_SERVER]);
     out[len] = END;
