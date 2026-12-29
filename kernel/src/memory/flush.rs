@@ -99,6 +99,9 @@ pub fn test() -> bool {
         log!("[tlbtest] {} {what}", if is_right { "ok  " } else { "FAIL" });
         failures += u32::from(!is_right);
     };
+    // On another CPU the others would be other ones, and the ticks of the first one pay what it owes.
+    let allowed = task::own_affinity();
+    task::set_own_affinity(1);
     let own = &OWES_FLUSH[this()];
     pay();
     check(!own.load(Relaxed), "a discharged core owes nothing");
@@ -110,6 +113,7 @@ pub fn test() -> bool {
     let is_whole_wait = time_stamp() - start >= TEST_MS * timer::cycles_per_ms();
     check(is_whole_wait, "it waited for as long as it was told to");
     check(owing() == count, "all non-acking cores still owe a flush after the timeout");
+    task::set_own_affinity(allowed);
     if failures == 0 {
         log!("[tlbtest] TLBSELFTEST PASSED (5 checks)");
     } else {
