@@ -24,7 +24,7 @@ use core::fmt::{self, Write};
 
 use net::netlink::Link;
 use net::parts::Parts;
-use net::tcp::{Connection, Flags, Options, Segment, Sequence};
+use net::tcp::{Connection, Flags, Options, Segment, Sequence, refusal_of};
 use net::wire::{Arp, Content, Frame, Packet, Received, Route, message_of, parse};
 use net::{Address, Mac, dhcp};
 
@@ -282,16 +282,20 @@ impl Network {
         if let Some(entry) = connections.iter_mut().find(|entry| (entry.route.to, entry.port, entry.own_port) == ends) {
             let Entry { route, connection, .. } = entry;
             connection.receive(segment, now, &mut |segment| wire.send_segment(route, segment));
-        } else if segment.flags.asks_for_a_connection() {
-            let route = Route { own: packet.to, ..wire.route_with(packet.from, packet.from_mac) };
-            if listeners.iter().any(|&server| takes_in(server, (packet.to, segment.to_port))) {
-                return self.answer_for_listener(route, segment, now);
-            }
+            return;
+        }
+        let route = Route { own: packet.to, ..wire.route_with(packet.from, packet.from_mac) };
+        let asks = segment.flags.asks_for_a_connection();
+        if asks && listeners.iter().any(|&server| takes_in(server, (packet.to, segment.to_port))) {
+            self.answer_for_listener(route, segment, now);
+        } else if asks && server::is_expected_back(segment.to_port) {
             let is_known = |request: &Request| (request.route.to, request.port, request.own_port) == ends;
             requests.retain(|request| !is_known(request) && now - request.at < REQUEST_MS);
             let Segment { to_port: own_port, from_port: port, sequence, window, options, .. } = *segment;
             let request = Request { route, own_port, port, sequence, window, options, at: now };
             push_newest(requests, MOST_REQUESTS, request);
+        } else if let Some(refusal) = refusal_of(segment) {
+            wire.send_segment(&route, &refusal);
         }
     }
 

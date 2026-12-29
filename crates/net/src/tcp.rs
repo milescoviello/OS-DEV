@@ -92,6 +92,19 @@ pub struct Segment<'a> {
     pub data: &'a [u8],
 }
 
+/// The numbers are those of RFC 9293, 3.10.7.1. With others the sender takes it for a forgery and keeps waiting.
+pub fn refusal_of(segment: &Segment) -> Option<Segment<'static>> {
+    let Segment { from_port: to_port, to_port: from_port, flags, .. } = *segment;
+    let len = segment.data.len() + usize::from(flags.has(Flags::SYN)) + usize::from(flags.has(Flags::FIN));
+    let (sequence, acknowledged, answer) = match () {
+        () if flags.has(Flags::RST) => return None,
+        () if flags.has(Flags::ACK) => (segment.acknowledged, Sequence(0), Flags::RST),
+        () => (Sequence(0), segment.sequence.plus(len), Flags::RST | Flags::ACK),
+    };
+    let (flags, options) = (Flags(answer), Options::default());
+    Some(Segment { from_port, to_port, sequence, acknowledged, flags, window: 0, options, data: &[] })
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum End {
     Finished,
