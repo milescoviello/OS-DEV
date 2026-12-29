@@ -6,7 +6,7 @@ use core::sync::atomic::{AtomicI64, Ordering::Relaxed};
 
 use super::kinds::{Caller, FAILED, File, NoCount, Refusal, Step};
 use crate::files::open_path::OpenPath;
-use crate::files::{self, Error, Status, records, shared_pages};
+use crate::files::{self, Error, Status, binds, records, shared_pages, watch};
 use crate::lock::Lock;
 use crate::processes::Process;
 use crate::processes::limits::{self, Limit};
@@ -36,6 +36,13 @@ pub struct RegularFile {
     at: Position,
     access: Access,
     listing: Lock<Vec<u8>>,
+    /// Nobody hears of a descriptor that only stands for a path.
+    told: Option<Told>,
+}
+
+#[derive(Clone, Copy)]
+struct Told {
+    is_directory: bool,
 }
 
 pub struct MemoryFile {
@@ -82,6 +89,20 @@ impl RegularFile {
             at: Position(AtomicI64::new(at.cast_signed())),
             access,
             listing: Lock::new(Vec::new()),
+            told: None,
+        }
+    }
+
+    pub fn tells_watchers(mut self, is_directory: bool) -> Self {
+        self.told = Some(Told { is_directory });
+        self.tell(watch::OPENED);
+        self
+    }
+
+    fn tell(&self, mask: u32) {
+        let Some(Told { is_directory }) = self.told.filter(|_| watch::is_wanted(mask)) else { return };
+        if let Ok(name) = binds::resolve(self.path.name().bytes()) {
+            watch::tell(mask | if is_directory { watch::IS_DIRECTORY } else { 0 }, name.bytes());
         }
     }
 
@@ -146,11 +167,16 @@ impl RegularFile {
             Err(Error::Full) => Err(Refusal::IsFull),
             written => written.map_err(|_| Refusal::Failed),
         }?;
+        if len > 0 {
+            self.tell(watch::WRITTEN);
+        }
         if self.access.is_flushed && !storage::flush_all() { Err(Refusal::Failed) } else { Ok(len) }
     }
 
     pub fn resize(&self, size: u64) -> Option<()> {
-        shared_pages::resize(self.path.bytes(), size).ok()
+        shared_pages::resize(self.path.bytes(), size).ok()?;
+        self.tell(watch::WRITTEN);
+        Some(())
     }
 
     fn read_here(&self, out: &mut [u8]) -> Result<usize, Refusal> {
@@ -167,6 +193,9 @@ impl RegularFile {
             return Err(Refusal::Failed);
         };
         self.at.go_to(at + len as u64);
+        if len > 0 {
+            self.tell(watch::READ);
+        }
         Ok(len)
     }
 
@@ -190,6 +219,12 @@ impl Seek for RegularFile {
 
     fn find(&self, from: u64, wants_hole: bool) -> Option<u64> {
         files::seek(self.path.bytes(), from, wants_hole)
+    }
+}
+
+impl Drop for RegularFile {
+    fn drop(&mut self) {
+        self.tell(if self.access.may_write { watch::CLOSED_AFTER_WRITING } else { watch::CLOSED });
     }
 }
 

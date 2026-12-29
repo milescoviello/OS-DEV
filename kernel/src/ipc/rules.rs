@@ -7,7 +7,7 @@ use super::semaphore::*;
 use super::socket::unix_shutdown;
 use super::system_v::*;
 use super::tests::{read_from_socket, send_to_socket};
-use super::{queue, semaphore, socket, system_v, terminal, watch};
+use super::{queue, semaphore, socket, system_v, terminal};
 use crate::descriptors::programs::read_terminal;
 use crate::lock::Lock;
 use abi::sembuf;
@@ -75,20 +75,6 @@ fn a_part_of_a_range_can_be_given_up() {
     assert_eq!(set(101, WRITE_RANGE, 2, -3), Err(Refusal::NoRange));
     flock_release_pid(101);
     assert_eq!(all_free(), [true; 8]);
-}
-
-#[test]
-fn a_watch_sees_only_its_own_path() {
-    let _turn = turn();
-    let mut out = [0; 64];
-    let watcher = watch::new().unwrap();
-    let id = watch::add(watcher, b"/rules.watch", u32::MAX).unwrap();
-    watch::note(b'w', b"/another/path");
-    assert_eq!(watch::unread(watcher), Some(0));
-    watch::note(b'w', b"/rules.watch");
-    assert_eq!(watch::read(watcher, &mut out), Some(48));
-    assert_eq!((watch::unread(watcher), watch::remove(watcher, id)), (Some(0), Some(())));
-    watch::end(watcher);
 }
 
 #[test]

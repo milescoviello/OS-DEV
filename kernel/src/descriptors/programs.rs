@@ -14,7 +14,7 @@ use super::sound::Sound;
 use super::*;
 use crate::camera::Handle;
 use crate::files::open_path::OpenPath;
-use crate::files::{self, Path, shared_pages};
+use crate::files::{self, Path, shared_pages, watch};
 use crate::guests;
 use crate::ipc::file_lock::{Owner, READ_RANGE, WRITE_RANGE};
 use crate::ipc::{named_pipe, pipe, terminal};
@@ -56,18 +56,21 @@ fn number_in_path(path: &[u8]) -> Option<usize> {
 
 fn open_file(path: &[u8], flags: c_int) -> Option<RegularFile> {
     let (may_write, appends) = (flags & O_WRONLY != 0, flags & O_APPEND != 0);
-    let size = files::status(path, true).ok().map(|(status, _)| status.size);
-    let size = match size {
-        Some(size) if flags & O_TRUNC == 0 || !may_write => size,
-        None if flags & O_CREAT == 0 => return None,
-        _ => {
-            shared_pages::write(path, &[]).ok()?;
-            0
-        }
-    };
+    let found = files::status(path, true).ok().map(|(status, _)| status);
+    if found.is_none() {
+        (flags & O_CREAT != 0).then_some(())?;
+        shared_pages::write(path, &[]).ok()?;
+    }
+    let is_cut = found.is_some() && may_write && flags & O_TRUNC != 0;
+    let size = found.as_ref().filter(|_| !is_cut).map_or(0, |status| status.size);
     let is_flushed = flags & FLUSHED != 0;
     let access = Access { may_read: flags & NOT_TO_READ == 0, may_write, appends, is_flushed, is_link_itself: false };
-    Some(RegularFile::new(OpenPath::new(path)?, if appends { size } else { 0 }, access))
+    let file = RegularFile::new(OpenPath::new(path)?, if appends { size } else { 0 }, access);
+    let file = file.tells_watchers(found.is_some_and(|status| status.is_directory()));
+    if is_cut {
+        shared_pages::write(path, &[]).ok()?;
+    }
+    Some(file)
 }
 
 pub fn terminal_in_path(path: &[u8]) -> Option<c_int> {
@@ -521,7 +524,7 @@ pub fn new_memory_file(name: &[u8]) -> Option<c_int> {
     add_own(Kind::Memory(MemoryFile::new(memory_files::File::new(name)?)), true, false)
 }
 
-pub fn watch_path(number: c_int, path: &[u8], mask: u32) -> Option<c_int> {
+pub fn watch_path(number: c_int, path: &[u8], mask: u32) -> Option<Result<c_int, watch::Refused>> {
     on_watches(number, |watches| watches.add(path, mask)).flatten()
 }
 

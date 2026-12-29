@@ -56,6 +56,30 @@ fn assert_nothing_was_held_while_waiting() {
 }
 
 #[test]
+fn short_connections_do_not_keep_later_ones_out() {
+    let _alone = crate::cpu::TEST_TURN.lock();
+    for _ in 0..1000 {
+        let (client, server) = both_ends(7001);
+        client.close();
+        server.close();
+    }
+    let kept = with(|network, _| network.connections.len());
+    assert!(kept < 300, "{kept} connections are kept");
+}
+
+#[test]
+fn a_client_never_gets_the_port_of_a_server() {
+    let _alone = crate::cpu::TEST_TURN.lock();
+    for port in 45_000..46_000 {
+        stream::listen(port).unwrap();
+        let (client, server) = both_ends(port);
+        client.close();
+        server.close();
+    }
+    (45_000..46_000).for_each(stream::stop_listening);
+}
+
+#[test]
 fn a_task_that_waits_for_a_socket_holds_no_memory() {
     let _alone = crate::cpu::TEST_TURN.lock();
     let mut data = vec![1; 4 << 20];

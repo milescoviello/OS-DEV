@@ -16,7 +16,7 @@ use crate::task::BLOCKED;
 use crate::task::{self, Task};
 use abi::{EPOLL_CTL_ADD, EPOLL_CTL_DEL, EPOLL_CTL_MOD, epoll_event};
 
-const MOST: usize = 256;
+const MOST: usize = 4096;
 const ONCE_PER_CHANGE: u32 = 1 << 31;
 const ONCE: u32 = 1 << 30;
 

@@ -8,6 +8,7 @@ use super::super::binds;
 use super::kernel::{Text, WaitsIn};
 use super::window::Window;
 use crate::cpu::Registers;
+use crate::files::volumes;
 use crate::mappings::layout::Layout;
 use crate::memory::space;
 use crate::memory::space::WorkingSet;
@@ -57,12 +58,12 @@ pub const MOUNTS: &str = "/dev/sda2 / ext2 rw,relatime 0 0\n\
     proc /proc proc rw,nosuid,nodev,noexec,relatime 0 0\n\
     devtmpfs /dev devtmpfs rw,nosuid,mode=755 0 0\n\
     tmpfs /dev/shm tmpfs rw,nosuid,nodev 0 0\n\
-    tmpfs /tmp tmpfs rw,nosuid,nodev 0 0\n";
+    sysfs /sys sysfs rw,nosuid,nodev,noexec,relatime 0 0\n";
 pub const MOUNTS_WITH_NUMBERS: &str = "15 1 8:1 / / rw,relatime - ext2 /dev/sda2 rw\n\
     16 15 0:15 / /proc rw,nosuid,nodev,noexec,relatime - proc proc rw\n\
     17 15 0:16 / /dev rw,nosuid - devtmpfs devtmpfs rw,mode=755\n\
     18 17 0:17 / /dev/shm rw,nosuid,nodev - tmpfs tmpfs rw\n\
-    19 15 0:18 / /tmp rw,nosuid,nodev - tmpfs tmpfs rw\n";
+    19 15 0:18 / /sys rw,nosuid,nodev,noexec,relatime - sysfs sysfs rw\n";
 
 pub fn print_mounts(out: &mut impl Write, mounts: &str) -> fmt::Result {
     const ROOT: usize = 1;
@@ -93,7 +94,8 @@ fn print_mounted_with_numbers(out: &mut impl Write) -> fmt::Result {
     (FIRST..).zip(binds::mounted()).try_for_each(|(number, mounted)| {
         let how = if mounted.is_read_only { "ro" } else { "rw" };
         let (source, target) = (seen(mounted.source.bytes()), seen(mounted.to.bytes()));
-        write!(out, "{number} 15 0:{number} / {target} {how},relatime - ")?;
+        let [major, minor] = volumes::number_of(mounted.from.bytes());
+        write!(out, "{number} 15 {major}:{minor} / {target} {how},relatime - ")?;
         writeln!(out, "{} {source} {how}", mounted.kind)
     })
 }

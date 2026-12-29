@@ -15,7 +15,6 @@ pub mod system_v;
 pub mod terminal;
 #[cfg(test)]
 mod tests;
-pub mod watch;
 
 use crate::task::Task;
 
@@ -56,6 +55,7 @@ impl<const MOST: usize> core::fmt::Display for Name<MOST> {
 pub fn forget(task: *mut Task) {
     board::forget(task);
     crate::descriptors::forget(task);
+    crate::files::watch::forget(task);
     crate::futex::forget(task);
     crate::intel::forget(task);
     crate::mappings::forget(task);

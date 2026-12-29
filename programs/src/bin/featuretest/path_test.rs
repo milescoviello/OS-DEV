@@ -159,23 +159,25 @@ fn directory_changes() -> Outcome {
 }
 
 const CHANGED: u32 = 2;
+const WATCH_ENDED: u32 = 0x8000;
 
 fn next_change(list: i32) -> Option<(i32, u32, Vec<u8>)> {
     const START: usize = 16;
     let mut room = [0; 64];
     let len = read(list, &mut room)? as usize;
     let number = |at: usize| room[at..].first_chunk().map(|bytes| u32::from_le_bytes(*bytes));
-    (len > START).then_some((number(0)?.cast_signed(), number(4)?, room[START..len].to_vec()))
+    (len >= START).then_some((number(0)?.cast_signed(), number(4)?, room[START..len].to_vec()))
 }
 
 fn changes_are_reported() -> Outcome {
     let list = expect(file_events(), "list")? as i32;
-    let first = expect(watch_name(list, Name(b"INOTI"), CHANGED), "watch")? as i32;
+    let first = expect(watch_name(list, Name(b"/tmp"), CHANGED), "watch")? as i32;
     files::write("/tmp/INOTI.TXT", b"hi");
     let (watch, change, name) = expect(next_change(list), "change")?;
     check(watch == first && change == CHANGED && name.starts_with(b"INO"), "another change")?;
-    let second = expect(watch_name(list, Name(b"INOTI2"), CHANGED), "watch")? as i32;
+    let second = expect(watch_name(list, Name(b"/tmp/INOTI2.TXT"), CHANGED), "watch")? as i32;
     check(stop_watching(list, first).is_some(), "the watch stays")?;
+    check(next_change(list).is_some_and(|(watch, change, _)| (watch, change) == (first, WATCH_ENDED)), "no end")?;
     files::write("/tmp/INOTI.TXT", b"again");
     files::write("/tmp/INOTI2.TXT", b"hi2");
     check(next_change(list).is_some_and(|(watch, ..)| watch == second), "the removed watch reports")?;
@@ -184,7 +186,7 @@ fn changes_are_reported() -> Outcome {
 
 fn copied_list_works() -> Outcome {
     let list = expect(file_events(), "list")? as i32;
-    expect(watch_name(list, Name(b"DUPAL"), CHANGED), "watch")?;
+    expect(watch_name(list, Name(b"/tmp/DUPAL.TXT"), CHANGED), "watch")?;
     let copy = expect(duplicate(list), "copy")? as i32;
     close(list);
     files::write("/tmp/DUPAL.TXT", b"hi");

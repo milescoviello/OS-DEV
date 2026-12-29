@@ -306,7 +306,7 @@ calls! {
     SYS_timerfd_settime NOTHING |a| => own::set_timer(a.int(0), a.signed(1), a.signed(2));
     SYS_eventfd STDIO |a| => own::new_event(a.word(0) as u32, a.int(1));
     SYS_inotify_init NOTHING |_a| => own::new_watches();
-    SYS_inotify_add_watch NOTHING |a| => own::watch_path(a.int(0), a.path(1)?.bytes(), a.word(2) as u32)?;
+    SYS_inotify_add_watch NOTHING |a| => own::watch_path(a.int(0), a.path(1)?.bytes(), a.word(2) as u32)?.ok()?;
     SYS_inotify_rm_watch NOTHING |a| => own::stop_watching(a.int(0), a.int(1));
     SYS_pidfd_open NOTHING |a| => own::open_process(a.int(0));
     SYS_pidfd_send_signal NOTHING |a| => own::send_signal(a.int(0), a.int(1));

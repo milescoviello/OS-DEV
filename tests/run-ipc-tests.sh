@@ -48,7 +48,7 @@ require "files: /tmp keeps, cuts, links, lists and removes files" "files in memo
 require "files: /proc and /dev say what they hold, and devices are streams" "system files"
 require "tasks: a thread pointer is loaded again after a selector cleared it" "FS_BASE is restored even when nobody saw it change"
 
-require "memory files: one of 256 grew in place" "files in memory grow in place and give their pages back"
+require "grew in place, kept what was written and gave its pages back" "files in memory grow in place and give their pages back"
 
 if [ "$fail" -eq 0 ]; then
     echo "PASS: shared memory, memfd growth, files in memory, system files and thread pointers in the guest"

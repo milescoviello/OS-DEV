@@ -3,9 +3,12 @@ use core::ffi::c_int;
 
 use super::errors::*;
 use super::files::{APPEND, CLOSE_AT_EXEC, DO_NOT_WAIT, READ_AND_WRITE, SIGNALS_CHANGES, WRITE_ONLY};
+use super::paths::as_followed;
+use super::status::Status;
 use super::{Arguments, calls};
 use crate::descriptors::programs::{self as open_files, Sort, State, set_ends_at_exec, set_waits, sort};
 use crate::descriptors::{Refusal, transfer};
+use crate::files::watch;
 use crate::ipc::file_lock::{self, Owner, Place, READ_RANGE, Range, UNLOCK_RANGE, WRITE_RANGE};
 use crate::ipc::pipe::{self, NotResized};
 use crate::lock::with_interrupts;
@@ -457,6 +460,24 @@ fn new_event(a: &Arguments, flags: u64) -> Result<c_int, Errno> {
     open_files::new_event(a.word(0) as u32, own).ok_or(EMFILE)
 }
 
+fn watch_path(a: &Arguments) -> Result<c_int, Errno> {
+    let mask = a.word(2) as u32;
+    let has = |flag: u32| mask & flag == flag;
+    if mask & watch::EVERYTHING == 0 || has(watch::ADDS | watch::ONLY_NEW) {
+        return Err(EINVAL);
+    }
+    let path = a.path(1)?;
+    let path = if has(watch::LINKS_THEMSELVES) { path } else { as_followed(path)? };
+    if !Status::of_path(path.bytes(), true)?.is_directory() && has(watch::ONLY_DIRECTORIES) {
+        return Err(ENOTDIR);
+    }
+    let added = open_files::watch_path(a.int(0), path.bytes(), mask);
+    added.ok_or(if sort(a.int(0)).is_none() { EBADF } else { EINVAL })?.map_err(|refused| match refused {
+        watch::Refused::IsThere => EEXIST,
+        watch::Refused::NoRoom => ENOSPC,
+    })
+}
+
 fn new_watches(flags: u64) -> Result<c_int, Errno> {
     let number = open_files::new_watches().ok_or(EMFILE)?;
     set_flags(number, flags);
@@ -493,7 +514,7 @@ calls! {
     readahead 187 |_a| => ();
     fadvise64 221 |_a| => ();
     inotify_init 253 |_a| => new_watches(0)?;
-    inotify_add_watch 254 |a| => open_files::watch_path(a.int(0), a.path(1)?.bytes(), a.word(2) as u32).ok_or(ENOENT)?;
+    inotify_add_watch 254 |a| => watch_path(a)?;
     inotify_rm_watch 255 |a| => open_files::stop_watching(a.int(0), a.int(1)).ok_or(EINVAL)?;
     eventfd 284 |a| => new_event(a, 0)?;
     fallocate 285 |a| => make_room(a)?;

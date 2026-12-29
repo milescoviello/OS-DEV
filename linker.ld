@@ -16,6 +16,12 @@ SECTIONS
         *(.multiboot)
     }
 
+    /* ISA DMA reaches only the first 16 MiB, and the image is larger than that. */
+    .low : AT(ADDR(.low) - KERNEL_VMA) ALIGN(4K) {
+        *(.low*)
+        . = ALIGN(4K);
+    }
+
     .text : AT(ADDR(.text) - KERNEL_VMA) ALIGN(4K) {
         _kimage_start = .;
         *(.text*)
@@ -42,11 +48,6 @@ SECTIONS
         *(.jitexec*)
         . = ALIGN(4K);
         _jitexec_end = .;
-    }
-
-    /* ISA DMA reaches only the first 16 MiB, and the large arenas in .bss end above that. */
-    .lowbss (NOLOAD) : AT(ADDR(.lowbss) - KERNEL_VMA) ALIGN(4K) {
-        *(.lowbss*)
     }
 
     .bss : AT(ADDR(.bss) - KERNEL_VMA) ALIGN(4K) {
