@@ -140,27 +140,38 @@ pub fn is_counted(address: u64) -> bool {
 }
 
 pub fn share(address: u64) {
+    share_each([address].into_iter());
+}
+
+pub fn share_each(addresses: impl Iterator<Item = u64>) {
     static IS_REPORTED: AtomicBool = AtomicBool::new(false);
-    let Some(sharers) = sharers(address) else { return };
-    let guard = FRAMES.lock();
-    let count = sharers.load(Relaxed);
-    sharers.store(count.saturating_add(1), Relaxed);
-    drop(guard);
-    if count == PINNED && !IS_REPORTED.swap(true, Relaxed) {
+    let mut pinned = None;
+    {
+        let _frames = FRAMES.lock();
+        for (address, sharers) in addresses.filter_map(|address| Some((address, sharers(address)?))) {
+            let count = sharers.load(Relaxed);
+            sharers.store(count.saturating_add(1), Relaxed);
+            pinned = pinned.or((count == PINNED).then_some(address));
+        }
+    }
+    if let Some(address) = pinned.filter(|_| !IS_REPORTED.swap(true, Relaxed)) {
         log!("[pmm] frame {address:x} has {PINNED}+ sharers: its count is pinned and it will not be freed");
     }
 }
 
 pub fn release(address: u64) {
+    release_each([address].into_iter());
+}
+
+pub fn release_each(addresses: impl Iterator<Item = u64>) {
     let mut frames = FRAMES.lock();
-    if let Some(sharers) = sharers(address) {
-        let count = sharers.load(Relaxed);
-        if count != 0 {
-            sharers.store(if count == PINNED { PINNED } else { count - 1 }, Relaxed);
-            return;
+    for address in addresses {
+        match sharers(address).map(|sharers| (sharers, sharers.load(Relaxed))) {
+            Some((_, PINNED)) => {}
+            Some((sharers, count)) if count != 0 => sharers.store(count - 1, Relaxed),
+            _ => frames.give(address / PAGE),
         }
     }
-    frames.give(address / PAGE);
 }
 
 pub fn others(address: u64) -> u64 {

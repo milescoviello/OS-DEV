@@ -3,6 +3,7 @@ use core::ffi::{c_int, c_long};
 use core::sync::atomic::{AtomicI32, AtomicU32, Ordering::*};
 
 use crate::lock::Lock;
+use crate::mappings::Memory;
 use crate::memory::tables;
 use crate::memory::window;
 use crate::processes::Process;
@@ -16,7 +17,7 @@ use crate::{log, mappings, user};
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 struct Word {
     place: u64,
-    process: Option<usize>,
+    memory: Option<usize>,
 }
 
 #[derive(Clone, Copy)]
@@ -62,9 +63,9 @@ fn value_at(address: u64) -> Option<i32> {
 
 fn word_at(process: Process, address: u64) -> Option<Word> {
     Some(if mappings::is_shared(process, address) {
-        Word { place: physical(address)?, process: None }
+        Word { place: physical(address)?, memory: None }
     } else {
-        Word { place: address, process: Some(process.slot()) }
+        Word { place: address, memory: process.memory().map(Memory::number) }
     })
 }
 
@@ -197,7 +198,7 @@ pub fn clear_and_wake(process: Process, address: u64) {
     if user::write(address, &0i32.to_ne_bytes()) {
         wake(process, address, 1);
     } else {
-        WAITING.lock().wake(Word { place: address, process: Some(process.slot()) }, 1, EVERY_BIT);
+        WAITING.lock().wake(Word { place: address, memory: process.memory().map(Memory::number) }, 1, EVERY_BIT);
     }
 }
 

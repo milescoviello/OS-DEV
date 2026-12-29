@@ -7,7 +7,6 @@ use super::names::ROOM_FOR_ARGUMENT;
 use super::{MOST, Process, embedded, names, screen, threads, tracees, wait};
 use crate::cpu::Registers;
 use crate::lock::Lock;
-use crate::memory::space;
 use crate::{descriptors, signals, task, window};
 
 pub fn first_registers(loaded: &Loaded) -> Registers {
@@ -46,11 +45,11 @@ fn replace(process: Process, loaded: Loaded, caller: &mut Registers, is_linux: b
     process.0.entry.store(loaded.entry, Relaxed);
     process.0.first_stack.store(loaded.stack, Relaxed);
     process.0.is_linux.store(is_linux, Relaxed);
-    process.start_heap(loaded.heap_start);
-    let old_root = loaded.memory.give_to(process);
+    let before = loaded.memory.give_to(process, loaded.heap_start);
     task::change_tables(process.root());
-    process.wait_for_visitors();
-    space::destroy(old_root);
+    if let Some(before) = before {
+        before.leave();
+    }
     process.release_parent();
     signals::start(process);
     signals::start_task();

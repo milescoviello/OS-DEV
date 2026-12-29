@@ -2,7 +2,7 @@
 set -e
 . "$(dirname "$0")/guest.sh"
 for tool in mke2fs python3; do command -v $tool >/dev/null 2>&1 || skip "$tool not found"; done
-"$QEMU" -cpu help | grep -q "^  max" || skip "this QEMU has no -cpu max"
+"$QEMU" -cpu help | grep -qE "^(x86)? +max " || skip "this QEMU has no -cpu max"
 [ -x build/lxroot/lxprobes ] || skip "build/lxroot/lxprobes is missing"
 
 FILES=$(mktemp -d /tmp/osdev_usb.XXXXXX)

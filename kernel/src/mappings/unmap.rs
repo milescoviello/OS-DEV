@@ -1,5 +1,6 @@
 use core::sync::atomic::Ordering::*;
 
+use super::write_back::Tables;
 use super::*;
 use crate::memory::swap;
 use crate::memory::tables::{self, HUGE, PRESENT};
@@ -17,7 +18,7 @@ impl Space {
             return Err(Refused);
         }
         self.ranges.split_around(range)?;
-        self.write_back(process, range);
+        self.write_back(&Tables::of(process), range);
         for mapping in self.ranges.within(range) {
             drop_pages(process, mapping.start..mapping.end);
         }

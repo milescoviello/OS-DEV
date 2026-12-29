@@ -6,14 +6,13 @@ use super::time::shown_usage;
 use super::{Arguments, backtrace, calls};
 use crate::descriptors::programs::open_process;
 use crate::processes::capabilities::Capability::SignalAnyone;
-use crate::processes::threads::{self, NewThread};
+use crate::processes::threads::{self, NewThread, SHARE_MEMORY};
 use crate::processes::usage::Used;
 use crate::processes::wait::{NoOutcome, Wanted, Who};
 use crate::processes::{Process, end_if_killed, fork, identity, tracees, wait};
 use crate::signals::{CONTINUE, Outcome, Signal, groups, send};
 use crate::{log, task, user};
 
-const SHARE_MEMORY: u64 = 0x100;
 const PARENT_WAITS: u64 = 0x4000;
 const THREAD: u64 = 0x1_0000;
 const SIGNAL_WHEN_IT_ENDS: u64 = 17;
@@ -21,7 +20,6 @@ const SIGNAL_WHEN_IT_ENDS: u64 = 17;
 fn start(a: &Arguments, new: NewThread) -> Result<i64, Errno> {
     let process = a.process()?;
     tracees::expect_child(new.flags);
-    let shares_memory = new.flags & SHARE_MEMORY != 0;
     if new.flags & THREAD != 0 {
         if new.stack == 0 {
             return Err(EINVAL);
@@ -30,7 +28,7 @@ fn start(a: &Arguments, new: NewThread) -> Result<i64, Errno> {
         tracees::show_child(id);
         return Ok(id.into());
     }
-    let id = fork::fork_linux(process, a.registers, &new, shares_memory).ok_or(EAGAIN)?;
+    let id = fork::fork_linux(process, a.registers, &new, new.flags & PARENT_WAITS != 0).ok_or(EAGAIN)?;
     if let Some(place) = new.place_for_descriptor() {
         let number = open_process(id as c_int).ok_or(EMFILE)?;
         user::write(place, &number.to_ne_bytes()).then_some(()).ok_or(EFAULT)?;

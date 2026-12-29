@@ -15,6 +15,9 @@ if ! command -v "$QEMU" >/dev/null 2>&1; then
     exit 0
 fi
 
+# KVM has only what the CPU has, and QEMU itself emulates the rest.
+grep -qw smep /proc/cpuinfo || QEMU=qemu-system-x86_64
+
 echo "booting with -append smeptest (kernel executes a user page)..."
 timeout -s KILL 300 "$QEMU" -snapshot -no-reboot -no-shutdown -m 256M -kernel "$KERNEL" \
     -drive file="$DISK",format=raw,if=ide \

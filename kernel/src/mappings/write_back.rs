@@ -48,6 +48,26 @@ impl Changed<'_> {
     }
 }
 
+/// No CPU uses the tables of a memory that is taken down.
+pub struct Tables {
+    root: u64,
+    process: Option<Process>,
+}
+
+impl Tables {
+    pub fn of(process: Process) -> Self {
+        Self { root: root_of(process), process: Some(process) }
+    }
+
+    pub fn of_nobody(root: u64) -> Self {
+        Self { root: root & ADDRESS, process: None }
+    }
+
+    fn others_forget(&self) {
+        self.process.map(others_forget);
+    }
+}
+
 type Page = (u64, &'static AtomicU64);
 
 fn dirty_pages(root: u64, range: Range<u64>) -> impl Iterator<Item = Page> {
@@ -55,8 +75,8 @@ fn dirty_pages(root: u64, range: Range<u64>) -> impl Iterator<Item = Page> {
 }
 
 /// A page is marked clean before it is written, so that a change during the write marks it again.
-fn write_mapping(process: Process, mapping: &Mapping, path: &Path, offset: u64, range: Range<u64>) -> Option<()> {
-    let mut pages = dirty_pages(root_of(process), range).peekable();
+fn write_mapping(tables: &Tables, mapping: &Mapping, path: &Path, offset: u64, range: Range<u64>) -> Option<()> {
+    let mut pages = dirty_pages(tables.root, range).peekable();
     pages.peek()?;
     let (status, _) = files::status(path.bytes(), true).ok()?;
     let mut file = Changed { path, size: status.size, whole: None };
@@ -69,7 +89,7 @@ fn write_mapping(process: Process, mapping: &Mapping, path: &Path, offset: u64, 
             tables::forget(address);
             count += 1;
         }
-        others_forget(process);
+        tables.others_forget();
         for (address, frame) in &batch[..count] {
             let at = offset + (address - mapping.start);
             is_complete &= at >= file.size || file.write(at, *frame).is_some();
@@ -79,12 +99,12 @@ fn write_mapping(process: Process, mapping: &Mapping, path: &Path, offset: u64, 
 }
 
 impl Space {
-    pub fn write_back(&self, process: Process, range: &Range<u64>) {
+    pub fn write_back(&self, tables: &Tables, range: &Range<u64>) {
         for mapping in self.ranges.within(range).iter().filter(|mapping| mapping.is_shared) {
             let Content::File { path, offset, .. } = &mapping.content else { continue };
             let part = range.start.max(mapping.start)..range.end.min(mapping.end);
-            let has_changes = dirty_pages(root_of(process), part.clone()).next().is_some();
-            let write = || write_mapping(process, mapping, path, *offset, part);
+            let has_changes = dirty_pages(tables.root, part.clone()).next().is_some();
+            let write = || write_mapping(tables, mapping, path, *offset, part);
             if has_changes && with_interrupts(write).is_none() {
                 log!("[vmm] a mapping of {:?} could not be written back completely", path.as_c());
             }

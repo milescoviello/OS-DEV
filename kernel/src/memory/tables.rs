@@ -180,6 +180,11 @@ pub fn protect(address: u64, flags: u64) -> Option<()> {
     protect_entry(address, find_page(root(), address)?, flags)
 }
 
+pub fn pages_below(root: u64, address: u64) -> Option<&'static Table> {
+    let _changes = CHANGES.lock();
+    table_below(directory(root, address, USER)?, USER)
+}
+
 /// `value` is a whole entry, which need not be present.
 pub fn store(root: u64, address: u64, value: u64) -> Option<()> {
     let _changes = CHANGES.lock();

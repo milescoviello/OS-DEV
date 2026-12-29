@@ -282,9 +282,15 @@ pub struct NewThread {
     pub descriptor_for_parent: u64,
 }
 
+pub const SHARE_MEMORY: u64 = 0x100;
+
 impl NewThread {
     fn has(&self, flag: u64) -> bool {
         self.flags & flag != 0
+    }
+
+    pub fn shares_memory(&self) -> bool {
+        self.has(SHARE_MEMORY)
     }
 
     pub fn place_in_parent(&self) -> Option<u64> {
