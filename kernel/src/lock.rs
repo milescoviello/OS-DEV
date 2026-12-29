@@ -84,7 +84,7 @@ impl<T> Lock<T> {
     pub fn lock(&self) -> Guard<'_, T> {
         let interrupts = NoInterrupts::new();
         while self.held.swap(true, Acquire) {
-            spin_loop();
+            flush::spin();
         }
         Guard { lock: self, _interrupts: interrupts }
     }

@@ -14,10 +14,13 @@ expect_no "STALLED|PANIC|unhandled (interrupt|excep)" "nothing went wrong"
 [ -f "$EXT2" ] && "$QEMU" -cpu help | grep -q "^  max" \
     || { echo "SKIP: sound of Linux programs (no $EXT2, or no -cpu max)"; finish "sound"; }
 
+# The guest's clock follows what it executes, or a busy host would leave gaps in the recording. That needs QEMU without KVM.
+QEMU=qemu-system-x86_64
+CLOCK="-icount shift=3,sleep=off"
 RECORDING=$(mktemp /tmp/osdev_sound.XXXXXX.wav)
 trap 'code=$?; stop; rm -f "$LOG" "$RECORDING"; exit $code' EXIT
 for card in "intel-hda -device hda-output,audiodev=out" AC97,audiodev=out; do
-    boot "run=/lxprobes,lxsound lxout nonetdemo" 60 "^LXSOUND: (ALL PASSED|[0-9]+ FAILED)" -cpu max -m 1G -device $card \
+    boot "run=/lxprobes,lxsound lxout nonetdemo" 60 "^LXSOUND: (ALL PASSED|[0-9]+ FAILED)" $CLOCK -cpu max -m 1G -device $card \
         -audiodev wav,id=out,path="$RECORDING",out.frequency=48000 -drive file="$EXT2",format=raw,if=ide
     expect_probes LXSOUND
     # QEMU completes the recording when it ends by itself.
@@ -25,7 +28,7 @@ for card in "intel-hda -device hda-output,audiodev=out" AC97,audiodev=out; do
     guest=""
     python3 tests/check_tone.py "$RECORDING" || failed=1
 done
-boot "run=/lxprobes,lxsound lxout nonetdemo" 60 "^LXSOUND: (ALL PASSED|[0-9]+ FAILED)" -cpu max -m 1G \
+boot "run=/lxprobes,lxsound lxout nonetdemo" 60 "^LXSOUND: (ALL PASSED|[0-9]+ FAILED)" $CLOCK -cpu max -m 1G \
     -device intel-hda -device hda-duplex,audiodev=both -audiodev none,id=both -drive file="$EXT2",format=raw,if=ide
 expect_probes LXSOUND
 expect "LXSOUND: ok   half a second of recording" "a card with an input records while it plays"

@@ -1,9 +1,9 @@
-use core::hint::spin_loop;
 use core::sync::atomic::{AtomicBool, AtomicI32, AtomicU64, AtomicUsize, Ordering::*};
 
 use crate::cpu::{self, MOST_CPUS, local_apic};
 use crate::lock::{Lock, TaskLock};
 use crate::log;
+use crate::memory::flush;
 
 const PARTS_PER_CPU: usize = 4;
 const MOST_PARTS: usize = 64;
@@ -58,7 +58,7 @@ fn run(parts: usize, work: &(dyn Fn(usize) + Sync)) {
     local_apic::wake_others();
     help();
     while DONE.load(Acquire) < parts {
-        spin_loop();
+        flush::spin();
     }
     POOL.lock().work = None;
 }

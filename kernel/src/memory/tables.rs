@@ -49,7 +49,10 @@ pub fn root() -> u64 {
 
 pub fn forget_all() {
     // SAFETY: loading the same tables again only drops what the CPU remembers of them.
-    unsafe { asm!("mov cr3, {}", in(reg) root(), options(nostack, preserves_flags)) };
+    #[cfg(not(test))]
+    unsafe {
+        asm!("mov cr3, {}", in(reg) root(), options(nostack, preserves_flags))
+    };
 }
 
 pub fn forget(address: u64) {

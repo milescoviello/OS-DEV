@@ -32,6 +32,12 @@ pub fn pay() {
     }
 }
 
+/// The CPU that this one waits for may itself wait until every CPU has forgotten a page.
+pub fn spin() {
+    pay();
+    spin_loop();
+}
+
 fn ask_others(interrupts_them: bool, most_ms: u64) -> bool {
     static IS_REPORTED: AtomicBool = AtomicBool::new(false);
     if others().next().is_none() {
@@ -41,8 +47,7 @@ fn ask_others(interrupts_them: bool, most_ms: u64) -> bool {
     let _interrupts = NoInterrupts::new();
     // Two CPUs that ask each other at once would both wait, so each keeps answering while it waits for its turn.
     while IS_ASKING.swap(true, Acquire) {
-        pay();
-        spin_loop();
+        spin();
     }
     pay();
     others().for_each(|owes| owes.store(true, Release));
@@ -102,4 +107,18 @@ pub fn test() -> bool {
         log!("[tlbtest] TLBSELFTEST FAILED ({failures})");
     }
     failures == 0
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_cpu_that_waits_for_a_device_answers_the_others() {
+        let _turn = cpu::TEST_TURN.lock();
+        OWES_FLUSH[this()].store(true, Relaxed);
+        let mut looks = 0..2;
+        assert_eq!(timer::poll(1000, || (looks.next() == Some(1)).then_some(())), Some(()));
+        assert!(!OWES_FLUSH[this()].load(Relaxed));
+    }
 }

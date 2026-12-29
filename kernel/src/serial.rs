@@ -2,8 +2,10 @@ use core::sync::atomic::{AtomicBool, AtomicU8, AtomicU32, Ordering::*};
 
 use crate::cpu::Registers;
 use crate::cpu::interrupt::irq_install_handler;
-use crate::input;
+use crate::lock::NoInterrupts;
+use crate::memory::flush;
 use crate::port::Port;
+use crate::{input, timer};
 
 const COM1_IRQ: u8 = 4;
 const HAS_DATA: u8 = 0x01;
@@ -35,6 +37,7 @@ const MOST_WAITING: usize = 65536;
 const FIFO_SIZE: usize = 16;
 const NOTHING: u8 = 0;
 const ROOM_FOR_INTERRUPTS: usize = 64;
+const MOST_WAIT_MS: u64 = 200;
 
 /// A program must not wait for its line to leave: a line takes 7 ms to send, and in a virtual machine each byte costs an
 /// exit to the emulator. CPUs with nothing to do send what waits here, and each tick sends some when there are none.
@@ -92,20 +95,35 @@ pub fn put(byte: u8) {
     if byte == NOTHING {
         return;
     }
-    let polls = if IS_STUCK.load(Relaxed) { 1 } else { MOST_POLLS };
-    let is_kept = (0..polls).any(|_| {
-        has_room() || {
-            fill_port();
-            false
-        }
-    });
+    let is_kept = wait_for_room();
     if is_kept {
         slot(FILLED.fetch_add(1, Relaxed)).store(byte, Release);
     }
     IS_STUCK.store(!is_kept, Relaxed);
 }
 
+/// The CPU that sends may itself stand still for a while in a virtual machine, so only time tells that the port is stuck.
+fn wait_for_room() -> bool {
+    if has_room() {
+        return true;
+    }
+    let most_ms = if IS_STUCK.load(Relaxed) { 0 } else { MOST_WAIT_MS };
+    let is_over = timer::time_limit(most_ms, timer::cycles_per_ms());
+    loop {
+        fill_port();
+        if has_room() {
+            return true;
+        }
+        if is_over() {
+            return false;
+        }
+        flush::spin();
+    }
+}
+
 pub fn fill_port() -> bool {
+    // A task that is stopped while it sends would keep every other CPU from sending.
+    let _interrupts = NoInterrupts::new();
     if slot(SENT.load(Relaxed)).load(Relaxed) == NOTHING || IS_SENDING.swap(true, Acquire) {
         return false;
     }
@@ -146,10 +164,29 @@ mod tests {
 
     #[test]
     fn a_line_waits_whole_and_in_order() {
+        let _turn = crate::cpu::TEST_TURN.lock();
         send_later();
         b"[ ok ] a line\0\n".iter().copied().for_each(put);
         let sent: Vec<u8> = core::iter::from_fn(next_waiting).collect();
         assert_eq!(sent, b"[ ok ] a line\n");
         assert_eq!(next_waiting(), None);
+    }
+
+    #[test]
+    fn a_full_buffer_waits_for_a_cpu_that_sends_slowly() {
+        let _turn = crate::cpu::TEST_TURN.lock();
+        send_later();
+        IS_SENDING.store(true, Relaxed);
+        let most = MOST_WAITING - ROOM_FOR_INTERRUPTS;
+        (0..most).for_each(|_| put(b'a'));
+        let sender = std::thread::spawn(|| {
+            std::thread::sleep(std::time::Duration::from_millis(50));
+            next_waiting()
+        });
+        put(b'b');
+        assert_eq!(sender.join().unwrap(), Some(b'a'));
+        let left: Vec<u8> = core::iter::from_fn(next_waiting).collect();
+        IS_SENDING.store(false, Relaxed);
+        assert_eq!((left.len(), left.last()), (most, Some(&b'b')));
     }
 }

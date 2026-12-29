@@ -18,7 +18,9 @@ pub const HZ: u64 = 100;
 pub const TICK_MS: u64 = 1000 / HZ;
 pub const NS_PER_MS: u64 = 1_000_000;
 const TICK_NS: u64 = 1_000_000_000 / HZ;
-const SQUARE_WAVE: u8 = 0x36;
+/// QEMU's timer tells its I/O APIC twice about each level. Of a square wave that is a second tick, while a pulse is over
+/// before anything takes the first one.
+const PULSES: u8 = 0x34;
 const CALIBRATION_TICKS: u64 = 4;
 const SLOWEST_CPU_HZ: u64 = 1_000_000;
 const FASTEST_CPU_HZ: u64 = 100_000_000_000;
@@ -75,7 +77,7 @@ pub fn pass(ticks: u64) {
 
 pub fn start() {
     let [low, high] = ((pit::HZ / HZ as u32) as u16).to_le_bytes();
-    pit::COMMAND.write(SQUARE_WAVE);
+    pit::COMMAND.write(PULSES);
     CHANNEL_0.write(low);
     CHANNEL_0.write(high);
     crate::cpu::install_line(0, Some(tick));
@@ -153,7 +155,7 @@ pub fn poll<T>(most_ms: u64, mut look: impl FnMut() -> Option<T>) -> Option<T> {
         if found.is_some() || is_late {
             return found;
         }
-        spin_loop();
+        flush::spin();
     }
     None
 }
