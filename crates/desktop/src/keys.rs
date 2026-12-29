@@ -27,6 +27,9 @@ pub const F12: u8 = 0x1C;
 pub mod ps2 {
     pub const ONE: u8 = 0x02;
     pub const TAB: u8 = 0x0F;
+    pub const E: u8 = 0x12;
+    pub const ENTER: u8 = 0x1C;
+    pub const B: u8 = 0x30;
     pub const CONTROL: u8 = 0x1D;
     pub const LEFT_SHIFT: u8 = 0x2A;
     pub const RIGHT_SHIFT: u8 = 0x36;

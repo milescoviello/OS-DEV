@@ -1,8 +1,9 @@
-const GREEN: u8 = 0;
+const USUAL: u8 = 0;
 const WHITE: u8 = 1;
 const GREY: u8 = 8;
+const GREEN: u8 = 9;
 const PLAIN: [u8; 8] = [GREY, 2, GREEN, 3, 6, 5, 4, WHITE];
-const BRIGHT: [u8; 8] = [GREY, 13, 9, 12, 14, 11, 10, WHITE];
+const BRIGHT: [u8; 8] = [GREY, 13, GREEN, 12, 14, 11, 10, WHITE];
 
 pub fn plain(number: u8) -> u8 {
     PLAIN[usize::from(number) % 8]
@@ -39,7 +40,7 @@ pub fn nearest(red: i32, green: i32, blue: i32) -> u8 {
     if most.wrapping_sub(least) < CLEARLY {
         match most {
             ..64 => GREY,
-            64..170 => GREEN,
+            64..170 => USUAL,
             _ => WHITE,
         }
     } else if red == most && above(green, blue) {
@@ -47,7 +48,7 @@ pub fn nearest(red: i32, green: i32, blue: i32) -> u8 {
     } else if red == most {
         if above(blue, green) { pick(5, 11) } else { pick(2, 13) }
     } else if green == most {
-        if above(blue, red) { pick(4, 10) } else { pick(GREEN, 9) }
+        if above(blue, red) { pick(4, 10) } else { GREEN }
     } else {
         pick(6, 14)
     }

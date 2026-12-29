@@ -1,0 +1,6 @@
+[Desktop Entry]
+Type=Application
+Name=Firefox
+Exec=/usr/bin/firefox %u
+Icon=/usr/lib64/firefox/browser/chrome/icons/default/default64.png
+Categories=Network;WebBrowser;

@@ -4,9 +4,11 @@
     "DisableTelemetry": true,
     "DisableFirefoxStudies": true,
     "DontCheckDefaultBrowser": true,
+    "Homepage": { "URL": "about:home", "StartPage": "previous-session" },
     "OverrideFirstRunPage": "",
     "OverridePostUpdatePage": "",
     "Preferences": {
+      "browser.newtabpage.enabled": { "Value": true, "Status": "default" },
       "browser.cache.disk.enable": { "Value": false, "Status": "default" },
       "browser.sessionstore.interval": { "Value": 120000, "Status": "default" }
     }

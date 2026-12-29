@@ -6,5 +6,8 @@ subdirectory:
 
   - user/doom  -- id Software's DOOM source (GPL-2.0)      -- see user/doom/COPYING
   - user/quake -- id Software's Quake source (GPL-2.0)     -- see user/quake/LICENSE
+  - crates/font/letters -- pictures of letters, made by tools/make-letters.py from
+    Roboto (Apache-2.0)          -- see crates/font/letters/LICENSE-Roboto and
+    JetBrains Mono (OFL-1.1)     -- see crates/font/letters/LICENSE-JetBrains-Mono
 
 crates/compiler follows c4 by Robert Swierczek and has the license of c4, GPL-2.0.

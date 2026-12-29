@@ -76,6 +76,24 @@ pub fn next_event() -> Option<u16> {
     EVENTS.lock().take()
 }
 
+pub fn control(line: &[u8]) -> Option<()> {
+    let mut words = str::from_utf8(line).ok()?.split_ascii_whitespace();
+    match words.next() {
+        None => {}
+        Some("pointer") => {
+            let [x, y, buttons] = [(); 3].map(|()| words.next().and_then(|word| word.parse().ok()));
+            mouse::put_at(x?, y?, buttons?);
+            crate::desktop::wake();
+        }
+        Some("wheel") => mouse::turn_wheel(words.next()?.parse().ok()?),
+        Some("key") => {
+            words.try_for_each(|word| u8::from_str_radix(word, 16).ok().map(keyboard::take_byte))?;
+        }
+        _ => return None,
+    }
+    Some(())
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

@@ -7,7 +7,7 @@ use alloc::sync::Arc;
 
 use super::Name;
 use super::ring::Ring;
-use crate::descriptors::{self, FAILED, Open, Refusal, Step};
+use crate::descriptors::{self, FAILED, HUNG_UP, Open, PEER_WRITES_NO_MORE, Refusal, Step};
 use crate::lock::Lock;
 use crate::log;
 use crate::processes::Process;
@@ -364,6 +364,14 @@ pub fn can_read(number: c_int) -> bool {
 
 pub fn can_write(number: c_int) -> bool {
     with(number, true, |own, peer| peer.incoming.room() > 0 || peer.is_closed || own.has_stopped_writing)
+}
+
+pub fn ended(number: c_int) -> u32 {
+    with(number, HUNG_UP, |_, peer| match (peer.is_closed, peer.writes_no_more()) {
+        (true, _) => HUNG_UP | PEER_WRITES_NO_MORE,
+        (false, true) => PEER_WRITES_NO_MORE,
+        (false, false) => 0,
+    })
 }
 
 pub fn unread(number: c_int) -> Option<usize> {

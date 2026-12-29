@@ -1,5 +1,6 @@
 use super::fixed::{
-    Fixed, ONE, SHIFT, add, mul_unlimited, number, reflect, sine_and_cosine, skip_separators, whole_number,
+    Fixed, ONE, SHIFT, add, mul_unlimited, number, reflect, sine_and_cosine, sine_and_cosine_of_degrees,
+    skip_separators, whole_number,
 };
 use super::markup::Tag;
 use super::raster::{Shape, View};
@@ -12,6 +13,11 @@ const ELLIPSE_STEPS: i32 = 48;
 
 type Point = [Fixed; 2];
 
+pub struct Kind {
+    pub is_filled: bool,
+    pub is_closed: bool,
+}
+
 pub struct Outline<'a> {
     pub shape: &'a mut Shape,
     pub matrix: Matrix,
@@ -20,6 +26,20 @@ pub struct Outline<'a> {
 
 fn weighted(points: &[(Fixed, Point)]) -> Point {
     [0, 1].map(|i| points.iter().map(|&(weight, point)| mul_unlimited(weight, point[i])).sum())
+}
+
+fn root(square: i64) -> Fixed {
+    (square << SHIFT).isqrt() as Fixed
+}
+
+/// A flag is one digit, and the next number can follow it at once.
+fn flag(text: &mut &[u8]) -> bool {
+    skip_separators(text);
+    let Some((&first, rest)) = text.split_first().filter(|(first, _)| matches!(first, b'0' | b'1')) else {
+        return false;
+    };
+    *text = rest;
+    first == b'1'
 }
 
 fn coordinate(tag: &Tag, name: &[u8]) -> Option<Fixed> {
@@ -59,7 +79,61 @@ impl Outline<'_> {
         }
     }
 
-    pub fn trace(&mut self, tag: &Tag) -> Option<bool> {
+    fn arc(&mut self, [from, to]: [Point; 2], radii: Point, turned: Fixed, [is_long, is_forward]: [bool; 2]) {
+        const STEPS: usize = 64;
+        const STEP_SINE: Fixed = 6424;
+        const STEP_COSINE: Fixed = 65_220;
+        const JUST_PAST: Fixed = ONE / 100;
+        let mut radii = radii.map(Fixed::abs);
+        if radii.contains(&0) || from == to {
+            return self.push(to);
+        }
+        let (sine, cosine) = sine_and_cosine_of_degrees(turned);
+        let middle = [0, 1].map(|i| add(from[i] / 2, to[i] / 2));
+        let [right, down] = [0, 1].map(|i| from[i] / 2 - to[i] / 2);
+        let straight = [
+            mul_unlimited(cosine, right) + mul_unlimited(sine, down),
+            mul_unlimited(cosine, down) - mul_unlimited(sine, right),
+        ];
+        let on_circle = |radii: Point| {
+            [0, 1].map(|i| ((i64::from(straight[i]) << SHIFT) / i64::from(radii[i])).clamp(-1 << 24, 1 << 24) as Fixed)
+        };
+        let length = |[x, y]: Point| (i64::from(x).pow(2) + i64::from(y).pow(2)) >> SHIFT;
+        let mut half = on_circle(radii);
+        let mut square = length(half);
+        if square > i64::from(ONE) {
+            let larger = root(square);
+            radii = radii.map(|radius| mul_unlimited(radius, larger).saturating_add(1));
+            (half, square) = (on_circle(radii), i64::from(ONE));
+        }
+        let away = root(((i64::from(ONE) - square) << SHIFT) / square.max(1));
+        let away = if is_long == is_forward { -away } else { away };
+        let centre = [mul_unlimited(away, half[1]), -mul_unlimited(away, half[0])];
+        let mut place = [half[0] - centre[0], half[1] - centre[1]];
+        let end = [-half[0] - centre[0], -half[1] - centre[1]];
+        let step = if is_forward { STEP_SINE } else { -STEP_SINE };
+        for _ in 0..STEPS {
+            let [x, y] = place;
+            let ahead = mul_unlimited(x, end[1]) - mul_unlimited(y, end[0]);
+            let ahead = if is_forward { ahead } else { -ahead };
+            let near = i64::from(mul_unlimited(x, end[0])) + i64::from(mul_unlimited(y, end[1]));
+            if ahead >= -JUST_PAST && near >= i64::from(STEP_COSINE) {
+                break;
+            }
+            place = [
+                mul_unlimited(x, STEP_COSINE) - mul_unlimited(y, step),
+                mul_unlimited(x, step) + mul_unlimited(y, STEP_COSINE),
+            ];
+            let [x, y] = [0, 1].map(|i| mul_unlimited(radii[i], place[i] + centre[i]));
+            self.push([
+                add(middle[0], mul_unlimited(cosine, x) - mul_unlimited(sine, y)),
+                add(middle[1], mul_unlimited(sine, x) + mul_unlimited(cosine, y)),
+            ]);
+        }
+        self.push(to);
+    }
+
+    pub fn trace(&mut self, tag: &Tag) -> Option<Kind> {
         self.shape.clear();
         let at = |name| coordinate(tag, name).unwrap_or(0);
         if tag.is(b"rect") {
@@ -71,16 +145,17 @@ impl Outline<'_> {
         } else if tag.is(b"line") {
             self.push([at(b"x1"), at(b"y1")]);
             self.push([at(b"x2"), at(b"y2")]);
-            return Some(false);
+            return Some(Kind { is_filled: false, is_closed: false });
         } else if tag.is(b"polyline") || tag.is(b"polygon") {
             self.points(tag.attribute(b"points", 1023).unwrap_or_default());
-            return Some(tag.is(b"polygon"));
+            return Some(Kind { is_filled: true, is_closed: tag.is(b"polygon") });
         } else if tag.is(b"path") {
             self.path(tag.attribute(b"d", 8191).unwrap_or_default());
+            return Some(Kind { is_filled: true, is_closed: false });
         } else {
             return None;
         }
-        Some(true)
+        Some(Kind { is_filled: true, is_closed: true })
     }
 
     fn rectangle(&mut self, tag: &Tag) {
@@ -103,11 +178,11 @@ impl Outline<'_> {
         let (inner_top, inner_bottom) = (add(top, round_y), add(bottom, -round_y));
         self.quadratic([[inner_left, top], [left, top], [left, inner_top]]);
         self.push([left, inner_bottom]);
-        self.quadratic([[left, bottom], [left, bottom], [inner_left, bottom]]);
+        self.quadratic([[left, inner_bottom], [left, bottom], [inner_left, bottom]]);
         self.push([inner_right, bottom]);
-        self.quadratic([[right, bottom], [right, bottom], [right, inner_bottom]]);
+        self.quadratic([[inner_right, bottom], [right, bottom], [right, inner_bottom]]);
         self.push([right, inner_top]);
-        self.quadratic([[right, top], [right, top], [inner_right, top]]);
+        self.quadratic([[right, inner_top], [right, top], [inner_right, top]]);
         self.push([inner_left, top]);
     }
 
@@ -197,14 +272,16 @@ impl Outline<'_> {
                     at = end;
                 }
                 b'A' => {
-                    for _ in 0..5 {
-                        number(&mut text);
-                    }
-                    at = point(&mut text);
-                    self.push(at);
+                    let radii = [number(&mut text), number(&mut text)];
+                    let turned = number(&mut text);
+                    let [is_long, is_forward] = [flag(&mut text), flag(&mut text)];
+                    let end = point(&mut text);
+                    self.arc([at, end], radii, turned, [is_long, is_forward]);
+                    at = end;
                 }
                 b'Z' => {
                     at = start;
+                    self.push(at);
                     self.shape.begin();
                     self.push(at);
                     continue;

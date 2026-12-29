@@ -81,7 +81,9 @@ nc <address> 2323
 another kernel, and what is typed goes over the network as it is, so this only keeps out the curious.
 
 `/proc/screen` is a picture of the screen, as a BMP file. With a login over SSH,
-`ssh root@<address> cat /proc/screen > screen.bmp` saves it.
+`ssh root@<address> cat /proc/screen > screen.bmp` saves it. What is written to it uses the desktop: `pointer X Y BUTTONS`,
+`wheel UP`, and `key` with the bytes of a PC keyboard in hex. `desktop-use` on the development disk does both with names:
+`desktop-use 'click 480 725' 'type sudoku' 'key enter' 'shot /tmp/screen.png'`.
 
 `help` lists the commands. `dmesg` shows the boot log, `pci` the devices, `reboot` restarts the machine.
 
@@ -114,6 +116,8 @@ not, or with a damaged kernel, the menu starts the copy in memory, which has the
 stops answering restarts after ten minutes: `osboot --watch` moves the end of a limit in `/proc/trial` while a login is
 possible.
 
+`make quick` makes `build/quick/kernel32.elf` without optimization across crates. The first time takes minutes, a small
+change after that seconds, so `make quick && osboot build/quick/kernel32.elf trial=180` is the way to try something.
 `osboot --install KERNEL` replaces the kernel on the stick. `nousb` leaves the USB controllers as the firmware left them,
 which is what the copy in memory should have: it has to work when the USB driver does not.
 

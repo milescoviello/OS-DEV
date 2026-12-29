@@ -71,7 +71,7 @@ fn colours_and_answers() {
     };
     assert_eq!(color("\x1b[31mr"), (2, None));
     assert_eq!(color("\x1b[31m\x1b[1mb"), (13, None), "bold after a colour makes it brighter");
-    assert_eq!(color("\x1b[32m\x1b[7mi"), (1, Some(0)));
+    assert_eq!(color("\x1b[32m\x1b[7mi"), (1, Some(9)));
     assert_eq!(color("\x1b[41mr"), (0, Some(2)));
     assert_eq!(color("\x1b[101mr"), (0, Some(13)), "bright backgrounds have their own colours");
     assert_eq!(after("\x1b[4;3H\x1b[6n").1, b"\x1b[4;3R");

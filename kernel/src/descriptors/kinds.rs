@@ -35,6 +35,8 @@ pub enum Refusal {
     IsTaken,
     NotConnected,
     NobodyThere,
+    NoDestination,
+    NotPossible,
 }
 
 pub enum Step {
@@ -82,9 +84,15 @@ impl Refusal {
             Self::IsTaken => -98,
             Self::NotConnected => -107,
             Self::NobodyThere => -111,
+            Self::NoDestination => -89,
+            Self::NotPossible => -22,
         }
     }
 }
+
+pub const HAS_FAILED: u32 = 0x8;
+pub const HUNG_UP: u32 = 0x10;
+pub const PEER_WRITES_NO_MORE: u32 = 0x2000;
 
 pub trait File {
     fn read(&self, _by: Caller, _out: &mut [u8]) -> Step {
@@ -104,6 +112,14 @@ pub trait File {
     }
 
     fn can_write(&self, _process: Process) -> bool {
+        false
+    }
+
+    fn ended(&self) -> u32 {
+        0
+    }
+
+    fn is_only_ended(&self) -> bool {
         false
     }
 

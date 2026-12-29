@@ -106,14 +106,18 @@ fn change_volume(event: u16) {
     }
 }
 
-unsafe extern "C" fn receive(_: *mut Registers) {
-    let byte = CONTROLLER.lock().byte_from(Source::Keyboard);
-    let stroke = byte.and_then(|byte| KEYBOARD.lock().receive(byte));
+pub fn take_byte(byte: u8) {
+    let stroke = KEYBOARD.lock().receive(byte);
     if let Some(stroke) = stroke {
         change_volume(stroke.event);
         super::push_event(stroke.event);
         stroke.character.into_iter().for_each(super::push_from_keyboard);
     }
+}
+
+unsafe extern "C" fn receive(_: *mut Registers) {
+    let byte = CONTROLLER.lock().byte_from(Source::Keyboard);
+    byte.into_iter().for_each(take_byte);
 }
 
 pub fn start() {

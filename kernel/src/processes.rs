@@ -478,6 +478,10 @@ impl Process {
         self.0.first_stack.load(Relaxed)
     }
 
+    pub fn how_it_ended(self) -> (c_int, c_int) {
+        (self.0.exit_code.load(Relaxed), self.end_signal())
+    }
+
     pub fn end_signal(self) -> c_int {
         self.0.end_signal.load(Relaxed)
     }

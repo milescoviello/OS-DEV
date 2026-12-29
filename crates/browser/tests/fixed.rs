@@ -123,6 +123,17 @@ fn a_relative_link_on_a_page_from_the_disk_leads_to_the_disk() {
     assert_eq!(text(&mut browser, &files), "the other page");
 }
 
+#[test]
+fn control_l_starts_a_new_address() {
+    const CONTROL_L: u8 = 0x8C;
+    let (mut browser, files) = open("A.TXT", "first");
+    files.0.borrow_mut().push(("B.TXT".to_owned(), b"second".to_vec()));
+    draw(&mut browser);
+    browser.key(CONTROL_L);
+    keys(&mut browser, "file:B.TXT\n");
+    assert_eq!(text(&mut browser, &files), "second");
+}
+
 fn refused() -> Loaded {
     let failure = b"no known authority signed the certificate".to_vec();
     Loaded { response: None, pictures: Vec::new(), certificate: None, failure, has_unknown_root: true }

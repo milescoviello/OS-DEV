@@ -1,24 +1,23 @@
 use core::sync::atomic::{AtomicBool, AtomicUsize, Ordering::Relaxed};
 
 use draw::{Rect, Surface};
-use terminal::{Cell, MOST_COLUMNS, Terminal};
+use terminal::{Cell, MOST_COLUMNS, MOST_LINES, Terminal};
 
 use super::{Window, window_of};
 use crate::console;
-use crate::desktop::wallpaper;
 use crate::linux_calls::execute::CLAUDE_STARTED_MS;
 use crate::processes::{Process, has_picture, names};
 use crate::{log, timer};
 
 const COLORS: [u32; 16] = [
-    0x33FF66, 0xEAEAEA, 0xFF5555, 0xFFE048, 0x44E0FF, 0xFF6CE0, 0x6E9CFF, 0xFF9A3C, 0x9098A0, 0xB6FF4A, 0x2FE0C0,
-    0xB98CFF, 0xE8C040, 0xFF7A5C, 0x40C0FF, 0x6CFFB0,
+    0xE4E1EC, 0xFFFFFF, 0xF0717F, 0xEBCB7A, 0x7FD1E0, 0xE59BD8, 0x86A8F7, 0xF2A46B, 0x8A8798, 0x8FD694, 0x6FD3B8,
+    0xB69CFF, 0xF0D68A, 0xFF8F7D, 0x6FC1FF, 0xA8E6B5,
 ];
-const CARET: u32 = COLORS[0];
-const UNDER_CARET: u32 = 0x0A0A0A;
-const SELECTED: (u32, u32) = (0xFFFFFF, 0x2C66D6);
-const BAR: u32 = 0x202428;
-const BAR_THUMB: u32 = 0x6A7480;
+const BACKGROUND: u32 = desktop::colors::WINDOW;
+const CARET: u32 = desktop::colors::ACCENT;
+const SELECTED: (u32, u32) = (0xFFFFFF, 0x4A3F70);
+const BAR: u32 = desktop::colors::FIELD;
+const BAR_THUMB: u32 = desktop::colors::FAINT_TEXT;
 const WIDTH: i32 = font::WIDTH as i32;
 const HEIGHT: i32 = font::HEIGHT as i32;
 
@@ -32,17 +31,69 @@ fn color(number: u8) -> u32 {
     COLORS[usize::from(number) % COLORS.len()]
 }
 
-/// The wallpaper shines through a little.
-fn background_at(place: Place) -> u32 {
-    const DARK: i32 = 10;
-    const PERCENT: i32 = 18;
-    let wallpaper = wallpaper::color_at(place.x, place.y);
-    let mix = |shift: u32| (DARK + ((wallpaper >> shift & 0xFF) as i32 - DARK) * PERCENT / 100) as u32;
-    mix(16) << 16 | mix(8) << 8 | mix(0)
-}
-
 fn fill(surface: &mut Surface, place: Place, width: i32, height: i32, color: u32) {
     surface.fill(Rect::new(place.x, place.y, width, height), color);
+}
+
+fn is_caret_light() -> bool {
+    !(timer::ms() / 1000).is_multiple_of(2)
+}
+
+#[derive(Clone, Copy)]
+struct Hash(u64);
+
+impl Hash {
+    const START: Self = Self(0xCBF2_9CE4_8422_2325);
+
+    fn add(&mut self, value: u64) {
+        self.0 = (self.0 ^ value).wrapping_mul(0x0100_0000_01B3).rotate_left(23);
+    }
+}
+
+pub struct Found([u64; MOST_LINES + 1]);
+
+impl Found {
+    pub const NOTHING: Self = Self([0; MOST_LINES + 1]);
+}
+
+fn found_in(terminal: &Terminal) -> Found {
+    let (mut found, (columns, lines)) = (Found::NOTHING, terminal.size());
+    let caret = terminal.caret();
+    for (row, found) in found.0[..lines].iter_mut().enumerate() {
+        let mut hash = Hash::START;
+        for column in 0..columns {
+            let Cell { glyph, color, background } = terminal.cell(row, column);
+            hash.add(
+                u64::from(glyph) << 16 | u64::from(color) << 8 | u64::from(background.map_or(0xFF, |color| color & 15)),
+            );
+        }
+        let selected = terminal.selected(row);
+        hash.add((selected.start << 16 | selected.end) as u64);
+        if let Some((_, column, _)) = caret.filter(|caret| caret.0 == row) {
+            hash.add((column << 1) as u64 | u64::from(is_caret_light()) | 1 << 32);
+        }
+        *found = hash.0;
+    }
+    let mut beside = Hash::START;
+    [columns, lines].into_iter().for_each(|size| beside.add(size as u64));
+    if let Some(bar) = terminal.scroll_bar() {
+        [bar.lines_above, bar.all_lines].into_iter().for_each(|lines| beside.add(lines as u64));
+    }
+    found.0[MOST_LINES] = beside.0;
+    found
+}
+
+pub fn take_changed_rows(process: Process) -> Option<[i32; 2]> {
+    let window = window_of(process);
+    let found = window.look(found_in);
+    let before = core::mem::replace(&mut *window.found.lock(), Found(found.0));
+    let is_changed = |row: &usize| found.0[*row] != before.0[*row];
+    let last = (0..MOST_LINES).rev().find(is_changed);
+    if is_changed(&MOST_LINES) {
+        return Some([0, MOST_LINES as i32 - 1]);
+    }
+    let first = (0..MOST_LINES).find(is_changed)?;
+    Some([first as i32, last? as i32])
 }
 
 impl Window {
@@ -56,10 +107,10 @@ impl Window {
         for (column, cell) in cells[..columns].iter().enumerate() {
             let place = Place { x: start.x + column as i32 * WIDTH, y: start.y };
             if selected.contains(&column) {
-                surface.glyph(place.x, place.y, cell.glyph, SELECTED.0, Some(SELECTED.1));
+                surface.cell(place.x, place.y, cell.glyph, SELECTED.0, SELECTED.1);
             } else {
-                let background = cell.background.map_or_else(|| background_at(place), color);
-                surface.glyph(place.x, place.y, cell.glyph, color(cell.color), Some(background));
+                let background = cell.background.map_or(BACKGROUND, color);
+                surface.cell(place.x, place.y, cell.glyph, color(cell.color), background);
             }
         }
     }
@@ -81,11 +132,10 @@ impl Window {
     fn show_caret(&self, surface: &mut Surface, start: Place) {
         let Some((row, column, glyph)) = self.look(Terminal::caret) else { return };
         let place = Place { x: start.x + column as i32 * WIDTH, y: start.y + row as i32 * HEIGHT };
-        let is_dark = (timer::ms() / 1000).is_multiple_of(2);
-        if !is_dark {
-            surface.glyph(place.x, place.y, glyph, UNDER_CARET, Some(CARET));
+        if is_caret_light() {
+            surface.cell(place.x, place.y, glyph, BACKGROUND, CARET);
         } else {
-            surface.glyph(place.x, place.y, glyph, CARET, Some(background_at(place)));
+            surface.cell(place.x, place.y, glyph, CARET, BACKGROUND);
         }
     }
 }
@@ -139,7 +189,12 @@ pub fn draw(process: Process, surface: &mut Surface, x: i32, y: i32, is_focused:
     let window = window_of(process);
     let start = Place { x, y };
     let lines = window.look(|terminal| terminal.size().1);
-    (0..lines).for_each(|row| window.show_row(surface, Place { y: y + row as i32 * HEIGHT, ..start }, row));
+    for row in 0..lines {
+        let place = Place { y: y + row as i32 * HEIGHT, ..start };
+        if surface.sees(Rect::new(x, place.y, MOST_COLUMNS as i32 * WIDTH, HEIGHT)) {
+            window.show_row(surface, place, row);
+        }
+    }
     window.show_scroll_bar(surface, start);
     if is_focused && !has_picture(process) {
         window.show_caret(surface, start);

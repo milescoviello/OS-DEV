@@ -324,6 +324,7 @@ fn second_reader() {
 /// Two CPUs read different devices while the gap between choosing a register and reading it is held open, so a missing
 /// lock hands one of them the other's answer.
 pub fn self_test() {
+    const STACK_SIZE: u64 = 64 * 1024;
     let [first, second, ..] = found() else {
         return log!("[ ok ] pci: config-space concurrency test skipped (<2 devices)");
     };
@@ -332,7 +333,7 @@ pub fn self_test() {
     let expected = first.read(IDS);
     SELECT_DELAY.store(2000, Relaxed);
     TEST.readers.store(2, Relaxed);
-    if !task::new::spawn(second_reader, Plan::KERNEL) {
+    if !task::new::spawn(second_reader, Plan { stack_size: STACK_SIZE, ..Plan::KERNEL }) {
         TEST.readers.fetch_sub(1, Relaxed);
     }
     TEST.read(first, expected);

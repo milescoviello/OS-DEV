@@ -132,6 +132,8 @@ if command -v socat >/dev/null 2>&1 && [ "$f" -eq 0 ]; then
         grep -aq "launching the desktop environment" "$SLOG" 2>/dev/null && break
         sleep 0.5; i=$((i+1))
     done
+    # New windows open in the middle, where the pointer starts, and it would cover some of the pixels.
+    python3 tests/wl/drive_input.py --aside "$QSOCK"
     sleep 6
     shot=1
     j=0

@@ -1,0 +1,82 @@
+#!/usr/bin/env python3
+"""Uses the desktop like a person at the machine would.
+
+desktop-use ACTION...    'click X Y', 'double X Y', 'right X Y', 'move X Y', 'drag X Y X Y', 'wheel UP',
+                         'type TEXT', 'key NAME' (like enter, super-b or alt-f4), 'wait SECONDS', 'shot FILE' (.bmp)
+"""
+import shutil, sys, time
+
+SCREEN = '/proc/screen'
+PAUSE = 0.05
+LEFT, RIGHT = 1, 2
+ROWS = {0x02: "1234567890-=", 0x10: "qwertyuiop[]", 0x1E: "asdfghjkl;'`", 0x2B: "\\zxcvbnm,./"}
+SHIFTED = dict(zip('!@#$%^&*()_+{}:"~|<>?', "1234567890-=[];'`\\,./"))
+CODES = {letter: code + index for code, row in ROWS.items() for index, letter in enumerate(row)}
+CODES |= {'escape': 0x01, 'backspace': 0x0E, 'tab': 0x0F, 'enter': 0x1C, 'ctrl': 0x1D, 'shift': 0x2A, 'alt': 0x38, 'space': 0x39}
+CODES |= {f'f{number}': 0x3A + number for number in range(1, 11)} | {'f11': 0x57, 'f12': 0x58}
+FAR = {'home': 0x47, 'up': 0x48, 'pageup': 0x49, 'left': 0x4B, 'right': 0x4D, 'end': 0x4F, 'down': 0x50, 'pagedown': 0x51,
+       'delete': 0x53, 'super': 0x5B}
+
+
+def write(line):
+    with open(SCREEN, 'w') as screen:
+        screen.write(line + '\n')
+    time.sleep(PAUSE)
+
+
+def point(x, y, buttons=0):
+    write(f'pointer {int(x)} {int(y)} {buttons}')
+
+
+def press(names):
+    codes = [([0xE0], FAR[name]) if name in FAR else ([], CODES[name]) for name in names]
+    down = [byte for mark, code in codes for byte in (*mark, code)]
+    up = [byte for mark, code in reversed(codes) for byte in (*mark, code | 0x80)]
+    for bytes_ in down, up:
+        write('key ' + ' '.join(f'{byte:02x}' for byte in bytes_))
+
+
+def click(x, y, button=LEFT, times=1):
+    point(x, y)
+    for _ in range(times):
+        point(x, y, button)
+        point(x, y)
+
+
+def drag(x, y, to_x, to_y):
+    steps = 10
+    point(x, y)
+    for step in range(steps + 1):
+        point(x + (to_x - x) * step / steps, y + (to_y - y) * step / steps, LEFT)
+    point(to_x, to_y)
+
+
+def type_text(text):
+    for letter in text:
+        if letter in SHIFTED or letter.isupper():
+            press(['shift', SHIFTED.get(letter, letter.lower())])
+        else:
+            press([{' ': 'space', '\n': 'enter', '\t': 'tab'}.get(letter, letter)])
+
+
+def act(action):
+    name, _, rest = action.partition(' ')
+    numbers = lambda: [float(word) for word in rest.split()]
+    match name:
+        case 'click': click(*numbers())
+        case 'double': click(*numbers(), times=2)
+        case 'right': click(*numbers(), button=RIGHT)
+        case 'move': point(*numbers())
+        case 'drag': drag(*numbers())
+        case 'wheel': write(f'wheel {int(rest)}')
+        case 'type': type_text(rest)
+        case 'key': press(rest.split('-') if rest != '-' else ['-'])
+        case 'wait': time.sleep(float(rest))
+        case 'shot': shutil.copyfile(SCREEN, rest)
+        case _: sys.exit(f'unknown action: {action}\n{__doc__}')
+
+
+if len(sys.argv) < 2:
+    sys.exit(__doc__)
+for action in sys.argv[1:]:
+    act(action)

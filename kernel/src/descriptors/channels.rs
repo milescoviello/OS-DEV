@@ -2,7 +2,7 @@ use core::ffi::c_int;
 use core::fmt::{self, Write};
 
 use super::epoll;
-use super::kinds::{Caller, FAILED, File, Kind, NoCount, Refusal, Step};
+use super::kinds::{Caller, FAILED, File, HAS_FAILED, HUNG_UP, Kind, NoCount, Refusal, Step};
 use crate::ipc::{pipe, terminal, watch};
 use crate::processes::Process;
 use crate::signals::{self, BROKEN_PIPE, READS_BEHIND, WRITES_BEHIND};
@@ -19,8 +19,9 @@ pub struct Watches(usize);
 
 impl Pipe {
     pub fn pair() -> Option<[Self; 2]> {
+        const NEVER: u32 = u32::MAX;
         let index = pipe::new(false)?;
-        Some([false, true].map(|is_write_end| Self { index, is_write_end, others_before: 0 }))
+        Some([false, true].map(|is_write_end| Self { index, is_write_end, others_before: NEVER }))
     }
 
     pub fn open(index: usize, is_write_end: bool) -> Self {
@@ -75,6 +76,19 @@ impl File for Pipe {
 
     fn can_write(&self, _: Process) -> bool {
         self.is_write_end && pipe::can_write(self.index)
+    }
+
+    fn is_only_ended(&self) -> bool {
+        !self.is_write_end && pipe::unread(self.index) == Some(0)
+    }
+
+    fn ended(&self) -> u32 {
+        let is_alone = pipe::count(self.index, !self.is_write_end) == 0;
+        match (is_alone, self.is_write_end) {
+            (true, true) => HAS_FAILED,
+            (true, false) if self.has_met_other_end() => HUNG_UP,
+            _ => 0,
+        }
     }
 
     fn unread(&self, _: Process) -> Result<usize, NoCount> {
@@ -138,6 +152,14 @@ impl File for Terminal {
 
     fn can_write(&self, _: Process) -> bool {
         terminal::can_write(self.0)
+    }
+
+    fn ended(&self) -> u32 {
+        match (terminal::is_other_side_open(self.0), self.0 % 2 == 1) {
+            (true, _) => 0,
+            (false, true) => HUNG_UP | HAS_FAILED,
+            (false, false) => HUNG_UP,
+        }
     }
 
     fn unread(&self, _: Process) -> Result<usize, NoCount> {

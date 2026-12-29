@@ -108,10 +108,10 @@ programs! {
     "gfont" "Char Map" "gfont"
     "gtimer" "Countdown" "gtimer"
     "imgview" "Image Viewer" "imgview"
-    "jsrun" "JS (ring 3)" "jsrun"
-    "imgdec" "Image decode (ring 3)" "imgdec"
-    "httpget" "HTTPS fetch (ring 3)" "httpget"
-    "webview" "Browser (ring 3)" "webview"
+    "jsrun" "JavaScript" "jsrun"
+    "imgdec" "Image decoder" "imgdec"
+    "httpget" "HTTPS fetch" "httpget"
+    "webview" "Browser" "webview"
     "gcalc" "Calculator" "gcalc"
     "gcolor" "Colour Picker" "gcolor"
     "gfire" "Fireworks" "gfire"
@@ -143,6 +143,10 @@ impl Embedded {
 
 pub fn find(name: &[u8]) -> Option<&'static Embedded> {
     ALL.iter().find(|program| program.name.as_bytes() == name)
+}
+
+pub fn name_with_title(title: &[u8]) -> Option<&'static str> {
+    ALL.iter().find(|program| program.title() == title).map(|program| program.name)
 }
 
 pub fn print_names(out: &mut dyn Write) -> fmt::Result {

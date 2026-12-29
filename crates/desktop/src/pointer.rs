@@ -1,9 +1,11 @@
-use crate::layout::Half;
+use crate::apps::Opens;
+use crate::layout::{BAR, Half};
+use crate::menu::Menu;
 use crate::overlays::Context;
 use crate::paint::{Area, LETTER, LINE};
 use crate::system::{Pointer, System};
-use crate::windows::{Content, TITLE_HEIGHT};
-use crate::{Desktop, menu, picture_scale};
+use crate::windows::{Button, Content, TITLE_HEIGHT, WORKSPACES, Window};
+use crate::{Desktop, picture_scale};
 
 const LEFT: u32 = 1;
 const RIGHT: u32 = 2;
@@ -11,6 +13,8 @@ const MIDDLE: u32 = 4;
 const DOUBLE_CLICK_MS: u64 = 400;
 const DOUBLE_CLICK_DISTANCE: i32 = 8;
 const DRAG_DISTANCE: i32 = 3;
+const LEFT_BUTTON: u8 = 0;
+const WHILE_DRAGGED: u8 = 32;
 
 #[derive(Clone, Copy, Default)]
 enum Held {
@@ -23,6 +27,10 @@ enum Held {
     },
     Corner(usize),
     Text(usize),
+    Reported {
+        window: usize,
+        place: [i32; 2],
+    },
     ScrollBar(usize),
 }
 
@@ -77,6 +85,11 @@ impl Mouse {
         self.now != self.before
     }
 
+    pub fn has_moved(&self) -> bool {
+        let place = |pointer: Option<Pointer>| pointer.map(|pointer| [pointer.x, pointer.y]);
+        place(self.now) != place(self.before)
+    }
+
     pub fn keep(&mut self) {
         self.before = self.now;
     }
@@ -94,8 +107,12 @@ impl<S: System> Desktop<S> {
         let place = [pointer.x, pointer.y];
         self.tell_focused_program(pointer, moved);
         self.tell_client(pointer);
+        self.follow_pointer(place);
         let turns = self.system.take_wheel_turns();
-        if turns != 0 && self.overlays.menu.is_none() && !self.overlays.shows_help {
+        if let Some(menu) = self.overlays.menu.as_mut().filter(|_| turns != 0) {
+            menu.turn_wheel(&self.layout, &self.catalog, turns);
+            self.needs_drawing = true;
+        } else if turns != 0 && !self.overlays.shows_help {
             self.turn_wheel(place, turns);
         }
         let is_pressed = |button| pointer.buttons & button != 0;
@@ -163,7 +180,8 @@ impl<S: System> Desktop<S> {
     fn client_at(&self, place: [i32; 2]) -> Option<(usize, [i32; 2])> {
         let window = &self.windows.list()[self.windows.at(place)?];
         let canvas = window.canvas();
-        let is_covered = self.overlays.menu.is_some() || self.overlays.shows_help;
+        let is_below_dock = !self.has_whole_screen() && self.dock_is_shown() && self.dock_area().has(place);
+        let is_covered = self.overlays.menu.is_some() || self.overlays.shows_help || is_below_dock;
         let client = window.client().filter(|_| !is_covered && canvas.has(place))?;
         Some((client, [place[0] - canvas.x, place[1] - canvas.y]))
     }
@@ -196,7 +214,6 @@ impl<S: System> Desktop<S> {
 
     fn turn_wheel(&mut self, place: [i32; 2], turns: i32) {
         const MOST_TURNS: i32 = 8;
-        const LINES: i32 = 3;
         let Some(index) = self.windows.at(place) else { return };
         let window = &self.windows.list()[index];
         let turns = turns.clamp(-MOST_TURNS, MOST_TURNS);
@@ -209,14 +226,8 @@ impl<S: System> Desktop<S> {
         if self.system.picture_size(program).is_some() {
             return self.system.turn_wheel(program, turns);
         }
-        let is_up = turns > 0;
-        let (key, count) = if self.system.hides_caret(program) {
-            (if is_up { crate::keys::UP } else { crate::keys::DOWN }, turns.abs() * LINES)
-        } else {
-            (if is_up { crate::keys::PAGE_UP } else { crate::keys::PAGE_DOWN }, turns.abs())
-        };
-        (0..count).for_each(|_| self.system.press(program, key));
-        self.needs_drawing = true;
+        let canvas = window.canvas();
+        self.system.turn_wheel_in_text(program, turns, [(place[1] - canvas.y) / LINE, (place[0] - canvas.x) / LETTER]);
     }
 
     fn text_program_at(&self, index: usize) -> Option<S::Program> {
@@ -227,7 +238,6 @@ impl<S: System> Desktop<S> {
     fn paste_at(&mut self, place: [i32; 2]) {
         if let Some(program) = self.windows.at(place).and_then(|index| self.text_program_at(index)) {
             self.system.paste(program);
-            self.needs_drawing = true;
         }
     }
 
@@ -241,7 +251,7 @@ impl<S: System> Desktop<S> {
                 self.raise(index);
                 Some(self.windows.len() - 1)
             }
-            None if place[1] < self.layout.taskbar_top() => None,
+            None if place[1] >= BAR && !self.dock_area().has(place) => None,
             _ => return,
         };
         self.overlays.context = Some(Context::new(&self.layout, window, place));
@@ -257,19 +267,20 @@ impl<S: System> Desktop<S> {
             if let Some(row) = context.row_at(place) {
                 self.choose(&context, row);
             }
-        } else if self.overlays.menu.take().is_some() {
+        } else if let Some(menu) = &mut self.overlays.menu {
+            let answer = menu.click(&self.layout, &self.catalog, place);
+            self.follow(answer);
+        } else if self.has_whole_screen() {
+            self.press_window(self.windows.len() - 1, place);
+        } else if self.layout.bar().has(place) {
+            self.press_bar(place);
+        } else if let Some(index) = self.docked_at(place) {
+            self.press_dock(index);
             self.needs_drawing = true;
-            if let Some(index) = menu::at(&self.layout, place) {
-                self.open(menu::item(index));
-            }
-        } else if self.layout.start_button().has(place) {
-            self.overlays.menu = Some(0);
-            self.needs_drawing = true;
-        } else if place[1] >= self.layout.start_button().y {
-            self.press_taskbar(place[0]);
+        } else if self.dock_is_shown() && self.dock_area().has(place) {
         } else if let Some(index) = self.windows.at(place) {
+            self.needs_drawing |= index + 1 != self.windows.len();
             self.press_window(index, place);
-            self.needs_drawing = true;
         }
     }
 
@@ -278,9 +289,7 @@ impl<S: System> Desktop<S> {
         let Some(window) = self.windows.list_mut().get_mut(index) else { return };
         match row {
             0 => window.fill_or_restore(self.layout.half(Half::Both)),
-            1 => {
-                self.windows.hide(index);
-            }
+            1 => self.windows.hide(index),
             2 => window.put(self.layout.half(Half::Left)),
             3 => window.put(self.layout.half(Half::Right)),
             _ => self.close_window(index),
@@ -305,24 +314,23 @@ impl<S: System> Desktop<S> {
         }
     }
 
-    fn press_taskbar(&mut self, x: i32) {
-        if x >= self.layout.clock().x {
-            self.system.start("calendar", None);
-            return self.needs_drawing = true;
+    fn press_bar(&mut self, place: [i32; 2]) {
+        if self.layout.start_label().has(place) {
+            self.overlays.menu = Some(Menu::new());
+        } else if self.layout.clock().has(place) {
+            self.open(Opens::Program("gcal"));
+        } else if let Some(workspace) = (0..WORKSPACES).find(|&index| self.layout.workspace(index).has(place)) {
+            self.windows.go_to(workspace);
         }
-        let chips = (0..self.windows.len()).map_while(|index| self.layout.chip(index));
-        if let Some(index) = chips.enumerate().find(|(_, chip)| (chip.x..chip.right()).contains(&x)) {
-            self.raise(index.0);
-            self.needs_drawing = true;
-        }
+        self.needs_drawing = true;
     }
 
     fn press_window(&mut self, index: usize, place: [i32; 2]) {
         let window = &self.windows.list()[index];
-        if window.close_button().has(place) {
-            return self.close_window(index);
+        if let Some(button) = window.button_at(place) {
+            return self.press_button(index, button);
         }
-        let is_on_grip = window.grip().has(place);
+        let is_on_grip = window.grip().has(place) && !window.has_whole_screen;
         self.raise(index);
         let front = self.windows.len() - 1;
         if is_on_grip {
@@ -333,16 +341,39 @@ impl<S: System> Desktop<S> {
         let area = window.area;
         if window.title_bar().has(place) {
             if self.mouse.on_title.is_second(ms, place) {
+                self.needs_drawing = true;
                 return self.fill_or_restore_front();
             }
             let grip = [place[0] - area.x, place[1] - area.y];
             return self.mouse.held = Held::Title { window: front, grip, from: place };
         }
+        let canvas = window.canvas();
         if let Content::Files(folder) = &mut window.content {
-            return self.files.click(folder, area, place[1], &mut self.system);
+            self.needs_drawing = true;
+            return self.files.click(folder, canvas, place, &mut self.system);
         }
         if let Some(program) = self.text_program_at(front) {
             self.press_text(program, front, place, ms);
+        }
+    }
+
+    pub fn start_moving_front(&mut self) {
+        let (Some(pointer), Some(window)) = (self.mouse.now, self.windows.focused()) else { return };
+        if pointer.buttons & LEFT != 0 {
+            let (from, area) = ([pointer.x, pointer.y], self.windows.list()[window].area);
+            self.mouse.held = Held::Title { window, grip: [from[0] - area.x, from[1] - area.y], from };
+        }
+    }
+
+    fn press_button(&mut self, index: usize, button: Button) {
+        self.needs_drawing = true;
+        match button {
+            Button::Close => self.close_window(index),
+            Button::Hide => self.windows.hide(index),
+            Button::Fill => {
+                self.raise(index);
+                self.fill_or_restore_front();
+            }
         }
     }
 
@@ -355,6 +386,9 @@ impl<S: System> Desktop<S> {
             return self.mouse.held = Held::ScrollBar(front);
         }
         let [row, column] = [(y - canvas.y) / LINE, (x - canvas.x) / LETTER];
+        if self.system.report_mouse(program, LEFT_BUTTON, [row, column], true) {
+            return self.mouse.held = Held::Reported { window: front, place: [row, column] };
+        }
         if self.mouse.on_text.is_second(ms, [x, y]) {
             self.system.select_word(program, row, column);
         } else {
@@ -378,11 +412,16 @@ impl<S: System> Desktop<S> {
                     self.system.copy_selection(program);
                 }
             }
+            Held::Reported { window, place } => {
+                if let Some(program) = self.windows.list()[window].program() {
+                    self.system.report_mouse(program, LEFT_BUTTON, place, false);
+                }
+            }
             _ => {}
         }
+        self.needs_drawing |= self.mouse.moves_window() || self.snaps_to.is_some();
         self.snaps_to = None;
         self.mouse.release();
-        self.needs_drawing = true;
     }
 
     fn drag(&mut self, [x, y]: [i32; 2]) {
@@ -392,25 +431,31 @@ impl<S: System> Desktop<S> {
                 let Some(program) = window.program() else { return };
                 let height = self.system.text_size(program)[1] * LINE;
                 self.system.scroll_to(program, y - window.canvas().y, height);
-                self.needs_drawing = true;
             }
             Held::Text(window) => {
                 let window = &self.windows.list()[window];
                 let Some(program) = window.program() else { return };
                 let canvas = window.canvas();
                 self.system.select_to(program, (y - canvas.y) / LINE, (x - canvas.x) / LETTER);
-                self.needs_drawing = true;
+            }
+            Held::Reported { window, place } => {
+                let front = &self.windows.list()[window];
+                let (Some(program), canvas) = (front.program(), front.canvas()) else { return };
+                let now = [(y - canvas.y) / LINE, (x - canvas.x) / LETTER];
+                if now != place {
+                    self.system.report_mouse(program, LEFT_BUTTON | WHILE_DRAGGED, now, true);
+                    self.mouse.held = Held::Reported { window, place: now };
+                }
             }
             Held::Title { window, mut grip, from } if !is_near([x, y], from, DRAG_DISTANCE + 1) => {
-                let lowest = self.layout.taskbar_top() - TITLE_HEIGHT;
+                let lowest = self.layout.height - TITLE_HEIGHT;
                 let dragged = &mut self.windows.list_mut()[window];
-                if let Some(before) = dragged.restores_to.take() {
-                    dragged.area = before;
-                    grip = [before.width / 2, TITLE_HEIGHT / 2];
+                if dragged.restore() {
+                    grip = [dragged.area.width / 2, TITLE_HEIGHT / 2];
                     self.mouse.held = Held::Title { window, grip, from };
                 }
                 dragged.area.x = x - grip[0];
-                dragged.area.y = (y - grip[1]).clamp(0, lowest);
+                dragged.area.y = (y - grip[1]).clamp(BAR, lowest);
                 self.snap_to(self.layout.half_at([x, y]));
             }
             _ => {}
@@ -422,10 +467,7 @@ impl<S: System> Desktop<S> {
         let window = &mut self.windows.list_mut()[window];
         let fixed = window.program().filter(|&program| !self.system.follows_window(program));
         let least = match fixed.and_then(|program| self.system.picture_size(program)) {
-            Some(size) => {
-                let scale = picture_scale(size);
-                [size[0] * scale + 14, size[1] * scale + TITLE_HEIGHT + 14]
-            }
+            Some(size) => Window::size_around(&window.content, size.map(|side| side * picture_scale(size))),
             None => window.least_size(),
         };
         window.area.width = (x - window.area.x).max(least[0]);

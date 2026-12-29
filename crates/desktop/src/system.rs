@@ -3,6 +3,8 @@ use core::fmt;
 
 use draw::{Rect, Surface};
 
+use crate::apps::Installed;
+use crate::icons::Picture;
 use crate::text::{Line, Path};
 
 #[derive(Clone, Copy)]
@@ -28,6 +30,13 @@ pub struct Machine {
 pub struct Disk {
     pub bytes: u64,
     pub free_bytes: u64,
+}
+
+#[derive(Clone, Copy, Default, PartialEq, Eq)]
+pub struct Status {
+    pub has_wifi: Option<bool>,
+    pub volume: Option<u8>,
+    pub battery: Option<(u8, bool)>,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -57,6 +66,7 @@ pub struct Client {
     pub process: i32,
     pub has_window: bool,
     pub size: [i32; 2],
+    pub draws_own_frame: bool,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -68,7 +78,10 @@ pub enum Change {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Wish {
     Fill,
+    WholeScreen,
     Restore,
+    Hide,
+    Move,
 }
 
 pub trait Programs {
@@ -81,12 +94,15 @@ pub trait Programs {
     fn ended_program(&self, place: usize) -> Option<Self::Program>;
     fn is_alive(&self, program: Self::Program) -> bool;
     fn clean_up(&mut self, program: Self::Program) -> bool;
+    fn explain_failure(&mut self, program: Self::Program) -> bool;
     fn stop(&mut self, program: Self::Program);
     fn process(&self, program: Self::Program) -> i32;
     fn title(&self, program: Self::Program) -> Line;
+    fn name(&self, program: Self::Program) -> Line;
     fn shown_in(&self, program: Self::Program) -> Option<Self::Program>;
 
     fn take_change(&mut self, program: Self::Program) -> bool;
+    fn take_changed_rows(&mut self, program: Self::Program) -> Option<[i32; 2]>;
     fn picture_size(&self, program: Self::Program) -> Option<[i32; 2]>;
     fn follows_window(&self, program: Self::Program) -> bool;
     fn set_room(&mut self, program: Self::Program, size: [i32; 2]);
@@ -96,7 +112,8 @@ pub trait Programs {
     fn set_text_size(&mut self, program: Self::Program, size: [i32; 2]);
     fn draw_text(&self, program: Self::Program, surface: &mut Surface, x: i32, y: i32, is_focused: bool);
     fn has_caret(&self, program: Self::Program) -> bool;
-    fn hides_caret(&self, program: Self::Program) -> bool;
+    fn turn_wheel_in_text(&mut self, program: Self::Program, turns: i32, place: [i32; 2]);
+    fn report_mouse(&mut self, program: Self::Program, button: u8, place: [i32; 2], is_pressed: bool) -> bool;
 
     fn press(&mut self, program: Self::Program, key: u8);
     fn wants_key_events(&self, program: Self::Program) -> bool;
@@ -117,6 +134,7 @@ pub trait Clients {
 
     fn client(&self, index: usize) -> Option<Client>;
     fn client_title(&self, index: usize) -> Line;
+    fn client_app(&self, index: usize) -> Line;
     fn draw_client(&self, index: usize, surface: &mut Surface, x: i32, y: i32) -> bool;
     fn take_client_change(&mut self, index: usize) -> Option<Change>;
     fn take_client_wish(&mut self, index: usize) -> Option<Wish>;
@@ -141,15 +159,20 @@ pub trait Files {
     fn make_directory(&mut self, path: &[u8]);
 }
 
-pub trait System: Programs + Clients + Files {
+pub trait Apps {
+    fn next_installed(&mut self) -> Option<(Installed, Option<Picture>)>;
+    fn run(&mut self, installed: &Installed);
+}
+
+pub trait System: Programs + Clients + Files + Apps {
     const CURSOR_SIZE: [i32; 2];
 
     fn ms(&self) -> u64;
     fn cycles(&self) -> u64;
     fn date(&self) -> Date;
 
-    fn status(&self) -> Line {
-        Line::EMPTY
+    fn status(&self) -> Status {
+        Status::default()
     }
 
     fn status_changes(&self) -> u32 {

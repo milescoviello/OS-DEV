@@ -191,6 +191,10 @@ pub fn resize(number: c_int, size: c_long) -> Option<()> {
     }
 }
 
+pub fn may_write(number: c_int) -> bool {
+    on_file(number, |file| file.access().may_write).unwrap_or(true)
+}
+
 pub fn inner_number(number: c_int) -> Option<c_int> {
     match &own(number)?.kind {
         Kind::Terminal(terminal) => Some(terminal.number()),

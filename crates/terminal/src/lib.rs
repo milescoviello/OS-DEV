@@ -7,17 +7,18 @@ mod colors;
 pub mod editor;
 mod escape;
 pub mod keys;
+pub mod mouse;
 mod screen;
 mod view;
 
 use alloc::collections::VecDeque;
 use alloc::vec::Vec;
 
-pub const MOST_COLUMNS: usize = 160;
-pub const MOST_LINES: usize = 56;
+pub const MOST_COLUMNS: usize = 240;
+pub const MOST_LINES: usize = 90;
 pub const USUAL_SIZE: (usize, usize) = (80, 24);
 const FEWEST: (i32, i32) = (24, 6);
-const MOST_KEPT: usize = 72;
+const MOST_KEPT: usize = 2000;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Cell {
@@ -73,6 +74,7 @@ pub struct Terminal {
     never_wraps: bool,
     marks_pastes: bool,
     hides_caret: bool,
+    mouse: mouse::Wishes,
     parser: escape::Parser,
     selection: Option<view::Selection>,
 }
@@ -100,6 +102,7 @@ impl Terminal {
             never_wraps: false,
             marks_pastes: false,
             hides_caret: false,
+            mouse: mouse::Wishes::NONE,
             parser: escape::Parser::new(),
             selection: None,
         }
@@ -134,6 +137,10 @@ impl Terminal {
 
     pub fn hide_caret(&mut self, hides: bool) {
         self.hides_caret = hides;
+    }
+
+    pub fn has_covered_screen(&self) -> bool {
+        self.covered.is_some()
     }
 
     pub fn marks_pastes(&self) -> bool {

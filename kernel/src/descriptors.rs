@@ -30,7 +30,7 @@ use crate::{log, memory_files};
 pub use event::forget;
 pub use file::set_times;
 use kinds::Kind;
-pub use kinds::{FAILED, Outcome, Refusal, Step};
+pub use kinds::{FAILED, HAS_FAILED, HUNG_UP, Outcome, PEER_WRITES_NO_MORE, Refusal, Step};
 pub use listing::{count_streams, numbers, print_all, report};
 pub use programs::{code, end, end_at_exec, fork, has_console, process_of, start};
 pub use sockets::{is_listened_on, note_local_ready};
@@ -114,9 +114,13 @@ impl Open {
         if !file.is_polled() {
             return NOT_POLLED;
         }
-        let can_read = wanted & TO_READ != 0 && file.can_read(process);
+        // At the end of a pipe Linux tells that, and not that there is something to read.
+        let is_only_ended = process.is_linux() && file.is_only_ended();
+        let can_read = wanted & TO_READ != 0 && file.can_read(process) && !is_only_ended;
         let can_write = wanted & TO_WRITE != 0 && file.can_write(process);
-        [(TO_READ, can_read), (TO_WRITE, can_write)].iter().filter(|(_, is_so)| *is_so).map(|(bit, _)| bit).sum()
+        let ready: u32 =
+            [(TO_READ, can_read), (TO_WRITE, can_write)].iter().filter(|(_, is_so)| *is_so).map(|(bit, _)| bit).sum();
+        ready | file.ended() & (wanted | HAS_FAILED | HUNG_UP)
     }
 }
 

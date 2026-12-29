@@ -30,6 +30,8 @@ impl From<Refusal> for Errno {
             Refusal::IsTaken => EADDRINUSE,
             Refusal::NotConnected => ENOTCONN,
             Refusal::NobodyThere => ECONNREFUSED,
+            Refusal::NoDestination => EDESTADDRREQ,
+            Refusal::NotPossible => EINVAL,
         }
     }
 }
@@ -50,7 +52,15 @@ pub fn length(a: &Arguments, at: usize) -> Result<usize, Errno> {
 
 fn read_all(a: &Arguments) -> Result<usize, Errno> {
     let len = length(a, 2)?;
+    if len == 0 {
+        return sort(a.int(0)).map(|_| 0).ok_or(EBADF);
+    }
     user::fill_in_parts(a.word(1), len, |out, done| Ok(transfer::read_part(a.int(0), out, done == 0)?))
+}
+
+fn write_all(a: &Arguments) -> Result<usize, Errno> {
+    let (number, len) = (a.int(0), length(a, 2)?);
+    if len == 0 { write(number, &[]) } else { user::take_in_parts(a.word(1), len, |data, _| write(number, data)) }
 }
 
 fn move_parts(a: &Arguments, mut run: impl FnMut(u64, usize, usize) -> Result<usize, Errno>) -> Result<usize, Errno> {
@@ -188,6 +198,7 @@ fn resize(a: &Arguments) -> Result<(), Errno> {
     if !has_size || a.signed(1) < 0 {
         return Err(EINVAL);
     }
+    open_files::may_write(a.int(0)).then_some(()).ok_or(EINVAL)?;
     open_files::resize(a.int(0), a.signed(1)).ok_or(EFBIG)
 }
 
@@ -453,13 +464,15 @@ fn new_watches(flags: u64) -> Result<c_int, Errno> {
 }
 
 fn flush(a: &Arguments) -> Result<(), Errno> {
-    sort(a.int(0)).ok_or(EBADF)?;
+    if !matches!(sort(a.int(0)).ok_or(EBADF)?, Sort::File | Sort::Memory) {
+        return Err(EINVAL);
+    }
     storage::flush_all().then_some(()).ok_or(EIO)
 }
 
 calls! {
     read 0 |a| => read_all(a)?;
-    write 1 |a| => user::take_in_parts(a.word(1), length(a, 2)?, |data, _| write(a.int(0), data))?;
+    write 1 |a| => write_all(a)?;
     close 3 |a| => close(a)?;
     lseek 8 |a| => seek(a)?;
     pread64 17 |a| => read_at(a)?;
@@ -476,7 +489,7 @@ calls! {
     fdatasync 75 |a| => flush(a)?;
     ftruncate 77 |a| => resize(a)?;
     sync 162 |_a| => { storage::flush_all(); };
-    syncfs 306 |a| => flush(a)?;
+    syncfs 306 |a| => { sort(a.int(0)).ok_or(EBADF)?; storage::flush_all().then_some(()).ok_or(EIO)? };
     readahead 187 |_a| => ();
     fadvise64 221 |_a| => ();
     inotify_init 253 |_a| => new_watches(0)?;

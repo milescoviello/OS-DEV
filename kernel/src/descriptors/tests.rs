@@ -254,7 +254,7 @@ fn socket_options_are_kept() {
     assert_eq!([get(1, 3), get(1, 39), get(1, 7)], [number(2), number(2), number(8192)]);
     assert_eq!([set(1, 7, 10), set(1, 8, 3000), set(1, 8, -1)], [Ok(()), Ok(()), Err(-22)]);
     assert_eq!([get(1, 7), get(1, 8)], [number(2048), number(6000)]);
-    assert_eq!([set(1, 2, 1), set(6, 1, 1), set(1, 77, 1)], [Ok(()), Ok(()), Err(-92)]);
-    assert_eq!([get(1, 2), get(6, 1), get(1, 9), get(6, 2)], [number(1), number(1), number(0), Err(-92)]);
+    assert_eq!([set(1, 2, 1), set(6, 1, 1), set(1, 77, 1)], [Ok(()), Err(-92), Err(-92)]);
+    assert_eq!([get(1, 2), get(6, 1), get(1, 9), get(1, 77)], [number(1), Err(-95), number(0), Err(-92)]);
     assert_eq!((get(1, 17), socket.get_option(1, 17, &mut [0; 8])), (Ok(vec![0; 12]), Err(-14)));
 }

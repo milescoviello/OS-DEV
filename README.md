@@ -8,7 +8,7 @@ It also runs unmodified Linux programs, including Firefox, Node.js, GCC and Mine
 [![host tests](https://github.com/milescoviello/OS-DEV/actions/workflows/ci.yml/badge.svg)](https://github.com/milescoviello/OS-DEV/actions/workflows/ci.yml)
 [![License: MIT](https://img.shields.io/badge/license-MIT-lightgrey)](LICENSE)
 
-![The desktop, the Apps menu, DOOM in a window and the browser loading a page over HTTPS](docs/images/demo.gif)
+![The desktop with its start menu, a spreadsheet, DOOM in a window and the browser loading a page over HTTPS](docs/images/demo.gif)
 
 </div>
 
@@ -21,7 +21,8 @@ More about the project: [milescoviello.com/projects/os-dev](https://milescoviell
 - **Storage:** FAT32 with a crash-safe journal, ext2 with ext4 extents, ISO 9660, a shared block cache and software
   RAID, on IDE, AHCI, NVMe, virtio, USB and floppy disks.
 - **Network:** TCP/IP, DNS, DHCP and a TLS 1.3 client, on Intel, Realtek and virtio cards.
-- **Desktop:** a window manager, a Wayland compositor for Linux programs, sound, and USB and PS/2 input.
+- **Desktop:** windows, a dock, a start menu with search, a Wayland compositor for Linux programs, sound, and USB and
+  PS/2 input.
 - **Programs:** a browser that runs outside the kernel in a sandbox, a scripting shell, a text editor, a spreadsheet,
   developer tools, a small C compiler, emulators for two game consoles and about 40 games. DOOM and Quake are ported.
 - **Linux programs:** a second system call layer runs ordinary Linux binaries. With `cargo` and `rustc` on its disk, the
@@ -31,7 +32,7 @@ Everything except the ported programs is written for this project, in Rust and w
 
 | Its own browser | Firefox for Linux |
 |---|---|
-| ![The start page of the system's own browser](docs/images/browser.png) | ![Firefox with a Wikipedia article](docs/images/firefox.png) |
+| ![The system's own browser with a Wikipedia article](docs/images/browser.png) | ![Firefox with a Wikipedia article on a laptop](docs/images/firefox.png) |
 | **Spreadsheet** | **DOOM** |
 | ![A spreadsheet with formulas](docs/images/spreadsheet.png) | ![DOOM in a window](docs/images/doom.png) |
 

@@ -1,7 +1,9 @@
-use crate::layout::Layout;
+use crate::layout::{BAR, Layout};
+use crate::menu::Menu;
 use crate::paint::Area;
 
-pub const ROW_HEIGHT: i32 = 22;
+pub const ROW_HEIGHT: i32 = 30;
+const PADDING: i32 = 6;
 
 pub struct Switcher {
     pub selected: usize,
@@ -15,7 +17,7 @@ pub struct Context {
 
 #[derive(Default)]
 pub struct Overlays {
-    pub menu: Option<usize>,
+    pub menu: Option<Menu>,
     pub shows_help: bool,
     pub switcher: Option<Switcher>,
     pub context: Option<Context>,
@@ -23,16 +25,19 @@ pub struct Overlays {
 
 impl Context {
     pub fn new(layout: &Layout, window: Option<usize>, [x, y]: [i32; 2]) -> Self {
-        let (width, rows) = if window.is_some() { (128, 5) } else { (160, 3) };
-        let area = Area::new(x, y, width, rows * ROW_HEIGHT + 4);
-        Self { area: area.moved_inside(0, [layout.width, layout.taskbar_top()]), window }
+        let (width, rows) = if window.is_some() { (150, 5) } else { (180, 3) };
+        let area = Area::new(x, y, width, rows * ROW_HEIGHT + 2 * PADDING);
+        Self { area: area.moved_inside([0, BAR], [layout.width, layout.height]), window }
     }
 
-    pub fn row_at(&self, [x, y]: [i32; 2]) -> Option<usize> {
-        let row = (y - self.area.y - 2) / ROW_HEIGHT;
-        let rows = (self.area.height - 4) / ROW_HEIGHT;
-        let is_beside = !(self.area.x..self.area.right()).contains(&x);
-        (!is_beside && (0..rows).contains(&row)).then_some(row as usize)
+    pub fn row(&self, index: usize) -> Area {
+        let Area { x, y, width, .. } = self.area;
+        Area::new(x + PADDING, y + PADDING + index as i32 * ROW_HEIGHT, width - 2 * PADDING, ROW_HEIGHT)
+    }
+
+    pub fn row_at(&self, place: [i32; 2]) -> Option<usize> {
+        let rows = ((self.area.height - 2 * PADDING) / ROW_HEIGHT) as usize;
+        (0..rows).find(|&row| self.row(row).has(place))
     }
 }
 

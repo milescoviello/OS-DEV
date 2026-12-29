@@ -4,6 +4,7 @@ use super::errors::*;
 use super::permissions::check_can;
 use super::{Arguments, calls};
 use crate::files;
+use crate::files::system::hardware::RELEASE_LINE;
 use crate::lock::Lock;
 use crate::memory::frames;
 use crate::processes::capabilities::Capability::{Administer, RaiseLimits};
@@ -68,7 +69,7 @@ fn describe_system(a: &Arguments) -> Result<(), Errno> {
     let fields: [&[u8]; 6] = [
         b"Linux",
         &name.bytes[..name.len],
-        b"6.1.0",
+        RELEASE_LINE.as_bytes().trim_ascii_end(),
         b"OS-DEV (from-scratch kernel, Linux ABI layer)",
         b"x86_64",
         &domain.bytes[..domain.len],

@@ -26,12 +26,21 @@ impl Clients for Kernel {
     fn client(&self, index: usize) -> Option<Client> {
         with_server(|server| {
             let process = server.process(index)?;
-            Some(Client { process, has_window: server.has_window(index), size: server.size(index) })
+            Some(Client {
+                process,
+                has_window: server.has_window(index),
+                size: server.size(index),
+                draws_own_frame: server.draws_own_frame(index),
+            })
         })
     }
 
     fn client_title(&self, index: usize) -> Line {
         with_server(|server| in_letters_of_the_font(server.title(index)))
+    }
+
+    fn client_app(&self, index: usize) -> Line {
+        with_server(|server| Line::new(server.app(index)))
     }
 
     fn draw_client(&self, index: usize, surface: &mut Surface, x: i32, y: i32) -> bool {
@@ -61,7 +70,10 @@ impl Clients for Kernel {
     fn take_client_wish(&mut self, index: usize) -> Option<Wish> {
         Some(match with_server(|server| server.take_wish(index))? {
             wayland::Wish::Fill => Wish::Fill,
+            wayland::Wish::WholeScreen => Wish::WholeScreen,
             wayland::Wish::Restore => Wish::Restore,
+            wayland::Wish::Hide => Wish::Hide,
+            wayland::Wish::Move => Wish::Move,
         })
     }
 

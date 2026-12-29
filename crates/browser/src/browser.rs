@@ -31,7 +31,7 @@ const WHITE: u32 = 0xFF_FFFF;
 
 const HELP: [&[u8]; 7] = [
     b"h home    r reload    < back    > forward",
-    b"Ctrl-F or \\  find     e or /  edit address",
+    b"Ctrl-F or \\  find     Ctrl-L or /  address",
     b"Tab / n  next link     Enter  follow link",
     b"+ -  zoom     0  reset     g top     G bottom",
     b"space / b  page     j k  scroll a line",

@@ -14,8 +14,8 @@ use crate::{descriptors, log, measure, render_node};
 
 const DISK: &[u8] = b"/disk2";
 
-const VARIABLES: [&[u8]; 32] = [
-    b"PATH=/bin:/usr/bin",
+const VARIABLES: [&[u8]; 29] = [
+    b"PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin",
     b"HOME=/root",
     b"TERM=xterm-256color",
     b"LD_LIBRARY_PATH=/usr/lib64:/lib64:/usr/lib/gcc/x86_64-pc-linux-gnu/15:/usr/lib64/binutils/x86_64-pc-linux-gnu/2.46.0",
@@ -25,9 +25,6 @@ const VARIABLES: [&[u8]; 32] = [
     b"GDK_BACKEND=wayland",
     b"EGL_PLATFORM=wayland",
     b"MOZ_ENABLE_WAYLAND=1",
-    b"MOZ_DISABLE_CONTENT_SANDBOX=1",
-    b"MOZ_DISABLE_GMP_SANDBOX=1",
-    b"MOZ_DISABLE_RDD_SANDBOX=1",
     b"MOZ_DISABLE_SOCKET_PROCESS=1",
     b"XDG_CONFIG_HOME=/root/.config",
     b"XDG_CACHE_HOME=/root/.cache",
@@ -63,6 +60,7 @@ static LAST: AtomicI32 = AtomicI32::new(0);
 #[derive(Clone, Copy, Default)]
 struct Caller {
     shown_in: Option<Process>,
+    has_own_window: bool,
     parent: c_int,
 }
 
@@ -88,7 +86,8 @@ fn set_up(process: Process, loaded: Loaded, plan: &Plan) -> Option<()> {
     process.0.runs_program_of_parent.store(false, Relaxed);
     process.0.has_filters.store(false, Relaxed);
     process.0.parent.store(plan.caller.parent, Relaxed);
-    process.0.shown_in.store(super::pointer(plan.caller.shown_in), Relaxed);
+    let shown_in = if plan.caller.has_own_window { Some(process) } else { plan.caller.shown_in };
+    process.0.shown_in.store(super::pointer(shown_in), Relaxed);
     process.0.entry.store(loaded.entry, Relaxed);
     process.0.first_stack.store(loaded.stack, Relaxed);
     descriptors::start(process, is_linux);
@@ -187,11 +186,15 @@ pub fn from_file(path: &[u8]) -> Option<()> {
 }
 
 pub fn linux_for(path: &[u8], arguments: &[&[u8]], starter: Process) -> Option<Process> {
-    start_linux(path, arguments, b"", Caller { shown_in: Some(starter), parent: starter.id() })
+    start_linux(path, arguments, b"", Caller { shown_in: Some(starter), parent: starter.id(), ..Caller::default() })
 }
 
 pub fn linux(path: &[u8], arguments: &[&[u8]]) -> Option<Process> {
     start_linux(path, arguments, b"", Caller::default())
+}
+
+pub fn linux_in_own_window(path: &[u8], arguments: &[&[u8]]) -> Option<Process> {
+    start_linux(path, arguments, b"", Caller { has_own_window: true, ..Caller::default() })
 }
 
 fn add_wish(text: &[u8], choose: impl FnOnce(&mut Wishes) -> &mut Vec<Vec<u8>>) {

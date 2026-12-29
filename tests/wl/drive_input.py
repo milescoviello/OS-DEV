@@ -22,30 +22,13 @@ Sequence, in order, because each step tests something the previous one cannot:
 """
 import json, os, re, socket, sys, time
 
-# THE SCREEN SIZE IS READ, NOT ASSUMED. This was a constant 1280x960, and the
-# absolute axis is scaled by it: when the desktop's framebuffer became
-# 2560x1440 every aim landed 2x right and 1.5x down -- on some other window --
-# and the suite reported "the client received no wl_pointer.motion at all"
-# for a compositor that was never pointed at. The screendump that finds the
-# surface carries the real size, so the scale comes from there.
-SCREEN_W, SCREEN_H = 1280, 960     # replaced by the first screendump's size
-WANT = (0x33, 0x66, 0xCC)          # the client's fill colour
+SCREEN_W, SCREEN_H = 1280, 960
+WANT = (0x33, 0x66, 0xCC)
 EXP_W, EXP_H = 64, 32
-# AIM WHERE ONLY THE PARENT IS (M2332).
-#
-# This was (20,12), chosen when the client had ONE surface. M2094 then gave it
-# a 16x8 SUBSURFACE at +8,+4 -- which covers parent-relative x 8..23, y 4..11 --
-# so (20,12) sits on the child, and Wayland delivers motion to the topmost
-# surface under the cursor with coordinates relative to THAT surface. The
-# client dutifully reported child-relative numbers and the assertion called it
-# a compositor bug. The compositor was right; the aim point had quietly become
-# ambiguous when the test client grew a second surface.
-#
-# The parent is 64x32, so (40,20) is inside it and clear of the child by a wide
-# margin -- and still tests exactly what it meant to: that a screen coordinate
-# arrives at the client as the correct SURFACE-relative one.
-OFF_X, OFF_Y = 40, 20              # where inside the surface we aim (parent only)
-TOL = 3                            # abs-axis quantisation is lossy at 1/32767
+# The child of the surface is elsewhere, and it would report places in itself.
+OFF_X, OFF_Y = 40, 20
+# The axis of the tablet has only 32767 steps.
+TOL = 3
 
 class Qmp:
     def __init__(self, path):
@@ -55,7 +38,7 @@ class Qmp:
         self._cmd({"execute": "qmp_capabilities"})
     def _cmd(self, o):
         self.f.write(json.dumps(o) + "\n"); self.f.flush()
-        while True:                            # skip asynchronous events
+        while True:
             line = self.f.readline()
             if not line: return None
             r = json.loads(line)
@@ -112,9 +95,6 @@ def main():
     qmp_path, log, ppm = sys.argv[1], sys.argv[2], sys.argv[3]
     q = Qmp(qmp_path)
 
-    # The window appears when the client commits; the desktop then has to paint
-    # it. Poll rather than sleep a fixed amount -- under TCG the paint can be
-    # seconds late and a fixed sleep is how monitor-driven suites go flaky.
     origin = None
     for _ in range(20):
         q.screendump(ppm); time.sleep(1.0)
@@ -144,7 +124,6 @@ def main():
     else:
         print("  ok: wl_pointer.enter preceded the motion")
 
-    # OUT of the surface: pointer focus follows the cursor, so this must leave.
     q.move(ox + 400, oy + 300); time.sleep(1.5)
     if wait_for(log, r"LXWL-LEAVE: pointer left the surface", 20):
         print("  ok: moving off the surface sent wl_pointer.leave")
@@ -171,9 +150,6 @@ def main():
     else:
         print("  FAIL: the keystroke never reached the client"); fail = 1
 
-    # The whole point of the keymap: the client turns the keycode into TEXT,
-    # with the same library GTK uses. A compositor that sends keycodes and no
-    # keymap gets a client that can be typed at and understands nothing.
     m = wait_for(log, r'LXWL-XKB-KEY: evdev 30 -> keysym (\S+), text "([^"]*)"', 30)
     if m and m.group(1) == "a" and m.group(2) == "a":
         print("  ok: libxkbcommon turned that keycode into keysym 'a' and the text \"a\" -- real text input")
@@ -189,6 +165,10 @@ def main():
     else:
         print("  FAIL: the client never reported its input tally"); fail = 1
     return fail
+
+if __name__ == "__main__" and sys.argv[1] == "--aside":
+    Qmp(sys.argv[2]).move(20, 60)
+    sys.exit()
 
 if __name__ == "__main__":
     sys.exit(main())

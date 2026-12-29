@@ -89,7 +89,12 @@ impl<H: Host> Server<H> {
     }
 
     pub fn take_change(&mut self, window: usize) -> Option<Change> {
-        self.clients.get_mut(window / WINDOWS)?.as_mut()?.windows[window % WINDOWS].changes.take()
+        let client = self.clients.get_mut(window / WINDOWS)?.as_mut()?;
+        let origin = client.origin(window % WINDOWS);
+        Some(match client.windows[window % WINDOWS].changes.take()? {
+            Change::Part(area) => Change::Part(area.moved_by(origin.map(i32::wrapping_neg))),
+            Change::Window => Change::Window,
+        })
     }
 
     pub fn take_wish(&mut self, window: usize) -> Option<Wish> {
@@ -210,6 +215,10 @@ impl<H: Host> Server<H> {
         self.client_with(window).map_or(b"", |(client, index)| client.title(index))
     }
 
+    pub fn app(&self, window: usize) -> &[u8] {
+        self.client_with(window).map_or(b"", |(client, index)| client.app(index))
+    }
+
     pub fn has_window(&self, window: usize) -> bool {
         let Some((client, index)) = self.client_with(window) else { return false };
         let has_shell = |client: &Client<H::Memory>| {
@@ -220,12 +229,18 @@ impl<H: Host> Server<H> {
             || index == 0 && !self.clients.iter().flatten().any(|client| has_shell(client))
     }
 
+    pub fn draws_own_frame(&self, window: usize) -> bool {
+        self.client_with(window).is_some_and(|(client, index)| client.own_window_area(index).is_some())
+    }
+
     pub fn visit_layers<'a>(&'a self, window: usize, mut visit: impl FnMut(Layer<'a, H::Memory>)) {
         let Some((client, index)) = self.client_with(window) else { return };
         let Some(window) = client.shown(index) else { return };
+        let origin = client.origin(index);
         let mut left = MOST_LAYERS;
         client.objects.visit_from_back(window, |_, surface, [x, y]| {
             if let Some(Content { memory, layout }) = &surface.content {
+                let [x, y] = [x.wrapping_sub(origin[0]), y.wrapping_sub(origin[1])];
                 visit(Layer { x, y, memory, layout: *layout });
                 left -= 1;
             }
@@ -243,7 +258,10 @@ impl<H: Host> Server<H> {
             }
             true
         });
-        whole
+        match client.own_window_area(index) {
+            Some(area) if !whole.contains(&0) => [area.width.max(1), area.height.max(1)],
+            _ => whole,
+        }
     }
 
     pub fn largest(&self) -> Option<usize> {

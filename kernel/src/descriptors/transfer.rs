@@ -224,9 +224,12 @@ pub fn look(number: c_int, out: &mut [u8], waits: bool) -> Outcome {
 }
 
 pub fn receive_datagram(number: c_int, waits: bool, stays: bool) -> Result<Datagram, Refusal> {
+    const UNTIL_BOUND_MS: u64 = 50;
     let mut found = None;
     let attempt = |open: &Open, _: Caller, _| match &open.kind {
-        Kind::Socket(socket) => socket.line().map_or(FAILED, |line| Step::Slow(Slow::Datagrams { line, to: None })),
+        Kind::Socket(socket) => socket.line().map_or(Step::LookAgain { after_ms: UNTIL_BOUND_MS }, |line| {
+            Step::Slow(Slow::Datagrams { line, to: None })
+        }),
         _ => FAILED,
     };
     let slow = |slow, by: Patience| {

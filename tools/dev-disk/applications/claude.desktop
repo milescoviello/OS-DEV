@@ -1,0 +1,9 @@
+[Desktop Entry]
+Type=Application
+Name=Claude Code
+TryExec=/usr/local/bin/claude
+Exec=bash -lc "BROWSER=/usr/bin/firefox exec /usr/local/bin/claude"
+Path=/src/OS-DEV
+Icon=claude
+Terminal=true
+Categories=Development;

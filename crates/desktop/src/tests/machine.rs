@@ -6,9 +6,11 @@ use std::vec::Vec;
 use draw::{Layer, Rect, Surface};
 use testkit::{Fold, Rng};
 
-use crate::system::{self, Change, Client, Clients, Date, Disk, Entry, Files, Key, Pointer, Programs, System, Wish};
+use crate::system::{
+    self, Apps, Change, Client, Clients, Date, Disk, Entry, Files, Key, Pointer, Programs, Status, System, Wish,
+};
 use crate::text::{Line, Path};
-use crate::wallpaper;
+use crate::{Installed, Picture, entry, wallpaper};
 
 pub const WIDTH: usize = 900;
 pub const HEIGHT: usize = 600;
@@ -47,6 +49,7 @@ const NAMES: [&str; 24] = [
 pub struct Program {
     pub is_used: bool,
     pub is_alive: bool,
+    pub has_failed: bool,
     pub has_changed: bool,
     pub size: [i32; 2],
     hides_caret: bool,
@@ -66,6 +69,7 @@ pub struct FakeClient {
     pub process: i32,
     pub second: [i32; 2],
     pub has_alpha: bool,
+    pub draws_own_frame: bool,
     pub holds_pointer: bool,
 }
 
@@ -95,6 +99,7 @@ pub struct Machine {
     shown: Vec<u32>,
     wallpaper: Vec<u32>,
     is_wallpaper_new: bool,
+    installed_read: usize,
 }
 
 impl Machine {
@@ -125,6 +130,7 @@ impl Machine {
             shown: std::vec![0; WIDTH * HEIGHT],
             wallpaper: wallpaper::draw([WIDTH, HEIGHT]).unwrap(),
             is_wallpaper_new: false,
+            installed_read: 0,
         }
     }
 
@@ -219,6 +225,10 @@ impl Programs for Machine {
         true
     }
 
+    fn explain_failure(&mut self, program: usize) -> bool {
+        self.programs[program].has_failed
+    }
+
     fn stop(&mut self, program: usize) {
         self.note_for("stop", program, [0, 0]);
         self.programs[program].is_alive = false;
@@ -226,6 +236,10 @@ impl Programs for Machine {
 
     fn process(&self, program: usize) -> i32 {
         100 + program as i32
+    }
+
+    fn name(&self, program: usize) -> Line {
+        Line::new([&b"shell"[..], b"gcalc", b"/usr/bin/vim", b"unknown"][program % 4])
     }
 
     fn title(&self, program: usize) -> Line {
@@ -281,8 +295,24 @@ impl Programs for Machine {
         !self.programs[program].hides_caret
     }
 
-    fn hides_caret(&self, program: usize) -> bool {
-        self.programs[program].hides_caret
+    fn turn_wheel_in_text(&mut self, program: usize, turns: i32, place: [i32; 2]) {
+        self.programs[program].has_changed = true;
+        self.note("wheel in text", [turns.into(), place[0].into(), place[1].into()]);
+    }
+
+    fn report_mouse(&mut self, program: usize, button: u8, place: [i32; 2], is_pressed: bool) -> bool {
+        let is_wanted = self.programs[program].hides_caret;
+        if is_wanted {
+            self.note(
+                "mouse in text",
+                [i64::from(button) * 2 + i64::from(is_pressed), place[0].into(), place[1].into()],
+            );
+        }
+        is_wanted
+    }
+
+    fn take_changed_rows(&mut self, _: usize) -> Option<[i32; 2]> {
+        Some([0, 200])
     }
 
     fn press(&mut self, program: usize, key: u8) {
@@ -339,8 +369,13 @@ impl Clients for Machine {
     const MOST_CLIENTS: usize = CLIENTS;
 
     fn client(&self, index: usize) -> Option<Client> {
-        let FakeClient { is_used, is_ready, size, process, .. } = self.clients[index];
-        is_used.then_some(Client { process, has_window: is_ready, size: size.map(|size| size as i32) })
+        let FakeClient { is_used, is_ready, size, process, draws_own_frame, .. } = self.clients[index];
+        let size = size.map(|size| size as i32);
+        is_used.then_some(Client { process, has_window: is_ready, size, draws_own_frame })
+    }
+
+    fn client_app(&self, index: usize) -> Line {
+        Line::new([&b"firefox"[..], b"org.example.unknown"][index % 2])
     }
 
     fn client_title(&self, index: usize) -> Line {
@@ -457,6 +492,24 @@ impl Files for Machine {
     }
 }
 
+impl Apps for Machine {
+    fn next_installed(&mut self) -> Option<(Installed, Option<Picture>)> {
+        const FILES: [(&[u8], &[u8]); 3] = [
+            (b"firefox", b"[Desktop Entry]\nType=Application\nName=Firefox\nExec=firefox %u\n"),
+            (b"vim", b"[Desktop Entry]\nType=Application\nName=Vim\nExec=vim %F\nTerminal=true\n"),
+            (b"hidden", b"[Desktop Entry]\nType=Application\nName=Hidden\nExec=hidden\nNoDisplay=true\n"),
+        ];
+        let (id, text) = FILES.get(self.installed_read)?;
+        self.installed_read += 1;
+        let picture = Picture::new(&[200, 100, 50, 255].repeat(20 * 20), [20, 20]);
+        entry::parse(id, text).map(|installed| (installed, picture))
+    }
+
+    fn run(&mut self, installed: &Installed) {
+        self.note_text("run", installed.command.get());
+    }
+}
+
 impl System for Machine {
     const CURSOR_SIZE: [i32; 2] = [12, 19];
 
@@ -478,6 +531,11 @@ impl System for Machine {
             minute: second / 60 % 60,
             second: second % 60,
         }
+    }
+
+    fn status(&self) -> Status {
+        let volume = (self.now / 2000 % 3 * 40) as u8;
+        Status { has_wifi: Some(!self.now.is_multiple_of(3)), volume: Some(volume), battery: Some((volume, true)) }
     }
 
     fn machine(&self) -> system::Machine {
