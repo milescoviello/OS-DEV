@@ -12,13 +12,17 @@ use crate::random;
 const HAS_SAME_ADDRESSES: u32 = 0x4_0000;
 
 pub struct Fresh {
+    memory: Memory,
     root: u64,
     ranges: Ranges,
+    is_given: bool,
 }
 
 impl Drop for Fresh {
     fn drop(&mut self) {
-        address_space::destroy(self.root);
+        if !self.is_given {
+            self.memory.leave();
+        }
     }
 }
 
@@ -32,7 +36,10 @@ pub struct Source<'a> {
 
 impl Fresh {
     pub fn new() -> Option<Self> {
-        Some(Self { root: address_space::create()?, ranges: Ranges::new() })
+        let mut fresh = Self { memory: Memory::new()?, root: 0, ranges: Ranges::new(), is_given: false };
+        fresh.root = address_space::create()?;
+        fresh.memory.set_root(fresh.root);
+        Some(fresh)
     }
 
     pub fn add_zeros(&mut self, range: Range<u64>, access: u8) -> Option<()> {
@@ -85,19 +92,16 @@ impl Fresh {
         Some(())
     }
 
-    /// Returns the root of what the process had before, which this CPU can still be using.
-    pub fn give_to(mut self, process: Process) -> u64 {
-        let mut space = space(process);
-        space.write_back(process, &(0..u64::MAX));
+    /// This CPU can still be using the tables of what comes back.
+    pub fn give_to(mut self, process: Process, heap_start: u64) -> Option<Memory> {
         let ranges = core::mem::replace(&mut self.ranges, Ranges::new());
         let start = Layout::of(process).area.start;
         let has_same = process.personality() & HAS_SAME_ADDRESSES != 0;
         let first_choice = if has_same { start } else { start + random_distance() };
-        let before = core::mem::replace(&mut *space, Space { ranges, first_choice, ..Space::EMPTY });
-        let root = process.replace_root(core::mem::take(&mut self.root));
-        drop(space);
-        drop(before);
-        root
+        *self.memory.space().lock() = Space { ranges, first_choice, ..Space::EMPTY };
+        self.memory.set_heap(heap_start, 0);
+        self.is_given = true;
+        process.replace_memory(Some(self.memory))
     }
 }
 
@@ -114,7 +118,10 @@ pub fn first_address(process: Process) -> u64 {
 }
 
 pub fn fork(child: Process, parent: Process) -> Option<()> {
-    child.replace_root(address_space::create()?);
+    let memory = Memory::new()?;
+    child.replace_memory(Some(memory));
+    memory.set_root(address_space::create()?);
+    memory.set_heap(parent.heap_start(), parent.heap_end());
     let copy = {
         let locked = space(parent);
         fault::fill_shared(parent, &locked)?;
@@ -131,13 +138,7 @@ pub fn fork(child: Process, parent: Process) -> Option<()> {
 /// Changes to shared files are written while the pages are still there.
 pub fn end(process: Process) {
     supply::end(process);
-    let before = {
-        let mut space = space(process);
-        space.write_back(process, &(0..u64::MAX));
-        core::mem::replace(&mut *space, Space::EMPTY)
-    };
-    drop(before);
-    let root = process.replace_root(0);
-    process.wait_for_visitors();
-    address_space::destroy(root);
+    if let Some(memory) = process.replace_memory(None) {
+        memory.leave();
+    }
 }

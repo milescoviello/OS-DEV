@@ -2,7 +2,7 @@
 set -e
 . "$(dirname "$0")/guest.sh"
 for tool in mke2fs e2fsck socat python3; do command -v $tool >/dev/null 2>&1 || skip "$tool not found"; done
-"$QEMU" -cpu help | grep -q "^  max" || skip "this QEMU has no -cpu max"
+"$QEMU" -cpu help | grep -qE "^(x86)? +max " || skip "this QEMU has no -cpu max"
 
 FILES=$(mktemp -d /tmp/osdev_plug.XXXXXX)
 trap 'code=$?; stop; rm -f "$LOG"; rm -rf "$FILES"; exit $code' EXIT

@@ -9,10 +9,18 @@ use crate::files::directory;
 use crate::task::{self, Task};
 use crate::{descriptors, guests, mappings, signals, user, window};
 
-fn copy(child: Process, parent: Process) -> Option<()> {
-    child.start_anew();
+fn give_memory(child: Process, parent: Process, is_shared: bool) -> Option<()> {
+    if is_shared {
+        child.replace_memory(Some(parent.memory()?.share()));
+        return Some(());
+    }
     let _held = guests::stop_for_fork(parent);
-    mappings::image::fork(child, parent)?;
+    mappings::image::fork(child, parent)
+}
+
+fn copy(child: Process, parent: Process, shares_memory: bool) -> Option<()> {
+    child.start_anew();
+    give_memory(child, parent, shares_memory)?;
     descriptors::fork(child, parent)?;
     rights::fork(child, parent)?;
     limits::fork(child, parent);
@@ -34,12 +42,7 @@ fn copy(child: Process, parent: Process) -> Option<()> {
     }
     own.umask.store(of.umask.load(Relaxed), Relaxed);
     child.set_personality(parent.personality());
-    for (number, from) in [
-        (&own.heap_start, &of.heap_start),
-        (&own.heap_end, &of.heap_end),
-        (&own.entry, &of.entry),
-        (&own.first_stack, &of.first_stack),
-    ] {
+    for (number, from) in [(&own.entry, &of.entry), (&own.first_stack, &of.first_stack)] {
         number.store(from.load(Relaxed), Relaxed);
     }
     own.shown_in.store(of.shown_in.load(Relaxed), Relaxed);
@@ -62,41 +65,41 @@ fn add_task(child: Process, start: Registers) -> Option<&'static mut Task> {
 fn fork(
     parent: Process,
     start: Registers,
-    waits_at: Option<u64>,
+    shares_memory: bool,
+    waits: bool,
     prepare: impl FnOnce(Process, &mut Task),
 ) -> Option<c_long> {
     let children = parent.children().filter(|child| !child.has_ended()).count() as u64;
     (children < limits::get(parent, Limit::Processes)).then_some(())?;
     let child = Process::claim()?;
-    let Some(task) = copy(child, parent).and_then(|()| add_task(child, start)) else {
+    let Some(task) = copy(child, parent, shares_memory).and_then(|()| add_task(child, start)) else {
         end::release(child);
         child.set_stage(Stage::Free);
         return None;
     };
     let id = child.id();
-    child.0.stack_of_parent.store(waits_at.unwrap_or(0), Relaxed);
-    child.0.holds_parent.store(waits_at.is_some(), Release);
+    child.0.holds_parent.store(waits, Release);
     task.id = id;
     prepare(child, task);
     child.live(task);
     waiting_windows::add(child);
     tracees::show_child(id);
-    if waits_at.is_some() {
+    if waits {
         wait::wait_for_release(parent, child);
-        child.give_back_stack();
         tracees::show_end_of_wait(id);
     }
     Some(id.into())
 }
 
 pub fn fork_here(process: Process, caller: &Registers) -> Option<c_long> {
-    fork(process, Registers { rax: 0, ..*caller }, None, |_, _| {})
+    fork(process, Registers { rax: 0, ..*caller }, false, false, |_, _| {})
 }
 
-pub fn fork_linux(process: Process, caller: &Registers, new: &NewThread, shares_memory: bool) -> Option<c_long> {
+pub fn fork_linux(process: Process, caller: &Registers, new: &NewThread, waits: bool) -> Option<c_long> {
     let stack = if new.stack == 0 { caller.rsp } else { new.stack };
     let start = Registers { rax: 0, rsp: stack, ..*caller };
-    let id = fork(process, start, shares_memory.then_some(caller.rsp), |child, task| {
+    let shares_memory = new.shares_memory();
+    let id = fork(process, start, shares_memory, waits, |child, task| {
         task.clear_child_tid = new.place_to_clear();
         let for_parent = new.place_in_parent().filter(|_| shares_memory);
         for place in [new.place_in_child(), for_parent].into_iter().flatten() {

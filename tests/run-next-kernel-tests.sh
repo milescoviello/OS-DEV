@@ -2,7 +2,7 @@
 set -e
 . "$(dirname "$0")/guest.sh"
 command -v mke2fs >/dev/null 2>&1 || skip "mke2fs not found"
-"$QEMU" -cpu help | grep -q "^  max" || skip "this QEMU has no -cpu max"
+"$QEMU" -cpu help | grep -qE "^(x86)? +max " || skip "this QEMU has no -cpu max"
 PORT=12327
 
 FILES=$(mktemp -d /tmp/osdev_next.XXXXXX)

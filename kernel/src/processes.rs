@@ -27,17 +27,16 @@ pub mod usage;
 pub mod wait;
 pub mod waiting_windows;
 
-use alloc::vec::Vec;
 use core::ffi::{c_int, c_void};
 use core::ptr::null_mut;
-use core::sync::atomic::{AtomicBool, AtomicI32, AtomicPtr, AtomicU8, AtomicU32, AtomicU64, Ordering::*};
+use core::sync::atomic::{AtomicBool, AtomicI32, AtomicPtr, AtomicU8, AtomicU32, AtomicU64, AtomicUsize, Ordering::*};
 
 use crate::files::directory;
-use crate::lock::{Lock, with_interrupts};
+use crate::lock::Lock;
+use crate::mappings::{Memory, Visit};
 use crate::signals;
 use crate::task::{self, Task};
 use crate::timer;
-use crate::user;
 
 pub use activity::{activity, count_linux_call, count_transfer};
 pub use end::{end_by_fault, end_if_killed};
@@ -72,6 +71,7 @@ const USUAL_UMASK: u64 = 0o22;
 /// The window of a program is its terminal, until it starts a session of its own.
 const WINDOW: c_int = -1;
 const NO_TERMINAL: c_int = -2;
+const NO_MEMORY: usize = usize::MAX;
 
 struct Place {
     stage: AtomicU8,
@@ -93,20 +93,15 @@ struct Place {
     news: AtomicU8,
     main: AtomicPtr<Task>,
     threads: [AtomicPtr<Task>; MOST_THREADS],
-    root: AtomicU64,
-    visitors: AtomicU32,
+    memory: AtomicUsize,
     start_ms: AtomicU64,
-    heap_start: AtomicU64,
-    heap_end: AtomicU64,
     entry: AtomicU64,
     first_stack: AtomicU64,
     shown_in: AtomicPtr<c_void>,
-    stack_of_parent: AtomicU64,
     used_by_ended_threads: usage::Sum,
     used_by_children: usage::Sum,
     umask: AtomicU64,
     personality: AtomicU32,
-    left_there: Lock<Vec<u8>>,
 }
 
 static PLACES: [Place; MOST] = [const { Place::EMPTY }; MOST];
@@ -117,22 +112,6 @@ static TASKS_STAY: Lock<()> = Lock::new(());
 /// A place in the process table, which is never freed. The process in it can end and another one can take its place.
 #[derive(Clone, Copy)]
 pub struct Process(&'static Place);
-
-/// Another process looks at the memory of this one, which can end or start another program at any time. Its page tables stay
-/// until the visit is over.
-pub struct Visit(Process);
-
-impl Visit {
-    pub fn root(&self) -> Option<u64> {
-        Some(self.0.0.root.load(SeqCst)).filter(|&root| root != 0)
-    }
-}
-
-impl Drop for Visit {
-    fn drop(&mut self) {
-        self.0.0.visitors.fetch_sub(1, SeqCst);
-    }
-}
 
 impl PartialEq for Process {
     fn eq(&self, other: &Self) -> bool {
@@ -164,20 +143,15 @@ impl Place {
         news: AtomicU8::new(0),
         main: AtomicPtr::new(null_mut()),
         threads: [const { AtomicPtr::new(null_mut()) }; MOST_THREADS],
-        root: AtomicU64::new(0),
-        visitors: AtomicU32::new(0),
+        memory: AtomicUsize::new(NO_MEMORY),
         start_ms: AtomicU64::new(0),
-        heap_start: AtomicU64::new(0),
-        heap_end: AtomicU64::new(0),
         entry: AtomicU64::new(0),
         first_stack: AtomicU64::new(0),
         shown_in: AtomicPtr::new(null_mut()),
-        stack_of_parent: AtomicU64::new(0),
         used_by_ended_threads: usage::Sum::new(),
         used_by_children: usage::Sum::new(),
         umask: AtomicU64::new(USUAL_UMASK),
         personality: AtomicU32::new(0),
-        left_there: Lock::new(Vec::new()),
     };
 
     fn reset(&self, id: c_int) {
@@ -198,10 +172,7 @@ impl Place {
         for number in [&self.id, &self.group, &self.session] {
             number.store(id, Relaxed);
         }
-        let places = [&self.root, &self.heap_start, &self.heap_end, &self.entry, &self.first_stack];
-        for number in places.into_iter().chain([&self.stack_of_parent]) {
-            number.store(0, Relaxed);
-        }
+        [&self.entry, &self.first_stack].into_iter().for_each(|number| number.store(0, Relaxed));
         self.shown_in.store(null_mut(), Relaxed);
     }
 }
@@ -276,29 +247,6 @@ impl Process {
         self.0.main.store(main, Release);
         self.set_stage(Stage::Alive);
         task::resume(main);
-    }
-
-    /// A child that asked to share the memory of its parent has a copy of it. `posix_spawn` finds an error on the stack of
-    /// the waiting parent when the program did not start, so what the child left there goes back.
-    fn keep_stack_of_parent(self) {
-        const FRAME: usize = 2048;
-        let start = self.0.stack_of_parent.load(Relaxed);
-        if start == 0 || !self.0.holds_parent.load(Acquire) {
-            return;
-        }
-        let mut frame = [0; FRAME];
-        let mut left = Vec::new();
-        if user::read(start, &mut frame) && left.try_reserve_exact(FRAME).is_ok() {
-            left.extend_from_slice(&frame);
-            *self.0.left_there.lock() = left;
-        }
-    }
-
-    fn give_back_stack(self) {
-        let bytes = core::mem::take(&mut *self.0.left_there.lock());
-        if !bytes.is_empty() {
-            user::write(self.0.stack_of_parent.load(Relaxed), &bytes);
-        }
     }
 
     fn release_parent(self) {
@@ -431,42 +379,38 @@ impl Process {
         Self::of(self.0.shown_in.load(Relaxed))
     }
 
-    pub fn root(self) -> u64 {
-        self.0.root.load(Acquire)
+    pub fn memory(self) -> Option<Memory> {
+        Memory::with_number(self.0.memory.load(SeqCst))
     }
 
-    pub fn replace_root(self, root: u64) -> u64 {
-        self.0.root.swap(root, SeqCst)
+    pub fn replace_memory(self, new: Option<Memory>) -> Option<Memory> {
+        Memory::with_number(self.0.memory.swap(new.map_or(NO_MEMORY, Memory::number), SeqCst))
+    }
+
+    pub fn root(self) -> u64 {
+        self.memory().map_or(0, Memory::root)
     }
 
     pub fn visit(self) -> Visit {
-        self.0.visitors.fetch_add(1, SeqCst);
-        Visit(self)
+        Visit::new(|| self.memory())
     }
 
-    /// Tables that the process has given up can be freed after this. A visitor can wait for the list of mappings, so the
-    /// caller must not hold it.
-    pub fn wait_for_visitors(self) {
-        while self.0.visitors.load(SeqCst) != 0 {
-            with_interrupts(task::give_way);
-        }
+    fn heap(self) -> [u64; 2] {
+        self.memory().map_or([0; 2], Memory::heap)
     }
 
     pub fn heap_start(self) -> u64 {
-        self.0.heap_start.load(Relaxed)
-    }
-
-    fn start_heap(self, start: u64) {
-        self.0.heap_start.store(start, Relaxed);
-        self.0.heap_end.store(0, Relaxed);
+        self.heap()[0]
     }
 
     pub fn heap_end(self) -> u64 {
-        self.0.heap_end.load(Relaxed)
+        self.heap()[1]
     }
 
     pub fn set_heap_end(self, end: u64) {
-        self.0.heap_end.store(end, Relaxed);
+        if let Some(memory) = self.memory() {
+            memory.set_heap(self.heap_start(), end);
+        }
     }
 
     pub fn entry(self) -> u64 {

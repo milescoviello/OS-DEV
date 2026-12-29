@@ -2,7 +2,7 @@
 set -e
 . "$(dirname "$0")/guest.sh"
 command -v mke2fs >/dev/null 2>&1 && command -v e2fsck >/dev/null 2>&1 || skip "mke2fs or e2fsck not found"
-"$QEMU" -cpu help | grep -q "^  max" || skip "this QEMU has no -cpu max"
+"$QEMU" -cpu help | grep -qE "^(x86)? +max " || skip "this QEMU has no -cpu max"
 
 FILES=$(mktemp -d /tmp/osdev_used.XXXXXX)
 trap 'code=$?; stop; rm -f "$LOG"; rm -rf "$FILES"; exit $code' EXIT

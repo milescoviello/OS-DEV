@@ -3,7 +3,7 @@ use core::sync::atomic::{AtomicU64, Ordering::*};
 use super::frames::{self, Frame};
 use super::tables::{
     ACCESSED, ADDRESS, COPY_ON_WRITE, DIRTY, ENTRIES, HUGE, HUGE_PAGE, NO_EXECUTE, PRESENT, SWAPPED, Table, USER,
-    UserPage, WRITABLE, forget_all, map, map_window, root, store, table, user_page_in,
+    UserPage, WRITABLE, forget_all, map, map_window, pages_below, root, store, table, user_page_in,
 };
 use super::{PAGE, swap, window};
 
@@ -36,14 +36,17 @@ fn user_tables(root: u64) -> impl Iterator<Item = (u64, u64)> {
     children(table(root)).take_while(|(at, _)| *at < USER_HALF as u64)
 }
 
-fn user_entries(root: u64) -> impl Iterator<Item = (u64, &'static AtomicU64)> {
+fn user_page_tables(root: u64) -> impl Iterator<Item = (u64, u64)> {
     let directories = user_tables(root).flat_map(|(top, tables)| {
         children(table(tables)).map(move |(middle, directory)| (top << 39 | middle << 30, directory))
     });
-    let pages = directories.flat_map(|(start, directory)| {
+    directories.flat_map(|(start, directory)| {
         children(table(directory)).map(move |(at, pages)| (start + at * HUGE_PAGE, pages))
-    });
-    pages.flat_map(|(start, pages)| (start..).step_by(PAGE as usize).zip(table(pages)))
+    })
+}
+
+fn user_entries(root: u64) -> impl Iterator<Item = (u64, &'static AtomicU64)> {
+    user_page_tables(root).flat_map(|(start, pages)| (start..).step_by(PAGE as usize).zip(table(pages)))
 }
 
 fn user_pages(root: u64) -> impl Iterator<Item = (u64, &'static AtomicU64)> {
@@ -78,13 +81,10 @@ pub fn destroy(space: u64) {
                     (false, _) => {}
                     (true, true) => frames::release_run(value & ADDRESS & !(HUGE_PAGE - 1), ENTRIES as u64),
                     (true, false) => {
-                        for page in table(value & ADDRESS).iter().map(|entry| entry.load(Relaxed)) {
-                            if page & PRESENT != 0 {
-                                frames::release(page & ADDRESS);
-                            } else if let Some(slot) = swap_slot(page) {
-                                swap::release(slot);
-                            }
-                        }
+                        let pages = || table(value & ADDRESS).iter().map(|entry| entry.load(Relaxed));
+                        let present = pages().filter(|page| page & PRESENT != 0);
+                        frames::release_each(present.map(|page| page & ADDRESS));
+                        pages().filter_map(swap_slot).for_each(swap::release);
                         frames::release(value & ADDRESS);
                     }
                 }
@@ -106,37 +106,29 @@ fn copy_page(child: u64, address: u64, value: u64) -> Option<()> {
 }
 
 /// The CPU sets the accessed and dirty bits while this runs, so the entry changes only if it is still what was read.
-fn share_page(child: u64, address: u64, entry: &AtomicU64) -> Option<()> {
-    let mut value = entry.load(Acquire);
-    loop {
-        if value & (PRESENT | USER) != PRESENT | USER {
-            return Some(());
-        }
-        let frame = value & ADDRESS;
-        if !frames::is_counted(frame) {
-            return copy_page(child, address, value);
-        }
-        frames::share(frame);
-        if value & WRITABLE != 0 {
-            let read_only = value & !WRITABLE | COPY_ON_WRITE;
-            if let Err(changed) = entry.compare_exchange(value, read_only, AcqRel, Acquire) {
-                frames::release(frame);
-                value = changed;
-                continue;
-            }
-        }
-        let shared = if value & (WRITABLE | COPY_ON_WRITE) != 0 { COPY_ON_WRITE } else { 0 };
-        let is_mapped = map(child, address, frame, value & (USER | NO_EXECUTE) | shared);
-        if is_mapped.is_none() {
-            frames::release(frame);
-        }
-        return is_mapped;
-    }
+fn make_read_only(entry: &AtomicU64) -> u64 {
+    entry.update(AcqRel, Acquire, |value| if value & WRITABLE != 0 { value & !WRITABLE | COPY_ON_WRITE } else { value })
 }
 
-/// The running program's pages become its child's too.
-pub fn fork(child: u64) -> Option<()> {
-    let is_shared = user_entries(root()).try_for_each(|(address, entry)| match swap_slot(entry.load(Acquire)) {
+fn is_shared_by_a_fork(value: u64) -> bool {
+    value & (PRESENT | USER) == PRESENT | USER && frames::is_counted(value & ADDRESS)
+}
+
+/// One lock for a whole table: the parent can have hundreds of thousands of pages.
+fn share_table(child: u64, start: u64, pages: &'static Table) -> Option<()> {
+    let values = || pages.iter().map(|entry| entry.load(Acquire));
+    if values().all(|value| value == 0) {
+        return Some(());
+    }
+    let own = pages_below(child, start)?;
+    frames::share_each(values().filter(|&value| is_shared_by_a_fork(value)).map(|value| value & ADDRESS));
+    for (entry, own) in pages.iter().zip(own).filter(|(entry, _)| is_shared_by_a_fork(entry.load(Relaxed))) {
+        let value = make_read_only(entry);
+        let copy = if value & (WRITABLE | COPY_ON_WRITE) != 0 { COPY_ON_WRITE } else { 0 };
+        own.store(value & (ADDRESS | USER | NO_EXECUTE) | PRESENT | copy, Release);
+    }
+    let rest = (start..).step_by(PAGE as usize).zip(values()).filter(|&(_, value)| !is_shared_by_a_fork(value));
+    rest.into_iter().try_for_each(|(address, value)| match swap_slot(value) {
         Some(slot) => {
             let copy = swap::duplicate(slot)?;
             let is_stored = store(child, address, swapped(copy));
@@ -145,8 +137,14 @@ pub fn fork(child: u64) -> Option<()> {
             }
             is_stored
         }
-        None => share_page(child, address, entry),
-    });
+        None if value & (PRESENT | USER) == PRESENT | USER => copy_page(child, address, value),
+        None => Some(()),
+    })
+}
+
+/// The running program's pages become its child's too.
+pub fn fork(child: u64) -> Option<()> {
+    let is_shared = user_page_tables(root()).try_for_each(|(start, pages)| share_table(child, start, table(pages)));
     forget_all();
     is_shared
 }

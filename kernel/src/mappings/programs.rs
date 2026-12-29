@@ -3,6 +3,7 @@ use alloc::sync::Arc;
 use core::ffi::{c_int, c_long};
 
 pub use super::map::{ANYWHERE, At};
+use super::write_back::Tables;
 use super::*;
 use crate::descriptors::{
     memory_file_of, process_of,
@@ -194,7 +195,7 @@ pub fn mprotect(start: u64, len: u64, protection: c_int) -> c_int {
 
 pub fn msync(start: u64, len: u64) -> c_int {
     status(own(|process| {
-        space(process).write_back(process, &(start..start.saturating_add(len)));
+        space(process).write_back(&Tables::of(process), &(start..start.saturating_add(len)));
         Some(())
     }))
 }

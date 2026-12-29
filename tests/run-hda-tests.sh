@@ -11,7 +11,7 @@ expect "DMA ADVANCING" "the card reads the sound"
 expect "launching the desktop environment" "the system goes on"
 expect_no "STALLED|PANIC|unhandled (interrupt|excep)" "nothing went wrong"
 
-[ -f "$EXT2" ] && "$QEMU" -cpu help | grep -q "^  max" \
+[ -f "$EXT2" ] && "$QEMU" -cpu help | grep -qE "^(x86)? +max " \
     || { echo "SKIP: sound of Linux programs (no $EXT2, or no -cpu max)"; finish "sound"; }
 
 # The guest's clock follows what it executes, or a busy host would leave gaps in the recording. That needs QEMU without KVM.

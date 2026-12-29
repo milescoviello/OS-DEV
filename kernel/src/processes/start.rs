@@ -98,8 +98,7 @@ fn set_up(process: Process, loaded: Loaded, plan: &Plan) -> Option<()> {
         names(process).directory.set(Path::new(&[path]).ok()?);
     }
     let start = first_registers(&loaded);
-    process.start_heap(loaded.heap_start);
-    loaded.memory.give_to(process);
+    loaded.memory.give_to(process, loaded.heap_start);
     let task = threads::add_task(process, start)?;
     LAST.store(process.id(), Relaxed);
     process.live(task);

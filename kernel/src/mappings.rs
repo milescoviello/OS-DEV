@@ -6,6 +6,7 @@ pub mod image;
 pub mod layout;
 mod listing;
 mod map;
+mod memories;
 pub mod programs;
 mod ranges;
 pub mod report;
@@ -29,6 +30,7 @@ pub use ranges::{EXECUTE, READ, WRITE};
 pub use fault::{bring_in, handle as handle_fault, read_other, write_other};
 pub use listing::{print_maps, print_pages, print_usage};
 pub use map::{map_graphics, map_memory_file, map_named, map_zeros};
+pub use memories::{Memory, Visit};
 pub use report::{describe, place_of};
 pub use supply::{forget, supply};
 
@@ -40,8 +42,6 @@ struct Space {
     first_choice: u64,
     locks_new: bool,
 }
-
-static SPACES: [TaskLock<Space>; MOST_PROCESSES] = [const { TaskLock::new(Space::EMPTY) }; MOST_PROCESSES];
 
 impl Space {
     const EMPTY: Self = Self { ranges: Ranges::new(), first_choice: AREA.start, locks_new: false };
@@ -63,8 +63,16 @@ pub fn count(process: Process) -> usize {
     space(process).ranges.all().len()
 }
 
+/// The process can change to another memory while this waits for the lock.
 fn space(process: Process) -> TaskGuard<'static, Space> {
-    SPACES[process.slot()].lock()
+    static OF_NOBODY: TaskLock<Space> = TaskLock::new(Space::EMPTY);
+    loop {
+        let memory = process.memory();
+        let space = memory.map_or(&OF_NOBODY, Memory::space).lock();
+        if process.memory() == memory {
+            return space;
+        }
+    }
 }
 
 /// One lock per step, because whoever goes through the mappings may write to the program's memory in between.
@@ -110,7 +118,8 @@ pub fn for_each_range(process: Process, mut show: impl FnMut(Range<u64>)) {
 /// With one thread nobody else uses these pages. Otherwise a frame may only be given to someone else once no CPU
 /// remembers it.
 fn others_forget(process: Process) -> bool {
-    !process.has_more_threads() || flush::others_forget_pages_of(process.root())
+    let is_alone = !process.has_more_threads() && !process.memory().is_some_and(Memory::is_shared);
+    is_alone || flush::others_forget_pages_of(process.root())
 }
 
 /// Frames that are no longer mapped, but that other CPUs may still remember.
