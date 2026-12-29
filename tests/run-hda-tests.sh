@@ -14,7 +14,8 @@ expect_no "STALLED|PANIC|unhandled (interrupt|excep)" "nothing went wrong"
 [ -f "$EXT2" ] && "$QEMU" -cpu help | grep -q "^  max" \
     || { echo "SKIP: sound of Linux programs (no $EXT2, or no -cpu max)"; finish "sound"; }
 
-# The guest's clock follows what it executes, or a busy host would leave gaps in the recording.
+# The guest's clock follows what it executes, or a busy host would leave gaps in the recording. That needs QEMU without KVM.
+QEMU=qemu-system-x86_64
 CLOCK="-icount shift=3,sleep=off"
 RECORDING=$(mktemp /tmp/osdev_sound.XXXXXX.wav)
 trap 'code=$?; stop; rm -f "$LOG" "$RECORDING"; exit $code' EXIT

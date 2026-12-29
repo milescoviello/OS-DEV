@@ -52,7 +52,7 @@ try() {
     QPID=$!
     wait_for "$name\] sector 0: READ FAILED"
     lift_limit
-    wait_for "$name\] write round-trip"
+    wait_for "$name\] write round-trip on sector 63: [A-Z]+"
     pkill -KILL -P "$QPID" 2>/dev/null || true; kill -9 "$QPID" 2>/dev/null || true; wait "$QPID" 2>/dev/null || true; QPID=""
     for sector in 1 2; do
         grep -aq "$name\] sector $sector sum=.*|SECTOR $sector " "$TMP/serial.log" || fail "$name lost sector $sector after the late answer"
