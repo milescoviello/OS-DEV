@@ -53,6 +53,8 @@ const REQUEST_MS: u64 = 2000;
 const ABANDONED_MS: u64 = 30_000;
 const SERVICE_MS: u64 = 100;
 
+pub type Place = (Address, u16);
+
 #[derive(Clone, Copy)]
 struct Settings {
     own: Address,
@@ -81,8 +83,12 @@ struct Entry {
 }
 
 impl Entry {
-    fn waits_on(&self, port: u16) -> bool {
-        !self.is_accepted && self.own_port == port && !self.connection.is_answering()
+    fn waits_on(&self, server: Place) -> bool {
+        self.is_for(server) && !self.connection.is_answering()
+    }
+
+    fn is_for(&self, server: Place) -> bool {
+        !self.is_accepted && takes_in(server, (self.route.own, self.own_port))
     }
 }
 
@@ -97,8 +103,8 @@ struct Request {
 }
 
 impl Request {
-    fn is_for(&self, port: u16, now: u64) -> bool {
-        self.own_port == port && now - self.at < REQUEST_MS
+    fn is_for(&self, server: Place, now: u64) -> bool {
+        takes_in(server, (self.route.own, self.own_port)) && now - self.at < REQUEST_MS
     }
 }
 
@@ -106,7 +112,7 @@ struct Network {
     wire: Wire,
     datagrams: VecDeque<Datagram>,
     echoes: VecDeque<(Address, u16)>,
-    listeners: Vec<u16>,
+    listeners: Vec<Place>,
     requests: VecDeque<Request>,
     connections: Vec<Entry>,
     last_id: u32,
@@ -140,6 +146,14 @@ static NETWORK: TaskLock<Network> = TaskLock::new(Network {
 });
 
 static WAITING: Lock<Waiters> = Lock::new(Waiters::new());
+
+fn takes_in((at, port): Place, (to, to_port): Place) -> bool {
+    port == to_port && at.takes_in(to)
+}
+
+pub fn overlap(a: Place, b: Place) -> bool {
+    takes_in(a, b) || takes_in(b, a)
+}
 
 fn copy(bytes: &[u8]) -> Option<Vec<u8>> {
     let mut copy = Vec::new();
@@ -211,14 +225,17 @@ impl Wire {
         }
     }
 
-    fn is_ours(&self, packet: &Packet) -> bool {
-        let is_lease = matches!(packet.content, Content::Udp { to_port: dhcp::CLIENT_PORT, .. });
-        packet.to == self.settings.own || packet.to.is_loopback() || is_lease
+    /// Another machine can write any address into its packets, also those that only this one has.
+    fn is_ours(&self, &Packet { from, to, ref content, .. }: &Packet, is_from_inside: bool) -> bool {
+        let own = self.settings.own;
+        let is_false = from.is_loopback() || to.is_loopback() || from == own && own != Address::NONE;
+        let is_lease = matches!(content, Content::Udp { to_port: dhcp::CLIENT_PORT, .. });
+        is_from_inside || !is_false && (to == own || is_lease)
     }
 }
 
 impl Network {
-    fn receive(&mut self, frame: &[u8], now: u64) {
+    fn receive(&mut self, frame: &[u8], is_from_inside: bool, now: u64) {
         if now >= self.raw_until {
             self.raw.clear();
         } else if let Some(frame) = copy(frame) {
@@ -226,7 +243,9 @@ impl Network {
         }
         match parse(frame) {
             Some(Received::Arp(arp)) => self.wire.receive_arp(&arp, now),
-            Some(Received::Ip(packet)) if self.wire.is_ours(&packet) => self.receive_packet(&packet, now),
+            Some(Received::Ip(packet)) if self.wire.is_ours(&packet, is_from_inside) => {
+                self.receive_packet(&packet, now)
+            }
             _ => {}
         }
     }
@@ -241,10 +260,10 @@ impl Network {
             }
             Content::EchoReply { id, sequence, message } => {
                 push_newest(&mut self.echoes, MOST_ECHOES, (packet.from, sequence));
-                self.keep_datagram(packet.from, 0, Line::Echo(id), message, now);
+                self.keep_datagram(packet, 0, Line::Echo(id), message, now);
             }
             Content::Udp { from_port, to_port, data } => {
-                self.keep_datagram(packet.from, from_port, Line::Port(to_port), data, now);
+                self.keep_datagram(packet, from_port, Line::Port(to_port), data, now);
             }
             Content::Tcp(segment) => self.receive_segment(packet, &segment, now),
             Content::Part(part) => {
@@ -265,7 +284,7 @@ impl Network {
             connection.receive(segment, now, &mut |segment| wire.send_segment(route, segment));
         } else if segment.flags.asks_for_a_connection() {
             let route = Route { own: packet.to, ..wire.route_with(packet.from, packet.from_mac) };
-            if listeners.contains(&segment.to_port) {
+            if listeners.iter().any(|&server| takes_in(server, (packet.to, segment.to_port))) {
                 return self.answer_for_listener(route, segment, now);
             }
             let is_known = |request: &Request| (request.route.to, request.port, request.own_port) == ends;
@@ -281,9 +300,9 @@ impl Network {
         let mut frame = [0; LARGEST_RECEIVED];
         for _ in 0..FRAMES_AT_ONCE {
             if let Some(frame) = self.wire.looping.pop_front() {
-                self.receive(&frame, now);
+                self.receive(&frame, true, now);
             } else if let Some(len) = cards::receive(&mut frame) {
-                self.receive(&frame[..len], now);
+                self.receive(&frame[..len], false, now);
             } else {
                 break;
             }
@@ -307,7 +326,7 @@ impl Network {
         while !self.wire.looping.is_empty() && count < MOST_FRAMES {
             while let Some(frame) = self.wire.looping.pop_front() {
                 cards::count_inside(frame.len());
-                self.receive(&frame, now);
+                self.receive(&frame, true, now);
                 count += 1;
             }
             let Self { wire, connections, .. } = self;
@@ -347,15 +366,17 @@ impl Network {
         }
     }
 
-    fn ask_for_connection(&mut self, route: Route, port: u16, now: u64) -> Option<u32> {
+    fn ask_for_connection(&mut self, route: Route, own_port: Option<u16>, port: u16, now: u64) -> Option<u32> {
         const FIRST_PORT: u16 = 40_000;
         const PORTS: u16 = 0x4000;
         let is_used = |own_port: &u16| {
-            self.listeners.contains(own_port) || self.connections.iter().any(|entry| entry.own_port == *own_port)
+            self.listeners.iter().any(|(_, port)| port == own_port)
+                || self.connections.iter().any(|entry| entry.own_port == *own_port)
         };
         let start = random_number() as u16 % PORTS;
-        let own_port =
-            (0..PORTS).map(|step| FIRST_PORT + (start + step) % PORTS).find(|own| own != &port && !is_used(own))?;
+        let free =
+            || (0..PORTS).map(|step| FIRST_PORT + (start + step) % PORTS).find(|own| own != &port && !is_used(own));
+        let own_port = own_port.or_else(free)?;
         let first = Sequence(random_number());
         // `Stream::keep` takes its end back. A task that is stopped before that never closes it.
         let entry = self.add_connection(route, own_port, port, Some(now + ABANDONED_MS), |mut send| {
@@ -377,17 +398,18 @@ impl Network {
         }
     }
 
-    fn accept(&mut self, port: u16, now: u64) -> Option<u32> {
-        let Some(entry) = self.connections.iter_mut().find(|entry| entry.waits_on(port)) else {
-            return self.answer_request(port, now);
+    fn accept(&mut self, server: Place, now: u64) -> Option<u32> {
+        let Some(entry) = self.connections.iter_mut().find(|entry| entry.waits_on(server)) else {
+            return self.answer_request(server, now);
         };
         entry.is_accepted = true;
         Some(entry.id)
     }
 
-    fn answer_request(&mut self, own_port: u16, now: u64) -> Option<u32> {
-        let place = self.requests.iter().position(|request| request.is_for(own_port, now))?;
-        let Request { route, port: from_port, sequence, window, options, .. } = self.requests.remove(place)?;
+    fn answer_request(&mut self, server: Place, now: u64) -> Option<u32> {
+        let place = self.requests.iter().position(|request| request.is_for(server, now))?;
+        let Request { route, own_port, port: from_port, sequence, window, options, .. } =
+            self.requests.remove(place)?;
         let (to_port, acknowledged, flags) = (own_port, Sequence(0), Flags(Flags::SYN));
         let asked = Segment { from_port, to_port, sequence, acknowledged, flags, window, options, data: &[] };
         let first = Sequence(random_number());
@@ -458,9 +480,8 @@ pub fn print_connections(out: &mut impl Write) -> fmt::Result {
     const ASKING: u8 = 2;
     const ENDING: u8 = 6;
     const LISTENING: u8 = 10;
-    let own = settings(|settings| settings.own);
     let connections: Vec<_> = with(|network, _| {
-        let listeners = network.listeners.iter().map(|&port| (port, Address([0; 4]), 0, LISTENING, 0));
+        let listeners = network.listeners.iter().map(|&server| (server, (Address::NONE, 0), LISTENING, 0));
         let entries = network.connections.iter();
         let connections = entries.map(|Entry { route, own_port, port, connection, .. }| {
             let state = match () {
@@ -468,13 +489,12 @@ pub fn print_connections(out: &mut impl Write) -> fmt::Result {
                 () if connection.end().is_some() => ENDING,
                 () => ESTABLISHED,
             };
-            (*own_port, route.to, *port, state, connection.unread())
+            ((route.own, *own_port), (route.to, *port), state, connection.unread())
         });
         listeners.chain(connections).collect()
     });
     writeln!(out, "  sl  local_address rem_address   st tx_queue rx_queue tr tm->when retrnsmt   uid  timeout inode")?;
-    for (index, (own_port, to, port, state, unread)) in connections.into_iter().enumerate() {
-        let own = if state == LISTENING { Address([0; 4]) } else { own };
+    for (index, ((own, own_port), (to, port), state, unread)) in connections.into_iter().enumerate() {
         let [own, to] = [own, to].map(|Address(bytes)| u32::from_le_bytes(bytes));
         writeln!(
             out,
@@ -560,6 +580,13 @@ pub fn mask() -> net::Address {
 
 pub fn own_address() -> net::Address {
     settings(|settings| settings.own)
+}
+
+pub fn own_address_towards(to: Address) -> Address {
+    with_interrupts(|| {
+        let wire = &NETWORK.lock().wire;
+        wire.route_inside(to).map_or(wire.settings.own, |route| route.own)
+    })
 }
 
 fn settings<T>(read: impl FnOnce(&Settings) -> T) -> T {

@@ -1,17 +1,16 @@
 use core::ffi::c_int;
 
-use net::Address;
-
 use super::file::MemoryFile;
 use super::kinds::Kind;
 use super::programs::add_own;
-pub use super::sockets::NoPort;
-use super::sockets::{Place, Socket, State};
+pub use super::sockets::NoPlace;
+use super::sockets::{NOWHERE_YET, Socket, State};
 use super::*;
 use crate::ipc::mailbox::Name;
 use crate::ipc::{mailbox, socket};
 use crate::memory_files;
-use crate::net::datagrams::Line;
+use crate::net::Place;
+use crate::net::datagrams::Inbox;
 use crate::net::stream::{Ends, Stream};
 use crate::net::{server, sockets};
 use crate::render_node::Buffer;
@@ -63,11 +62,11 @@ pub fn open(family: c_int, kind: c_int, protocol: c_int) -> c_int {
             }
         }
         (INTERNET, STREAM) if matches!(protocol, ANY | TCP) => match sockets::open() {
-            Some(socket) => State::Stream { socket, port: 0 },
+            Some(socket) => State::Stream { socket, place: NOWHERE_YET },
             None => return -4,
         },
         (INTERNET, DATAGRAMS) if matches!(protocol, ANY | UDP | ECHOES) => {
-            State::Datagrams { port: 0, peer: None, is_echo: protocol == ECHOES }
+            State::Datagrams { place: NOWHERE_YET, peer: None, is_echo: protocol == ECHOES }
         }
         (INTERNET, STREAM | DATAGRAMS) => return -5,
         (NETLINK, STREAM..=SEQUENCED) if matches!(protocol, ROUTES | EVENTS) => {
@@ -83,10 +82,11 @@ pub fn open(family: c_int, kind: c_int, protocol: c_int) -> c_int {
 
 pub fn accept(number: c_int) -> Result<c_int, Refusal> {
     const MOST_MS: u64 = 10;
-    let port = on_socket(number, Socket::server_port).flatten().ok_or(Refusal::Failed)?;
-    server::announce(port);
-    let stream = Stream::accept(port, MOST_MS).ok_or(Refusal::TryAgain)?;
-    add_own(Kind::Socket(Socket::new(State::Accepted { stream, port })), true, false).ok_or(Refusal::Failed)
+    let server = on_socket(number, Socket::server_place).flatten().ok_or(Refusal::Failed)?;
+    server::announce(server.1);
+    let stream = Stream::accept(server, MOST_MS).ok_or(Refusal::TryAgain)?;
+    let place = stream.own_place().unwrap_or(server);
+    add_own(Kind::Socket(Socket::new(State::Accepted { stream, place })), true, false).ok_or(Refusal::Failed)
 }
 
 pub fn accept_local(number: c_int) -> Result<c_int, Refusal> {
@@ -95,14 +95,20 @@ pub fn accept_local(number: c_int) -> Result<c_int, Refusal> {
     add_own(Kind::Socket(socket), true, false).ok_or(Refusal::Failed)
 }
 
-pub fn connect(number: c_int, to: (Address, u16)) -> Result<(), u32> {
+pub fn connect(number: c_int, to: Place) -> Result<(), u32> {
     let wait = own(number).ok_or(EBADF)?.wait();
     match on_socket(number, Socket::state).ok_or(ENOTSOCK)? {
-        State::Datagrams { .. } => on_socket(number, |socket| socket.set_peer(to)).flatten().ok_or(ENOBUFS),
-        State::Stream { socket, .. } => sockets::connect(socket, to.0, to.1, wait),
+        State::Datagrams { .. } => on_socket(number, |socket| socket.set_peer(Some(to))).flatten().ok_or(ENOBUFS),
+        State::Stream { socket, place: (_, port) } => {
+            sockets::connect(socket, to, Some(port).filter(|&port| port != 0), wait)
+        }
         State::Accepted { .. } => Err(EISCONN),
         _ => Err(EOPNOTSUPP),
     }
+}
+
+pub fn forget_peer(number: c_int) -> Option<()> {
+    on_socket(number, |socket| socket.set_peer(None))?
 }
 
 pub fn local_pair() -> Option<[c_int; 2]> {
@@ -214,7 +220,11 @@ pub fn stop_mailbox(number: c_int, ends: Ends) -> Option<()> {
     mailbox::shut_down(mailbox(number)?, !matches!(ends, Ends::Write), !matches!(ends, Ends::Read))
 }
 
-pub fn own_place_of(number: c_int) -> Option<Place> {
+pub fn family(number: c_int) -> Option<c_int> {
+    on_socket(number, Socket::family_number)
+}
+
+pub fn own_place(number: c_int) -> Option<Place> {
     on_socket(number, Socket::own_place)?
 }
 
@@ -230,16 +240,12 @@ pub fn set_option(number: c_int, level: c_int, name: c_int, value: &[u8]) -> c_i
     answer(number, |socket| socket.set_option(level, name, value).map(|()| 0))
 }
 
-pub fn line_to_send_from(number: c_int) -> Option<Line> {
-    on_socket(number, Socket::line_to_send_from)?
+pub fn inbox_to_send_from(number: c_int) -> Option<Inbox> {
+    on_socket(number, Socket::inbox_to_send_from)?
 }
 
 pub fn option_value(number: c_int, level: c_int, name: c_int) -> Option<c_int> {
     sockets::option_value(stream(number)?, level, name)
-}
-
-pub fn own_place(number: c_int) -> Option<Place> {
-    sockets::own_place(stream(number)?)
 }
 
 pub fn peer(number: c_int) -> Option<Place> {
@@ -255,8 +261,8 @@ pub fn set_number_option(number: c_int, level: c_int, name: c_int, value: c_int)
     sockets::set_option(stream(number)?, level, name, value)
 }
 
-pub fn bind(number: c_int, port: u16) -> Result<u16, NoPort> {
-    on_socket(number, |socket| socket.bind(port)).unwrap_or(Err(NoPort::Unavailable))
+pub fn bind(number: c_int, place: Place) -> Result<(), NoPlace> {
+    on_socket(number, |socket| socket.bind(place)).unwrap_or(Err(NoPlace::NotPossible))
 }
 
 pub fn listen(number: c_int) -> Option<()> {

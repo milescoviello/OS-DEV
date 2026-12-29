@@ -15,7 +15,7 @@ const IP: c_int = 0;
 const SOCKET: c_int = 1;
 const TCP: c_int = 6;
 
-const FLAGS_WITHOUT_EFFECT: [(c_int, c_int); 11] = [
+const FLAGS: [(c_int, c_int); 11] = [
     (SOCKET, 2),
     (SOCKET, 5),
     (SOCKET, 6),
@@ -91,7 +91,7 @@ fn place_of_kept(level: c_int, option: c_int) -> Option<usize> {
 }
 
 fn flag(level: c_int, option: c_int) -> Option<u32> {
-    FLAGS_WITHOUT_EFFECT.iter().position(|&flag| flag == (level, option)).map(|place| 1 << place)
+    FLAGS.iter().position(|&flag| flag == (level, option)).map(|place| 1 << place)
 }
 
 fn refuse(level: c_int, option: c_int) -> c_int {
@@ -117,6 +117,13 @@ fn wait_ms(value: &[u8]) -> Result<u64, c_int> {
 }
 
 impl Options {
+    fn shares_ports(&self) -> bool {
+        const REUSE_ADDRESS: c_int = 2;
+        const REUSE_PORT: c_int = 15;
+        let flags = [REUSE_ADDRESS, REUSE_PORT].map(|option| flag(SOCKET, option).unwrap_or(0));
+        self.flags & (flags[0] | flags[1]) != 0
+    }
+
     pub fn longest_wait_ms(&self, is_write: bool) -> Option<u64> {
         Some(self.waits_ms[usize::from(is_write)]).filter(|&ms| ms != 0)
     }
@@ -127,6 +134,10 @@ impl Options {
 }
 
 impl Socket {
+    pub fn shares_ports(&self) -> bool {
+        self.options.lock().shares_ports()
+    }
+
     fn option(&self, level: c_int, option: c_int) -> Result<[c_int; 4], c_int> {
         let is_known = match level {
             SOCKET => true,

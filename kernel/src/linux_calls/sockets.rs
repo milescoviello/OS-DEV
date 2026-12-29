@@ -10,27 +10,30 @@ use super::local_sockets::{self, read_name, write_name_if_wanted};
 use super::permissions::check_can;
 use super::{Arguments, calls};
 use crate::descriptors::programs::{Sort, State, sort, waits};
-use crate::descriptors::socket_programs::NoPort;
+use crate::descriptors::socket_programs::NoPlace;
 use crate::descriptors::{Refusal, socket_programs as own, transfer};
 use crate::ipc::mailbox::{self, Message};
 use crate::lock::with_interrupts;
-use crate::net::{self as network, stream::Ends};
+pub use crate::net::Place;
+use crate::net::stream::Ends;
 use crate::processes::capabilities::Capability::{UseFirstPorts, UseRawPackets};
 use crate::processes::identity;
 use crate::wait::is_interrupted;
 use crate::{log, task, user};
 use abi::{EALREADY, EINPROGRESS, SO_ERROR, SOL_SOCKET};
 
+const NO_FAMILY: u16 = 0;
 const LOCAL: u16 = 1;
-const INTERNET: u16 = 2;
+pub const INTERNET: u16 = 2;
 const NETLINK: u16 = net::netlink::FAMILY;
 pub const NETLINK_SIZE: u32 = 12;
 pub const INTERNET_SIZE: u32 = 16;
 pub const JUST_TRIES: u64 = 0x40;
 pub const PEEKS: u64 = 0x2;
 pub const WHOLE_LENGTH: u64 = 0x20;
+/// A connection that fails says so itself, and no other errors are kept, so this queue is always empty.
+pub const ASKS_FOR_ERRORS: u64 = 0x2000;
 
-pub type Place = (Address, u16);
 pub type InternetAddress = [u8; INTERNET_SIZE as usize];
 
 pub const fn netlink_address(number: u32) -> [u8; NETLINK_SIZE as usize] {
@@ -81,11 +84,11 @@ fn bind(a: &Arguments) -> Result<(), Errno> {
         INTERNET if FOR_ROOT.contains(&place(a.read(1)?).1) && !identity::can(a.process()?, UseFirstPorts) => {
             Err(EACCES)
         }
-        INTERNET => match own::bind(a.int(0), place(a.read(1)?).1) {
-            Err(NoPort::Taken) => Err(EADDRINUSE),
-            Err(NoPort::Unavailable) => Err(EINVAL),
-            Ok(_) => Ok(()),
-        },
+        INTERNET => own::bind(a.int(0), place(a.read(1)?)).map_err(|refusal| match refusal {
+            NoPlace::Taken => EADDRINUSE,
+            NoPlace::NotHere => EADDRNOTAVAIL,
+            NoPlace::NotPossible => EINVAL,
+        }),
         LOCAL => local_sockets::bind(a),
         NETLINK if is_netlink(a.int(0)) => Ok(()),
         _ => Err(EAFNOSUPPORT),
@@ -106,6 +109,7 @@ fn connect(a: &Arguments) -> Result<(), Errno> {
             Errno(error as u16)
         }),
         LOCAL => local_sockets::connect(a),
+        NO_FAMILY if matches!(state(a.int(0))?, State::Datagrams { .. }) => own::forget_peer(a.int(0)).ok_or(ENOBUFS),
         NETLINK if is_netlink(a.int(0)) => Ok(()),
         _ => Err(EAFNOSUPPORT),
     }
@@ -203,22 +207,17 @@ fn peer_of_accepted(number: c_int) -> Option<Place> {
 }
 
 fn own_address(a: &Arguments) -> Result<(), Errno> {
-    const NOWHERE: Place = (Address([0; 4]), 0);
-    state(a.int(0))?;
-    match sort(a.int(0)) {
-        Some(Sort::Socket(State::Server { port })) => write_address(a, (Address::THIS_COMPUTER, port)),
-        Some(Sort::Socket(State::Accepted { stream, port })) => {
-            let is_inside = stream.peer().is_none_or(|(address, _)| address.is_inside());
-            write_address(a, (if is_inside { Address::THIS_COMPUTER } else { network::own_address() }, port))
+    match state(a.int(0))? {
+        State::Datagrams { .. } | State::Stream { .. } | State::Server { .. } | State::Accepted { .. } => {
+            write_address(a, own::own_place(a.int(0)).ok_or(EBADF)?)
         }
-        Some(Sort::Socket(State::Datagrams { .. } | State::Stream { .. })) => {
-            write_address(a, own::own_place_of(a.int(0)).unwrap_or(NOWHERE))
-        }
-        Some(Sort::Socket(State::Netlink { number })) => {
+        State::Netlink { number } => {
             a.write(1, netlink_address(number))?;
             a.write_if_wanted(2, NETLINK_SIZE as c_int)
         }
-        _ => write_name_if_wanted(a, 1, own::own_name(a.int(0)).as_ref()),
+        State::Local { .. } | State::LocalServer { .. } | State::Mailbox { .. } => {
+            write_name_if_wanted(a, 1, own::own_name(a.int(0)).as_ref())
+        }
     }
 }
 
@@ -297,8 +296,8 @@ pub fn send_to(number: c_int, to: Place, data: &[u8]) -> Result<usize, Errno> {
     if data.len() > transfer::LARGEST_DATAGRAM {
         return Err(EMSGSIZE);
     }
-    let line = own::line_to_send_from(number).ok_or(ENETUNREACH)?;
-    transfer::send_to(line, destination(to), data).map_err(|_| ENETUNREACH)
+    let from = own::inbox_to_send_from(number).ok_or(ENETUNREACH)?;
+    transfer::send_to(from, destination(to), data).map_err(|_| ENETUNREACH)
 }
 
 fn receive(a: &Arguments) -> Result<usize, Errno> {
@@ -316,6 +315,9 @@ fn receive(a: &Arguments) -> Result<usize, Errno> {
             a.write_if_wanted(5, NETLINK_SIZE as c_int)?;
         }
         return Ok(if a.flag(3, WHOLE_LENGTH) { answer.len() } else { len });
+    }
+    if a.flag(3, ASKS_FOR_ERRORS) && own::family(a.int(0)) == Some(INTERNET.into()) {
+        return Err(EAGAIN);
     }
     if !matches!(sort(a.int(0)), Some(Sort::Socket(State::Datagrams { .. }))) {
         return receive_from_stream(a, room, waits);

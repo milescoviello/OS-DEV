@@ -110,6 +110,9 @@ Protections in place: kernel code is read-only and data is not executable; kerne
 pages; the CPU refuses to run program pages in ring 0 (SMEP); native programs can give up rights with `pledge` and
 `unveil`. Suites break each of the first three on purpose and expect a fault.
 
+A server at 127.0.0.1 is for this computer alone: a socket hears only what is sent to the address that it is bound to, and
+packets from the network with an address that only this computer can have are dropped (`kernel/src/net.rs`).
+
 TLS trusts the root certificates that Mozilla trusts for web servers. `tools/update-roots.py` makes
 `crates/tls/src/roots.der` from that list; the version in use stands in `crates/tls/src/roots.rs`.
 

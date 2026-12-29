@@ -4,8 +4,11 @@ use net::Address;
 use net::tcp::{End, Read};
 
 use super::neighbours::route_to;
-use super::{ABANDONED_MS, Entry, Network, Wire, copy, is_called_away, server, wait, wait_unless, with, zeroed};
-use crate::descriptors::{HUNG_UP, PEER_WRITES_NO_MORE, is_listened_on};
+use super::{
+    ABANDONED_MS, Entry, Network, Place, Wire, copy, is_called_away, overlap, server, takes_in, wait, wait_unless,
+    with, zeroed,
+};
+use crate::descriptors::{HUNG_UP, PEER_WRITES_NO_MORE};
 use crate::wait::Wait;
 
 const CONNECT_MS: u64 = 6000;
@@ -21,6 +24,7 @@ pub enum Failure {
     Refused,
     TimedOut,
     NoRoom,
+    PortIsUsed,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -70,25 +74,28 @@ impl Network {
     }
 }
 
-pub fn has_request(port: u16) -> bool {
+pub fn has_request(server: Place) -> bool {
     with(|network, now| {
-        network.connections.iter().any(|entry| entry.waits_on(port))
-            || network.requests.iter().any(|request| request.is_for(port, now))
+        network.connections.iter().any(|entry| entry.waits_on(server))
+            || network.requests.iter().any(|request| request.is_for(server, now))
     })
 }
 
-pub fn listen(port: u16) -> Option<()> {
+pub fn listen(server: Place) -> Option<()> {
     with(|network, _| {
+        if network.listeners.iter().any(|&known| overlap(known, server)) {
+            return None;
+        }
         network.listeners.try_reserve(1).ok()?;
-        network.listeners.push(port);
+        network.listeners.push(server);
         Some(())
     })
 }
 
-pub fn stop_listening(port: u16) {
+pub fn stop_listening(server: Place) {
     let waiting: Vec<Stream> = with(|network, _| {
-        network.listeners.retain(|&known| known != port);
-        let entries = network.connections.iter_mut().filter(|entry| !entry.is_accepted && entry.own_port == port);
+        network.listeners.retain(|&known| known != server);
+        let entries = network.connections.iter_mut().filter(|entry| entry.is_for(server));
         let leave = |entry: &mut Entry| {
             entry.is_accepted = true;
             Stream(entry.id)
@@ -99,16 +106,25 @@ pub fn stop_listening(port: u16) {
 }
 
 impl Stream {
-    pub fn start(to: Address, port: u16) -> Result<Self, Failure> {
+    pub fn start((to, port): Place, own_port: Option<u16>) -> Result<Self, Failure> {
         if port == 0 {
             return Err(Failure::Refused);
         }
         let route = route_to(to).ok_or(Failure::Unreachable)?;
-        let is_inside = with(|network, _| network.wire.route_inside(to).is_some());
-        if is_inside && !is_listened_on(port) && !server::is_expected_back(port) {
+        let is_answered = with(|network, _| {
+            let is_inside = network.wire.route_inside(to).is_some();
+            !is_inside || network.listeners.iter().any(|&server| takes_in(server, (to, port)))
+        });
+        if !is_answered && !server::is_expected_back(port) {
             return Err(Failure::Refused);
         }
-        with(|network, now| network.ask_for_connection(route, port, now)).map(Self).ok_or(Failure::NoRoom)
+        with(|network, now| {
+            let is_same = |entry: &Entry| (entry.route.to, entry.port, Some(entry.own_port)) == (to, port, own_port);
+            if network.connections.iter().any(is_same) {
+                return Err(Failure::PortIsUsed);
+            }
+            network.ask_for_connection(route, own_port, port, now).map(Self).ok_or(Failure::NoRoom)
+        })
     }
 
     pub fn keep(self) {
@@ -128,7 +144,7 @@ impl Stream {
     }
 
     pub fn connect(to: Address, port: u16) -> Result<Self, Failure> {
-        let stream = Self::start(to, port)?;
+        let stream = Self::start((to, port), None)?;
         match stream.wait_for_answer() {
             Ok(()) => stream.keep(),
             Err(failure) => {
@@ -139,8 +155,8 @@ impl Stream {
         Ok(stream)
     }
 
-    pub fn accept(port: u16, most_ms: u64) -> Option<Self> {
-        wait(most_ms, |network, now| network.accept(port, now)).map(Self)
+    pub fn accept(server: Place, most_ms: u64) -> Option<Self> {
+        wait(most_ms, |network, now| network.accept(server, now)).map(Self)
     }
 
     /// The copy is because a program that unmaps `out` meanwhile would end here with the network locked. It is made
@@ -235,11 +251,11 @@ impl Stream {
         })
     }
 
-    pub fn own_port(self) -> u16 {
-        self.ask(0, |entry| entry.own_port)
+    pub fn own_place(self) -> Option<Place> {
+        self.ask(None, |entry| Some((entry.route.own, entry.own_port)))
     }
 
-    pub fn peer(self) -> Option<(Address, u16)> {
+    pub fn peer(self) -> Option<Place> {
         self.ask(None, |entry| entry.connection.is_open().then_some((entry.route.to, entry.port)))
     }
 }

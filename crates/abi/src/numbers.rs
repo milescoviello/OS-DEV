@@ -14,6 +14,7 @@ pub const TCP_NODELAY: u32 = 1;
 pub const EBADF: u32 = 9;
 pub const ENOTSOCK: u32 = 88;
 pub const EOPNOTSUPP: u32 = 95;
+pub const EADDRNOTAVAIL: u32 = 99;
 pub const ENETUNREACH: u32 = 101;
 pub const ENOBUFS: u32 = 105;
 pub const EISCONN: u32 = 106;

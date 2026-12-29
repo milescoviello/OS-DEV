@@ -13,6 +13,7 @@ use crate::signals::{ALARM, WITH_CONTEXT, count, set_action};
 const PEEKS: c_int = 2;
 const WHOLE_LENGTH: c_int = 0x20;
 const WAITS_FOR_ALL: c_int = 0x100;
+const ASKS_FOR_ERRORS: c_int = 0x2000;
 
 const SHORT: Duration = Duration::from_millis(150);
 
@@ -110,6 +111,18 @@ fn check_datagrams(report: &mut Report) {
     report.check_eq(len.ok(), Some(4), "a read of a datagram waits as long as it takes");
 }
 
+fn check_errors(report: &mut Report) {
+    const EAGAIN: i32 = 11;
+    let ([one, other], [client, mut server]) = (udp_pair(), tcp_pair());
+    one.send(b"answer").expect("send");
+    server.write_all(b"answer").expect("write");
+    let mut room = [0; 8];
+    let errors = [other.as_raw_fd(), client.as_raw_fd()].map(|socket| receive(&socket, &mut room, ASKS_FOR_ERRORS));
+    report.check_eq(errors, [Err(EAGAIN); 2], "MSG_ERRQUEUE finds no errors, and does not wait for one");
+    let answers = [other.as_raw_fd(), client.as_raw_fd()].map(|socket| receive(&socket, &mut room, 0));
+    report.check_eq(answers, [Ok(6); 2], "...and leaves what has arrived");
+}
+
 fn check_large_datagrams(report: &mut Report) {
     const LARGEST: usize = 65_507;
     const EMSGSIZE: i32 = 90;
@@ -150,6 +163,7 @@ pub fn lxrecv(_: &[String]) -> i32 {
     check_stream(&mut report, "a TCP socket the other way", from, to);
     check_limits(&mut report);
     check_datagrams(&mut report);
+    check_errors(&mut report);
     check_large_datagrams(&mut report);
     check_signal(&mut report);
     report.finish()

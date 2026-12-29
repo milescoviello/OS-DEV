@@ -1,3 +1,4 @@
+mod addresses;
 mod answers;
 mod changes;
 mod cold;
@@ -13,6 +14,7 @@ mod splices;
 mod terminals;
 mod watchers;
 
+pub use addresses::lxbind;
 pub use answers::lxanswers;
 pub use changes::*;
 pub use cold::lxcold;

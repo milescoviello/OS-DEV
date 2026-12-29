@@ -5,12 +5,13 @@ use core::sync::atomic::{AtomicBool, AtomicU64, Ordering::Relaxed};
 use net::tcp::Read;
 
 use super::kinds::{Caller, FAILED, Kind, Outcome, Refusal, Step};
-use super::sockets::{self, Place};
+use super::sockets;
 use super::{Open, epoll, get};
 use crate::ipc::mailbox::Message;
 use crate::ipc::socket;
 use crate::lock::with_interrupts;
-use crate::net::datagrams::{Datagram, Line};
+use crate::net::Place;
+use crate::net::datagrams::{Datagram, Inbox, Line};
 use crate::net::stream::Stream;
 use crate::net::{datagrams, sockets as streams};
 use crate::processes::Process;
@@ -31,7 +32,7 @@ pub static LOGS_NETWORK: AtomicBool = AtomicBool::new(false);
 /// which would then never be closed.
 #[derive(Clone, Copy)]
 pub enum Slow {
-    Datagrams { line: Line, to: Option<Place> },
+    Datagrams { inbox: Inbox, to: Option<Place> },
     Stream(c_int),
     Accepted(Stream),
 }
@@ -48,17 +49,17 @@ impl Patience {
         if self.wait == Wait::GiveUp { 0 } else { self.limit_ms.unwrap_or(usual) }
     }
 
-    fn datagram(self, line: Line, stays: bool) -> Result<Datagram, Refusal> {
+    fn datagram(self, inbox: Inbox, stays: bool) -> Result<Datagram, Refusal> {
         let is_usual = self.wait != Wait::GiveUp && self.limit_ms.is_none();
         let or = if is_usual { Refusal::Failed } else { Refusal::TryAgain };
-        datagrams::take(line, self.ms(DATAGRAM_WAIT_MS), stays).ok_or(or)
+        datagrams::take(inbox, self.ms(DATAGRAM_WAIT_MS), stays).ok_or(or)
     }
 }
 
 impl Slow {
     fn read(self, by: Patience, stays: bool, out: &mut [u8]) -> Outcome {
         match self {
-            Self::Datagrams { line, .. } => by.datagram(line, stays).map(|datagram| {
+            Self::Datagrams { inbox, .. } => by.datagram(inbox, stays).map(|datagram| {
                 let len = datagram.data.len().min(out.len());
                 out[..len].copy_from_slice(&datagram.data[..len]);
                 len
@@ -74,7 +75,7 @@ impl Slow {
 
     fn write(self, wait: Wait, data: &[u8]) -> Outcome {
         match self {
-            Self::Datagrams { line, to: Some(to) } => send_to(line, to, data),
+            Self::Datagrams { inbox, to: Some(to) } => send_to(inbox, to, data),
             Self::Datagrams { to: None, .. } => Err(Refusal::Failed),
             Self::Stream(socket) => streams::send(socket, data, wait),
             Self::Accepted(stream) => streams::send_on(stream, data, wait),
@@ -82,8 +83,8 @@ impl Slow {
     }
 }
 
-pub fn send_to(line: Line, (address, to_port): Place, data: &[u8]) -> Outcome {
-    let send = || match line {
+pub fn send_to(from: Inbox, (address, to_port): Place, data: &[u8]) -> Outcome {
+    let send = || match from.line {
         Line::Port(port) => datagrams::send(address, to_port, port, data),
         Line::Echo(id) => datagrams::send_echo(address, id, data),
     };
@@ -227,14 +228,14 @@ pub fn receive_datagram(number: c_int, waits: bool, stays: bool) -> Result<Datag
     const UNTIL_BOUND_MS: u64 = 50;
     let mut found = None;
     let attempt = |open: &Open, _: Caller, _| match &open.kind {
-        Kind::Socket(socket) => socket.line().map_or(Step::LookAgain { after_ms: UNTIL_BOUND_MS }, |line| {
-            Step::Slow(Slow::Datagrams { line, to: None })
+        Kind::Socket(socket) => socket.inbox().map_or(Step::LookAgain { after_ms: UNTIL_BOUND_MS }, |inbox| {
+            Step::Slow(Slow::Datagrams { inbox, to: None })
         }),
         _ => FAILED,
     };
     let slow = |slow, by: Patience| {
-        let Slow::Datagrams { line, .. } = slow else { return Err(Refusal::Failed) };
-        let datagram = by.datagram(line, stays)?;
+        let Slow::Datagrams { inbox, .. } = slow else { return Err(Refusal::Failed) };
+        let datagram = by.datagram(inbox, stays)?;
         let len = datagram.data.len();
         found = Some(datagram);
         Ok(len)

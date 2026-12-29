@@ -1,10 +1,10 @@
 use alloc::vec::Vec;
 
 use net::Address;
-use net::wire::Frame;
+use net::wire::{Frame, Packet};
 
 use super::neighbours::route_to;
-use super::{Network, copy, is_called_away, push_newest, random_number, wait, wait_unless, with};
+use super::{Network, Place, copy, is_called_away, push_newest, random_number, wait, wait_unless, with};
 
 const MOST: usize = 256;
 const KEPT_MS: u64 = 5000;
@@ -16,9 +16,30 @@ pub enum Line {
     Echo(u16),
 }
 
-impl From<u16> for Line {
+#[derive(Clone, Copy, Debug)]
+pub struct Inbox {
+    pub line: Line,
+    pub at: Address,
+    pub peer: Option<Place>,
+}
+
+impl From<Line> for Inbox {
+    fn from(line: Line) -> Self {
+        Self { line, at: Address::NONE, peer: None }
+    }
+}
+
+impl From<u16> for Inbox {
     fn from(port: u16) -> Self {
-        Self::Port(port)
+        Line::Port(port).into()
+    }
+}
+
+impl Inbox {
+    fn takes(&self, datagram: &Datagram) -> bool {
+        let is_echo = matches!(self.line, Line::Echo(_));
+        let is_from = |(peer, port)| peer == datagram.from && (is_echo || port == datagram.from_port);
+        self.line == datagram.line && self.at.takes_in(datagram.to) && self.peer.is_none_or(is_from)
     }
 }
 
@@ -27,21 +48,23 @@ pub struct Datagram {
     pub from: Address,
     pub from_port: u16,
     pub data: Vec<u8>,
-    to: Line,
+    to: Address,
+    line: Line,
     at: u64,
 }
 
 impl Network {
-    pub fn keep_datagram(&mut self, from: Address, from_port: u16, to: Line, data: &[u8], now: u64) {
+    pub fn keep_datagram(&mut self, packet: &Packet, from_port: u16, line: Line, data: &[u8], now: u64) {
         self.datagrams.retain(|datagram| now - datagram.at < KEPT_MS);
         if let Some(data) = copy(data) {
-            push_newest(&mut self.datagrams, MOST, Datagram { from, from_port, data, to, at: now });
+            let Packet { from, to, .. } = *packet;
+            push_newest(&mut self.datagrams, MOST, Datagram { from, from_port, data, to, line, at: now });
         }
     }
 
-    pub fn take_datagram(&mut self, line: impl Into<Line>) -> Option<Datagram> {
-        let line = line.into();
-        let place = self.datagrams.iter().position(|datagram| datagram.to == line)?;
+    pub fn take_datagram(&mut self, inbox: impl Into<Inbox>) -> Option<Datagram> {
+        let inbox = inbox.into();
+        let place = self.datagrams.iter().position(|datagram| inbox.takes(datagram))?;
         self.datagrams.remove(place)
     }
 }
@@ -66,22 +89,30 @@ pub fn send_echo(to: Address, id: u16, question: &[u8]) -> Option<()> {
     Some(())
 }
 
-pub fn receive(line: impl Into<Line>, most_ms: u64) -> Option<Datagram> {
-    take(line.into(), most_ms, false)
+pub fn receive(inbox: impl Into<Inbox>, most_ms: u64) -> Option<Datagram> {
+    take(inbox.into(), most_ms, false)
 }
 
-pub fn take(line: Line, most_ms: u64, stays: bool) -> Option<Datagram> {
+pub fn take(inbox: Inbox, most_ms: u64, stays: bool) -> Option<Datagram> {
     wait_unless(is_called_away, most_ms, |network, _| {
         if stays {
-            network.datagrams.iter().find(|datagram| datagram.to == line).cloned()
+            network.datagrams.iter().find(|datagram| inbox.takes(datagram)).cloned()
         } else {
-            network.take_datagram(line)
+            network.take_datagram(inbox)
         }
     })
 }
 
-pub fn next_len(line: Line) -> Option<usize> {
-    with(|network, _| network.datagrams.iter().find(|datagram| datagram.to == line).map(|next| next.data.len()))
+pub fn forget_all_but_from_the_peer(inbox: Inbox) {
+    let from_anyone = Inbox { peer: None, ..inbox };
+    with(|network, _| {
+        network.datagrams.retain(|datagram| inbox.takes(datagram) || !from_anyone.takes(datagram));
+    });
+}
+
+pub fn next_len(inbox: impl Into<Inbox>) -> Option<usize> {
+    let inbox = inbox.into();
+    with(|network, _| network.datagrams.iter().find(|datagram| inbox.takes(datagram)).map(|next| next.data.len()))
 }
 
 pub fn unused_port() -> u16 {
