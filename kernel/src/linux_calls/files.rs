@@ -599,6 +599,9 @@ fn open_as(a: &Arguments, directory: i32, name: &[u8], flags: u64, permissions: 
         }
         let is_refused = flags & DIRECTORY != 0 || flags & (CREATE | ONLY_NEW) == CREATE | ONLY_NEW;
         let opens_pipe = flags & ONLY_THE_PLACE == 0 && found.is_some_and(|found| found.is_pipe());
+        if is_new && !open_files::has_free_number() {
+            return Err(EMFILE);
+        }
         let number =
             if opens_pipe && !is_refused { open_pipe(&path, flags)? } else { open_path(&path, flags, itself, found)? };
         if let Some(terminal) = open_files::terminal_in_path(path.bytes()).filter(|_| flags & NOT_AS_OWN == 0) {

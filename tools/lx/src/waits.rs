@@ -92,6 +92,21 @@ pub fn futex_wait_until(place: usize, value: u32, time: Duration, is_real_time: 
     futex(place, WAIT_BITS | if is_real_time { OF_REAL_TIME } else { 0 }, value, Some(time))
 }
 
+pub fn futex_lock(place: usize, end: Option<Duration>) -> Result<i32, i32> {
+    const LOCK: c_int = 6;
+    futex(place, LOCK, 0, end)
+}
+
+pub fn futex_try_lock(place: usize) -> Result<i32, i32> {
+    const TRY_LOCK: c_int = 8;
+    futex(place, TRY_LOCK, 0, None)
+}
+
+pub fn futex_unlock(place: usize) -> Result<i32, i32> {
+    const UNLOCK: c_int = 7;
+    futex(place, UNLOCK, 0, None)
+}
+
 pub fn futex_wake(place: usize, most: u32) -> Result<i32, i32> {
     futex(place, 1, most, None)
 }

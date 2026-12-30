@@ -138,10 +138,30 @@ pub fn count_lock(change: c_int) {
     with_current((), |task| task.locks += change);
 }
 
+/// Linux has these besides the real-time policies. `Usual` is 0, which a new task is made of.
+#[repr(u8)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Share {
+    Usual = 0,
+    Batch = 3,
+    WhatIsLeft = 5,
+}
+
 impl Task {
+    fn weigh(&mut self) {
+        const OF_WHAT_IS_LEFT: u32 = 3;
+        let is_usual = self.share != Share::WhatIsLeft;
+        self.weight = if is_usual { WEIGHTS[(self.nice - NICE.start()) as usize] } else { OF_WHAT_IS_LEFT };
+    }
+
     pub fn set_nice(&mut self, nice: c_int) {
         self.nice = nice.clamp(*NICE.start(), *NICE.end());
-        self.weight = WEIGHTS[(self.nice - NICE.start()) as usize];
+        self.weigh();
+    }
+
+    fn take_share_of(&mut self, parent: &Self) {
+        self.share = parent.share;
+        self.set_nice(if parent.children_get_no_preference { parent.nice.max(0) } else { parent.nice });
     }
 }
 
@@ -158,6 +178,20 @@ pub unsafe fn set_nice_of(task: *mut Task, nice: c_int) {
     let _queue = queue::QUEUE.lock();
     // SAFETY: passed on to the caller, and others look at these fields under the same lock.
     unsafe { (*task).set_nice(nice) };
+}
+
+pub fn give_share(new: &mut Task) {
+    with_current((), |parent| new.take_share_of(parent));
+}
+
+/// # Safety
+/// As for `set_nice_of`.
+pub unsafe fn set_share_of(task: *mut Task, share: Share, children_get_no_preference: bool) {
+    let _queue = queue::QUEUE.lock();
+    // SAFETY: as in `set_nice_of`.
+    let task = unsafe { &mut *task };
+    (task.share, task.children_get_no_preference) = (share, children_get_no_preference);
+    task.weigh();
 }
 
 pub fn set_policy(policy: c_int, priority: c_int) -> c_int {

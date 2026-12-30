@@ -128,6 +128,43 @@ fn check_many(report: &mut Report) {
     report.check_eq(futex_wait_any(&[], None), Err(EINVAL), "...and not for none at all");
 }
 
+fn check_owned(report: &mut Report) {
+    const EDEADLK: i32 = 35;
+    const THREADS: u32 = 4;
+    const ROUNDS: u32 = 5000;
+    let word = AtomicU32::new(0);
+    let lock = place(&word);
+    let own = || thread_id().cast_unsigned();
+    let first = (futex_lock(lock, None), word.load(SeqCst) == own(), futex_lock(lock, None));
+    report.check_eq(first, (Ok(0), true, Err(EDEADLK)), "a lock knows its owner, who cannot take it twice");
+    let others = scope(|scope| {
+        let late = || futex_lock(lock, Some(now(REAL_TIME) + TIME_TO_WAIT));
+        scope.spawn(move || (futex_try_lock(lock), futex_unlock(lock), late())).join().ok()
+    });
+    report.check_eq(others, Some((Err(EAGAIN), Err(EPERM), Err(ETIMEDOUT))), "...nor can another thread, or free it");
+    report.check_eq((futex_unlock(lock), word.load(SeqCst)), (Ok(0), 0), "...until the owner does");
+    let mut count = 0;
+    let shared = (&raw mut count).expose_provenance();
+    scope(|scope| {
+        for _ in 0..THREADS {
+            scope.spawn(|| {
+                for _ in 0..ROUNDS {
+                    if word.compare_exchange(0, own(), SeqCst, SeqCst).is_err() {
+                        futex_lock(lock, None).expect("the lock");
+                    }
+                    let count = std::ptr::with_exposed_provenance_mut::<u32>(shared);
+                    // SAFETY: only the owner of the lock gets here, and the scope ends before `count` does.
+                    unsafe { count.write_volatile(count.read_volatile() + 1) };
+                    if word.compare_exchange(own(), 0, SeqCst, SeqCst).is_err() {
+                        futex_unlock(lock).expect("its own lock");
+                    }
+                }
+            });
+        }
+    });
+    report.check_eq((count, word.load(SeqCst)), (THREADS * ROUNDS, 0), "four threads take turns with it");
+}
+
 pub fn lxfutex(_: &[String]) -> i32 {
     let mut report = Report::new("LXFUTEX");
     let map = Map::anonymous(PAGE);
@@ -158,5 +195,6 @@ pub fn lxfutex(_: &[String]) -> i32 {
     check_moves(&mut report);
     check_changes(&mut report);
     check_many(&mut report);
+    check_owned(&mut report);
     report.finish()
 }

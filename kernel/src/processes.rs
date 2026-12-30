@@ -35,7 +35,7 @@ use crate::files::directory;
 use crate::lock::Lock;
 use crate::mappings::{Memory, Visit};
 use crate::signals;
-use crate::task::{self, Task};
+use crate::task::{self, Share, Task};
 use crate::timer;
 
 pub use activity::{activity, count_linux_call, count_transfer};
@@ -509,6 +509,25 @@ impl Process {
             unsafe {
                 if thread.is_none_or(|id| (*task).id == id) {
                     task::set_nice_of(task, nice);
+                }
+            }
+        }
+    }
+
+    pub fn share_of(self, thread: c_int) -> Option<(Share, bool)> {
+        self.with_tasks(|mut tasks| {
+            Iterator::find(&mut tasks, |task| task.id == thread)
+                .map(|task| (task.share, task.children_get_no_preference))
+        })
+    }
+
+    pub fn set_share_of(self, thread: c_int, share: Share, children_get_no_preference: bool) {
+        let _tasks_stay = TASKS_STAY.lock();
+        for task in self.tasks() {
+            // SAFETY: a task leaves the table before it is freed, and that takes the lock.
+            unsafe {
+                if (*task).id == thread {
+                    task::set_share_of(task, share, children_get_no_preference);
                 }
             }
         }
