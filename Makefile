@@ -655,6 +655,9 @@ loadeddisktest: $(KERNEL) $(DISK)
 efitest: $(KERNEL) $(DISK)
 	@tests/run-efi-netcon-test.sh
 
+bootmenutest: $(KERNEL) $(DISK)
+	@tests/run-boot-menu-tests.sh
+
 gdbstubtest: $(KERNEL)
 	@tests/run-gdbstub-test.sh
 
@@ -714,7 +717,7 @@ firefoxconsistencytest:
 
 HOST_SUITES := xkbtest ext2test programtest
 GUEST_SUITES := stackusagetest guestlogintest waylandtest browsertest gfxtest desktoptest httpdtest usbkbdtest lxinettest boottest featuretest kstacktest ustacktest wxtest smeptest smpthreadtest smpschedtest \
-	journalguesttest fatjournaltest netcontest gdbstubtest loadeddisktest nextkerneltest efitest rtl8139test virtionettest virtioblktest virtiorngtest \
+	journalguesttest fatjournaltest netcontest gdbstubtest loadeddisktest nextkerneltest efitest bootmenutest rtl8139test virtionettest virtioblktest virtiorngtest \
 	virtioconsoletest nvmetest floppytest parttest blockdevtest raidtest nodisktest ahcitest atapitest atalba48test idedmatest \
 	virtiogputest rendernodetest svgatest firstkeystest usbstoragetest ehcitest xhcitest usblatetest usbsecondtest usbroottest usbplugtest usbprogramstest virtualmachinetest sdcardtest laptoptest latenettest lockuptest busmastertest filesinusetest hdatest ipctest faultvaddrtest readerstest linuxabitest
 

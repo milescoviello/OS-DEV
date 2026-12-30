@@ -4,7 +4,7 @@
 osboot KERNEL [OPTION...]   OPTION replaces the one with the same name, and -NAME takes one away. With trial=120 the
                             machine restarts after 120 s, unless someone runs
 osboot --keep               in the new kernel. Then the boot loader starts its own kernel again.
-osboot --install KERNEL     A stick with the root on it starts this kernel from now on.
+osboot --install KERNEL     A stick with the root on it starts this kernel from now on. The boot loader checks its sum.
 osboot --rescue             Restarts the machine with the small system for repairs, once. The next start is as usual.
 osboot --watch              Restarts the machine when a login has not been possible for ten minutes. On a start from the
                             stick, the first time that it is possible keeps the kernel. The kernel's log of each start
@@ -12,7 +12,7 @@ osboot --watch              Restarts the machine when a login has not been possi
                             one when it crashed. The volume is the same after a restart as before it.
 reboot, poweroff            Restart the machine with its firmware, or turn it off.
 """
-import ctypes, os, shutil, socket, sys, time
+import ctypes, hashlib, os, shutil, socket, sys, time
 
 FILE_LOAD, REBOOT = 320, 169
 WITHOUT_FILES = 4
@@ -55,9 +55,21 @@ def keep():
             allow_starts(2)
 
 
+def write_sums(name, *files):
+    """The boot loader starts nothing whose sum is another one."""
+    lines = []
+    for file in files:
+        with open(f'/boot/{file}', 'rb') as content:
+            lines.append(f'{hashlib.file_digest(content, "sha256").hexdigest()}  {file}\n')
+    replace(f'/boot/{name}.sums', ''.join(lines).encode())
+
+
 def install(kernel):
     with open(kernel, 'rb') as file:
         replace(KERNEL, file.read())
+    write_sums('kernel32', 'kernel32.elf')
+    if os.path.exists('/boot/rescue.img') and not os.path.exists('/boot/rescue.sums'):
+        write_sums('rescue', 'rescue.elf', 'rescue.img')
     allow_starts(2)
 
 
