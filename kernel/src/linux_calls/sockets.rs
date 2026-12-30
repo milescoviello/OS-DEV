@@ -9,7 +9,7 @@ use super::files::{CLOSE_AT_EXEC, DO_NOT_WAIT};
 use super::local_sockets::{self, read_name, write_name_if_wanted};
 use super::permissions::check_can;
 use super::{Arguments, calls};
-use crate::descriptors::programs::{Sort, State, sort, waits};
+use crate::descriptors::programs::{Sort, State, is_only_a_place, sort, waits};
 use crate::descriptors::socket_programs::NoPlace;
 use crate::descriptors::{Refusal, socket_programs as own, transfer};
 use crate::ipc::mailbox::{self, Message};
@@ -78,8 +78,22 @@ fn family(a: &Arguments) -> Result<u16, Errno> {
     a.read(1).map(u16::from_le_bytes)
 }
 
+/// An address of another kind than the socket is refused before it is looked at any further.
+fn check_address(a: &Arguments) -> Result<(), Errno> {
+    const LONGEST: usize = 128;
+    state(a.int(0))?;
+    let (own, len) = (own::family(a.int(0)).ok_or(EBADF)?, a.int(2));
+    let least = if own == c_int::from(INTERNET) { INTERNET_SIZE as usize } else { size_of::<u16>() };
+    if !usize::try_from(len).is_ok_and(|len| (least..=LONGEST).contains(&len)) {
+        return Err(EINVAL);
+    }
+    let family = family(a)?;
+    if c_int::from(family) == own || family == NO_FAMILY { Ok(()) } else { Err(EAFNOSUPPORT) }
+}
+
 fn bind(a: &Arguments) -> Result<(), Errno> {
     const FOR_ROOT: core::ops::Range<u16> = 1..1024;
+    check_address(a)?;
     match family(a)? {
         INTERNET if FOR_ROOT.contains(&place(a.read(1)?).1) && !identity::can(a.process()?, UseFirstPorts) => {
             Err(EACCES)
@@ -101,6 +115,7 @@ fn destination((address, port): Place) -> Place {
 }
 
 fn connect(a: &Arguments) -> Result<(), Errno> {
+    check_address(a)?;
     match family(a)? {
         INTERNET => own::connect(a.int(0), destination(place(a.read(1)?))).map_err(|error| {
             if !matches!(error, EINPROGRESS | EALREADY) {
@@ -118,6 +133,7 @@ fn connect(a: &Arguments) -> Result<(), Errno> {
 fn state(number: c_int) -> Result<State, Errno> {
     match sort(number) {
         Some(Sort::Socket(state)) => Ok(state),
+        Some(_) if is_only_a_place(number) => Err(EBADF),
         Some(_) => Err(ENOTSOCK),
         None => Err(EBADF),
     }

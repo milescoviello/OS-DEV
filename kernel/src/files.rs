@@ -221,7 +221,7 @@ impl Status {
         self.mode & Self::KIND == 0x4000
     }
 
-    fn is_file(&self) -> bool {
+    pub fn is_file(&self) -> bool {
         self.mode & Self::KIND == 0x8000
     }
 

@@ -115,7 +115,7 @@ impl RegularFile {
         &self.path
     }
 
-    fn status(&self) -> Option<Status> {
+    pub fn status(&self) -> Option<Status> {
         files::status(self.path.bytes(), true).ok().map(|(status, _)| status)
     }
 

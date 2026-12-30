@@ -99,6 +99,9 @@ fn bind_to_any_name(number: c_int) -> Result<(), Errno> {
 
 pub fn bind(a: &Arguments) -> Result<(), Errno> {
     let process = a.process()?;
+    if own::own_name(a.int(0)).is_some() {
+        return Err(EINVAL);
+    }
     if a.len(2) == FAMILY.len() {
         return bind_to_any_name(a.int(0));
     }

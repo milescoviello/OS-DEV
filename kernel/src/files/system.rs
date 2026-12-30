@@ -378,6 +378,13 @@ fn answer_key(key: Option<&u8>) {
     }
 }
 
+fn takes_data(name: &[u8]) -> bool {
+    const OF_KERNEL: [&[u8]; 8] =
+        [b"profile", b"fw", b"sysrq-trigger", b"trial", b"wifi", b"volume", b"screen", b"sys/vm/drop_caches"];
+    let is_of_process = || process::split(name).is_some_and(|(_, file)| matches!(file, b"ctl" | b"oom_score_adj"));
+    OF_KERNEL.contains(&name) || is_of_process()
+}
+
 fn write_kernel(name: &[u8], data: &[u8]) -> Option<()> {
     match name {
         b"profile" => profile::control(first_word(data)),
@@ -500,6 +507,7 @@ impl FileSystem for System {
                 ..status
             })
         };
+        let rights = if path.strip_prefix(b"/proc/").is_some_and(takes_data) { 0o644 } else { 0o444 };
         Ok(match find(path).ok_or(Error::Failed)? {
             Node::Directory if let Some(name) = without_last_slash(path).strip_prefix(b"/proc/") => {
                 let whose = process::of_directory(name).map(|id| (id, 0o555));
@@ -523,8 +531,8 @@ impl FileSystem for System {
             Node::Tree { is_setting: true, .. } => Status::new(Kind::File, 0o644),
             Node::Process(id, b"mem") => owned(id, Status::new(Kind::File, 0o600)),
             Node::Process(id, file) if process::is_private(file) => owned(id, Status::new(Kind::File, 0o400)),
-            Node::Process(id, _) => owned(id, Status::new(Kind::File, 0o444)),
-            Node::Kernel(_) | Node::Hardware(_) | Node::Tree { .. } => Status::new(Kind::File, 0o444),
+            Node::Process(id, _) => owned(id, Status::new(Kind::File, rights)),
+            Node::Kernel(_) | Node::Hardware(_) | Node::Tree { .. } => Status::new(Kind::File, rights),
         })
     }
 

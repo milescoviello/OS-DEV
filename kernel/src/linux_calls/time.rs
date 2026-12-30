@@ -105,6 +105,21 @@ fn now(process: Process, clock: i32) -> Result<Time, Errno> {
     }
 }
 
+fn resolution(a: &Arguments) -> Result<(), Errno> {
+    now(a.process()?, a.int(0))?;
+    a.write_if_wanted(1, [0, timer::resolution_ns().cast_signed()])
+}
+
+fn sleep_on(a: &Arguments) -> Result<(), Errno> {
+    let clock = a.int(0);
+    now(a.process()?, clock)?;
+    // Time on these passes only while the program runs.
+    if matches!(clock, 2 | 3) || clock < 0 {
+        return Err(EOPNOTSUPP);
+    }
+    sleep(a, clock, a.flag(1, 1), 2)
+}
+
 fn sleep(a: &Arguments, clock: i32, is_absolute: bool, times_at: usize) -> Result<(), Errno> {
     let end = end_of_wait(a.read::<Time>(times_at)?, is_absolute, clock == REAL_TIME)?;
     while !end.is_over() {
@@ -243,8 +258,8 @@ calls! {
     settimeofday 164 |a| => { check_can(a.process()?, SetClock)?; if a.has(0) { set_clock(REAL_TIME, a.read::<Time>(0)?)? } };
     clock_settime 227 |a| => { check_can(a.process()?, SetClock)?; set_clock(a.int(0), a.read::<Time>(1)?)? };
     clock_gettime 228 |a| => a.write(1, now(a.process()?, a.int(0))?)?;
-    clock_getres 229 |a| => a.write_if_wanted(1, [0, timer::resolution_ns().cast_signed()])?;
-    clock_nanosleep 230 waits |a| => sleep(a, a.int(0), a.flag(1, 1), 2)?;
+    clock_getres 229 |a| => resolution(a)?;
+    clock_nanosleep 230 waits |a| => sleep_on(a)?;
     timerfd_create 283 |a| => new_timer(a)?;
     timerfd_settime 286 |a| => set_timer(a)?;
     timerfd_gettime 287 |a| => show_timer(a)?;

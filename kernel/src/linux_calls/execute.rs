@@ -83,7 +83,11 @@ fn execute(a: &mut Arguments, path: Path, arguments_at: usize) -> Result<(), Err
     let process = a.process()?;
     let who = identity::of(process);
     check(&who, &Status::of_path(path.bytes(), true)?, RUN)?;
-    let (arguments, variables) = (texts(a.word(arguments_at))?, texts(a.word(arguments_at + 1))?);
+    let (mut arguments, variables) = (texts(a.word(arguments_at))?, texts(a.word(arguments_at + 1))?);
+    // Programs take the first one for their name, whether it is there or not.
+    if arguments.is_empty() {
+        arguments.push(Vec::new());
+    }
     let (program, arguments) = follow_scripts(process, path.clone(), arguments)?;
     let program = if paths::is_made_by_the_kernel(program.bytes()) { program } else { paths::without_links(program)? };
     let status = Status::of_path(program.bytes(), true)?;

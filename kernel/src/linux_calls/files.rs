@@ -41,6 +41,10 @@ const WITHOUT_NAME: u64 = 0o20_000_000;
 pub const CLOSE_AT_EXEC: u64 = 0o2_000_000;
 
 fn status(path: &Path, follows: bool) -> Result<Status, Errno> {
+    let own = |process: Process| paths::own_descriptor(process.id(), path.bytes()).filter(|(_, rest)| rest.is_empty());
+    if follows && let Some((number, _)) = Process::current().and_then(own) {
+        return Status::of_open(number).map_err(|_| ENOENT);
+    }
     if follows {
         Status::of_path(paths::as_followed(path.clone())?.bytes(), true)
     } else {
@@ -142,7 +146,7 @@ fn make_link(a: &Arguments, link: &Path) -> Result<(), Errno> {
 fn check_access(a: &Arguments, status: &Status, wanted: u64, flags: u64) -> Result<(), Errno> {
     const ALL: u64 = 7;
     const AS_IT_ACTS: u64 = 0x200;
-    if wanted & !ALL != 0 {
+    if wanted & !ALL != 0 || flags & !(AS_IT_ACTS | NO_FOLLOW | EMPTY_NAME) != 0 {
         return Err(EINVAL);
     }
     let who = identity::of(a.process()?);
@@ -394,8 +398,12 @@ fn check_open(process: Process, path: &Path, flags: u64) -> Result<(), Errno> {
     if flags & ONLY_THE_PLACE != 0 || identity::can(process, IgnorePermissions) && !changes {
         return Ok(());
     }
-    if status(path, true).is_err() {
-        return if flags & CREATE != 0 { check_new(process, path) } else { status(path, true).map(|_| ()) };
+    let status = match status(path, true) {
+        Err(_) if flags & CREATE != 0 => return check_new(process, path),
+        status => status?,
+    };
+    if changes && paths::is_made_by_the_kernel(path.bytes()) && status.is_regular() && !status.can_be_written() {
+        return Err(EACCES);
     }
     if changes && path.bytes().strip_prefix(b"/dev/").is_some_and(blocks::is_name) {
         return Err(EPERM);
@@ -430,6 +438,7 @@ fn open_path(path: &Path, flags: u64, itself: Option<Status>, found: Option<Stat
     }
     open_files::open(path.as_c(), own_flags(flags)).ok_or_else(|| match status(path, true) {
         Ok(_) if path.bytes() == b"/dev/dsp" => EBUSY,
+        Ok(_) if open_files::has_free_number() => EACCES,
         Ok(_) => EMFILE,
         Err(_) => ENOENT,
     })

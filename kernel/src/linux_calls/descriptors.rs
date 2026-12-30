@@ -151,7 +151,7 @@ fn close(a: &Arguments) -> Result<(), Errno> {
 }
 
 fn duplicate_to(a: &Arguments) -> Result<c_int, Errno> {
-    if a.int(0) == a.int(1) {
+    if a.int(0) == a.int(1) || a.word(2) as u32 & !(CLOSE_AT_EXEC as u32) != 0 {
         return Err(EINVAL);
     }
     open_files::dup3(a.int(0), a.int(1), a.flag(2, CLOSE_AT_EXEC)).ok_or(EBADF)

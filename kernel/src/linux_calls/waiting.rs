@@ -4,6 +4,7 @@ use core::ffi::c_int;
 use core::sync::atomic::{AtomicBool, Ordering::Relaxed};
 
 use super::errors::*;
+use super::files::CLOSE_AT_EXEC;
 use super::signals::with_mask;
 use super::time::{Time, end_of_wait};
 use super::{Arguments, calls};
@@ -12,7 +13,7 @@ use crate::descriptors::{TO_READ, listing, programs as open_files};
 use crate::timer::Deadline;
 use crate::wait::is_interrupted;
 use crate::{log, task, user};
-use abi::epoll_event;
+use abi::{EPOLL_CTL_DEL, epoll_event};
 
 pub static LOGS_POLLS: AtomicBool = AtomicBool::new(false);
 
@@ -90,8 +91,11 @@ fn write_event(address: u64, event: &epoll_event) {
 fn wait_for_events(a: &Arguments, end: Option<Deadline>) -> Result<usize, Errno> {
     const MOST: usize = 1024;
     const SIZE: usize = 12;
-    let most = usize::try_from(a.signed(2)).ok().filter(|&most| most > 0).ok_or(EINVAL)?.min(MOST);
+    let most = usize::try_from(a.int(2)).ok().filter(|&most| most > 0).ok_or(EINVAL)?.min(MOST);
     a.can_fill(1, most * SIZE)?;
+    if !open_files::is_epoll(a.int(0)).ok_or(EBADF)? {
+        return Err(EINVAL);
+    }
     let process = a.process()?;
     let mut events = Vec::new();
     events.try_reserve_exact(most).map_err(|_| ENOMEM)?;
@@ -107,14 +111,18 @@ fn wait_for_events(a: &Arguments, end: Option<Deadline>) -> Result<usize, Errno>
 }
 
 fn change_epoll(a: &Arguments) -> Result<c_int, Errno> {
-    let [events, low, high] = if a.has(3) { a.read::<[c_int; 3]>(3)? } else { [0; 3] }.map(c_int::cast_unsigned);
+    let removes = a.int(1).cast_unsigned() == EPOLL_CTL_DEL;
+    let [events, low, high] = if removes { [0; 3] } else { a.read::<[c_int; 3]>(3)? }.map(c_int::cast_unsigned);
     let data = u64::from(high) << 32 | u64::from(low);
     Errno::from_linux(open_files::change_epoll(a.int(0), a.int(1), a.int(2), events, data))
 }
 
 fn new_epoll(a: &Arguments) -> Result<c_int, Errno> {
+    if a.word(0) & !CLOSE_AT_EXEC != 0 {
+        return Err(EINVAL);
+    }
     let number = open_files::new_epoll().ok_or(EMFILE)?;
-    if a.flag(0, super::files::CLOSE_AT_EXEC) {
+    if a.flag(0, CLOSE_AT_EXEC) {
         open_files::set_ends_at_exec(number, true);
     }
     Ok(number)
