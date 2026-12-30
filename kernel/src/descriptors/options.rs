@@ -1,6 +1,8 @@
 use core::ffi::c_int;
 use core::sync::atomic::{AtomicU32, Ordering::Relaxed};
 
+use net::tcp::{Close, ROOM_TO_RECEIVE, ROOM_TO_SEND, Rooms};
+
 use super::sockets::Socket;
 use crate::log;
 use crate::processes::{Process, identity};
@@ -78,11 +80,19 @@ pub struct Options {
     send_buffer: Option<c_int>,
     receive_buffer: Option<c_int>,
     waits_ms: [u64; 2],
+    lingers_s: Option<c_int>,
 }
 
 impl Default for Options {
     fn default() -> Self {
-        Self { kept: USUALLY_KEPT, flags: 0, send_buffer: None, receive_buffer: None, waits_ms: [0; 2] }
+        Self {
+            kept: USUALLY_KEPT,
+            flags: 0,
+            send_buffer: None,
+            receive_buffer: None,
+            waits_ms: [0; 2],
+            lingers_s: None,
+        }
     }
 }
 
@@ -117,6 +127,16 @@ fn wait_ms(value: &[u8]) -> Result<u64, c_int> {
 }
 
 impl Options {
+    /// To linger for no time at all is how a program asks for a reset.
+    pub fn way_to_close(&self) -> Close {
+        if self.lingers_s == Some(0) { Close::AtOnce } else { Close::AfterSending }
+    }
+
+    fn rooms(&self) -> Rooms {
+        let bytes = |size: Option<c_int>| size.and_then(|size| usize::try_from(size).ok());
+        Rooms { to_send: bytes(self.send_buffer), to_receive: bytes(self.receive_buffer) }
+    }
+
     fn shares_ports(&self) -> bool {
         const REUSE_ADDRESS: c_int = 2;
         const REUSE_PORT: c_int = 15;
@@ -134,6 +154,14 @@ impl Options {
 }
 
 impl Socket {
+    pub fn take_rooms_of(&self, server: &Self) {
+        let theirs = *server.options.lock();
+        let mut own = self.options.lock();
+        (own.send_buffer, own.receive_buffer) = (theirs.send_buffer, theirs.receive_buffer);
+        drop(own);
+        self.limit(theirs.rooms());
+    }
+
     pub fn shares_ports(&self) -> bool {
         self.options.lock().shares_ports()
     }
@@ -152,13 +180,16 @@ impl Socket {
         let room = self.room() as c_int;
         let one = match (level, option) {
             (SOCKET, TYPE) => self.type_number(),
-            (SOCKET, ERROR) | (IP, TYPE_OF_SERVICE) => 0,
+            (SOCKET, ERROR) => self.take_error(),
+            (IP, TYPE_OF_SERVICE) => 0,
             (SOCKET, PROTOCOL) => self.protocol_number(),
             (SOCKET, SEND_BUFFER) => options.send_buffer.unwrap_or(room),
             (SOCKET, RECEIVE_BUFFER) => options.receive_buffer.unwrap_or(room),
             (SOCKET, PEER) => self.program_of_peer().unwrap_or(0).max(0),
             (SOCKET, LEAST_TO_RECEIVE | LEAST_TO_SEND) => 1,
-            (SOCKET, LINGER) => 0,
+            (SOCKET, LINGER) => {
+                return Ok([options.lingers_s.is_some().into(), options.lingers_s.unwrap_or(0), 0, 0]);
+            }
             (SOCKET, RECEIVE_TIMEOUT | SEND_TIMEOUT) => {
                 let ms = options.waits_ms[usize::from(option == SEND_TIMEOUT)];
                 let [seconds, us] = [ms / 1000, ms % 1000 * 1000];
@@ -208,15 +239,27 @@ impl Socket {
                 if wanted < 0 {
                     return Err(ERR_INVALID);
                 }
-                let size = wanted.wrapping_mul(2).max(SMALLEST_BUFFER).min(self.room() as c_int);
+                let sends = option == SEND_BUFFER;
+                let most = match self.protocol_number() {
+                    TCP if sends => ROOM_TO_SEND,
+                    TCP => ROOM_TO_RECEIVE,
+                    _ => self.room(),
+                };
+                let size = wanted.saturating_mul(2).max(SMALLEST_BUFFER).min(most as c_int);
                 let mut options = self.options.lock();
-                let place = if option == SEND_BUFFER { &mut options.send_buffer } else { &mut options.receive_buffer };
-                *place = Some(size);
+                *(if sends { &mut options.send_buffer } else { &mut options.receive_buffer }) = Some(size);
+                let rooms = options.rooms();
+                drop(options);
+                self.limit(rooms);
             }
             (SOCKET, RECEIVE_TIMEOUT | SEND_TIMEOUT) => {
                 self.options.lock().waits_ms[usize::from(option == SEND_TIMEOUT)] = wait_ms(bytes)?;
             }
-            (SOCKET, LINGER) => {}
+            (SOCKET, LINGER) => {
+                let numbers = bytes.as_chunks().0.first_chunk().ok_or(ERR_INVALID)?;
+                let [is_on, seconds] = numbers.map(c_int::from_ne_bytes);
+                self.options.lock().lingers_s = (is_on != 0).then_some(seconds);
+            }
             // Nothing comes to a netlink socket that its program did not ask for, so there is nothing to filter.
             (SOCKET, FILTER | NO_FILTER) if self.is_netlink() => {}
             (IP, TYPE_OF_SERVICE | TIME_TO_LIVE | PATH_MTU) => {}

@@ -1,12 +1,14 @@
+use alloc::format;
 use alloc::sync::Arc;
 use alloc::vec::Vec;
 use core::ffi::c_int;
+use core::sync::atomic::{AtomicU32, Ordering::Relaxed};
 
 use super::errors::*;
 use super::permissions::{check_new, check_path, own_new};
 use super::status::Status;
 use super::{Arguments, paths};
-use crate::descriptors::socket_programs as own;
+use crate::descriptors::{Refusal, socket_programs as own};
 use crate::files::{self, Path};
 use crate::ipc::mailbox::Name;
 use crate::ipc::socket;
@@ -81,8 +83,25 @@ pub fn write_name_if_wanted(a: &Arguments, at: usize, name: Option<&Name>) -> Re
     a.write(at + 1, write_name(a.word(at), room, name)?)
 }
 
+/// Linux chooses the name when a program gives none but the family.
+fn bind_to_any_name(number: c_int) -> Result<(), Errno> {
+    const NAMES: u32 = 1 << 20;
+    static NEXT: AtomicU32 = AtomicU32::new(0);
+    for _ in 0..NAMES {
+        let name = format!("\0{:05x}", NEXT.fetch_add(1, Relaxed) % NAMES);
+        match own::bind_local(number, &shared(name.as_bytes())?) {
+            Err(Refusal::IsTaken) => {}
+            result => return Ok(result?),
+        }
+    }
+    Err(ENOSPC)
+}
+
 pub fn bind(a: &Arguments) -> Result<(), Errno> {
     let process = a.process()?;
+    if a.len(2) == FAMILY.len() {
+        return bind_to_any_name(a.int(0));
+    }
     let name = read_name(process, a.word(1), a.len(2))?;
     if let Some(path) = &name.path {
         check_new(process, path)?;

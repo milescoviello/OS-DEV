@@ -1,5 +1,4 @@
 use std::hint::black_box;
-use std::os::raw::{c_int, c_void};
 use std::sync::atomic::{AtomicU64, Ordering::Relaxed};
 use std::thread::scope;
 
@@ -11,10 +10,6 @@ use crate::report::Report;
 const LEN: usize = 64 * MIB;
 const WORDS: usize = PAGE / 8;
 const NOT_NEEDED: i32 = 4;
-
-unsafe extern "C" {
-    fn mremap(start: *mut c_void, old: usize, new: usize, flags: c_int, ...) -> *mut c_void;
-}
 
 fn word(at: usize) -> u64 {
     (at as u64 + 1).wrapping_mul(0x9E37_79B9_7F4A_7C15)
@@ -69,18 +64,13 @@ fn check_fork(report: &mut Report) {
 }
 
 fn check_move(report: &mut Report) {
-    const MAY_MOVE: c_int = 1;
     let len = 20 * MIB + 3 * PAGE;
     let map = filled(len);
     let _behind = Map::anonymous(PAGE);
-    let start = map.forget();
-    // SAFETY: the mapping belongs to nobody else, and its old place is not used again.
-    let new = unsafe { mremap(start as *mut c_void, len, 70 * MIB, MAY_MOVE) };
-    let place = new.cast::<u64>();
-    // SAFETY: the new mapping has all these words.
-    let read = |at: usize| unsafe { place.add(at).read_volatile() };
-    let is_moved = new.addr() != usize::MAX && (0..len / 8).all(|at| read(at) == word(at));
-    report.check(is_moved && (len / 8..70 * MIB / 8).step_by(100).all(|at| read(at) == 0), "it grows and moves");
+    let map = map.resize(70 * MIB).expect("mremap");
+    let is_moved = (0..len / 8).all(|at| map.get::<u64>(at * 8) == word(at));
+    let is_empty = (len / 8..70 * MIB / 8).step_by(100).all(|at| map.get::<u64>(at * 8) == 0);
+    report.check(is_moved && is_empty, "it grows and moves");
 }
 
 fn check_threads(report: &mut Report) {

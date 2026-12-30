@@ -22,6 +22,7 @@ pub enum Answer {
 
 pub struct Receiver {
     next: Sequence,
+    most_room: usize,
     room: usize,
     told_end: Sequence,
     ready: VecDeque<u8>,
@@ -36,6 +37,7 @@ impl Receiver {
     pub fn new(next: Sequence, room: usize) -> Self {
         Self {
             next,
+            most_room: room,
             room,
             told_end: next,
             ready: VecDeque::new(),
@@ -63,21 +65,37 @@ impl Receiver {
         self.is_stopped = true;
     }
 
+    pub fn is_stopped(&self) -> bool {
+        self.is_stopped
+    }
+
+    pub fn brings_news(&self, segment: &Segment) -> bool {
+        !segment.data.is_empty() && segment.sequence.plus(segment.data.len()).is_after(self.next)
+    }
+
     pub fn has_no_more(&self) -> bool {
         self.is_finished || self.is_stopped
     }
 
-    pub fn window(&self) -> usize {
-        self.room - self.ready.len()
+    fn told(&self) -> usize {
+        usize::try_from(self.told_end.since(self.next)).unwrap_or(0)
     }
 
-    pub fn note_told(&mut self) {
-        self.told_end = self.next.plus(self.window());
+    /// What a peer was promised stays free for it, also when a program asks for less room afterwards (RFC 9293, 3.8.6).
+    pub fn window(&self) -> usize {
+        self.room.saturating_sub(self.ready.len()).max(self.told())
+    }
+
+    pub fn limit(&mut self, bytes: usize) {
+        self.room = self.most_room.min(bytes);
+    }
+
+    pub fn note_told(&mut self, most: usize) {
+        self.told_end = self.next.plus(self.window().min(most));
     }
 
     pub fn has_much_more_room(&self) -> bool {
-        let told = usize::try_from(self.told_end.since(self.next)).unwrap_or(0);
-        self.window() >= LARGEST_PART_OF_PEER.max(2 * told)
+        self.window() >= LARGEST_PART_OF_PEER.max(2 * self.told())
     }
 
     pub fn ranges(&self) -> Ranges {

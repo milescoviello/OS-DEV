@@ -199,8 +199,10 @@ pub fn mprotect(start: u64, len: u64, protection: c_int) -> c_int {
 
 pub fn msync(start: u64, len: u64) -> c_int {
     status(own(|process| {
-        space(process).write_back(&Tables::of(process), &(start..start.saturating_add(len)));
-        Some(())
+        let range = start..start.checked_add(len)?.checked_next_multiple_of(PAGE)?;
+        let space = space(process);
+        space.write_back(&Tables::of(process), &range);
+        space.ranges.is_covered(&range).then_some(())
     }))
 }
 

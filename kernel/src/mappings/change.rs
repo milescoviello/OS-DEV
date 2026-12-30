@@ -229,7 +229,7 @@ pub fn resize(process: Process, start: u64, old_len: u64, new_len: u64, may_move
     let mut space = space(process);
     let mapping = space.ranges.find(start).filter(|mapping| mapping.start == start && old.end <= mapping.end)?.clone();
     let is_fixed = mapping.is_sealed || mapping.is_watched || mapping.is_locked;
-    if is_fixed || matches!(mapping.content, Content::File { .. } | Content::HugeZeros) {
+    if is_fixed || matches!(mapping.content, Content::File { filled: Some(_), .. } | Content::HugeZeros) {
         return None;
     }
     if new_end <= old.end {

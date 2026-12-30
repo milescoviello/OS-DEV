@@ -86,7 +86,9 @@ pub fn accept(number: c_int) -> Result<c_int, Refusal> {
     server::announce(server.1);
     let stream = Stream::accept(server, MOST_MS).ok_or(Refusal::TryAgain)?;
     let place = stream.own_place().unwrap_or(server);
-    add_own(Kind::Socket(Socket::new(State::Accepted { stream, place })), true, false).ok_or(Refusal::Failed)
+    let accepted = Socket::new(State::Accepted { stream, place });
+    on_socket(number, |server| accepted.take_rooms_of(server));
+    add_own(Kind::Socket(accepted), true, false).ok_or(Refusal::Failed)
 }
 
 pub fn accept_local(number: c_int) -> Result<c_int, Refusal> {

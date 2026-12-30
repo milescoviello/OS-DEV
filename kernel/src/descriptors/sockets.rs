@@ -4,6 +4,7 @@ use alloc::vec::Vec;
 use core::ffi::c_int;
 use core::fmt::{self, Write};
 
+use net::tcp::{Close, Rooms};
 use net::{Address, netlink};
 
 use super::Open;
@@ -119,6 +120,22 @@ impl Socket {
             State::Accepted { .. } => 16,
             State::Netlink { .. } => 21,
             State::Mailbox { .. } => 22,
+        }
+    }
+
+    pub fn take_error(&self) -> c_int {
+        match self.state() {
+            State::Stream { socket, .. } => sockets::take_error(socket),
+            State::Accepted { stream, .. } => stream.take_failure().map_or(0, sockets::number) as c_int,
+            _ => 0,
+        }
+    }
+
+    pub fn limit(&self, rooms: Rooms) {
+        match self.state() {
+            State::Stream { socket, .. } => sockets::limit(socket, rooms),
+            State::Accepted { stream, .. } => stream.limit(rooms),
+            _ => {}
         }
     }
 
@@ -311,7 +328,7 @@ impl Socket {
 
     fn replace(&self, state: State) {
         let before = core::mem::replace(&mut *self.state.lock(), state);
-        before.close();
+        before.close(Close::AfterSending);
     }
 
     fn set_place(&self, new: Place) {
@@ -434,10 +451,10 @@ impl Socket {
 }
 
 impl State {
-    fn close(self) {
+    fn close(self, how: Close) {
         match self {
-            Self::Stream { socket, .. } => sockets::close(socket),
-            Self::Accepted { stream, .. } => stream.close(),
+            Self::Stream { socket, .. } => sockets::close(socket, how),
+            Self::Accepted { stream, .. } => stream.close_as(how),
             Self::Local { end: Some(end) } => {
                 socket::close(end);
             }
@@ -453,7 +470,8 @@ impl State {
 
 impl Drop for Socket {
     fn drop(&mut self) {
-        self.state().close();
+        let how = self.options.lock().way_to_close();
+        self.state().close(how);
     }
 }
 

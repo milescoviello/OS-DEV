@@ -12,10 +12,12 @@ use crate::files::watch;
 use crate::ipc::file_lock::{self, Owner, Place, READ_RANGE, Range, UNLOCK_RANGE, WRITE_RANGE};
 use crate::ipc::pipe::{self, NotResized};
 use crate::lock::with_interrupts;
+use crate::processes::limits::{self, Limit};
 use crate::{storage, user};
 use abi::{EFD_CLOEXEC, EFD_NONBLOCK, EFD_SEMAPHORE, flock};
 
 const DUPLICATE: c_int = 0;
+const DUPLICATE_UNTIL_EXEC: c_int = 1030;
 const FROM_HERE: c_int = 1;
 
 impl From<Refusal> for Errno {
@@ -26,6 +28,9 @@ impl From<Refusal> for Errno {
             Refusal::TryAgain => EAGAIN,
             Refusal::IsDirectory => EISDIR,
             Refusal::PeerIsGone => EPIPE,
+            Refusal::IsReset => ECONNRESET,
+            Refusal::TimedOut => ETIMEDOUT,
+            Refusal::Unreachable => ENETUNREACH,
             Refusal::HungUp => EIO,
             Refusal::Interrupted => EINTR,
             Refusal::StopsFirst => START_AGAIN,
@@ -316,6 +321,12 @@ fn control(a: &Arguments) -> Result<c_int, Errno> {
             open_files::set_owner(number, owner).ok_or(EBADF)?;
             Ok(0)
         }
+        DUPLICATE | DUPLICATE_UNTIL_EXEC => {
+            let most = limits::get(a.process()?, Limit::Files);
+            sort(number).ok_or(EBADF)?;
+            u64::try_from(a.int(2)).ok().filter(|&start| start < most).ok_or(EINVAL)?;
+            open_files::control(number, command, a.int(2).into()).ok_or(EMFILE)
+        }
         PIPE_SIZE => Ok(pipe::size(any_end(number)?) as c_int),
         SET_PIPE_SIZE => {
             let wanted = usize::try_from(a.int(2)).map_err(|_| EINVAL)?;
@@ -343,12 +354,12 @@ fn lock_file(a: &Arguments) -> Result<(), Errno> {
     Ok(file_lock::lock_file(file.place(), file.owner(), a.int(1))?)
 }
 
-fn send_file(a: &Arguments) -> Result<i64, Errno> {
+fn send_file(a: &Arguments) -> Result<usize, Errno> {
     let mut offset = if a.has(2) { Some(a.read::<u64>(2)?) } else { None };
-    let sent = open_files::send_file(a.int(0), a.int(1), offset.as_mut(), a.len(3)).ok_or(EBADF)?;
-    if sent < 0 {
-        return Err(EIO);
+    if offset.is_some_and(|offset| offset.cast_signed() < 0) {
+        return Err(EINVAL);
     }
+    let sent = open_files::send_file(a.int(0), a.int(1), offset.as_mut(), a.len(3)).ok_or(EBADF)??;
     if let Some(offset) = offset {
         a.write(2, offset)?;
     }
@@ -501,7 +512,7 @@ calls! {
     readv 19 |a| => read_parts(a, None)?;
     writev 20 |a| => write_parts(a, None)?;
     pipe 22 |a| => open_pipe(a, 0)?;
-    dup 32 |a| => open_files::control(a.int(0), DUPLICATE, 0).ok_or(EBADF)?;
+    dup 32 |a| => open_files::control(a.int(0), DUPLICATE, 0).ok_or_else(|| missing(a.int(0), EMFILE))?;
     dup2 33 |a| => open_files::dup2(a.int(0), a.int(1)).ok_or(EBADF)?;
     sendfile 40 |a| => send_file(a)?;
     fcntl 72 |a| => control(a)?;

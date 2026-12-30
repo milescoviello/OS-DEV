@@ -7,7 +7,7 @@ use std::time::Duration;
 
 use super::{MIB, PAGE};
 use crate::linux::Ending::Exit;
-use crate::linux::{Map, PRIVATE, READ, WRITE, in_child};
+use crate::linux::{EINVAL, ENOMEM, Map, PRIVATE, READ, WRITE, in_child};
 use crate::report::Report;
 
 /// A fork shares the pages for reading only. An mprotect must not make a shared page writable.
@@ -32,6 +32,11 @@ pub fn lxcowprot(_: &[String]) -> i32 {
     map.fill(0x5C);
     report.check_eq(map.protect(0, LEN, READ), Ok(0), "a written shared mapping becomes read-only");
     report.check_eq(map.sync(), Ok(0), "...and msync");
+    let refused = [map.sync_part(1, PAGE, 4), map.sync_part(0, PAGE, 5), map.sync_part(0, PAGE, 8)];
+    report.check_eq(refused, [Err(EINVAL); 3], "...which refuses a place inside a page and ways that it does not know");
+    let hole = Map::anonymous(3 * PAGE);
+    hole.cut(PAGE, PAGE).expect("munmap");
+    report.check_eq(hole.sync_part(0, 3 * PAGE, 1), Err(ENOMEM), "...and tells that a place is not mapped");
     drop(map);
     let bytes = fs::read(path).expect(path);
     report.check(bytes == [0x5C; LEN], "...still writes every page to the file");
