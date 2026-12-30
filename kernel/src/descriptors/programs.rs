@@ -274,14 +274,6 @@ pub fn take_from(number: c_int, other: c_int) -> Option<c_int> {
     add(Process::current()?, get(process, other)?, false)
 }
 
-pub fn open_shared(name: &[u8], creates: bool, is_new: bool) -> c_int {
-    const TOO_MANY: c_int = -24;
-    match memory_files::open(name, creates, is_new) {
-        Ok(file) => add_own(Kind::Memory(MemoryFile::new(file)), true, false).unwrap_or(TOO_MANY),
-        Err(error) => error,
-    }
-}
-
 #[derive(Clone, Copy)]
 pub enum Sort {
     File,

@@ -1,19 +1,17 @@
-mod programs;
 pub mod self_test;
 
+use core::ffi::c_void;
+use core::ptr::null_mut;
 use core::sync::atomic::{AtomicU64, Ordering::Relaxed};
 
-pub use programs::{add_name, open, remove, start};
-
 use crate::lock::{Lock, TaskLock, with_interrupts};
-use crate::log;
 use crate::memory::frames::{self, Frame};
 use crate::memory::tables::{self, NO_EXECUTE, WRITABLE};
 use crate::memory::{PAGE, flush};
+use crate::{log, task};
 
 const MOST: usize = 2048;
 const LARGEST: u64 = 16 << 20;
-const LONGEST_NAME: usize = 63;
 const PAGES_AT_ONCE: usize = 128;
 /// Each file has room here for its largest size, so it never moves while someone uses it.
 const PLACES: u64 = 0xFFFF_9030_0000_0000;
@@ -31,18 +29,9 @@ enum State {
     Ending,
 }
 
-#[derive(Clone, Copy)]
-struct Name {
-    bytes: [u8; LONGEST_NAME],
-    len: usize,
-}
-
 struct Entry {
     state: State,
     users: u32,
-    name: Name,
-    second_name: Option<Name>,
-    is_listed: bool,
     seals: u32,
     size: u64,
     pages: u64,
@@ -92,42 +81,13 @@ static ENTRIES: Lock<[Entry; MOST]> = Lock::new([const { Entry::FREE }; MOST]);
 /// Growing takes memory page by page, which can take long.
 static GROWING: [TaskLock<()>; MOST] = [const { TaskLock::new(()) }; MOST];
 
-impl Name {
-    const NONE: Self = Self { bytes: [0; LONGEST_NAME], len: 0 };
-
-    fn new(name: &[u8]) -> Self {
-        let mut new = Self::NONE;
-        new.len = name.len().min(LONGEST_NAME);
-        new.bytes[..new.len].copy_from_slice(&name[..new.len]);
-        new
-    }
-
-    fn as_bytes(&self) -> &[u8] {
-        &self.bytes[..self.len]
-    }
-}
-
 impl Entry {
-    const FREE: Self = Self {
-        state: State::Free,
-        users: 0,
-        name: Name::NONE,
-        second_name: None,
-        is_listed: false,
-        seals: 0,
-        size: 0,
-        pages: 0,
-    };
-
-    fn is_named(&self, name: &[u8]) -> bool {
-        let mut names = [Some(&self.name), self.second_name.as_ref()].into_iter().flatten();
-        self.state == State::Used && self.is_listed && names.any(|own| own.as_bytes() == name)
-    }
+    const FREE: Self = Self { state: State::Free, users: 0, seals: 0, size: 0, pages: 0 };
 }
 
-fn claim(entries: &mut [Entry; MOST], name: &[u8]) -> Option<File> {
+fn claim(entries: &mut [Entry; MOST]) -> Option<File> {
     let index = entries.iter().position(|entry| entry.state == State::Free)?;
-    entries[index] = Entry { state: State::Used, users: 1, name: Name::new(name), ..Entry::FREE };
+    entries[index] = Entry { state: State::Used, users: 1, ..Entry::FREE };
     Some(File(index))
 }
 
@@ -185,10 +145,10 @@ fn end(index: usize) {
 
 impl File {
     pub fn new(name: &[u8]) -> Option<Self> {
-        let mut file = claim(&mut ENTRIES.lock(), name);
+        let mut file = claim(&mut ENTRIES.lock());
         if file.is_none() {
             with_interrupts(end_all);
-            file = claim(&mut ENTRIES.lock(), name);
+            file = claim(&mut ENTRIES.lock());
         }
         if file.is_some() {
             report_most(name)
@@ -205,46 +165,6 @@ impl File {
 
     pub fn index(self) -> i32 {
         self.0 as i32
-    }
-
-    pub fn find(name: &[u8]) -> Option<Self> {
-        let mut entries = ENTRIES.lock();
-        let index = entries.iter().position(|entry| entry.is_named(name))?;
-        entries[index].users += 1;
-        Some(Self(index))
-    }
-
-    /// The list itself is one more user, so a listed file stays when every program closed it.
-    pub fn new_listed(name: &[u8]) -> Option<Self> {
-        let file = Self::new(name)?;
-        let mut entries = ENTRIES.lock();
-        entries[file.0].is_listed = true;
-        entries[file.0].users += 1;
-        Some(file)
-    }
-
-    pub fn add_name(name: &[u8], new: &[u8]) -> bool {
-        let mut entries = ENTRIES.lock();
-        let found = entries.iter_mut().find(|entry| entry.is_named(name) && entry.second_name.is_none());
-        found.map(|entry| entry.second_name = Some(Name::new(new))).is_some()
-    }
-
-    pub fn take_off_list(name: &[u8]) -> Option<()> {
-        let file = {
-            let mut entries = ENTRIES.lock();
-            let index = entries.iter().position(|entry| entry.is_named(name))?;
-            let entry = &mut entries[index];
-            if let Some(second) = entry.second_name.take() {
-                if entry.name.as_bytes() == name {
-                    entry.name = second;
-                }
-                return Some(());
-            }
-            entry.is_listed = false;
-            Self(index)
-        };
-        file.release();
-        Some(())
     }
 
     fn address(self) -> u64 {
@@ -367,4 +287,17 @@ impl File {
 
 fn end_all() {
     (0..MOST).for_each(end);
+}
+
+unsafe extern "C" fn end_files(_: *mut c_void) {
+    const LOOK_AGAIN_MS: u64 = 200;
+    loop {
+        end_all();
+        task::sleep_ms(LOOK_AGAIN_MS);
+    }
+}
+
+pub fn start() {
+    // SAFETY: the task takes no argument.
+    unsafe { task::new::create(end_files, null_mut(), task::new::Plan::KERNEL) };
 }

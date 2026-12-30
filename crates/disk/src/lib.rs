@@ -33,6 +33,9 @@ pub trait Disk {
 
     fn make_room(&self, _bytes: usize) {}
 
+    /// Nobody needs what is there any more, and it may read as zeros from now on.
+    fn forget(&self, _first: u64, _count: u64) {}
+
     /// Past every cache, for content that cannot be right.
     fn read_again(&self, first: u64, out: &mut [u8]) -> Option<()> {
         self.read(first, out)
@@ -64,6 +67,10 @@ impl<D: Disk> Disk for &D {
 
     fn make_room(&self, bytes: usize) {
         (*self).make_room(bytes);
+    }
+
+    fn forget(&self, first: u64, count: u64) {
+        (*self).forget(first, count);
     }
 
     fn read_again(&self, first: u64, out: &mut [u8]) -> Option<()> {

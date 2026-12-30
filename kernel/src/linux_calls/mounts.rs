@@ -1,9 +1,13 @@
+use alloc::vec::Vec;
+
 use super::errors::*;
 use super::permissions::check_can;
 use super::status::Status;
 use super::{Arguments, calls, paths};
-use crate::files::{Path, binds};
+use crate::files::{Path, binds, open_path};
+use crate::memory::frames;
 use crate::processes::capabilities::Capability::Administer;
+use crate::storage::mount::volatile;
 use crate::storage::{self, blocks, mount as volumes};
 
 const READ_ONLY: u64 = 1;
@@ -42,6 +46,50 @@ fn volume_on(a: &Arguments, target: &Path) -> Result<(Path, &'static str), Errno
     Ok((Path::new(&[alloc::format!("/disk{}", index + 1).as_bytes()]).map_err(|_| ENAMETOOLONG)?, kind))
 }
 
+struct InMemory {
+    bytes: u64,
+    permissions: u16,
+}
+
+impl InMemory {
+    fn parse(options: &[u8]) -> Result<Self, Errno> {
+        const FOR_EVERYBODY: u16 = 0o1777;
+        const PERMISSIONS: u16 = 0o7777;
+        let mut wanted = Self { bytes: volatile::usual_size(), permissions: FOR_EVERYBODY };
+        for option in options.split(|&byte| byte == b',') {
+            let text = |value| str::from_utf8(value).map_err(|_| EINVAL);
+            if let Some(size) = option.strip_prefix(b"size=") {
+                wanted.bytes = size_in_bytes(text(size)?).ok_or(EINVAL)?;
+            } else if let Some(mode) = option.strip_prefix(b"mode=") {
+                wanted.permissions = u16::from_str_radix(text(mode)?, 8).map_err(|_| EINVAL)? & PERMISSIONS;
+            }
+        }
+        Ok(wanted)
+    }
+}
+
+fn size_in_bytes(text: &str) -> Option<u64> {
+    if let Some(percent) = text.strip_suffix('%') {
+        return (frames::bytes_of_ram() / 100).checked_mul(percent.parse().ok()?);
+    }
+    let digits = text.trim_end_matches(|unit: char| unit.is_ascii_alphabetic());
+    let shift = match &text[digits.len()..] {
+        "" => 0,
+        "k" | "K" => 10,
+        "m" | "M" => 20,
+        "g" | "G" => 30,
+        _ => return None,
+    };
+    digits.parse::<u64>().ok()?.checked_mul(1 << shift)
+}
+
+fn new_in_memory(a: &Arguments) -> Result<(Path, &'static str), Errno> {
+    volatile::remove_unused();
+    let InMemory { bytes, permissions } = InMemory::parse(&if a.has(4) { a.text(4)? } else { Vec::new() })?;
+    let volume = volatile::add(bytes, permissions).ok_or(ENOMEM)?;
+    Ok((Path::new(&[alloc::format!("/disk{}", volume.index + 1).as_bytes()]).map_err(|_| ENAMETOOLONG)?, "tmpfs"))
+}
+
 fn mount(a: &Arguments) -> Result<(), Errno> {
     check_can(a.process()?, Administer)?;
     let flags = a.word(3);
@@ -64,6 +112,8 @@ fn mount(a: &Arguments) -> Result<(), Errno> {
             return Err(ENOTDIR);
         }
         (binds::resolve(from.bytes()).map_err(|_| ENAMETOOLONG)?, "none")
+    } else if a.has(2) && a.text(2)? == b"tmpfs" {
+        new_in_memory(a)?
     } else {
         volume_on(a, &target)?
     };
@@ -75,7 +125,14 @@ fn unmount(a: &Arguments) -> Result<(), Errno> {
     check_can(a.process()?, Administer)?;
     let target = existing(a, 0)?;
     storage::flush_all().then_some(()).ok_or(EIO)?;
-    binds::unmount(target.bytes()).map_err(|_| EINVAL)
+    let from = binds::source_of(target.bytes()).map_err(|_| EINVAL)?;
+    let volume = from.bytes().strip_prefix(b"/").and_then(volumes::by_name).map(|(volume, _)| volume.index);
+    if volume.is_some_and(|index| volatile::is_one(index) && open_path::is_any_open(index)) {
+        return Err(EBUSY);
+    }
+    binds::unmount(target.bytes()).map_err(|_| EINVAL)?;
+    volatile::remove_unused();
+    Ok(())
 }
 
 pub fn describe_disk(a: &Arguments, name: &[u8]) -> Result<(), Errno> {

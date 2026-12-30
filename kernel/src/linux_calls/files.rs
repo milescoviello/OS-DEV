@@ -69,11 +69,7 @@ fn remove(process: Process, path: &Path, wants_directory: bool) -> Result<(), Er
 }
 
 fn unlink(a: &Arguments) -> Result<(), Errno> {
-    let name = a.text(0)?;
-    match name.strip_prefix(b"/dev/shm/").filter(|name| !name.is_empty()) {
-        Some(name) => Errno::from_linux(crate::memory_files::remove(name)).map(|_| ()),
-        None => remove(a.process()?, &a.path(0)?, false),
-    }
+    remove(a.process()?, &a.path(0)?, false)
 }
 
 fn unlink_at(a: &Arguments) -> Result<(), Errno> {
@@ -117,10 +113,6 @@ fn make_directory(process: Process, path: &Path, permissions: u64) -> Result<(),
 }
 
 fn add_name(process: Process, old: &Path, new: &Path) -> Result<(), Errno> {
-    let shared = |path: &Path| path.bytes().strip_prefix(b"/dev/shm/").map(<[u8]>::to_vec);
-    if let Some((old, new)) = shared(old).zip(shared(new)) {
-        return Errno::from_linux(crate::memory_files::add_name(&old, &new)).map(|_| ());
-    }
     status(old, false)?;
     check_new(process, new)?;
     files::add_name(old.bytes(), new.bytes()).map_err(|error| why_not_made(new, error))
@@ -524,8 +516,6 @@ fn open_as(a: &Arguments, directory: i32, name: &[u8], flags: u64, permissions: 
     }
     let number = if name == b"/dev/tty" {
         open_files::open_own_terminal().ok_or(ENXIO)?
-    } else if let Some(name) = name.strip_prefix(b"/dev/shm/").filter(|name| !name.is_empty()) {
-        Errno::from_linux(open_files::open_shared(name, flags & CREATE != 0, flags & ONLY_NEW != 0))?
     } else if flags & (ONLY_THE_PLACE | REFUSE_LINKS) == ONLY_THE_PLACE | REFUSE_LINKS
         && target_in_proc(a, name).is_ok()
     {
@@ -586,6 +576,7 @@ fn list(a: &Arguments) -> Result<usize, Errno> {
 
 fn volume_status(a: &Arguments, path: &Path) -> Result<(), Errno> {
     const EXT2: u64 = 0xEF53;
+    const IN_MEMORY: u64 = 0x0102_1994;
     const MADE_BY_THE_KERNEL: u64 = 0x9FA0;
     const ABOUT_DEVICES: u64 = 0x6265_6572;
     const LONGEST_NAME: u64 = 255;
@@ -599,7 +590,8 @@ fn volume_status(a: &Arguments, path: &Path) -> Result<(), Errno> {
     let [blocks, free, inodes, free_inodes] =
         [space.blocks, space.free_blocks, space.inodes, space.free_inodes].map(u64::from);
     let size = space.block_size as u64;
-    a.write(1, [EXT2, size, blocks, free, free, inodes, free_inodes, 0, LONGEST_NAME, size, 0, 0, 0, 0, 0u64])
+    let kind = if files::is_in_memory(path.bytes()) { IN_MEMORY } else { EXT2 };
+    a.write(1, [kind, size, blocks, free, free, inodes, free_inodes, 0, LONGEST_NAME, size, 0, 0, 0, 0, 0u64])
 }
 
 calls! {

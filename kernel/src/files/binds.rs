@@ -97,6 +97,21 @@ pub fn unmount(to: &[u8]) -> Result<()> {
     Ok(())
 }
 
+pub fn source_of(to: &[u8]) -> Result<Path> {
+    on_mounted(to, |place| place.as_ref().map(|bind| bind.from.clone()))?.ok_or(Error::Failed)
+}
+
+fn is_used(namespace: usize) -> bool {
+    namespace == 0 || Process::alive().any(|process| process.namespace() == namespace as i32)
+}
+
+pub fn leads_to(directory: &[u8]) -> bool {
+    let used: [bool; MOST_NAMESPACES] = core::array::from_fn(is_used);
+    let namespaces = NAMESPACES.lock();
+    let mut binds = namespaces.iter().zip(used).filter(|(_, is_used)| *is_used).flat_map(|(own, _)| &own.binds);
+    binds.any(|bind| bind.as_ref().is_some_and(|bind| rest_below(bind.from.bytes(), directory).is_some()))
+}
+
 pub fn set_read_only(to: &[u8], is_read_only: bool) -> Result<()> {
     on_mounted(to, |place| {
         if let Some(Bind { mounted: Some(facts), .. }) = place {
@@ -128,7 +143,6 @@ pub fn unshare() -> Result<()> {
     let process = Process::current().ok_or(Error::Failed)?;
     let own = own_index();
     let mut namespaces = NAMESPACES.lock();
-    let is_used = |index: usize| Process::alive().any(|process| process.namespace() == index as i32);
     let new = (1..MOST_NAMESPACES).find(|&index| !is_used(index)).ok_or(Error::Failed)?;
     namespaces[new] = namespaces[own].clone();
     process.enter_namespace(new as i32);

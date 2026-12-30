@@ -10,7 +10,7 @@ use crate::memory::{flush, frames};
 use crate::processes::{end, start};
 use crate::{files, log, net, task};
 
-const PROBES: [&str; 71] = [
+const PROBES: [&str; 72] = [
     "lxzero",
     "lxnone",
     "lxsigctx",
@@ -51,6 +51,7 @@ const PROBES: [&str; 71] = [
     "lxfileio",
     "lxtimes",
     "lxattributes",
+    "lxvolatile",
     "lxbox",
     "lxmmap",
     "lxfmap",

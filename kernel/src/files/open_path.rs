@@ -50,6 +50,10 @@ fn forget_pages(place: Place) {
     }
 }
 
+pub fn is_any_open(mount: usize) -> bool {
+    OPEN.lock().iter().any(|file| file.place.mount == mount)
+}
+
 pub fn is_in_use(name: &[u8]) -> bool {
     place_of(name).is_some_and(|place| OPEN.lock().iter().any(|file| file.place == place))
 }

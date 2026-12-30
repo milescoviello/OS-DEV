@@ -15,6 +15,7 @@ mod sockets;
 mod splices;
 mod terminals;
 mod times;
+mod volatile;
 mod watchers;
 
 pub use addresses::lxbind;
@@ -34,4 +35,5 @@ pub use sockets::*;
 pub use splices::*;
 pub use terminals::*;
 pub use times::lxtimes;
+pub use volatile::lxvolatile;
 pub use watchers::*;
