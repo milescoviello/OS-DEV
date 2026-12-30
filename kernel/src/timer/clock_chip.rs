@@ -1,4 +1,4 @@
-use core::sync::atomic::{AtomicBool, AtomicU32, Ordering::*};
+use core::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, Ordering::*};
 
 use crate::lock::TaskLock;
 use crate::port::Port;
@@ -139,37 +139,36 @@ pub fn date_and_time() -> [i32; 6] {
     [time.year, time.month, time.day, time.hour, time.min, time.sec]
 }
 
-const NOT_KNOWN: u32 = 0;
-static SECONDS_AT_START: AtomicU32 = AtomicU32::new(NOT_KNOWN);
+const NS_PER_SECOND: u64 = 1_000_000_000;
+const NOT_KNOWN: u64 = 0;
+static NS_AT_START: AtomicU64 = AtomicU64::new(NOT_KNOWN);
 
-fn seconds_running() -> u32 {
-    (super::ms() / 1000) as u32
-}
-
-pub fn set(seconds: u32) {
-    CHIP.lock().write_time(&from_seconds_since_1970(seconds));
-    SECONDS_AT_START.store(seconds.wrapping_sub(seconds_running()), Relaxed);
+pub fn set_ns(ns: u64) {
+    CHIP.lock().write_time(&from_seconds_since_1970((ns / NS_PER_SECOND) as u32));
+    NS_AT_START.store(ns.saturating_sub(super::ns()).max(1), Relaxed);
 }
 
 /// Reading the chip takes 14 slow port accesses, and every change of a file wants the time, so it is asked once.
-pub fn seconds_at_start() -> u32 {
-    if SECONDS_AT_START.load(Relaxed) == NOT_KNOWN {
-        let seconds = seconds_since_1970(&now());
-        SECONDS_AT_START.store(seconds.wrapping_sub(seconds_running()), Relaxed);
+pub fn ns_at_start() -> u64 {
+    if NS_AT_START.load(Relaxed) == NOT_KNOWN {
+        let ns = u64::from(seconds_since_1970(&now())) * NS_PER_SECOND;
+        NS_AT_START.store(ns.saturating_sub(super::ns()).max(1), Relaxed);
     }
-    SECONDS_AT_START.load(Relaxed)
+    NS_AT_START.load(Relaxed)
+}
+
+pub fn ns() -> u64 {
+    ns_at_start() + super::ns()
 }
 
 /// The same clock that programs read, so a file never seems newer than now.
 pub fn time() -> files::Time {
-    const NS_PER_SECOND: u64 = 1_000_000_000;
-    let ns = super::ns();
-    let seconds = i64::from(seconds_at_start()) + (ns / NS_PER_SECOND).cast_signed();
-    files::Time { seconds, ns: (ns % NS_PER_SECOND) as u32 }
+    let ns = ns();
+    files::Time { seconds: (ns / NS_PER_SECOND).cast_signed(), ns: (ns % NS_PER_SECOND) as u32 }
 }
 
 pub fn seconds() -> u32 {
-    seconds_at_start().wrapping_add(seconds_running())
+    (ns() / NS_PER_SECOND) as u32
 }
 
 struct Test {

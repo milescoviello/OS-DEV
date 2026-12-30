@@ -177,7 +177,7 @@ calls! {
     SYS_ping INET waits |_a| => programs::ping_gateway()?;
     SYS_pinghost INET waits |a| => names::find(&a.text(0)?).and_then(programs::ping_three_times)?;
     SYS_dhcp INET waits |_a| => crate::net::lease::get()?;
-    SYS_sntp INET waits |_a| => crate::net::transfer::set_clock()?;
+    SYS_sntp INET waits |_a| => crate::net::clock::set_now()?;
     SYS_tftp INET waits |a| => fetch_from_gateway(a)?;
     SYS_resolve INET waits |a| => find_host(a)?;
     SYS_netinfo INET |a| => print_settings(a)?;

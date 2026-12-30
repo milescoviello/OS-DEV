@@ -1,4 +1,5 @@
 pub mod clock_chip;
+pub mod counter;
 pub mod hpet;
 pub mod pit;
 
@@ -35,8 +36,15 @@ static CYCLES_PER_TICK: AtomicU64 = AtomicU64::new(0);
 static NS_PER_CYCLE: AtomicU64 = AtomicU64::new(0);
 static LATEST: AtomicU64 = AtomicU64::new(0);
 
+fn count_ticks() -> u64 {
+    let Some(ns) = counter::ns() else { return TICKS.fetch_add(1, Relaxed) + 1 };
+    counter::correct(ns);
+    let ticks = ns / TICK_NS;
+    TICKS.fetch_max(ticks, Relaxed).max(ticks)
+}
+
 unsafe extern "C" fn tick(registers: *mut Registers) {
-    let ticks = TICKS.fetch_add(1, Relaxed) + 1;
+    let ticks = count_ticks();
     LAST_TICK_STAMP.store(time_stamp(), Relaxed);
     flush::pay();
     time_page::tick(ticks);
@@ -105,8 +113,12 @@ fn ns_since_tick(cycles: u64, cycles_per_tick: u64, ns_per_cycle: u64) -> u64 {
     (cycles.min(cycles_per_tick - 1) * ns_per_cycle) >> FRACTION_BITS
 }
 
-/// A tick between the reads would pair one tick's count with the next one's stamp, so the reads start again then.
 fn measure() -> u64 {
+    counter::ns().unwrap_or_else(measure_by_ticks)
+}
+
+/// A tick between the reads would pair one tick's count with the next one's stamp, so the reads start again then.
+fn measure_by_ticks() -> u64 {
     let (cycles_per_tick, ns_per_cycle) = (CYCLES_PER_TICK.load(Acquire), NS_PER_CYCLE.load(Relaxed));
     for _ in 0..4 {
         let ticks = TICKS.load(Acquire);
@@ -120,7 +132,8 @@ fn measure() -> u64 {
 }
 
 pub fn ns_of_cycles(cycles: u64) -> u64 {
-    (u128::from(cycles) * u128::from(NS_PER_MS) / u128::from(cycles_per_ms().max(1))) as u64
+    let by_ticks = || (u128::from(cycles) * u128::from(NS_PER_MS) / u128::from(cycles_per_ms().max(1))) as u64;
+    counter::ns_of_cycles(cycles).unwrap_or_else(by_ticks)
 }
 
 /// The CPUs' counters differ a little, and the clock must not go back when a task moves to another CPU.
@@ -216,6 +229,7 @@ pub fn calibrate() {
     }
     NS_PER_CYCLE.store(part_of_ns_per_cycle(cycles), Relaxed);
     CYCLES_PER_TICK.store(cycles, Release);
+    counter::start(measure_by_ticks(), cycles, TICK_NS);
     log!(
         "[timer] TSC calibrated: {cycles} cycles/tick (~{} MHz), clock resolution now ~{}ns instead of {TICK_MS}ms",
         cycles * HZ / 1_000_000,

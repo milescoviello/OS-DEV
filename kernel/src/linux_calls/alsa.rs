@@ -99,8 +99,7 @@ fn on<T>(device: &Device, run: impl FnOnce(&mut Pcm) -> T) -> Result<T, Errno> {
 fn stamp(device: &Device, ns: u64) -> [u64; 2] {
     const NS_PER_SECOND: u64 = 1_000_000_000;
     const TIME_OF_DAY: u32 = 0;
-    let ns =
-        if device.clock() == TIME_OF_DAY { ns + u64::from(clock_chip::seconds_at_start()) * NS_PER_SECOND } else { ns };
+    let ns = if device.clock() == TIME_OF_DAY { ns + clock_chip::ns_at_start() } else { ns };
     [ns / NS_PER_SECOND, ns % NS_PER_SECOND]
 }
 

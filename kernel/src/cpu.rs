@@ -18,6 +18,7 @@ pub mod start;
 mod vectors;
 
 use core::arch::asm;
+use core::arch::x86_64::__cpuid;
 use core::sync::atomic::{AtomicI32, Ordering::*};
 
 pub use guards::{Guards, turn_on_guards, write_anywhere};
@@ -114,6 +115,16 @@ pub fn halt() -> ! {
         // SAFETY: this CPU stops here for good.
         unsafe { asm!("cli", "hlt", options(nomem, nostack)) }
     }
+}
+
+/// Old CPUs count more slowly when they save power. Virtual machines rarely say that theirs do not.
+pub fn is_counter_steady() -> bool {
+    const IS_VIRTUAL: u32 = 1 << 31;
+    const LAST_LEAF: u32 = 0x8000_0000;
+    const POWER_LEAF: u32 = 0x8000_0007;
+    const IS_STEADY: u32 = 1 << 8;
+    let says_so = || __cpuid(LAST_LEAF).eax >= POWER_LEAF && __cpuid(POWER_LEAF).edx & IS_STEADY != 0;
+    __cpuid(1).ecx & IS_VIRTUAL != 0 || says_so()
 }
 
 pub fn time_stamp() -> u64 {

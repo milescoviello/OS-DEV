@@ -3,6 +3,7 @@ mod arguments;
 mod attributes;
 pub mod backtrace;
 mod camera;
+mod clock_rate;
 mod controls;
 mod descriptors;
 mod entry;
@@ -115,6 +116,7 @@ static TABLE: [Option<Call>; MOST] = {
         system_v::CALLS,
         terminals::CALLS,
         time::CALLS,
+        clock_rate::CALLS,
         timers::CALLS,
         tracing::CALLS,
         waiting::CALLS,

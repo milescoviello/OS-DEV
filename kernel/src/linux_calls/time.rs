@@ -34,7 +34,7 @@ pub fn ns_of([seconds, ns]: Time) -> Result<u64, Errno> {
 }
 
 pub fn ns_at_start() -> u64 {
-    u64::from(clock_chip::seconds_at_start()) * NS_PER_SECOND.cast_unsigned()
+    clock_chip::ns_at_start()
 }
 
 /// The kernel counts every wait on the clock that starts with it.
@@ -53,8 +53,7 @@ pub fn time_of_ns(ns: u64) -> Time {
 
 /// Seconds and their fraction come from one look at the clock. From two, the time can jump by a second and back.
 fn real_time() -> Time {
-    let [seconds, ns] = time_of_ns(timer::ns());
-    [i64::from(clock_chip::seconds_at_start()) + seconds, ns]
+    time_of_ns(clock_chip::ns())
 }
 
 fn time_of_day() -> [i64; 2] {
@@ -186,12 +185,18 @@ fn show_timer(a: &Arguments) -> Result<(), Errno> {
     a.write(1, timer_times(a.int(0)).ok_or(EBADF)?)
 }
 
-fn set_clock(clock: i32, [seconds, _]: Time) -> Result<(), Errno> {
-    if clock != REAL_TIME {
+fn set_clock(a: &Arguments, clock: i32, time: Time) -> Result<(), Errno> {
+    check_can(a.process()?, SetClock)?;
+    if clock != REAL_TIME || u32::try_from(time[0]).is_err() {
         return Err(EINVAL);
     }
-    clock_chip::set(u32::try_from(seconds).map_err(|_| EINVAL)?);
+    clock_chip::set_ns(ns_of(time)?);
     Ok(())
+}
+
+fn set_time_of_day(a: &Arguments) -> Result<(), Errno> {
+    let [seconds, us] = a.read::<Time>(0)?;
+    set_clock(a, REAL_TIME, [seconds, us.checked_mul(1000).ok_or(EINVAL)?])
 }
 
 fn usage(a: &Arguments) -> Result<(), Errno> {
@@ -240,8 +245,8 @@ calls! {
     getrusage 98 |a| => usage(a)?;
     times 100 |a| => times(a)?;
     time 201 |a| => { a.write_if_wanted(0, now_seconds())?; now_seconds() };
-    settimeofday 164 |a| => { check_can(a.process()?, SetClock)?; if a.has(0) { set_clock(REAL_TIME, a.read::<Time>(0)?)? } };
-    clock_settime 227 |a| => { check_can(a.process()?, SetClock)?; set_clock(a.int(0), a.read::<Time>(1)?)? };
+    settimeofday 164 |a| => if a.has(0) { set_time_of_day(a)? };
+    clock_settime 227 |a| => set_clock(a, a.int(0), a.read::<Time>(1)?)?;
     clock_gettime 228 |a| => a.write(1, now(a.process()?, a.int(0))?)?;
     clock_getres 229 |a| => resolution(a)?;
     clock_nanosleep 230 waits |a| => sleep_on(a)?;

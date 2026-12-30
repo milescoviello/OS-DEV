@@ -3,9 +3,9 @@ use std::thread::{scope, sleep};
 use std::time::{Duration, Instant};
 
 use crate::linux::Ending::Exit;
-use crate::linux::{EINVAL, in_child, result};
+use crate::linux::{EINVAL, EPERM, in_child, result};
 use crate::report::Report;
-use crate::waits::{Time, clock_gettime, syscall};
+use crate::waits::{Time, clock_gettime, raw_call, syscall};
 
 const REAL_TIME: i32 = 0;
 const OF_PROCESS: i32 = 2;
@@ -97,6 +97,66 @@ fn check_children(report: &mut Report) {
     report.check(ticks > 3 * HALF && ticks < 3 * LONG, format_args!("...and in ticks: {ticks:?}"));
 }
 
+fn check_adjustments(report: &mut Report) {
+    const ADJUST: i64 = 159;
+    const WORDS: usize = 26;
+    const FREQUENCY: u64 = 2;
+    const TICK: u64 = 0x4000;
+    const FREQUENCY_AT: usize = 2;
+    const SECONDS_AT: usize = 9;
+    const TICK_AT: usize = 11;
+    let adjust = |words: &mut [u64; WORDS]| raw_call(ADJUST, [words.as_mut_ptr().addr(), 0, 0, 0]);
+    let mut words = [0; WORDS];
+    let answer = adjust(&mut words);
+    let is_now = words[SECONDS_AT].abs_diff(read(REAL_TIME).expect("the clock").as_secs()) < 2;
+    report.check(answer.is_ok() && is_now, format_args!("adjtimex tells the time: {answer:?}"));
+    let before = words;
+    (words[0], words[TICK_AT]) = (TICK, 20_000);
+    match adjust(&mut words) {
+        Err(EPERM) => return report.say("needs root, who can change the clock"),
+        answer => report.check_eq(answer, Err(EINVAL), "a clock cannot go twice as fast"),
+    }
+    const TENTH_FASTER: u64 = 11_000;
+    let start = Instant::now();
+    let pass = |words: &mut [u64; WORDS]| {
+        words[0] = TICK | FREQUENCY;
+        adjust(words).expect("root");
+        sleep(Duration::from_millis(50));
+        // SAFETY: every x86-64 CPU has the counter.
+        let count = || unsafe { std::arch::x86_64::_rdtsc() };
+        let (cycles, time) = (count(), start.elapsed());
+        sleep(Duration::from_millis(300));
+        (start.elapsed() - time).as_secs_f64() / (count() - cycles) as f64
+    };
+    (words[TICK_AT], words[FREQUENCY_AT]) = (TENTH_FASTER, 0);
+    let fast = pass(&mut words);
+    words = before;
+    let usual = pass(&mut words);
+    report.check((1.09..1.11).contains(&(fast / usual)), format_args!("...but a tenth faster: {:.3}", fast / usual));
+}
+
+fn check_steadiness(report: &mut Report) {
+    const LONG: Duration = Duration::from_millis(1500);
+    const LONGEST_LOOK: u64 = 200_000;
+    // SAFETY: every x86-64 CPU has the counter.
+    let count = || unsafe { std::arch::x86_64::_rdtsc() };
+    let start = Instant::now();
+    let mut looks = Vec::new();
+    while start.elapsed() < LONG {
+        let before = count();
+        let time = start.elapsed();
+        let after = count();
+        if after - before < LONGEST_LOOK {
+            looks.push((before as f64, time.as_secs_f64()));
+        }
+    }
+    let ((first, at_first), (last, at_last)) = (looks[0], looks[looks.len() - 1]);
+    let rate = (at_last - at_first) / (last - first);
+    let off = |&(count, time): &(f64, f64)| (at_first + (count - first) * rate - time).abs();
+    let most = looks.iter().map(off).fold(0.0, f64::max);
+    report.check(most < 0.002, format_args!("the clock goes on evenly: at most {:.3} ms off", most * 1000.0));
+}
+
 /// A thread that starts while another one asks must not count from the start of the machine.
 fn check_new_threads(report: &mut Report) {
     const LONG: Duration = Duration::from_millis(1000);
@@ -120,6 +180,8 @@ fn check_new_threads(report: &mut Report) {
 
 pub fn check(report: &mut Report) {
     check_time_of_day(report);
+    check_steadiness(report);
+    check_adjustments(report);
     check_new_threads(report);
     check_children(report);
     const LONG: Duration = Duration::from_millis(60);

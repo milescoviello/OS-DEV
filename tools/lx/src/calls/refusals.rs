@@ -295,6 +295,24 @@ fn check_socket_of_another(report: &mut Report) {
     fs::remove_file(path).expect(path);
 }
 
+fn check_without_numbers(report: &mut Report) {
+    const EMFILE: i32 = 24;
+    let path = format!("{FOLDER}/without-number");
+    let child = in_child(|| {
+        let mut open = Vec::new();
+        let error = loop {
+            match File::open("/dev/null") {
+                Ok(file) => open.push(file),
+                Err(error) => break error,
+            }
+        };
+        let refused = File::create(&path).err().and_then(|error| error.raw_os_error());
+        i32::from(error.raw_os_error() != Some(EMFILE) || refused != Some(EMFILE))
+    });
+    report.check_eq(child.wait(), Ending::Exit(0), "a program with too many open files cannot make one");
+    report.check(!std::path::Path::new(&path).exists(), "...and leaves none behind");
+}
+
 fn check_devices(report: &mut Report) {
     const MAKE_NODE: i64 = 133;
     const DEVICE: usize = 0o020_666;
@@ -412,6 +430,7 @@ pub fn check(report: &mut Report) {
     check_vectors(report, &files);
     check_socket_of_another(report);
     check_devices(report);
+    check_without_numbers(report);
     check_folder_behind_link(report);
     check_moved_folder(report);
     check_permissions(report);
