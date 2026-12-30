@@ -1,6 +1,6 @@
 use core::fmt::Write;
 
-use disk::cache::{Cache, Key};
+use disk::cache::{Cache, Key, Moment};
 use disk::{SECTOR, Sector};
 
 use crate::lock::Lock;
@@ -53,8 +53,16 @@ pub fn keep_waiting(owner: u32, first: u64, data: &[u8]) -> bool {
     sectors.all(|(sector, data)| CACHE.lock().put_waiting(Key { owner, sector }, data))
 }
 
-pub fn take_waiting(owner: u32, out: &mut [Sector]) -> Option<(u64, usize)> {
-    CACHE.lock().take_waiting(owner, out)
+pub fn take_waiting(owner: u32, until: Moment, out: &mut [Sector]) -> Option<(u64, usize)> {
+    CACHE.lock().take_waiting(owner, until, out)
+}
+
+pub fn moment() -> Moment {
+    CACHE.lock().moment()
+}
+
+pub fn is_almost_full() -> bool {
+    CACHE.lock().is_almost_full()
 }
 
 fn keep(owner: u32, first: u64, data: &[u8]) {

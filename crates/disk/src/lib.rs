@@ -31,6 +31,8 @@ pub trait Disk {
         Some(())
     }
 
+    fn make_room(&self, _bytes: usize) {}
+
     /// Past every cache, for content that cannot be right.
     fn read_again(&self, first: u64, out: &mut [u8]) -> Option<()> {
         self.read(first, out)
@@ -58,6 +60,10 @@ impl<D: Disk> Disk for &D {
 
     fn flush(&self) -> Option<()> {
         (*self).flush()
+    }
+
+    fn make_room(&self, bytes: usize) {
+        (*self).make_room(bytes);
     }
 
     fn read_again(&self, first: u64, out: &mut [u8]) -> Option<()> {

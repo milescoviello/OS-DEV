@@ -243,6 +243,10 @@ pub fn sleep_once(time: Duration) -> Option<Duration> {
 }
 
 pub fn raw_call(number: c_long, [a, b, c, d]: [usize; 4]) -> Result<i32, i32> {
+    raw_call_of_five(number, [a, b, c, d, 0])
+}
+
+pub fn raw_call_of_five(number: c_long, [a, b, c, d, e]: [usize; 5]) -> Result<i32, i32> {
     // SAFETY: the callers pass memory that no variable of the probe lives in.
-    answer(unsafe { syscall(number, a, b, c, d) })
+    answer(unsafe { syscall(number, a, b, c, d, e) })
 }

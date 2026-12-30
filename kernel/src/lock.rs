@@ -115,6 +115,7 @@ impl<T> Drop for Guard<'_, T> {
 const FREE: u8 = 0;
 const HELD: u8 = 1;
 const WANTED: u8 = 2;
+const PASSED_ON: u8 = 3;
 
 /// For tasks only: the holder can sleep and interrupts stay on, so an interrupt handler could wait here forever. A task
 /// that waits sleeps, so it must not hold a `Lock`.
@@ -151,19 +152,24 @@ impl<T> TaskLock<T> {
         is_taken
     }
 
-    fn take_or_join(&self) -> bool {
+    fn take_or_join(&self, has_waited: bool) -> bool {
         let mut waiters = self.waiters.lock();
-        let is_taken = self.state.swap(WANTED, Acquire) == FREE;
+        let before = self.state.swap(WANTED, Acquire);
+        let is_taken = before == FREE || before == PASSED_ON && has_waited;
         if is_taken {
             waiters.leave()
         } else {
-            waiters.join()
+            waiters.join();
+            if before == PASSED_ON {
+                self.state.store(PASSED_ON, Release);
+            }
         }
         is_taken
     }
 
     fn wait(&self) {
-        while !self.take_or_join() {
+        let mut has_waited = false;
+        while !self.take_or_join(core::mem::replace(&mut has_waited, true)) {
             if task::can_block() {
                 task::block();
             } else {
@@ -174,6 +180,22 @@ impl<T> TaskLock<T> {
         }
         // The wake-up can have been one for what the caller waits for itself.
         task::look_again();
+    }
+}
+
+impl<T> TaskGuard<'_, T> {
+    /// The usual end lets this task take the lock again before one that waits has woken up. One that needs it again and
+    /// again keeps the others out that way.
+    pub fn hand_over(self) {
+        let mut waiters = self.0.waiters.lock();
+        if waiters.is_empty() {
+            return drop(waiters);
+        }
+        self.0.state.store(PASSED_ON, Release);
+        waiters.wake_first();
+        drop(waiters);
+        core::mem::forget(self);
+        task::count_lock(-1);
     }
 }
 

@@ -19,7 +19,7 @@ mod watchers;
 pub use addresses::lxbind;
 pub use answers::lxanswers;
 pub use changes::*;
-pub use cold::lxcold;
+pub use cold::{lxbusydisk, lxcold, lxrestart};
 pub use directories::*;
 pub use events::lxevents;
 pub use jobs::*;
