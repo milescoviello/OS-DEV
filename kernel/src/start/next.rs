@@ -5,6 +5,7 @@ use core::ops::Range;
 use elf::kernel::Kernel;
 
 use super::loader::{self, Framebuffer, MULTIBOOT_2, Report, USABLE};
+use crate::console::last_log;
 use crate::cpu::{self, interrupt, io_apic, local_apic};
 use crate::lock::Lock;
 use crate::memory::{PAGE, frames, window};
@@ -424,6 +425,7 @@ pub fn start(prepared: &Prepared) -> Refused {
         log!("[next] no room for what the next kernel has to know");
         return Refused::Memory;
     };
+    last_log::say_goodbye();
     serial::send_all_now();
     interrupt::disable();
     quiet_devices();

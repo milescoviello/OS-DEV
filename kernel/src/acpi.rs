@@ -188,6 +188,7 @@ pub fn print_objects(out: &mut impl Write) -> fmt::Result {
 
 pub fn power_off() -> ! {
     let _still = storage::stop();
+    console::last_log::say_goodbye();
     serial::send_all_now();
     let write = |port, value| {
         // SAFETY: the firmware, or one of the emulators, turns the machine off through this port.
@@ -203,6 +204,9 @@ pub fn power_off() -> ! {
 
 pub fn restart() -> ! {
     let _still = (!console::is_panicking()).then(storage::stop);
+    if !console::is_panicking() {
+        console::last_log::say_goodbye();
+    }
     serial::send_all_now();
     restart_now()
 }

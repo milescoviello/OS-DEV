@@ -26,9 +26,9 @@ use crate::timer::{self, clock_chip, hpet};
 use crate::usb::{ehci, keyboard as usb_keyboard, tablet, uhci, xhci};
 use crate::virtio::{block, console as virtio_console, entropy};
 use crate::{
-    acpi, audio, bpf, cards, console, descriptors, desktop, intel, ipc, linux_calls, log, mappings, measure,
-    memory_files, module, native_calls, net, nvidia, pci, processes, random, serial, speaker, storage, text_screen,
-    wifi, window,
+    acpi, audio, bpf, cards, console, console::last_log, descriptors, desktop, intel, ipc, linux_calls, log, mappings,
+    measure, memory_files, module, native_calls, net, nvidia, pci, processes, random, serial, speaker, storage,
+    text_screen, wifi, window,
 };
 use loader::{Framebuffer, Report};
 use options::Options;
@@ -133,8 +133,13 @@ fn start_machine(report: &Report) {
     serial::receive_by_interrupt();
     // SAFETY: only the kernel's image and what the boot loader left are in the memory.
     unsafe { frames::start(report.usable_memory(), report.kept_memory(), &report.firmware_memory) };
+    let last_log = last_log::reserve(report.usable_memory());
     space::start();
     heap::start();
+    if let Some(place) = last_log {
+        // SAFETY: the frames were kept for it, and the window has all memory now.
+        unsafe { last_log::start(&place) };
+    }
     // SAFETY: the frames of these images are kept above.
     unsafe { storage::memory::keep_loaded(report.disk_images()) };
     next::keep(report);
