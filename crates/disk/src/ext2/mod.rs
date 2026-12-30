@@ -9,6 +9,7 @@ mod inode;
 mod known;
 mod map;
 mod names;
+mod state;
 #[cfg(test)]
 mod tests;
 mod unnamed;
@@ -20,6 +21,7 @@ pub use format::Shape;
 pub use groups::Space;
 pub use inode::{Inode, InodeNumber, Node, Time};
 pub use known::{Child, Kind, KnownNames, NameIn};
+pub use state::LastUse;
 pub use unnamed::{IsOpen, path_of};
 
 use core::num::NonZero;
@@ -157,6 +159,10 @@ impl<D: Disk> Volume<D> {
             && bits_per_block.contains(&volume.inodes_per_group)
             && start.checked_add(u64::from(volume.blocks) * volume.sectors_per_block()).is_some();
         if is_sane { Ok(volume) } else { Err(Error::Damaged) }
+    }
+
+    pub fn can_change(&self) -> bool {
+        self.features.can_change
     }
 
     pub fn name(&self) -> &[u8] {

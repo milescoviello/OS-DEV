@@ -116,9 +116,16 @@ The image also works as the second partition of the stick, and then work on it s
 
 From then on the menu starts the root on the stick. The first volume with the name `osdev-root` is the root
 (`root=NAME` on the command line). A start counts as good when a login over the network is possible. After two that were
-not, or with a damaged kernel, the menu starts the copy in memory, which has the same login. A system that ran and then
-stops answering restarts after ten minutes: `osboot --watch` moves the end of a limit in `/proc/trial` while a login is
-possible.
+not, the menu starts the small system for repairs in `/boot/rescue.elf` and `/boot/rescue.img`, and after that the copy
+in memory from the first partition, which nothing on the running system writes to. They have the same login. Then it
+begins again, because the network can have been away for a while. `osboot --install` stores the sums of these files, and
+the menu starts nothing that is damaged. A system that ran and then stops answering restarts after ten minutes:
+`osboot --watch` moves the end of a limit in `/proc/trial` while a login is possible.
+
+The volume is marked while it is in use. After a power cut or a crash the next start finds the mark, and `/proc/needs_check`
+names the volume. Then `osboot --repair` starts the small system once, which repairs the volume with `e2fsck` and starts
+the usual system again. For that `rescue.img` needs `e2fsck`, `blkid` and `mount`. A disk can also be written by hand
+(`mkfs.ext2 /dev/sdb1`, `dd`, `sfdisk`) as long as nothing on it is mounted or open; the root's own disk never is.
 
 `make quick` makes `build/quick/kernel32.elf` without optimization across crates. The first time takes minutes, a small
 change after that seconds, so `make quick && osboot build/quick/kernel32.elf trial=180` is the way to try something.
@@ -165,5 +172,5 @@ where the network has them, with two streams and up to 80 MHz. A Latitude 3340 r
 Without the tool, a program writes `join`, the name, and the password or its key in hexadecimal digits to `/proc/wifi`,
 on a line each and in one call. `scan` and `leave` are the other two requests.
 
-`make efitest` checks the GRUB path in QEMU with OVMF firmware. There the screen stays on the firmware's own buffer,
+`make efitest` and `make bootmenutest` check the GRUB path in QEMU with OVMF firmware. There the screen stays on the firmware's own buffer,
 so the test uses the network console.

@@ -1,13 +1,15 @@
 use alloc::format;
 use alloc::string::String;
 use alloc::vec::Vec;
+use core::fmt::{self, Write};
+use core::iter;
 
 use disk::partition;
 
 use super::driver::Driver;
 use super::{Device, devices, find_all_once, mount};
 
-const MOST_PARTITIONS: usize = 15;
+pub const MOST_PARTITIONS: usize = 15;
 
 pub struct Named {
     device: usize,
@@ -102,6 +104,17 @@ pub fn of_volume(index: usize) -> Option<(String, (u32, u32))> {
     let disk = all().into_iter().find(|disk| disk.device == device)?;
     let part = disk.parts.into_iter().find(|part| part.start == start);
     Some(part.map_or((disk.name, disk.number), |part| (part.name, part.number)))
+}
+
+pub fn print_for_linux(out: &mut dyn Write) -> fmt::Result {
+    writeln!(out, "major minor  #blocks  name\n")?;
+    for disk in all() {
+        let parts = disk.parts.iter().map(|part| (part.number, part.sectors, &part.name));
+        for ((major, minor), sectors, name) in iter::once((disk.number, disk.sectors, &disk.name)).chain(parts) {
+            writeln!(out, "{major:4}  {minor:7} {:10} {name}", sectors / 2)?;
+        }
+    }
+    Ok(())
 }
 
 #[cfg(test)]

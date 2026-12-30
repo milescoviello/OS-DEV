@@ -167,7 +167,7 @@ pub fn add(bytes: u64, permissions: u16) -> Option<&'static Mount> {
     let volume = volume.keep_open_files(index as u32, open_path::is_open).remember_names(&NAMES);
     let mut all = ALL.lock();
     all.try_reserve(1).ok()?;
-    let mount = Mount { index, source: Source::Volatile(source), start: 0, format: Format::Ext2(volume) };
+    let mount = Mount::new(index, Source::Volatile(source), 0, Format::Ext2(volume));
     let mount: &'static Mount = Box::leak(Box::new(mount));
     all.push(mount);
     drop(all);

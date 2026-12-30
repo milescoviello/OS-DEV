@@ -283,9 +283,10 @@ pub fn flush_all() -> bool {
 /// lives.
 pub fn stop() -> impl Sized {
     flush_all();
-    let still = (mount::ext2::stop_changes(), boot_volume::stop_changes());
+    let changes_stopped = (mount::ext2::stop_changes(), boot_volume::stop_changes());
+    let all_left = mount::AllLeft::new();
     flush_all();
-    still
+    (all_left, changes_stopped)
 }
 
 pub fn drop_caches(drops_content: bool, drops_names: bool) {

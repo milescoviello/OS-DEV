@@ -39,6 +39,7 @@ use crate::lock::Lock;
 use crate::memory::{frames, heap, swap};
 use crate::native_calls;
 use crate::storage::blocks::{self, Region};
+use crate::storage::mount;
 use crate::task::{account, new};
 use crate::text::Hex;
 use crate::timer::{self, clock_chip};
@@ -59,9 +60,10 @@ const VERSION: &str = "OS-DEV version 1.0 (x86_64) - a from-scratch kernel\n";
 
 type Print = fn(&mut Window) -> fmt::Result;
 
-const FILES: [(&[u8], Print); 50] = [
+const FILES: [(&[u8], Print); 51] = [
     (b"sys/kernel/hostname", |out| writeln!(out, "{}", kernel::Text(&crate::linux_calls::host_name()))),
     (b"cmdline", |out| print_command_line(out, &next::command_line(b""))),
+    (b"needs_check", |out| mount::print_to_check(out)),
     (b"trial", |out| writeln!(out, "{}", trial::seconds_left().unwrap_or(0))),
     (b"meminfo", |out| kernel::memory(out, frames::bytes_of_ram(), frames::bytes_free(), shared_pages::bytes())),
     (b"uptime", |out| kernel::uptime(out, timer::ms())),
@@ -76,11 +78,14 @@ const FILES: [(&[u8], Print); 50] = [
     (b"unix", |out| socket::print(out)),
     (b"locks", |out| file_lock::print(out)),
     (b"processes", |out| with_tasks(|tasks| kernel::processes(out, tasks))),
-    (b"partitions", |out| storage::list::print_all(out)),
+    (b"partitions", |out| {
+        if process::is_asked_by_linux() { storage::names::print_for_linux(out) } else { storage::list::print_all(out) }
+    }),
     (b"diskstats", |out| kernel::disks(out, storage::uses())),
     (b"modules", |out| module::print(out)),
     (b"filesystems", |out| {
-        const FOR_LINUX: &str = "nodev\tproc\nnodev\tsysfs\nnodev\ttmpfs\nnodev\tdevtmpfs\n\text2\n\tvfat\n\tiso9660\n";
+        const FOR_LINUX: &str =
+            "nodev\tproc\nnodev\tsysfs\nnodev\ttmpfs\nnodev\tdevtmpfs\n\text2\n\text3\n\text4\n\tvfat\n\tiso9660\n";
         const USUAL: &str = "nodev\tprocfs\nnodev\tdevfs\n      \tfat32\n";
         out.write_str(if process::is_asked_by_linux() { FOR_LINUX } else { USUAL })
     }),
@@ -423,6 +428,13 @@ fn write_kernel(name: &[u8], data: &[u8]) -> Option<()> {
     Some(())
 }
 
+fn write_disk(name: &[u8], offset: u64, data: &[u8]) -> Result<usize> {
+    match blocks::find(name).and_then(|region| region.write(offset, data)).ok_or(Error::Failed)? {
+        0 if !data.is_empty() => Err(Error::Full),
+        len => Ok(len),
+    }
+}
+
 fn write_device(name: &[u8], data: &[u8]) -> Option<()> {
     match name {
         b"null" | b"zero" | b"random" | b"urandom" => {}
@@ -624,6 +636,7 @@ impl FileSystem for System {
         let path = path.bytes();
         let done = match path.strip_prefix(b"/dev/") {
             Some(b"full") if !data.is_empty() => return Err(Error::Full),
+            Some(name) if blocks::is_name(name) => return write_disk(name, 0, data),
             Some(name) => write_device(name, data),
             None if path.starts_with(b"/sys/") => tree::write(path, data),
             None => path.strip_prefix(b"/proc/").and_then(|name| write_kernel(name, data)),
@@ -634,6 +647,9 @@ impl FileSystem for System {
     fn write_at(&self, path: &Path, offset: u64, data: &[u8]) -> Result<usize> {
         if let Some(len) = write_memory_of(path.bytes(), offset, data) {
             return Ok(len);
+        }
+        if let Some(name) = path.bytes().strip_prefix(b"/dev/").filter(|name| blocks::is_name(name)) {
+            return write_disk(name, offset, data);
         }
         self.write(path, data)
     }
