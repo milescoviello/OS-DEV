@@ -240,6 +240,7 @@ fn check_vectors(report: &mut Report, files: &Files) {
     let [link, empty] = [FILE, ""].map(|path| CString::new(path).expect("a path"));
     let writer = OpenOptions::new().write(true).open(FILE).expect(FILE);
     let written = writer.as_raw_fd() as usize;
+    let pipe = std::io::pipe().expect("a pipe");
     let below_nothing = (raw_call(18, [file, out, 4, usize::MAX]), raw_call(17, [file, out, 4, usize::MAX]));
     let cases = [
         ("read before the start", below_nothing.1, Err(EINVAL)),
@@ -255,6 +256,13 @@ fn check_vectors(report: &mut Report, files: &Files) {
         ("a file that is no link", raw_call(89, [link.as_ptr().addr(), out, 16, 0]), Err(EINVAL)),
         ("a hole in the middle", raw_call(285, [file, 3, 4096, 8192]), Ok(0)),
         ("a hole before the start", raw_call(285, [file, 3, usize::MAX, 8192]), Err(EINVAL)),
+        ("room in no file", raw_call(285, [NOWHERE, 0, 0, 0]), Err(EBADF)),
+        ("room of no size", raw_call(285, [file, 0, 0, 0]), Err(EINVAL)),
+        ("room in a folder", raw_call(285, [folder, 0, 0, 1]), Err(EBADF)),
+        ("room beyond the largest file", raw_call(285, [file, 0, i64::MAX as usize, 8192]), Err(EFBIG)),
+        ("room for more than there is", raw_call(285, [file, 0, 0, 15 << 40]), Err(ENOSPC)),
+        ("room inside a file", raw_call(285, [file, 1, 0, 4096]), Ok(0)),
+        ("room in a pipe", raw_call(285, [pipe.1.as_raw_fd() as usize, 0, 0, 1]), Err(ESPIPE)),
     ];
     let wrong: Vec<_> = cases.iter().filter(|(_, found, wanted)| found != wanted).collect();
     report.check(wrong.is_empty(), format_args!("{} answers for places in files are Linux's: {wrong:?}", cases.len()));
@@ -285,6 +293,33 @@ fn check_socket_of_another(report: &mut Report) {
     let found = datagrams.connect(path).err().and_then(|error| error.raw_os_error());
     report.check_eq(found, Some(EPROTOTYPE), "...and it takes only its own kind");
     fs::remove_file(path).expect(path);
+}
+
+fn check_devices(report: &mut Report) {
+    const MAKE_NODE: i64 = 133;
+    const DEVICE: usize = 0o020_666;
+    const DISK: usize = 0o060_600;
+    const ZERO: usize = 1 << 8 | 5;
+    let make = |name: &str, mode, number| {
+        let path = CString::new(format!("{FOLDER}/{name}")).expect("a path");
+        raw_call(MAKE_NODE, [path.as_ptr().addr(), mode, number, 0])
+    };
+    if make("zero", DEVICE, ZERO) == Err(EPERM) {
+        return report.say("needs root, who can make device files");
+    }
+    let made = [make("zero", DEVICE, ZERO), make("large", DISK, 0x41_0310), make("none", DEVICE, 0xF_FFFF)];
+    report.check_eq(made, [Err(EEXIST), Ok(0), Ok(0)], "device files can be made");
+    let facts = |name: &str| fs::metadata(format!("{FOLDER}/{name}")).expect(name);
+    let found = ["zero", "large"].map(|name| (facts(name).mode() & 0o170_000, facts(name).rdev()));
+    report.check_eq(found, [(0o020_000, 0x105), (0o060_000, 0x41_0310)], "...and keep their numbers");
+    let mut zeros = [1; 4];
+    let is_read = File::open(format!("{FOLDER}/zero")).and_then(|mut zero| zero.read_exact(&mut zeros)).is_ok();
+    report.check(is_read && zeros == [0; 4], "...which lead to the device");
+    let nowhere = File::open(format!("{FOLDER}/none")).err().and_then(|error| error.raw_os_error());
+    report.check_eq(nowhere, Some(ENXIO), "...when there is one");
+    let refused = [make("folder", 0o040_755, 0), make("odd", 0o170_000, 0)];
+    report.check_eq(refused, [Err(EPERM), Err(EINVAL)], "other kinds are not made like that");
+    ["zero", "large", "none"].iter().for_each(|name| fs::remove_file(format!("{FOLDER}/{name}")).expect(name));
 }
 
 fn check_folder_behind_link(report: &mut Report) {
@@ -376,6 +411,7 @@ pub fn check(report: &mut Report) {
     check_protection(report);
     check_vectors(report, &files);
     check_socket_of_another(report);
+    check_devices(report);
     check_folder_behind_link(report);
     check_moved_folder(report);
     check_permissions(report);

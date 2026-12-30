@@ -120,15 +120,17 @@ impl<D: Disk> Volume<D> {
     }
 
     pub(super) fn place_to_write(&self, path: &[u8]) -> Result<Place> {
-        if let Some(number) = number_in(path) {
-            let name = Name::new(b".")?;
-            return Ok(Place { directory: InodeNumber::ROOT, name, existing: Some(self.node(number)?) });
-        }
-        let place = self.place(path)?;
+        let place = match number_in(path) {
+            Some(number) => {
+                let name = Name::new(b".")?;
+                Place { directory: InodeNumber::ROOT, name, existing: Some(self.node(number)?) }
+            }
+            None => self.place(path)?,
+        };
         match &place.existing {
             Some(node) if node.inode.is_symlink() => Err(Error::LeadsAway),
-            Some(node) if node.inode.is_directory() => Err(Error::IsDirectory),
-            _ => Ok(place),
+            Some(node) => node.inode.check_is_file().map(|()| place),
+            None => Ok(place),
         }
     }
 

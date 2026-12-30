@@ -402,6 +402,33 @@ fn files_that_mke2fs_wrote_can_be_read() {
 }
 
 #[test]
+#[ignore = "needs mke2fs, e2fsck and debugfs"]
+fn a_device_has_a_number_and_no_blocks() {
+    let folder = Folder::new("devices");
+    let image = folder.file("image");
+    format(&image, ("4096", "256", WITH_EXTENTS, 4 << 10), &[]);
+    run("debugfs", &["-w", "-R", "mknod old c 1 3", image.to_str().unwrap()]);
+    let memory = Memory(RefCell::new(fs::read(&image).unwrap()));
+    let volume = Volume::open(&memory, 0).unwrap();
+    let number = |path: &str| volume.find(path.as_bytes()).unwrap().inode.major_and_minor();
+    assert_eq!(number("old"), Some([1, 3]));
+    let free = volume.space().unwrap().free_blocks;
+    for (path, is_disk, numbers) in [("new", false, [5, 1]), ("disk", true, [259, 70_000]), ("gone", true, [8, 17])] {
+        volume.make_device(path.as_bytes(), is_disk, numbers, NOW).unwrap();
+        assert_eq!(number(path), Some(numbers));
+        assert_eq!(volume.write_file(path.as_bytes(), b"text", NOW), Err(Error::Unsupported));
+        assert_eq!(volume.resize(path.as_bytes(), 9, NOW), Err(Error::Unsupported));
+    }
+    volume.remove(b"old", NOW).unwrap();
+    volume.remove(b"gone", NOW).unwrap();
+    assert_eq!(volume.space().unwrap().free_blocks, free);
+    check(&image, &memory, "devices");
+    let [new, disk] = ["stat new", "stat disk"].map(|command| debugfs(&image, command));
+    assert!(String::from_utf8_lossy(&new).contains("Device major/minor number: 05:01"));
+    assert!(String::from_utf8_lossy(&disk).contains("(New-style) Device major/minor number: 259:70000"));
+}
+
+#[test]
 #[ignore = "needs mke2fs and e2fsck"]
 fn an_indexed_directory_can_change() {
     let folder = Folder::new("index");

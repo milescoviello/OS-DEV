@@ -79,6 +79,7 @@ pub fn has_graphics() -> bool {
 /// The C library only starts a program in the background when `/dev/null` has the number that Linux gives it.
 const MEMORY_DEVICES: u64 = 1 << 8;
 const OWN_TERMINAL: u64 = 5 << 8;
+const LOOP_CONTROL: u64 = 10 << 8 | 237;
 const ALSA_NUMBER: u64 = 116 << 8;
 const CAMERA_NUMBER: u64 = 81 << 8;
 const USB_NUMBER: u64 = 189 << 8;
@@ -91,11 +92,13 @@ pub fn alsa_devices() -> impl Iterator<Item = &'static [u8]> {
 
 /// The groups have the numbers that Debian gives them.
 pub fn rights(name: &[u8]) -> (u32, u32) {
+    const DISKS: u32 = 6;
     const SOUND: u32 = 29;
     const VIDEO: u32 = 44;
     match name {
         b"video0" => (0o660, VIDEO),
         b"dsp" => (0o660, SOUND),
+        b"loop-control" => (0o660, DISKS),
         name if name.starts_with(b"bus/usb/") => (0o664, 0),
         name if name.starts_with(b"snd/") => (0o660, SOUND),
         _ => (0o666, 0),
@@ -121,6 +124,7 @@ pub fn device_number(name: &[u8]) -> Option<u64> {
         b"random" => Some(MEMORY_DEVICES + 8),
         b"urandom" => Some(MEMORY_DEVICES + 9),
         b"kmsg" => Some(MEMORY_DEVICES + 11),
+        b"loop-control" => Some(LOOP_CONTROL),
         b"tty" => Some(OWN_TERMINAL),
         b"ptmx" => Some(OWN_TERMINAL + 2),
         _ => None,

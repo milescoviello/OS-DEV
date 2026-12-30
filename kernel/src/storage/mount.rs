@@ -13,17 +13,18 @@ use disk::{Disk, fat, iso};
 use ext2::Files;
 use volatile::Volatile;
 
+use super::driver::Driver;
 use super::known_names::NAMES;
 use super::list::volume_starts;
 use super::memory::{Memory, loaded};
-use super::{Device, cache, devices, find_all_once, names};
+use super::{Device, cache, devices, find_all_once, loops, names};
 use crate::files::open_path::{self, Place};
 use crate::files::{Entry, Error, FileSystem, Kind, Path, Result, Run, Status, Time, binds};
-use crate::lock::{Lock, TaskLock};
+use crate::lock::{Lock, TaskGuard, TaskLock};
 use crate::log;
 use crate::once::Once;
 
-const MOST_MOUNTS: usize = 8;
+const MOST_MOUNTS: usize = 16;
 const SMALLEST_IMAGE: usize = 1024;
 const MOST_LISTED: usize = 32;
 
@@ -48,6 +49,7 @@ pub struct Mount {
     format: Lock<Option<&'static Format>>,
     is_marked: AtomicBool,
     needs_check: AtomicBool,
+    turn: TaskLock<()>,
 }
 
 static MOUNTS: [Once<Mount>; MOST_MOUNTS] = [const { Once::new() }; MOST_MOUNTS];
@@ -223,7 +225,8 @@ pub fn let_go(device: usize, sectors: &Range<u64>) {
 impl Mount {
     fn new(index: usize, source: Source, start: u64, format: Format) -> Self {
         let (is_marked, needs_check) = (AtomicBool::new(false), AtomicBool::new(false));
-        Self { index, source, start, format: Lock::new(Some(format.keep())), is_marked, needs_check }
+        let turn = TaskLock::new(());
+        Self { index, source, start, format: Lock::new(Some(format.keep())), is_marked, needs_check, turn }
     }
 
     /// The mark on the disk goes only with a proper end, so the next start knows of a power cut.
@@ -240,7 +243,7 @@ impl Mount {
     }
 
     pub fn start_use(&self) {
-        let _others_wait = ext2::stop_changes();
+        let _others_wait = self.turn.lock();
         self.mark();
     }
 
@@ -256,7 +259,7 @@ impl Mount {
 
     pub fn end_use_if_nobody_is_left(&self) {
         if !self.is_in_use() {
-            let _others_wait = ext2::stop_changes();
+            let _others_wait = self.turn.lock();
             self.unmark();
         }
     }
@@ -289,6 +292,27 @@ impl Mount {
         if had_format {
             log!("[mount] disk{} is let go, because a program writes to its disk", self.index + 1);
             super::drop_caches(true, true);
+        }
+    }
+
+    fn loop_number(&self) -> Option<usize> {
+        match self.source {
+            Source::Device(Device { driver: Driver::Loop(number), .. }) => Some(*number),
+            _ => None,
+        }
+    }
+
+    pub fn flush(&self) -> Option<()> {
+        self.source.flush()
+    }
+
+    pub fn detach_if_wanted(&self) {
+        let Source::Device(device) = self.source else { return };
+        let ends = |&number: &usize| loops::setup(number).is_some_and(|setup| setup.ends_with_mount);
+        if let Some(number) = self.loop_number().filter(ends)
+            && !is_any_in_use(device.index, &(0..u64::MAX))
+        {
+            _ = loops::detach(number);
         }
     }
 
@@ -357,7 +381,7 @@ impl Mount {
 
     fn ext2(&self) -> Result<Files<'_>> {
         let Some(Format::Ext2(volume)) = self.format() else { return Err(Error::Failed) };
-        Ok(Files { volume })
+        Ok(Files { volume, turn: &self.turn })
     }
 
     fn find(&self, path: &[u8]) -> Option<(u32, bool)> {
@@ -473,6 +497,10 @@ impl FileSystem for Mount {
         self.ext2()?.make_link(path, target)
     }
 
+    fn make_device(&self, path: &Path, is_disk: bool, number: [u32; 2]) -> Result<()> {
+        self.ext2()?.make_device(path, is_disk, number)
+    }
+
     fn make_socket(&self, path: &Path) -> Result<()> {
         self.ext2()?.make_socket(path)
     }
@@ -544,20 +572,38 @@ impl FileSystem for Mount {
     }
 }
 
-/// The caller has stopped all changes. When the machine goes on after all, the volumes are in use again.
-pub struct AllLeft;
+/// When the machine goes on after all, the volumes are in use again.
+pub struct AllLeft([Option<TaskGuard<'static, ()>>; MOST_MOUNTS]);
+
+/// A change of a volume in an image changes the volume with the file of the image, too.
+fn those_in_images(is_wanted: bool) -> impl Iterator<Item = &'static Mount> {
+    known().filter(move |mount| mount.loop_number().is_some() == is_wanted)
+}
 
 impl AllLeft {
     pub fn new() -> Self {
-        known().for_each(Mount::unmark);
-        Self
+        let mut turns = [const { None }; MOST_MOUNTS];
+        for mount in those_in_images(true).chain(those_in_images(false)) {
+            turns[mount.index] = Some(mount.turn.lock());
+            mount.unmark();
+        }
+        Self(turns)
     }
 }
 
 impl Drop for AllLeft {
     fn drop(&mut self) {
-        known().filter(|mount| mount.is_in_use()).for_each(Mount::mark);
+        for mount in those_in_images(false).chain(those_in_images(true)) {
+            if mount.is_in_use() {
+                mount.mark();
+            }
+            self.0[mount.index] = None;
+        }
     }
+}
+
+pub fn is_on_loop(index: usize) -> bool {
+    nth(index).is_some_and(|mount| mount.loop_number().is_some())
 }
 
 pub fn print_to_check(out: &mut dyn Write) -> fmt::Result {

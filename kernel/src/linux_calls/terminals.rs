@@ -222,7 +222,7 @@ fn control(a: &Arguments) -> Result<c_int, Errno> {
         && let Some(path) = open_files::path_of(number)
         && let Some(name) = path.bytes().strip_prefix(b"/dev/").filter(|name| blocks::is_name(name))
     {
-        return mounts::describe_disk(a, name).map(|()| 0);
+        return mounts::describe_disk(a, name);
     }
     match request {
         UNREAD => unread(a)?,

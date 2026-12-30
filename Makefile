@@ -50,7 +50,7 @@ TESTAUDIOFLAGS := -device AC97,audiodev=snd0 -audiodev none,id=snd0
 HDAAUDIOFLAGS := -device intel-hda -device hda-output,audiodev=snd0 -audiodev $(AUDIODEV),id=snd0
 TESTHDAFLAGS := -device intel-hda -device hda-output,audiodev=snd0 -audiodev none,id=snd0
 
-.PHONY: all quick usb loadeddisktest nextkerneltest stackusagetest guestlogintest nodetest selfhosttest linuxabitest run run-rtl8139 run-virtio-net run-hda test rtl8139test virtionettest virtioblktest virtiorngtest virtioconsoletest nvmetest floppytest parttest blockdevtest raidtest nodisktest ahcitest atapitest atalba48test idedmatest virtiogputest rendernodetest svgatest firstkeystest usbstoragetest usbkbdtest ehcitest xhcitest usblatetest usbsecondtest usbroottest usbplugtest usbprogramstest virtualmachinetest sdcardtest laptoptest latenettest lockuptest busmastertest filesinusetest desktoptest ipctest hdatest httpdtest lxinettest claudetest waylandtest firefoxtest firefoxpagetest lanreachabletest claudebashtest firefoxonscreentest faultvaddrtest readerstest check check-all clean
+.PHONY: all quick usb loadeddisktest nextkerneltest stackusagetest guestlogintest nodetest selfhosttest linuxabitest run run-rtl8139 run-virtio-net run-hda test rtl8139test virtionettest virtioblktest virtiorngtest virtioconsoletest nvmetest floppytest parttest blockdevtest raidtest nodisktest ahcitest atapitest atalba48test idedmatest virtiogputest rendernodetest svgatest firstkeystest usbstoragetest usbkbdtest ehcitest xhcitest usblatetest usbsecondtest usbroottest usbplugtest usbprogramstest virtualmachinetest sdcardtest laptoptest latenettest lockuptest busmastertest filesinusetest looptest desktoptest ipctest hdatest httpdtest lxinettest claudetest waylandtest firefoxtest firefoxpagetest lanreachabletest claudebashtest firefoxonscreentest faultvaddrtest readerstest check check-all clean
 
 all: $(KERNEL) $(DISK)
 
@@ -533,6 +533,9 @@ laptoptest: $(KERNEL) $(DISK)
 filesinusetest: $(KERNEL) $(DISK)
 	@tests/run-files-in-use-tests.sh
 
+looptest: $(KERNEL) $(DISK) $(LXROOT)/lxprobes
+	@tests/run-loop-tests.sh
+
 busmastertest: $(KERNEL) $(DISK)
 	@tests/run-bus-master-tests.sh
 
@@ -719,7 +722,7 @@ HOST_SUITES := xkbtest ext2test programtest
 GUEST_SUITES := stackusagetest guestlogintest waylandtest browsertest gfxtest desktoptest httpdtest usbkbdtest lxinettest boottest featuretest kstacktest ustacktest wxtest smeptest smpthreadtest smpschedtest \
 	journalguesttest fatjournaltest netcontest gdbstubtest loadeddisktest nextkerneltest efitest bootmenutest rtl8139test virtionettest virtioblktest virtiorngtest \
 	virtioconsoletest nvmetest floppytest parttest blockdevtest raidtest nodisktest ahcitest atapitest atalba48test idedmatest \
-	virtiogputest rendernodetest svgatest firstkeystest usbstoragetest ehcitest xhcitest usblatetest usbsecondtest usbroottest usbplugtest usbprogramstest virtualmachinetest sdcardtest laptoptest latenettest lockuptest busmastertest filesinusetest hdatest ipctest faultvaddrtest readerstest linuxabitest
+	virtiogputest rendernodetest svgatest firstkeystest usbstoragetest ehcitest xhcitest usblatetest usbsecondtest usbroottest usbplugtest usbprogramstest virtualmachinetest sdcardtest laptoptest latenettest lockuptest busmastertest filesinusetest looptest hdatest ipctest faultvaddrtest readerstest linuxabitest
 
 programtest: $(USER_ELFS)
 	@$(CARGO_BUILD) run -p playback --release --target-dir $(CARGO_OUT) -- check tests/programs.txt $(BUILD) tests/recorded/programs.txt

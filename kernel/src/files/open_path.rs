@@ -68,7 +68,6 @@ pub fn has_new_name(place: Place, name: &Path) {
     }
 }
 
-/// A path that does not go on to the target when it leads to a symbolic link.
 pub fn to_link_itself(name: &Path) -> Path {
     let place = super::on(name.bytes(), |system, path| system.place_of_link(path));
     place.ok().and_then(by_number).unwrap_or_else(|| name.clone())
@@ -109,6 +108,10 @@ impl OpenPath {
         let path = by_number(place)?;
         add_user(place, &name)?;
         Some(Self { path, place: Some(place) })
+    }
+
+    pub fn place(&self) -> Option<Place> {
+        self.place
     }
 
     pub fn has_inode(&self) -> bool {

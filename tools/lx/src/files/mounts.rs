@@ -33,6 +33,15 @@ fn is_listed(target: &str) -> bool {
     lines.lines().any(|line| line.split(' ').nth(1) == Some(target))
 }
 
+fn shown_flags(path: &str) -> u64 {
+    const STATFS: i64 = 137;
+    const FLAGS: usize = 10;
+    let path = CString::new(path).expect("no zero");
+    let mut words = [0_u64; 15];
+    raw_call(STATFS, [path.as_ptr().addr(), words.as_mut_ptr().addr(), 0, 0]).expect("statfs");
+    words[FLAGS]
+}
+
 fn error_of<T>(result: std::io::Result<T>) -> Option<i32> {
     result.err().and_then(|error| error.raw_os_error())
 }
@@ -48,6 +57,7 @@ fn check_directories(report: &mut Report) {
     report.check_eq(again, Ok(0), "it can become read-only");
     let refused = [write(&file, "new"), write(format!("{to}/more"), ""), std::fs::remove_file(&file)].map(error_of);
     report.check_eq(refused, [Some(EROFS); 3], "...and then nothing changes there");
+    report.check_eq([&from, &to].map(|path| shown_flags(path) & 1), [0, 1], "...as programs can see");
     let link = format!("{PLACE}/link");
     symlink(&to, &link).expect("a link");
     let [file_there, more] = ["file", "more"].map(|name| format!("{link}/{name}"));

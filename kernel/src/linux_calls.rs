@@ -14,6 +14,7 @@ mod futexes;
 mod identities;
 mod interfaces;
 mod local_sockets;
+mod loops;
 mod memory;
 mod messages;
 mod mounts;

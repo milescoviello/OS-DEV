@@ -126,6 +126,7 @@ The volume is marked while it is in use. After a power cut or a crash the next s
 names the volume. Then `osboot --repair` starts the small system once, which repairs the volume with `e2fsck` and starts
 the usual system again. For that `rescue.img` needs `e2fsck`, `blkid` and `mount`. A disk can also be written by hand
 (`mkfs.ext2 /dev/sdb1`, `dd`, `sfdisk`) as long as nothing on it is mounted or open; the root's own disk never is.
+An image in a file is a disk, too: `mount -o loop image /mnt`, or `losetup -P -f image` for one with partitions.
 
 `make quick` makes `build/quick/kernel32.elf` without optimization across crates. The first time takes minutes, a small
 change after that seconds, so `make quick && osboot build/quick/kernel32.elf trial=180` is the way to try something.

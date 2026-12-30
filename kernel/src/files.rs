@@ -137,6 +137,9 @@ pub trait FileSystem: Sync {
     fn make_link(&self, _: &Path, _target: &[u8]) -> Result<()> {
         Err(Error::Failed)
     }
+    fn make_device(&self, _: &Path, _is_disk: bool, _number: [u32; 2]) -> Result<()> {
+        Err(Error::Unsupported)
+    }
     fn make_socket(&self, _: &Path) -> Result<()> {
         Err(Error::Unsupported)
     }
@@ -426,6 +429,10 @@ pub fn make_directory(name: &[u8]) -> Result<()> {
 
 pub fn make_link(name: &[u8], target: &[u8]) -> Result<()> {
     change(name, Change::MadeLink, |system, path| system.make_link(path, target))
+}
+
+pub fn make_device(name: &[u8], is_disk: bool, number: [u32; 2]) -> Result<()> {
+    change(name, Change::Made, |system, path| system.make_device(path, is_disk, number))
 }
 
 pub fn make_socket(name: &[u8]) -> Result<()> {

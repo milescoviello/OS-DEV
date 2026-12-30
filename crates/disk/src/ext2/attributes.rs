@@ -170,7 +170,10 @@ impl<D: Disk> Volume<D> {
 
     fn change_attribute(&self, path: &[u8], name: &[u8], value: Option<&[u8]>) -> Result<()> {
         let name = user_name(name)?;
-        let node = self.file_to_change(path)?;
+        let node = self.find(path)?;
+        if !node.inode.is_directory() {
+            node.inode.check_is_file()?;
+        }
         let mut content = [0; LARGEST_BLOCK];
         let mut attributes = self.attributes(&node.inode, &mut content)?;
         let before = attributes.len();

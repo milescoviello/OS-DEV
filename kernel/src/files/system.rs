@@ -16,6 +16,7 @@ use alloc::borrow::Cow;
 use alloc::format;
 use alloc::string::{String, ToString};
 use core::fmt::{self, Write};
+use core::iter;
 
 use process::Process;
 use window::Window;
@@ -26,6 +27,7 @@ use crate::signals;
 use crate::start::{next, trial};
 
 use super::records::{BLOCKS, DEVICE, FILE, LINK};
+use super::volumes::{device_number, major_and_minor};
 use super::{Entry, Error, FileSystem, Kind, Path, Result, Status, binds, shared_pages};
 use crate::audio;
 use crate::camera;
@@ -39,6 +41,7 @@ use crate::lock::Lock;
 use crate::memory::{frames, heap, swap};
 use crate::native_calls;
 use crate::storage::blocks::{self, Region};
+use crate::storage::loops;
 use crate::storage::mount;
 use crate::task::{account, new};
 use crate::text::Hex;
@@ -55,7 +58,8 @@ const LINKS: [(&[u8], &[u8]); 4] = [
     (b"/dev/stdout", b"/proc/self/fd/1"),
     (b"/dev/stderr", b"/proc/self/fd/2"),
 ];
-const DEVICES: [&[u8]; 9] = [b"null", b"zero", b"random", b"urandom", b"full", b"clipboard", b"kmsg", b"tty", b"ptmx"];
+const DEVICES: [&[u8]; 10] =
+    [b"null", b"zero", b"random", b"urandom", b"full", b"clipboard", b"kmsg", b"tty", b"ptmx", b"loop-control"];
 const VERSION: &str = "OS-DEV version 1.0 (x86_64) - a from-scratch kernel\n";
 
 type Print = fn(&mut Window) -> fmt::Result;
@@ -321,6 +325,27 @@ fn find(path: &[u8]) -> Option<Node<'_>> {
     })
 }
 
+pub fn name_of_device(is_disk: bool, number: u64) -> Option<Path> {
+    const PROGRAM_SIDES: u32 = 136;
+    let [major, minor] = major_and_minor(number);
+    if is_disk {
+        let images = loops::NAMES.iter().map(|name| name.to_string_lossy().into_owned());
+        let parts =
+            |disk: storage::names::Named| iter::once(disk.name).chain(disk.parts.into_iter().map(|part| part.name));
+        let mut all = storage::names::all().into_iter().flat_map(parts).chain(images);
+        let name =
+            all.find(|name| blocks::find(name.as_bytes()).is_some_and(|region| region.number == (major, minor)))?;
+        return Path::new(&[b"/dev/", name.as_bytes()]).ok();
+    }
+    if major == PROGRAM_SIDES {
+        return Path::new(&[b"/dev/pts/", format!("{minor}").as_bytes()]).ok();
+    }
+    let others =
+        [&b"dri/renderD128"[..], b"dsp", b"kvm", b"video0", b"snd/controlC0", b"snd/pcmC0D0p", b"snd/pcmC0D0c"];
+    let mut all = DEVICES.into_iter().chain(others);
+    Path::new(&[b"/dev/", all.find(|name| hardware::device_number(name) == Some(number))?]).ok()
+}
+
 fn print_clipboard(out: &mut Window) -> fmt::Result {
     let mut text = [0; crate::window::MOST_IN_CLIPBOARD];
     let len = crate::window::read_clipboard(&mut text);
@@ -536,7 +561,7 @@ impl FileSystem for System {
             Node::Link(target) => Status { size: target.len() as u64, ..Status::new(Kind::Link, 0o777) },
             Node::Disk { region } => {
                 const DISK: u32 = 6;
-                let device = u64::from(region.number.0) << 8 | u64::from(region.number.1);
+                let device = device_number(region.number.into());
                 Status { device, group: DISK, size: region.bytes(), ..Status::new(Kind::Disk, 0o660) }
             }
             Node::Device { number } => {
@@ -590,6 +615,10 @@ impl FileSystem for System {
                 if !names.into_iter().all(|name| show(&Entry { kind: BLOCKS, ..Entry::new(name.as_bytes(), 0) })) {
                     return Ok(());
                 }
+            }
+            let free = loops::NAMES.iter().enumerate().filter(|&(number, _)| loops::setup(number).is_none());
+            if !free.into_iter().all(|(_, name)| show(&Entry { kind: BLOCKS, ..Entry::new(name.to_bytes(), 0) })) {
+                return Ok(());
             }
         }
         if without_last_slash(path.bytes()) == b"/dev/bus/usb/001" {

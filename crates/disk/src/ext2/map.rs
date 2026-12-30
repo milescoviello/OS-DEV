@@ -277,7 +277,7 @@ impl<D: Disk> Volume<D> {
     }
 
     pub(super) fn free_map(&self, inode: &mut Inode) -> Result<()> {
-        if self.has_target_in_inode(inode) {
+        if self.has_target_in_inode(inode) || !inode.has_map() {
             return Ok(());
         }
         let count = if inode.has_extents() {

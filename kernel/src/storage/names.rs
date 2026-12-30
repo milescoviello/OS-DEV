@@ -7,9 +7,10 @@ use core::iter;
 use disk::partition;
 
 use super::driver::Driver;
-use super::{Device, devices, find_all_once, mount};
+use super::{Device, devices, find_all_once, loops, mount};
 
 pub const MOST_PARTITIONS: usize = 15;
+pub const IMAGES: u32 = 7;
 
 pub struct Named {
     device: usize,
@@ -43,6 +44,7 @@ const fn series_of(driver: Driver) -> Series {
         Driver::Nvme => Series { first: "nvme0n1", major: 259, link: "p" },
         Driver::SdCard(_) => Series { first: "mmcblk0", major: 179, link: "p" },
         Driver::CdRom(_) => Series { first: "sr0", major: 11, link: "" },
+        Driver::Loop(_) => Series { first: "loop0", major: IMAGES, link: "p" },
         _ => Series { first: "sda", major: 8, link: "" },
     }
 }
@@ -82,7 +84,22 @@ fn named(device: &'static Device, index: u8) -> Named {
     }
 }
 
+/// As on Linux, an image has one number, and those of its partitions come from the numbers that all disks share.
+fn named_image(device: &'static Device, number: usize) -> Named {
+    const SHARED: u32 = 259;
+    const FIRST: u32 = 1024;
+    let mut image = named(device, number as u8);
+    for part in &mut image.parts {
+        part.number = (SHARED, FIRST + part.number.1);
+    }
+    Named { number: (IMAGES, number as u32), ..image }
+}
+
 impl Named {
+    pub fn image(&self) -> Option<usize> {
+        (self.number.0 == IMAGES).then_some(self.number.1 as usize)
+    }
+
     pub fn device(&self) -> usize {
         self.device
     }
@@ -92,6 +109,12 @@ pub fn all() -> Vec<Named> {
     find_all_once();
     let mut disks: Vec<Named> = Vec::new();
     for device in devices() {
+        if let Driver::Loop(number) = device.driver {
+            if loops::setup(number).is_some() {
+                disks.push(named_image(device, number));
+            }
+            continue;
+        }
         let major = series_of(device.driver).major;
         let before = disks.iter().filter(|disk| disk.number.0 == major).count();
         disks.push(named(device, before as u8));

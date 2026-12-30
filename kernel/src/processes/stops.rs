@@ -15,9 +15,9 @@ enum News {
 }
 
 /// The parent hears of a stop when nothing of the program runs any more.
-pub fn this_task_rests() {
+pub fn this_task_rests(is_going_to_sleep: bool) {
     if let Some(process) = Process::current().filter(|process| process.is_stopped()) {
-        process.report_rest();
+        process.report_rest(is_going_to_sleep);
     }
 }
 
@@ -36,12 +36,14 @@ impl Process {
             // SAFETY: a task leaves the table before it is freed, and that takes the lock.
             self.tasks().for_each(|task| unsafe { task::pause(task) });
         }
-        self.report_rest();
+        self.report_rest(false);
     }
 
-    fn report_rest(self) {
+    fn report_rest(self, is_going_to_sleep: bool) {
         let own = task::current();
-        let does_rest = |other: &Task| other.pause_pending == 0 || core::ptr::eq(other, own) && other.in_kernel == 0;
+        let does_rest = |other: &Task| {
+            other.pause_pending == 0 || core::ptr::eq(other, own) && (other.in_kernel == 0 || is_going_to_sleep)
+        };
         let is_first = || {
             let (from, to) = (News::Stopping as u8, News::Stopped as u8);
             self.0.news.compare_exchange(from, to, AcqRel, Relaxed).is_ok()

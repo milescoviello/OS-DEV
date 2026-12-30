@@ -5,7 +5,7 @@ use std::os::fd::AsFd;
 use std::os::unix::fs::{MetadataExt, PermissionsExt, symlink};
 
 use crate::linux::Ending::Exit;
-use crate::linux::{Map, in_child, result};
+use crate::linux::{ENOSPC, Map, in_child, result};
 use crate::memory::MIB;
 use crate::report::Report;
 
@@ -13,7 +13,6 @@ const SHARED: &str = "/dev/shm/lxvolatile";
 const PLACE: &str = "/tmp/lxvolatile";
 const EPERM: i32 = 1;
 const EBUSY: i32 = 16;
-const ENOSPC: i32 = 28;
 
 unsafe extern "C" {
     #[link_name = "mount"]

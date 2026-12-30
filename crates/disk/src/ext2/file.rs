@@ -185,7 +185,7 @@ impl<D: Disk> Volume<D> {
 
     pub(super) fn file_to_change(&self, path: &[u8]) -> Result<Node> {
         let node = self.find(path)?;
-        if node.inode.is_directory() { Err(Error::IsDirectory) } else { Ok(node) }
+        node.inode.check_is_file().map(|()| node)
     }
 
     pub fn change_inode(&self, path: &[u8], now: Time, change: impl FnOnce(&mut Inode)) -> Result<()> {

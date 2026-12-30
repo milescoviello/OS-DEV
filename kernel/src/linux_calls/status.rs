@@ -1,6 +1,7 @@
 use super::errors::{EBADF, Errno};
 use crate::descriptors::programs::{self as open_files, Sort};
-use crate::files::{self, Time, Times, volumes};
+use crate::files::volumes::{self, device_number, major_and_minor};
+use crate::files::{self, Time, Times};
 use crate::ipc::terminal;
 use crate::native_calls::Plain;
 use crate::processes::capabilities::Capability::IgnorePermissions;
@@ -81,10 +82,6 @@ unsafe impl Plain for Stat {}
 unsafe impl Plain for Statx {}
 
 const TERMINAL_BLOCK: u64 = 1024;
-
-const fn device_number([major, minor]: [u32; 2]) -> u64 {
-    (major as u64) << 8 | minor as u64
-}
 
 fn shown(time: Time) -> [u64; 2] {
     [time.seconds.cast_unsigned(), time.ns.into()]
@@ -229,8 +226,17 @@ impl Status {
         self.mode & KIND == REGULAR
     }
 
+    pub fn kind_and_number_of_device(&self) -> Option<(bool, u64)> {
+        let is_disk = self.mode & KIND == DISK_NODE;
+        (is_disk || self.mode & KIND == CHARACTERS).then_some((is_disk, self.device))
+    }
+
     pub fn is_pipe(&self) -> bool {
         self.mode & KIND == PIPE
+    }
+
+    pub fn size(&self) -> u64 {
+        self.size
     }
 
     pub fn inode(&self) -> u64 {
@@ -286,7 +292,7 @@ impl Status {
                 self.times.modified,
             ]
             .map(shown),
-            device: [(self.device >> 8) as u32, (self.device & 0xFF) as u32],
+            device: major_and_minor(self.device),
             disk: self.disk,
             unused_at_the_end: [0; 14],
         }

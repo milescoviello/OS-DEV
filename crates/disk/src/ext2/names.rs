@@ -1,5 +1,7 @@
-use super::directory::{DIRECTORY_ENTRY, FILE_ENTRY, Name, PIPE_ENTRY, SOCKET_ENTRY, SYMLINK_ENTRY};
-use super::inode::{DIRECTORY, MAP_LEN, PIPE, SOCKET, SYMLINK};
+use super::directory::{
+    DEVICE_ENTRY, DIRECTORY_ENTRY, DISK_ENTRY, FILE_ENTRY, Name, PIPE_ENTRY, SOCKET_ENTRY, SYMLINK_ENTRY,
+};
+use super::inode::{DEVICE, DIRECTORY, DISK, MAP_LEN, PIPE, SOCKET, SYMLINK};
 use super::walk::Place;
 use super::{Error, Inode, InodeNumber, LARGEST_BLOCK, Node, Result, Time, Volume};
 use crate::Disk;
@@ -8,6 +10,8 @@ const NEW_DIRECTORY: u16 = DIRECTORY | 0o755;
 const NEW_SYMLINK: u16 = SYMLINK | 0o777;
 const NEW_SOCKET: u16 = SOCKET | 0o755;
 const NEW_PIPE: u16 = PIPE | 0o644;
+const NEW_DEVICE: u16 = DEVICE | 0o644;
+const NEW_DISK: u16 = DISK | 0o644;
 
 fn kind_of(node: &Node) -> u8 {
     match &node.inode {
@@ -15,6 +19,8 @@ fn kind_of(node: &Node) -> u8 {
         inode if inode.is_symlink() => SYMLINK_ENTRY,
         inode if inode.is_socket() => SOCKET_ENTRY,
         inode if inode.is_pipe() => PIPE_ENTRY,
+        inode if inode.is_device() => DEVICE_ENTRY,
+        inode if inode.is_disk() => DISK_ENTRY,
         _ => FILE_ENTRY,
     }
 }
@@ -89,6 +95,14 @@ impl<D: Disk> Volume<D> {
     pub fn make_pipe(&self, path: &[u8], now: Time) -> Result<()> {
         let place = self.place(path)?.require_free()?;
         self.create(&place, Inode::new(NEW_PIPE, now), PIPE_ENTRY, now, |_, _| Ok(())).map(|_| ())
+    }
+
+    pub fn make_device(&self, path: &[u8], is_disk: bool, number: [u32; 2], now: Time) -> Result<()> {
+        let place = self.place(path)?.require_free()?;
+        let (mode, entry) = if is_disk { (NEW_DISK, DISK_ENTRY) } else { (NEW_DEVICE, DEVICE_ENTRY) };
+        let mut inode = Inode::new(mode, now);
+        inode.set_major_and_minor(number);
+        self.create(&place, inode, entry, now, |_, _| Ok(())).map(|_| ())
     }
 
     pub fn link(&self, path: &[u8], new_path: &[u8], now: Time) -> Result<()> {

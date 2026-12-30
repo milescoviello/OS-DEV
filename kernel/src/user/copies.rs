@@ -6,6 +6,7 @@ use core::ptr::null_mut;
 
 use super::{is_range_ready, prepare_write, read, write};
 use crate::memory::heap;
+use crate::processes::Process;
 use crate::task;
 
 const PART: usize = 64 << 10;
@@ -164,7 +165,7 @@ fn in_parts<E>(len: usize, mut run: impl FnMut(usize, usize) -> Result<usize, E>
             Err(_) => return Ok(done),
         };
         done += moved;
-        if moved < part || done == len {
+        if moved < part || done == len || Process::current().is_some_and(Process::is_killed) {
             return Ok(done);
         }
     }

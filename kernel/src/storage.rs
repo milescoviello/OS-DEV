@@ -9,6 +9,7 @@ mod driver;
 pub mod floppy;
 pub mod known_names;
 pub mod list;
+pub mod loops;
 pub mod memory;
 pub mod mount;
 pub mod names;
@@ -31,7 +32,7 @@ use crate::task;
 use driver::Driver;
 
 const AROUND: usize = 32;
-const MOST_DEVICES: usize = 12;
+const MOST_DEVICES: usize = 20;
 /// As much as one DMA buffer of a driver holds.
 pub const MOST_AT_ONCE: usize = 256;
 const FIRST_OWN_CACHE_OWNER: u32 = 16;
@@ -96,6 +97,16 @@ fn register(name: &'static CStr, driver: Driver, sectors: u64) {
     COUNT.store(index + 1, Release);
 }
 
+fn set_sectors(driver: Driver, sectors: u64) {
+    if let Some(device) = devices().find(|device| device.driver == driver) {
+        device.shown.sectors.store(sectors, Relaxed);
+        let all = 0..u64::MAX;
+        if !mount::is_any_in_use(device.index, &all) {
+            mount::let_go(device.index, &all);
+        }
+    }
+}
+
 fn find_all() -> usize {
     driver::for_each_present(register);
     COUNT.load(Relaxed)
@@ -132,8 +143,9 @@ impl Device {
         }
     }
 
+    /// Of an image, the volume with its file keeps the sectors.
     fn has_own_cache(&self) -> bool {
-        matches!(self.driver, Driver::Ata(_))
+        matches!(self.driver, Driver::Ata(_) | Driver::Loop(_))
     }
 
     fn has(&self, first: u64, count: u64) -> bool {
@@ -220,6 +232,9 @@ impl Device {
     fn write_later(&self, first: u64, data: &[u8]) -> Option<()> {
         let count = (data.len() / SECTOR) as u64;
         self.has(first, count).then_some(())?;
+        if matches!(self.driver, Driver::Loop(_)) {
+            return self.write(first, data);
+        }
         while !cache::keep_waiting(self.cache_owner(), first, data) {
             if !self.write_some(cache::moment()) {
                 return self.write(first, data);
@@ -269,6 +284,9 @@ impl Device {
 
     /// Programs learn of a write that failed in the background from the next flush, as on Linux.
     fn flush(&self) -> Option<()> {
+        if let Driver::Loop(number) = self.driver {
+            return loops::flush(number);
+        }
         self.write_waiting();
         (!self.has_lost_writes.swap(false, Relaxed)).then_some(())
     }
@@ -283,10 +301,9 @@ pub fn flush_all() -> bool {
 /// lives.
 pub fn stop() -> impl Sized {
     flush_all();
-    let changes_stopped = (mount::ext2::stop_changes(), boot_volume::stop_changes());
-    let all_left = mount::AllLeft::new();
+    let changes_stopped = (mount::AllLeft::new(), boot_volume::stop_changes());
     flush_all();
-    (all_left, changes_stopped)
+    changes_stopped
 }
 
 pub fn drop_caches(drops_content: bool, drops_names: bool) {

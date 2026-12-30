@@ -23,6 +23,9 @@ fn wake_at_latest(ns: u64) {
 
 /// `from` is the address that asked for the sleep. `ps` shows it, because it says what the task waits for.
 pub fn block(until: u64, from: u64, forgets_wakes: bool) {
+    if stop::pause_instead_of_sleeping() {
+        return;
+    }
     let _interrupts = NoInterrupts::new();
     let queue = QUEUE.lock();
     // SAFETY: the running task stays while it runs, and the lock guards the fields that other CPUs change.

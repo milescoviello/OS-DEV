@@ -5,8 +5,9 @@ use core::sync::atomic::{AtomicPtr, AtomicU64, Ordering::Relaxed};
 use disk::ext2::{self, Node, Time, Volume};
 
 use super::Source;
-use crate::files::{self, Entry, Kind, Path, Run, Status, Times};
-use crate::lock::{TaskGuard, TaskLock};
+use crate::files::volumes::device_number;
+use crate::files::{self, Entry, Path, Run, Status, Times};
+use crate::lock::TaskLock;
 use crate::timer::clock_chip;
 
 const KEEPS_TARGET: c_int = 1;
@@ -43,6 +44,7 @@ type Result<T> = files::Result<T>;
 #[derive(Clone, Copy)]
 pub(super) struct Files<'a> {
     pub(super) volume: &'a Volume<Source>,
+    pub(super) turn: &'a TaskLock<()>,
 }
 
 fn status_of(node: &Node) -> Status {
@@ -58,17 +60,11 @@ fn status_of(node: &Node) -> Status {
             made: inode.time_made(),
         },
         inode: number.get(),
+        device: inode.major_and_minor().map_or(0, device_number),
         user: inode.user(),
         group: inode.group(),
         sectors: Some(inode.sectors()),
-        ..Status::new(Kind::File, 0)
     }
-}
-
-static TURN: TaskLock<()> = TaskLock::new(());
-
-pub fn stop_changes() -> TaskGuard<'static, ()> {
-    TURN.lock()
 }
 
 impl Files<'_> {
@@ -82,7 +78,7 @@ impl Files<'_> {
 
     fn change_by<T>(self, bytes: usize, change: impl FnOnce(&Volume<Source>, Time) -> ext2::Result<T>) -> Result<T> {
         self.volume.make_room(bytes);
-        let _turn = TURN.lock();
+        let _turn = self.turn.lock();
         Ok(change(self.volume, clock_chip::time())?)
     }
 
@@ -139,6 +135,10 @@ impl Files<'_> {
 
     pub fn make_socket(self, path: &Path) -> Result<()> {
         self.change(|volume, now| volume.make_socket(path.bytes(), now))
+    }
+
+    pub fn make_device(self, path: &Path, is_disk: bool, number: [u32; 2]) -> Result<()> {
+        self.change(|volume, now| volume.make_device(path.bytes(), is_disk, number, now))
     }
 
     pub fn make_pipe(self, path: &Path) -> Result<()> {

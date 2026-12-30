@@ -1,9 +1,10 @@
 use alloc::vec::Vec;
+use core::ffi::c_int;
 
 use super::errors::*;
 use super::permissions::check_can;
 use super::status::Status;
-use super::{Arguments, calls, paths};
+use super::{Arguments, calls, loops, paths};
 use crate::files::{Path, binds, open_path};
 use crate::memory::frames;
 use crate::processes::capabilities::Capability::Administer;
@@ -146,12 +147,19 @@ fn unmount(a: &Arguments) -> Result<(), Errno> {
     if let Some(volume) = volume {
         volume.end_use_if_nobody_is_left();
         storage::flush_all().then_some(()).ok_or(EIO)?;
+        volume.detach_if_wanted();
     }
     volatile::remove_unused();
     Ok(())
 }
 
-pub fn describe_disk(a: &Arguments, name: &[u8]) -> Result<(), Errno> {
+pub fn describe_disk(a: &Arguments, name: &[u8]) -> Result<c_int, Errno> {
+    if name == b"loop-control" {
+        return loops::control_all(a);
+    }
+    if let Some(result) = storage::loops::number(name).and_then(|number| loops::control(a, number)) {
+        return result.map(|()| 0);
+    }
     const SECTOR: i32 = 512;
     const IS_READ_ONLY: u64 = 0x125E;
     const SECTORS: u64 = 0x1260;
@@ -173,6 +181,7 @@ pub fn describe_disk(a: &Arguments, name: &[u8]) -> Result<(), Errno> {
         FORGET_CACHED => storage::flush_all().then_some(()).ok_or(EIO),
         _ => Err(ENOTTY),
     }
+    .map(|()| 0)
 }
 
 fn unshare(a: &Arguments) -> Result<(), Errno> {

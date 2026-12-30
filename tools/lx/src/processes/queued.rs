@@ -1,7 +1,7 @@
 use std::ffi::{c_int, c_void};
 use std::sync::atomic::{AtomicU32, Ordering::SeqCst};
 use std::thread::{sleep, spawn};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use crate::linux::Ending::{Exit, Signal};
 use crate::linux::*;
@@ -9,6 +9,7 @@ use crate::report::Report;
 use crate::signals::*;
 use crate::waits::{raw_call, signal_thread, thread_id};
 
+const KILL: i32 = 9;
 const TERM: i32 = 15;
 const CHILD: i32 = 17;
 const QUEUED: i32 = 40;
@@ -89,6 +90,7 @@ fn check_values(report: &mut Report) {
 }
 
 fn check_child(report: &mut Report) {
+    const ROUNDS: u32 = 300;
     block(CHILD, true);
     let news = || wait_for(bit(CHILD), Duration::from_secs(5)).map(|(_, info)| (info[2], info[4], info[6]));
     let child = in_child(|| 3);
@@ -105,6 +107,19 @@ fn check_child(report: &mut Report) {
     child.signal(TERM).expect("kill");
     report.check_eq(news(), Ok((KILLED, child.id(), TERM)), "...and which signal ended it");
     child.wait();
+    let told = (0..ROUNDS).filter(|&round| {
+        let child = in_child(|| {
+            sleep(Duration::from_secs(20));
+            1
+        });
+        let start = Instant::now();
+        while start.elapsed() < Duration::from_micros(5) * round {}
+        child.signal(STOP).expect("kill");
+        let is_told = news() == Ok((STOPPED, child.id(), STOP));
+        child.signal(KILL).expect("kill");
+        is_told & (news() == Ok((KILLED, child.id(), KILL))) & (child.wait() == Signal(KILL))
+    });
+    report.check_eq(told.count() as u32, ROUNDS, "...also when it was just going to sleep");
     block(CHILD, false);
 }
 
