@@ -192,6 +192,10 @@ fn event_of_end(process: Process) -> Event {
     Event::Ended { code: process.0.exit_code.load(Relaxed), signal: process.end_signal() }
 }
 
+fn heir_of(process: Process) -> Option<Process> {
+    core::iter::successors(parent_of(process), |parent| parent_of(*parent)).find(|parent| parent.adopts_orphans())
+}
+
 pub fn leave_result(process: Process) {
     tracees::process_ends(process, event_of_end(process).status());
     let parent = parent_of(process);
@@ -199,9 +203,24 @@ pub fn leave_result(process: Process) {
     if let Some((parent, signal)) = parent.zip(Signal::new(process.0.signal_at_end.load(Relaxed))) {
         signals::send_or_end(parent, Sent { signal, ..news_of(process, event_of_end(process)) });
     }
+    let heir = heir_of(process);
+    if let Some(heir) = heir {
+        for child in process.children().filter(|child| child.is_zombie()) {
+            signals::send_or_end(heir, news_of(child, event_of_end(child)));
+        }
+    }
     {
         let mut waiting = WAITING.lock();
-        process.children().filter(|child| child.is_zombie()).for_each(|child| child.set_stage(Stage::Free));
+        for child in process.children() {
+            match heir {
+                Some(heir) => {
+                    child.0.parent.store(heir.id(), Relaxed);
+                    waiting[heir.slot()].wake();
+                }
+                None if child.is_zombie() => child.set_stage(Stage::Free),
+                None => {}
+            }
+        }
         process.set_stage(if parent.is_some() { Stage::Zombie } else { Stage::Free });
         if let Some(parent) = parent {
             waiting[parent.slot()].wake();
@@ -297,7 +316,7 @@ pub fn wait_for_kind(process: Process, kind: c_int, id: c_int, options: c_int) -
         sees_ends: sees(ENDS),
         sees_stops: sees(STOPS),
         sees_going_on: sees(GOING_ON),
-        sees_traps: sees(STOPS),
+        sees_traps: true,
     };
     wait(process, &wanted)
 }

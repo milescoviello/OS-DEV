@@ -128,7 +128,7 @@ fn wants_huge_page(space: &Space, mapping: &Mapping, root: u64, address: u64) ->
 }
 
 fn map_zeros(process: Process, space: &Space, mapping: &Mapping, root: u64, address: u64) -> Option<()> {
-    let is_huge = wants_huge_page(space, mapping, root, address);
+    let is_huge = !process.has_only_small_pages() && wants_huge_page(space, mapping, root, address);
     if is_huge && map_empty_huge(process, root, address, mapping.access).is_some() {
         return Some(());
     }

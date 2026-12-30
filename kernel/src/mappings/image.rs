@@ -1,6 +1,9 @@
 use alloc::sync::Arc;
+use alloc::vec::Vec;
 
 use super::layout::Layout;
+use super::ranges::AtFork;
+use super::unmap::drop_pages;
 use super::*;
 use crate::files::open_path::OpenPath;
 use crate::files::shared_pages::{Running, SharedPages};
@@ -131,7 +134,20 @@ pub fn fork(child: Process, parent: Process) -> Option<()> {
         is_shared?;
         Space { ranges: locked.ranges.copy().ok()?, first_choice: locked.first_choice, ..Space::EMPTY }
     };
-    *space(child) = copy;
+    let mut own = space(child);
+    *own = copy;
+    let mut special = Vec::new();
+    for mapping in own.ranges.within(&(0..u64::MAX)).iter().filter(|mapping| mapping.at_fork != AtFork::Copied) {
+        special.try_reserve(1).ok()?;
+        special.push((mapping.start..mapping.end, mapping.at_fork));
+    }
+    for (range, at_fork) in special {
+        if at_fork == AtFork::Empty {
+            drop_pages(child, range);
+        } else {
+            own.unmap(child, &range).ok()?;
+        }
+    }
     Some(())
 }
 

@@ -161,6 +161,7 @@ impl Task {
 
     fn take_share_of(&mut self, parent: &Self) {
         self.share = parent.share;
+        self.timer_slack_ns = parent.timer_slack_ns;
         self.set_nice(if parent.children_get_no_preference { parent.nice.max(0) } else { parent.nice });
     }
 }
@@ -178,6 +179,15 @@ pub unsafe fn set_nice_of(task: *mut Task, nice: c_int) {
     let _queue = queue::QUEUE.lock();
     // SAFETY: passed on to the caller, and others look at these fields under the same lock.
     unsafe { (*task).set_nice(nice) };
+}
+
+pub fn timer_slack_ns() -> u64 {
+    const USUAL: u64 = 50_000;
+    with_current(USUAL, |task| if task.timer_slack_ns == 0 { USUAL } else { task.timer_slack_ns })
+}
+
+pub fn set_timer_slack_ns(ns: u64) {
+    with_current((), |task| task.timer_slack_ns = ns);
 }
 
 pub fn give_share(new: &mut Task) {

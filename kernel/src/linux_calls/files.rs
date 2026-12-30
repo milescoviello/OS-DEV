@@ -84,19 +84,18 @@ fn unlink_at(a: &Arguments) -> Result<(), Errno> {
 
 fn rename(process: Process, path: &Path, new: &Path, flags: u64) -> Result<(), Errno> {
     const KEEPS_EXISTING: u64 = 1;
-    check_removal(process, path)?;
-    if status(new, false).is_ok() {
-        check_removal(process, new)?
-    } else {
-        check_new(process, new)?
-    }
-    if flags & !KEEPS_EXISTING != 0 {
+    const EXCHANGES: u64 = 2;
+    if !matches!(flags, 0 | KEEPS_EXISTING | EXCHANGES) {
         return Err(EINVAL);
     }
-    if flags & KEEPS_EXISTING != 0 && status(new, false).is_ok() {
-        return Err(EEXIST);
+    check_removal(process, path)?;
+    match status(new, false) {
+        Ok(_) if flags == KEEPS_EXISTING => return Err(EEXIST),
+        Ok(_) => check_removal(process, new)?,
+        Err(error) if flags == EXCHANGES => return Err(error),
+        Err(_) => check_new(process, new)?,
     }
-    Ok(files::rename(path.bytes(), new.bytes(), 0)?)
+    Ok(files::rename(path.bytes(), new.bytes(), flags as c_int)?)
 }
 
 fn make_directory(process: Process, path: &Path, permissions: u64) -> Result<(), Errno> {

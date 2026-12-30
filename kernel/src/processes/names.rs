@@ -50,13 +50,13 @@ impl SharedPath {
         self.0.lock().clone()
     }
 
-    pub fn follow(&self, from: &[u8], to: &[u8]) {
+    pub fn follow(&self, from: &[u8], to: &[u8]) -> bool {
         let path = self.get();
-        if let Some(rest @ ([] | [b'/', ..])) = path.bytes().strip_prefix(from)
-            && let Ok(new) = Path::new(&[to, rest])
-        {
+        let Some(rest @ ([] | [b'/', ..])) = path.bytes().strip_prefix(from) else { return false };
+        if let Ok(new) = Path::new(&[to, rest]) {
             self.set(new);
         }
+        true
     }
 }
 

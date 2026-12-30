@@ -20,8 +20,8 @@ pub const FACTS_CHANGED: u32 = 0x4;
 pub const CLOSED_AFTER_WRITING: u32 = 0x8;
 pub const CLOSED: u32 = 0x10;
 pub const OPENED: u32 = 0x20;
-const MOVED_AWAY: u32 = 0x40;
-const MOVED_HERE: u32 = 0x80;
+pub const MOVED_AWAY: u32 = 0x40;
+pub const MOVED_HERE: u32 = 0x80;
 pub const MADE: u32 = 0x100;
 pub const REMOVED: u32 = 0x200;
 const IS_GONE: u32 = 0x400;
@@ -309,7 +309,6 @@ pub fn tell(mask: u32, path: &[u8]) {
     }
 }
 
-/// The directory hears nothing of this.
 pub fn tell_itself(mask: u32, path: &[u8]) {
     if is_wanted(mask) {
         let path = settled(path);

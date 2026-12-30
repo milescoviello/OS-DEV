@@ -1,7 +1,9 @@
-use core::ffi::c_char;
+use core::ffi::{c_char, c_long};
 use core::fmt::{self, Write};
 
 use super::process::{Process, Usage};
+use crate::files::{self, Path, volumes};
+use crate::ipc::file_lock::{self, Owner};
 use crate::linux_calls::filters;
 use crate::memory::PAGE;
 use crate::processes::names::LinuxName;
@@ -140,6 +142,28 @@ const FLAGS: [(u32, usize, u32, &str); 40] = [
     (MORE, EBX, 19, "adx"),
     (MORE, EBX, 29, "sha_ni"),
 ];
+
+pub fn locks(out: &mut impl Write) -> fmt::Result {
+    for (number, lock) in (1..).zip(file_lock::all()) {
+        let (kind, id) = match (lock.range, lock.owner) {
+            (None, Owner::Process(id)) => ("FLOCK ", id),
+            (None, Owner::Opening(_)) => ("FLOCK ", -1),
+            (Some(_), Owner::Process(id)) => ("POSIX ", id),
+            (Some(_), Owner::Opening(_)) => ("OFDLCK", -1),
+        };
+        let access = if lock.is_for_writing { "WRITE" } else { "READ " };
+        let path = lock.path.unwrap_or(Path::EMPTY);
+        let [major, minor] = volumes::number_of(&path);
+        let inode = files::status(&path, true).map_or(0, |(status, _)| status.inode);
+        write!(out, "{number}: {kind} ADVISORY  {access} {id} {major:02x}:{minor:02x}:{inode} ")?;
+        match lock.range {
+            Some((start, c_long::MAX)) => writeln!(out, "{start} EOF")?,
+            Some((start, end)) => writeln!(out, "{start} {}", end - 1)?,
+            None => writeln!(out, "0 EOF")?,
+        }
+    }
+    Ok(())
+}
 
 pub fn processors(out: &mut impl Write, cpuid: impl Fn(u32) -> [u32; 4]) -> fmt::Result {
     const BRAND: core::ops::RangeInclusive<u32> = 0x8000_0002..=0x8000_0004;

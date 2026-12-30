@@ -1,6 +1,7 @@
 use core::ffi::{c_int, c_long};
 use core::sync::atomic::{AtomicBool, Ordering::Relaxed};
 
+use super::capabilities::Capability::LookIntoAnyone;
 use super::{MOST, Process, identity, tracees};
 use crate::cpu::Registers;
 use crate::lock::Lock;
@@ -173,7 +174,9 @@ pub fn write_memory(process: Process, address: u64, data: &[u8], is_forced: bool
 }
 
 pub fn may_look_into(own: Process, other: Process) -> bool {
-    own == other || identity::of(own).may_look_into(&identity::of(other))
+    let who = identity::of(own);
+    let is_open = !other.is_private() || who.can(LookIntoAnyone);
+    own == other || is_open && who.may_look_into(&identity::of(other))
 }
 
 fn exchange_with_close(id: c_int, address: u64, own: u64, len: u64, is_write: bool) -> Option<u64> {
