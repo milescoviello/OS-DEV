@@ -26,6 +26,7 @@ use crate::signals;
 use crate::start::{next, trial};
 
 use super::records::{BLOCKS, DEVICE, FILE, LINK};
+use super::volumes::device_number;
 use super::{Entry, Error, FileSystem, Kind, Path, Result, Status, binds, shared_pages};
 use crate::audio;
 use crate::camera;
@@ -39,6 +40,7 @@ use crate::lock::Lock;
 use crate::memory::{frames, heap, swap};
 use crate::native_calls;
 use crate::storage::blocks::{self, Region};
+use crate::storage::loops;
 use crate::storage::mount;
 use crate::task::{account, new};
 use crate::text::Hex;
@@ -55,7 +57,8 @@ const LINKS: [(&[u8], &[u8]); 4] = [
     (b"/dev/stdout", b"/proc/self/fd/1"),
     (b"/dev/stderr", b"/proc/self/fd/2"),
 ];
-const DEVICES: [&[u8]; 9] = [b"null", b"zero", b"random", b"urandom", b"full", b"clipboard", b"kmsg", b"tty", b"ptmx"];
+const DEVICES: [&[u8]; 10] =
+    [b"null", b"zero", b"random", b"urandom", b"full", b"clipboard", b"kmsg", b"tty", b"ptmx", b"loop-control"];
 const VERSION: &str = "OS-DEV version 1.0 (x86_64) - a from-scratch kernel\n";
 
 type Print = fn(&mut Window) -> fmt::Result;
@@ -536,7 +539,7 @@ impl FileSystem for System {
             Node::Link(target) => Status { size: target.len() as u64, ..Status::new(Kind::Link, 0o777) },
             Node::Disk { region } => {
                 const DISK: u32 = 6;
-                let device = u64::from(region.number.0) << 8 | u64::from(region.number.1);
+                let device = device_number(region.number.into());
                 Status { device, group: DISK, size: region.bytes(), ..Status::new(Kind::Disk, 0o660) }
             }
             Node::Device { number } => {
@@ -590,6 +593,10 @@ impl FileSystem for System {
                 if !names.into_iter().all(|name| show(&Entry { kind: BLOCKS, ..Entry::new(name.as_bytes(), 0) })) {
                     return Ok(());
                 }
+            }
+            let free = loops::NAMES.iter().enumerate().filter(|&(number, _)| loops::setup(number).is_none());
+            if !free.into_iter().all(|(_, name)| show(&Entry { kind: BLOCKS, ..Entry::new(name.to_bytes(), 0) })) {
+                return Ok(());
             }
         }
         if without_last_slash(path.bytes()) == b"/dev/bus/usb/001" {

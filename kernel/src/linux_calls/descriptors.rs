@@ -484,24 +484,42 @@ fn fill_holes(number: c_int, start: i64, end: i64) -> Result<(), Errno> {
 }
 
 fn make_room(a: &Arguments) -> Result<(), Errno> {
-    const MAKES_HOLE_AND_KEEPS_SIZE: c_int = 3;
-    let (offset, len) = (a.signed(2), a.signed(3));
-    if a.int(1) == MAKES_HOLE_AND_KEEPS_SIZE && matches!(sort(a.int(0)), Some(Sort::File)) {
-        if offset < 0 || len <= 0 {
-            return Err(EINVAL);
+    const KEEPS_SIZE: c_int = 1;
+    const MAKES_HOLE: c_int = 2;
+    const LARGEST: i64 = 1 << 44;
+    let (number, way, offset, len) = (a.int(0), a.int(1), a.signed(2), a.signed(3));
+    let sort = sort(number).ok_or(EBADF)?;
+    if offset < 0 || len <= 0 {
+        return Err(EINVAL);
+    }
+    let may_write = open_files::access(number).is_some_and(|access| access.may_write);
+    may_write.then_some(()).ok_or(EBADF)?;
+    let end = offset.checked_add(len).filter(|&end| end <= LARGEST).ok_or(EFBIG)?;
+    let size = match sort {
+        Sort::File | Sort::Memory => Status::of_open(number)?.size(),
+        _ if Status::of_open(number)?.is_pipe() => return Err(ESPIPE),
+        _ => return Err(ENODEV),
+    };
+    let is_inside = end.cast_unsigned() <= size;
+    match sort {
+        Sort::File if way == KEEPS_SIZE | MAKES_HOLE => {
+            let path = open_files::path_of(number).ok_or(EBADF)?;
+            files::punch(path.bytes(), offset.cast_unsigned(), len.cast_unsigned())?;
+            Ok(())
         }
-        let path = open_files::path_of(a.int(0))
-            .filter(|_| open_files::access(a.int(0)).is_some_and(|access| access.may_write));
-        files::punch(path.ok_or(EBADF)?.bytes(), offset.cast_unsigned(), len.cast_unsigned())?;
-        return Ok(());
+        Sort::File if way == 0 || way == KEEPS_SIZE && is_inside => {
+            let path = open_files::path_of(number).ok_or(EBADF)?;
+            let space = files::space(path.bytes()).ok_or(EOPNOTSUPP)?;
+            let free = u64::from(space.free_blocks) * space.block_size as u64;
+            (end.cast_unsigned().saturating_sub(size) <= free).then_some(()).ok_or(ENOSPC)?;
+            fill_holes(number, offset, end)
+        }
+        Sort::Memory if way == 0 || way == KEEPS_SIZE && is_inside => {
+            let has_room = is_inside || open_files::resize(number, end).is_some();
+            has_room.then_some(()).ok_or(ENOSPC)
+        }
+        _ => Err(EOPNOTSUPP),
     }
-    if a.int(1) == 0 && offset >= 0 && len > 0 && matches!(sort(a.int(0)), Some(Sort::File)) {
-        return fill_holes(a.int(0), offset, offset.checked_add(len).ok_or(ENOSPC)?);
-    }
-    let size = open_files::memory_size(a.int(0)).filter(|_| a.int(1) == 0 && offset >= 0 && len > 0);
-    let (size, wanted) = (size.ok_or(EOPNOTSUPP)?, offset.checked_add(len).ok_or(ENOSPC)?);
-    let has_room = size >= wanted.cast_unsigned() || open_files::resize(a.int(0), wanted).is_some();
-    if has_room { Ok(()) } else { Err(ENOSPC) }
 }
 
 fn new_event(a: &Arguments, flags: u64) -> Result<c_int, Errno> {

@@ -79,6 +79,7 @@ pub fn has_graphics() -> bool {
 /// The C library only starts a program in the background when `/dev/null` has the number that Linux gives it.
 const MEMORY_DEVICES: u64 = 1 << 8;
 const OWN_TERMINAL: u64 = 5 << 8;
+const LOOP_CONTROL: u64 = 10 << 8 | 237;
 const ALSA_NUMBER: u64 = 116 << 8;
 const CAMERA_NUMBER: u64 = 81 << 8;
 const USB_NUMBER: u64 = 189 << 8;
@@ -121,6 +122,7 @@ pub fn device_number(name: &[u8]) -> Option<u64> {
         b"random" => Some(MEMORY_DEVICES + 8),
         b"urandom" => Some(MEMORY_DEVICES + 9),
         b"kmsg" => Some(MEMORY_DEVICES + 11),
+        b"loop-control" => Some(LOOP_CONTROL),
         b"tty" => Some(OWN_TERMINAL),
         b"ptmx" => Some(OWN_TERMINAL + 2),
         _ => None,

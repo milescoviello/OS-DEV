@@ -5,6 +5,8 @@ use core::fmt::{self, Write};
 
 use super::tree::{Item, Kind, items};
 use super::window::Window;
+use crate::linux_calls::as_seen;
+use crate::storage::loops;
 use crate::storage::names::{self, MOST_PARTITIONS, Named, Part};
 
 const FILES: [&str; 8] = ["dev", "ext_range", "hidden", "range", "removable", "ro", "size", "uevent"];
@@ -20,6 +22,7 @@ const QUEUE: [&str; 8] = [
     "rotational",
 ];
 const DEVICE: [&str; 3] = ["model", "type", "vendor"];
+const IMAGE: [&str; 6] = ["autoclear", "backing_file", "dio", "offset", "partscan", "sizelimit"];
 
 fn disk(name: &str) -> Option<Named> {
     names::all().into_iter().find(|disk| disk.name == name)
@@ -36,6 +39,7 @@ pub fn inside(directory: &[&str]) -> Option<Vec<Item>> {
             let disk = disk(name)?;
             let mut inside = items(&Kind::File, FILES);
             inside.extend(items(&Kind::Directory, ["device", "holders", "queue", "slaves"]));
+            inside.extend(items(&Kind::Directory, disk.image().map(|_| "loop")));
             inside.extend(items(&Kind::Directory, disk.parts.into_iter().map(|part| part.name)));
             inside.push(subsystem("../../class/block"));
             inside
@@ -45,6 +49,7 @@ pub fn inside(directory: &[&str]) -> Option<Vec<Item>> {
             match *directory {
                 "queue" => items(&Kind::File, QUEUE),
                 "device" => items(&Kind::File, DEVICE),
+                "loop" => items(&Kind::File, disk.image().map(|_| IMAGE)?),
                 "holders" | "slaves" => Vec::new(),
                 other => {
                     part(&disk, other)?;
@@ -106,6 +111,21 @@ pub fn print(out: &mut Window, parts: &[&str]) -> fmt::Result {
         ["queue", "logical_block_size" | "physical_block_size" | "minimum_io_size"] => writeln!(out, "512"),
         ["queue", "nr_requests"] => writeln!(out, "1"),
         ["queue", _] => writeln!(out, "0"),
+        ["loop", file] => {
+            let number = disk.image().ok_or(fmt::Error)?;
+            let setup = loops::setup(number).ok_or(fmt::Error)?;
+            match file {
+                "autoclear" => writeln!(out, "{}", u8::from(setup.ends_with_mount)),
+                "backing_file" => {
+                    out.add(as_seen(&loops::file_name(number).ok_or(fmt::Error)?))?;
+                    writeln!(out)
+                }
+                "offset" => writeln!(out, "{}", setup.offset),
+                "partscan" => writeln!(out, "{}", u8::from(setup.shows_parts)),
+                "sizelimit" => writeln!(out, "{}", setup.limit),
+                _ => writeln!(out, "0"),
+            }
+        }
         ["device", "type"] => writeln!(out, "0"),
         ["device", "vendor"] => writeln!(out, "OS-DEV"),
         ["device", _] => writeln!(out, "{}", disk.model),

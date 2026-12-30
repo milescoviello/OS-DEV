@@ -1,6 +1,6 @@
 use core::ffi::CStr;
 
-use super::{ahci, ata, cd, nvme, removable, sdhci};
+use super::{ahci, ata, cd, loops, nvme, removable, sdhci};
 use crate::usb::{EHCI, UHCI, xhci};
 use crate::virtio::block as virtio_block;
 
@@ -15,6 +15,7 @@ pub enum Driver {
     UsbXhci(usize),
     SdCard(usize),
     CdRom(ata::Drive),
+    Loop(usize),
 }
 
 const ATA_NAMES: [&CStr; ata::Drive::ALL.len()] = [c"ata0", c"ata1", c"ata2", c"ata3"];
@@ -61,6 +62,11 @@ pub fn for_each_present(mut found: impl FnMut(&'static CStr, Driver, u64)) {
             found(c"cdrom", Driver::CdRom(drive), sectors);
         }
     }
+    for (number, name) in loops::NAMES.into_iter().enumerate() {
+        if let Some(sectors) = loops::sectors(number) {
+            found(name, Driver::Loop(number), sectors);
+        }
+    }
 }
 
 impl Driver {
@@ -68,6 +74,7 @@ impl Driver {
         match self {
             Self::CdRom(_) => false,
             Self::SdCard(card) => sdhci::may_write(card),
+            Self::Loop(number) => loops::can_write(number),
             _ => true,
         }
     }
@@ -83,6 +90,7 @@ impl Driver {
             Self::UsbXhci(disk) => xhci::read(disk, first, out),
             Self::SdCard(card) => sdhci::read(card, first, out),
             Self::CdRom(drive) => cd::read(drive, first, out),
+            Self::Loop(number) => loops::read(number, first, out),
         }
     }
 
@@ -96,6 +104,7 @@ impl Driver {
             Self::UsbEhci => EHCI.write(first, data),
             Self::UsbXhci(disk) => xhci::write(disk, first, data),
             Self::SdCard(card) if sdhci::may_write(card) => sdhci::write(card, first, data),
+            Self::Loop(number) => loops::write(number, first, data),
             Self::SdCard(_) | Self::CdRom(_) => None,
         }
     }

@@ -51,9 +51,12 @@ pub fn check_way(process: Process, path: &Path) -> Result<(), Errno> {
     }
 }
 
+pub fn is_read_only(path: &Path) -> Result<bool, Errno> {
+    Ok(binds::is_any_read_only() && binds::is_read_only(&paths::without_links(path.clone())?))
+}
+
 fn check_can_change(path: &Path) -> Result<(), Errno> {
-    let is_read_only = binds::is_any_read_only() && binds::is_read_only(&paths::without_links(path.clone())?);
-    if is_read_only { Err(EROFS) } else { Ok(()) }
+    if is_read_only(path)? { Err(EROFS) } else { Ok(()) }
 }
 
 pub fn check_new(process: Process, path: &Path) -> Result<(), Errno> {
