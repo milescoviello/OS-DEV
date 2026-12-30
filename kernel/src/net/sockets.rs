@@ -231,6 +231,10 @@ pub fn has_stream(index: c_int) -> bool {
     stream(index).is_some()
 }
 
+pub fn times_arrived(index: c_int) -> u32 {
+    stream(index).map_or(0, Stream::times_arrived)
+}
+
 pub fn unread(index: c_int) -> Option<usize> {
     on(index, |socket| socket.stream).map(|stream| stream.map_or(0, Stream::unread))
 }

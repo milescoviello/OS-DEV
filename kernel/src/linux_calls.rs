@@ -28,6 +28,7 @@ pub mod processes;
 pub mod record;
 mod restart;
 mod select;
+mod side_data;
 mod signals;
 mod sockets;
 mod sound;

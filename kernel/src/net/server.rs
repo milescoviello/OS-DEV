@@ -18,9 +18,8 @@ pub fn announce(port: u16) {
     if known.contains(&port) {
         return;
     }
-    if let Some(free) = known.iter_mut().find(|known| **known == 0) {
-        *free = port;
-    }
+    let Some(free) = known.iter_mut().find(|known| **known == 0) else { return };
+    *free = port;
     drop(known);
     log!("[net] tcp listening on port {port} (server app is up)");
 }

@@ -1,3 +1,5 @@
+use core::sync::atomic::{AtomicU32, Ordering::Relaxed};
+
 use alloc::vec::Vec;
 
 use net::Address;
@@ -73,6 +75,16 @@ impl Network {
         let Some((Entry { route, connection, .. }, wire)) = self.entry(stream) else { return Read::End };
         connection.read(out, &mut |segment| wire.send_segment(route, segment))
     }
+}
+
+static ACCEPTED: AtomicU32 = AtomicU32::new(0);
+
+pub fn times_asked(server: Place) -> u32 {
+    with(|network, now| {
+        let ready = network.connections.iter().filter(|entry| entry.waits_on(server)).count();
+        let asked = network.requests.iter().filter(|request| request.is_for(server, now)).count();
+        ACCEPTED.load(Relaxed).wrapping_add((ready + asked) as u32)
+    })
 }
 
 pub fn has_request(server: Place) -> bool {
@@ -157,7 +169,9 @@ impl Stream {
     }
 
     pub fn accept(server: Place, most_ms: u64) -> Option<Self> {
-        wait(most_ms, |network, now| network.accept(server, now)).map(Self)
+        let accepted = wait(most_ms, |network, now| network.accept(server, now)).map(Self);
+        ACCEPTED.fetch_add(u32::from(accepted.is_some()), Relaxed);
+        accepted
     }
 
     /// The copy is because a program that unmaps `out` meanwhile would end here with the network locked. It is made
@@ -182,7 +196,6 @@ impl Stream {
         (self.write_as(data, Wait::Join)? == data.len()).then_some(())
     }
 
-    /// Without waiting only as much as there is room for, which can be nothing.
     pub fn write_as(self, data: &[u8], how: Wait) -> Option<usize> {
         let most_ms = if how == Wait::GiveUp { 0 } else { NO_PROGRESS_MS };
         let mut done = 0;
@@ -244,6 +257,10 @@ impl Stream {
 
     pub fn unread(self) -> usize {
         self.ask(0, |entry| entry.connection.unread())
+    }
+
+    pub fn times_arrived(self) -> u32 {
+        self.ask(0, |entry| entry.connection.received_to())
     }
 
     pub fn is_readable(self) -> bool {

@@ -140,6 +140,13 @@ fn check_names_without_files(report: &mut Report) {
         .map(|found| found.is_ok_and(|found| found.as_abstract_name() == address.as_abstract_name()));
     report.check(room == *b"hello" && names == [true; 3], format_args!("...and both sides know it: {names:?}"));
     report.check(client.local_addr().is_ok_and(|own| own.is_unnamed()), "...but the one that called has none");
+    let caller = UnixStream::connect_addr(&address).expect("connect");
+    bind_to_any_name(&caller).expect("bind");
+    let (accepted, from) = server.accept().expect("accept");
+    let own = caller.local_addr().expect("getsockname");
+    let found = [Some(from), accepted.peer_addr().ok()]
+        .map(|found| found.is_some_and(|found| found.as_abstract_name() == own.as_abstract_name()));
+    report.check(own.as_abstract_name().is_some() && found == [true; 2], "...until it takes one");
     let mail = SocketAddr::from_abstract_name(b"lxlocal mail").expect("a name");
     let (box_of_server, sender) =
         (UnixDatagram::bind_addr(&mail).expect("a server"), UnixDatagram::unbound().expect("a client"));

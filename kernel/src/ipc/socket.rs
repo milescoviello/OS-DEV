@@ -5,8 +5,8 @@ use core::sync::atomic::{AtomicBool, Ordering::Relaxed};
 use alloc::collections::VecDeque;
 use alloc::sync::Arc;
 
-use super::Name;
 use super::ring::Ring;
+use super::{Name, mailbox};
 use crate::descriptors::{self, FAILED, HUNG_UP, Open, PEER_WRITES_NO_MORE, Refusal, Step};
 use crate::lock::Lock;
 use crate::log;
@@ -19,6 +19,7 @@ const CONNECTIONS: usize = 1024;
 /// Programs count on what Linux gives: they write this much before the other side reads.
 pub const ROOM: usize = 212_992;
 const MOST_FILES: usize = 1024;
+const STOP_READING: c_int = 0;
 const STOP_WRITING: c_int = 1;
 const STOP_BOTH: c_int = 2;
 
@@ -38,8 +39,10 @@ struct Side {
     came: u64,
     files: VecDeque<Passed>,
     program: c_int,
+    name: Option<mailbox::Name>,
     is_closed: bool,
     has_stopped_writing: bool,
+    has_stopped_reading: bool,
     readers: Waiters,
     writers: Waiters,
 }
@@ -51,8 +54,10 @@ impl Side {
             came: 0,
             files: VecDeque::new(),
             program,
+            name: None,
             is_closed: false,
             has_stopped_writing: false,
+            has_stopped_reading: false,
             readers: Waiters::new(),
             writers: Waiters::new(),
         }
@@ -60,6 +65,14 @@ impl Side {
 
     fn writes_no_more(&self) -> bool {
         self.is_closed || self.has_stopped_writing
+    }
+
+    fn reads_no_more(&self) -> bool {
+        self.is_closed || self.has_stopped_reading
+    }
+
+    fn hears_no_more(&self, peer: &Self) -> bool {
+        self.has_stopped_reading || peer.writes_no_more()
     }
 
     fn taken(&self) -> u64 {
@@ -143,7 +156,7 @@ impl Sockets {
     }
 
     fn can_read(&mut self, end: End) -> bool {
-        self.sides(end).is_some_and(|(own, peer)| !own.incoming.is_empty() || peer.writes_no_more())
+        self.sides(end).is_some_and(|(own, peer)| !own.incoming.is_empty() || own.hears_no_more(peer))
     }
 }
 
@@ -194,17 +207,27 @@ pub fn stop_listening(index: usize) -> Option<()> {
     Some(())
 }
 
-pub fn connect(path: &[u8]) -> Option<c_int> {
+pub fn connect(path: &[u8], own_name: Option<mailbox::Name>) -> Option<c_int> {
     let path = Path::whole(path)?;
     let program = this_program();
     let mut all = ALL.lock();
     let listener = all.listeners.iter().position(|slot| slot.as_ref().is_some_and(|slot| slot.path == path))?;
     all.listeners[listener].as_mut()?.pending.try_reserve(1).ok()?;
     let connection = all.connect([program, 0])?;
+    let end = End { connection, side: 0 };
+    all.sides(end)?.0.name = own_name;
     let listener = all.listeners[listener].as_mut()?;
     listener.pending.push_back(connection);
     listener.waiting.wake();
-    Some(End { connection, side: 0 }.number())
+    Some(end.number())
+}
+
+pub fn set_name(number: c_int, name: mailbox::Name) {
+    with(number, (), |own, _| own.name = Some(name));
+}
+
+pub fn name_of_peer(number: c_int) -> Option<mailbox::Name> {
+    with(number, None, |_, peer| peer.name.clone())
 }
 
 fn accept(index: usize) -> Option<End> {
@@ -230,7 +253,7 @@ pub fn send(number: c_int, bytes: &[u8], wait: Wait) -> Step {
     }
     let step = with(number, FAILED, |own, peer| {
         own.writers.leave();
-        if peer.is_closed || own.has_stopped_writing {
+        if peer.reads_no_more() || own.has_stopped_writing {
             return Step::Done(Err(Refusal::PeerIsGone));
         }
         let len = peer.put(bytes);
@@ -288,7 +311,7 @@ fn take(number: c_int, out: &mut [u8], wait: Wait, stays: bool) -> Step {
             }
             return Step::Done(Ok(len));
         }
-        if peer.writes_no_more() {
+        if own.hears_no_more(peer) {
             if LOGS_SOCKETS.load(Relaxed) {
                 log!("[usock] recv(ep {number}) EOF: closed={} stopped={}", peer.is_closed, peer.has_stopped_writing);
             }
@@ -337,7 +360,7 @@ pub fn wait_for_room(number: c_int, len: usize, files: usize, wait: Wait) -> Ste
     let has_places = all.room_for_files() >= files;
     let Some((own, peer)) = End::from_number(number).and_then(|end| all.sides(end)) else { return FAILED };
     own.writers.leave();
-    let is_over = peer.is_closed || own.has_stopped_writing;
+    let is_over = peer.reads_no_more() || own.has_stopped_writing;
     if is_over || has_places && peer.incoming.room() >= len.min(ROOM) {
         return Step::Done(Ok(0));
     }
@@ -378,18 +401,19 @@ pub fn close(number: c_int) -> Option<()> {
 }
 
 pub fn can_read(number: c_int) -> bool {
-    with(number, false, |own, peer| !own.incoming.is_empty() || peer.writes_no_more())
+    with(number, false, |own, peer| !own.incoming.is_empty() || own.hears_no_more(peer))
 }
 
 pub fn can_write(number: c_int) -> bool {
-    with(number, true, |own, peer| peer.incoming.room() > 0 || peer.is_closed || own.has_stopped_writing)
+    with(number, true, |own, peer| peer.incoming.room() > 0 || peer.reads_no_more() || own.has_stopped_writing)
 }
 
 pub fn ended(number: c_int) -> u32 {
-    with(number, HUNG_UP, |_, peer| match (peer.is_closed, peer.writes_no_more()) {
-        (true, _) => HUNG_UP | PEER_WRITES_NO_MORE,
-        (false, true) => PEER_WRITES_NO_MORE,
-        (false, false) => 0,
+    with(number, HUNG_UP, |own, peer| {
+        let is_deaf = own.hears_no_more(peer);
+        let is_mute = own.has_stopped_writing || peer.reads_no_more();
+        let hung_up = if peer.is_closed || is_deaf && is_mute { HUNG_UP } else { 0 };
+        hung_up | if is_deaf { PEER_WRITES_NO_MORE } else { 0 }
     })
 }
 
@@ -457,6 +481,11 @@ fn index(number: c_int) -> usize {
     usize::try_from(number).unwrap_or(usize::MAX)
 }
 
+pub fn times_asked(listener: usize) -> u32 {
+    let all = ALL.lock();
+    all.listeners.get(listener).and_then(Option::as_ref).map_or(0, |listener| listener.waiting.times_woken())
+}
+
 pub fn has_pending(listener: usize) -> bool {
     let all = ALL.lock();
     all.listeners.get(listener).and_then(Option::as_ref).is_some_and(|listener| !listener.pending.is_empty())
@@ -467,6 +496,14 @@ pub fn accept_pending(listener: usize) -> Option<c_int> {
 }
 
 pub fn stop(number: c_int, how: c_int) -> c_int {
+    if how == STOP_READING || how == STOP_BOTH {
+        with(number, (), |own, peer| {
+            own.has_stopped_reading = true;
+            own.readers.wake();
+            own.writers.wake();
+            peer.writers.wake();
+        });
+    }
     if how == STOP_WRITING || how == STOP_BOTH { status(stop_writing(number)) } else { 0 }
 }
 

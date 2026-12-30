@@ -1,9 +1,9 @@
 use std::ffi::{c_int, c_void};
 use std::fs::File;
 use std::io::{Read, Write};
-use std::net::{SocketAddr, UdpSocket};
+use std::net::{Shutdown, SocketAddr, TcpListener, TcpStream, UdpSocket};
 use std::os::fd::{AsFd, AsRawFd, BorrowedFd, FromRawFd, OwnedFd, RawFd};
-use std::os::unix::net::{UnixListener, UnixStream};
+use std::os::unix::net::{UnixDatagram, UnixListener, UnixStream};
 use std::ptr::null_mut;
 use std::time::Instant;
 
@@ -319,6 +319,39 @@ pub fn lxmsg(_: &[String]) -> i32 {
     report.finish()
 }
 
+fn check_senders(report: &mut Report) {
+    const SOCKET: i32 = 1;
+    const WANTS_SENDER: i32 = 16;
+    const SENDER: [u64; 2] = [28, 2 << 32 | 1];
+    const USER: i64 = 102;
+    const GROUP: i64 = 104;
+    let [user, group] = [USER, GROUP].map(|call| raw_call(call, [0; 4]).expect("a number") as u32);
+    let own = [std::process::id(), user, group];
+    let ask = |socket: &OwnedFd| {
+        let (mut byte, mut side) = ([0], [0_u64; 8]);
+        let mut parts = [Part { start: byte.as_mut_ptr().cast(), len: 1 }];
+        let mut message = message(&mut parts, None);
+        (message.control, message.control_len) = (side.as_mut_ptr().cast(), 64);
+        // SAFETY: the kernel writes into the byte and the words.
+        let len = result(unsafe { recvmsg(socket.as_raw_fd(), &mut message, 0) } as i32);
+        let ids = [side[2] as u32, (side[2] >> 32) as u32, side[3] as u32];
+        (len, message.control_len, [side[0], side[1]], ids)
+    };
+    let streams = UnixStream::pair().expect("a pair of sockets");
+    let datagrams = UnixDatagram::pair().expect("a pair of sockets");
+    for (what, [from, to]) in
+        [("a stream", [streams.0.into(), streams.1.into()]), ("datagrams", [datagrams.0.into(), datagrams.1.into()])]
+            as [(&str, [OwnedFd; 2]); 2]
+    {
+        let one = 1_i32;
+        // SAFETY: the option is one number.
+        result(unsafe { setsockopt(to.as_raw_fd(), SOCKET, WANTS_SENDER, (&raw const one).cast(), 4) })
+            .expect("option");
+        send(&from, b"x", None).expect("sendmsg");
+        report.check_eq(ask(&to), (Ok(1), 32, SENDER, own), format_args!("who asks hears who sends {what}"));
+    }
+}
+
 pub fn lxscm(_: &[String]) -> i32 {
     const LEN: usize = 64 << 10;
     let mut report = Report::new("LXSCM");
@@ -350,6 +383,7 @@ pub fn lxscm(_: &[String]) -> i32 {
     report.check_eq(child.wait(), Exit(0), "...reads the answer, and sees the memory of a passed memfd");
     let changed = [0, 2 * PAGE, LEN - 1].map(|at| mine.get::<u8>(at));
     report.check_eq((changed, mine.get::<u8>(1)), ([0x11; 3], 0xA7), "its writes to that memory arrive here");
+    check_senders(&mut report);
     report.finish()
 }
 
@@ -395,6 +429,62 @@ pub fn lxselect(_: &[String]) -> i32 {
     report.finish()
 }
 
+fn count_arrivals(file: &impl AsRawFd, mut arrive: impl FnMut()) -> usize {
+    let watch = Watch::new().expect("epoll_create1");
+    watch.add(file.as_raw_fd(), POLL_IN | EDGE, 1).expect("epoll_ctl");
+    (0..3).map(|_| arrive()).map(|()| watch.wait(Some(2000)).len()).sum()
+}
+
+fn check_arrivals(report: &mut Report) {
+    const LOCAL: &str = "127.0.0.1:0";
+    const NAME: &str = "/tmp/lxepoll-server";
+    let datagrams = UdpSocket::bind(LOCAL).expect("a socket");
+    let to = datagrams.local_addr().expect("an address");
+    let sender = UdpSocket::bind(LOCAL).expect("a socket");
+    let found = count_arrivals(&datagrams, || _ = sender.send_to(b"x", to).expect("a datagram"));
+    report.check_eq(found, 3, "each datagram is an event, whoever has read the ones before");
+    let server = TcpListener::bind(LOCAL).expect("a server");
+    let to = server.local_addr().expect("an address");
+    let mut clients = Vec::new();
+    let found = count_arrivals(&server, || clients.push(TcpStream::connect(to).expect("a connection")));
+    report.check_eq(found, 3, "...and each client that comes");
+    let (there, _) = server.accept().expect("a client");
+    let found = count_arrivals(&there, || (&clients[0]).write_all(b"x").expect("a byte"));
+    report.check_eq(found, 3, "...and what each client sends");
+    _ = std::fs::remove_file(NAME);
+    let server = UnixListener::bind(NAME).expect(NAME);
+    let mut clients = Vec::new();
+    let found = count_arrivals(&server, || clients.push(UnixStream::connect(NAME).expect("a connection")));
+    report.check_eq(found, 3, "...and those of a local server");
+    std::fs::remove_file(NAME).expect(NAME);
+}
+
+fn check_ends(report: &mut Report) {
+    const ENDED: u32 = 0x2000;
+    const HUNG_UP: u32 = 0x10;
+    let streams = UnixStream::pair().expect("a pair of sockets");
+    let datagrams = UnixDatagram::pair().expect("a pair of sockets");
+    let watch = Watch::new().expect("epoll_create1");
+    let look = |file: RawFd| {
+        watch.add(file, POLL_IN | ENDED, 0).expect("epoll_ctl");
+        let events = watch.wait(Some(0)).first().map_or(0, |event| event.0);
+        watch.remove(file).expect("epoll_ctl");
+        events
+    };
+    let files = [streams.0.as_raw_fd(), datagrams.0.as_raw_fd()];
+    let before = files.map(look);
+    streams.0.shutdown(Shutdown::Read).expect("shutdown");
+    datagrams.0.shutdown(Shutdown::Read).expect("shutdown");
+    let deaf = files.map(look);
+    streams.0.shutdown(Shutdown::Write).expect("shutdown");
+    datagrams.0.shutdown(Shutdown::Write).expect("shutdown");
+    let both = files.map(look);
+    let wanted = [[0; 2], [POLL_IN | ENDED; 2], [POLL_IN | ENDED | HUNG_UP; 2]];
+    report.check_eq([before, deaf, both], wanted, "a socket that hears no more tells its own program");
+    set_action(PIPE, IGNORE, 0, 0).expect("sigaction");
+    report.check_eq(send(&streams.1, b"x", None), Err(EPIPE), "...and the other side cannot write to it");
+}
+
 pub fn lxepoll(_: &[String]) -> i32 {
     let mut report = Report::new("LXEPOLL");
     let watch = Watch::new().expect("epoll_create1");
@@ -418,5 +508,7 @@ pub fn lxepoll(_: &[String]) -> i32 {
         report.check_eq(watch.wait(Some(2000)), [(POLL_IN, 8)], what);
         reader.read_exact(&mut [0]).expect("a byte");
     }
+    check_arrivals(&mut report);
+    check_ends(&mut report);
     report.finish()
 }

@@ -112,7 +112,7 @@ calls! {
     SYS_sem_post STDIO |a| => semaphore::post(a.int(0));
     SYS_sem_getvalue STDIO |a| => a.write(1, semaphore::value(a.int(0))? as c_int)?;
     SYS_unix_listen STDIO |a| => socket::listen(a.path(0)?.bytes())?;
-    SYS_unix_connect STDIO |a| => socket::connect(a.path(0)?.bytes())?;
+    SYS_unix_connect STDIO |a| => socket::connect(a.path(0)?.bytes(), None)?;
     SYS_unix_accept STDIO |a| => socket::unix_accept(a.int(0));
     SYS_unix_send STDIO |a| => { let data = a.input(1, a.len(2))?; wait_until_done(|| socket::send(a.int(0), &data, Wait::Join)) };
     SYS_unix_recv STDIO |a| => code(user::fill_in_parts(a.word(1), a.len(2), |out, done| receive_locally(a.int(0), out, done == 0)));

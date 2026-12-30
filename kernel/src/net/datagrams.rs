@@ -1,4 +1,5 @@
 use alloc::vec::Vec;
+use core::sync::atomic::{AtomicU32, Ordering::Relaxed};
 
 use net::Address;
 use net::wire::{Frame, Packet};
@@ -48,17 +49,30 @@ pub struct Datagram {
     pub from: Address,
     pub from_port: u16,
     pub data: Vec<u8>,
-    to: Address,
+    pub to: Address,
+    pub arrived_ns: u64,
     line: Line,
     at: u64,
+}
+
+static ARRIVED: AtomicU32 = AtomicU32::new(0);
+
+/// Of all sockets, because one that looks again for nothing does no harm.
+pub fn times_arrived() -> u32 {
+    ARRIVED.load(Relaxed)
 }
 
 impl Network {
     pub fn keep_datagram(&mut self, packet: &Packet, from_port: u16, line: Line, data: &[u8], now: u64) {
         self.datagrams.retain(|datagram| now - datagram.at < KEPT_MS);
         if let Some(data) = copy(data) {
+            ARRIVED.fetch_add(1, Relaxed);
             let Packet { from, to, .. } = *packet;
-            push_newest(&mut self.datagrams, MOST, Datagram { from, from_port, data, to, line, at: now });
+            push_newest(
+                &mut self.datagrams,
+                MOST,
+                Datagram { from, from_port, data, to, arrived_ns: crate::timer::ns(), line, at: now },
+            );
         }
     }
 

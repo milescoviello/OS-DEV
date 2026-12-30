@@ -145,7 +145,7 @@ fn a_half_closed_socket_still_receives() {
 fn a_released_name_can_be_used_again() {
     let _turn = turn();
     let listener = socket::listen(b"/run/rules").unwrap();
-    assert_eq!((socket::stop_listening(listener), socket::connect(b"/run/rules")), (Some(()), None));
+    assert_eq!((socket::stop_listening(listener), socket::connect(b"/run/rules", None)), (Some(()), None));
     let listener = socket::listen(b"/run/rules").unwrap();
     socket::stop_listening(listener).unwrap();
     assert_eq!(socket::listen(&[b'n'; 199]), None);

@@ -125,7 +125,7 @@ impl Machine {
             9 if nb != 0 => self.result(status(named_pipe::make(name))),
             9 => self.result(or_failed(named_pipe::find(name))),
             10 => self.result(socket::listen(name).map_or(-1, |index| index as c_int)),
-            11 => self.result(socket::connect(name).unwrap_or(-1)),
+            11 => self.result(socket::connect(name, None).unwrap_or(-1)),
             12 => self.result(if nb != 0 { unix_accept(b) } else { socket::accept_pending(other).unwrap_or(-1) }),
             13 => {
                 let ends = socket::pair();
