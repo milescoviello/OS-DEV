@@ -8,12 +8,14 @@ use net::{Address, netlink};
 
 use super::Open;
 use super::epoll;
-use super::kinds::{Caller, FAILED, File, HUNG_UP, Kind, NoCount, Outcome, Refusal, Step};
+use super::kinds::{Caller, FAILED, File, HUNG_UP, Kind, NoCount, Outcome, Refusal, Step, TO_WRITE};
 use super::options::Options;
+use super::polling::Again;
 use super::transfer::Slow;
 use crate::ipc::mailbox::{Message, Name, Received, Sent};
 use crate::ipc::{mailbox, socket};
 use crate::lock::Lock;
+use crate::net as network;
 use crate::net::datagrams::{Inbox, Line};
 use crate::net::stream::{self, Ends, Stream};
 use crate::net::{Place, datagrams, overlap, own_address, own_address_towards, server, sockets};
@@ -455,8 +457,8 @@ impl Drop for Socket {
     }
 }
 
-pub fn note_local_ready(number: c_int) {
-    epoll::note_other_side_ready(|kind| matches!(kind, Kind::Socket(other) if other.local_end() == Some(number)));
+pub fn signal_local_change(number: c_int) {
+    epoll::signal_change(|kind| matches!(kind, Kind::Socket(other) if other.local_end() == Some(number)));
 }
 
 pub fn receive_message(number: u32, stays: bool, wait: Wait, out: &mut Option<Message>) -> Step {
@@ -476,9 +478,7 @@ pub fn send_message(number: u32, to: Option<&[u8]>, message: &mut Option<Message
     let len = message.as_ref().map_or(0, |message| message.data.len());
     match mailbox::send(number, to, message, by.wait) {
         Sent::To(receiver) => {
-            epoll::note_other_side_ready(
-                |kind| matches!(kind, Kind::Socket(other) if other.mailbox() == Some(receiver)),
-            );
+            epoll::signal_change(|kind| matches!(kind, Kind::Socket(other) if other.mailbox() == Some(receiver)));
             Step::Done(Ok(len))
         }
         Sent::Blocked => Step::Blocked { moved: 0 },
@@ -589,6 +589,29 @@ impl File for Socket {
             State::Local { end } => end.is_none_or(socket::can_write),
             State::Mailbox { number, .. } => mailbox::can_write(number),
             State::Server { .. } | State::LocalServer { .. } => false,
+        }
+    }
+
+    fn hear(&self, wanted: u32, joins: bool) -> Again {
+        let writes = wanted & TO_WRITE != 0;
+        match self.state() {
+            State::Datagrams { .. } | State::Stream { .. } | State::Server { .. } | State::Accepted { .. } => {
+                return network::hear(joins);
+            }
+            State::Local { end: Some(end) } => socket::hear(end, writes, joins),
+            State::LocalServer { listener } => socket::hear_of_callers(listener, joins),
+            State::Mailbox { number, .. } => mailbox::hear(number, writes, joins),
+            State::Netlink { .. } => return Again::Soon,
+            State::Local { end: None } => {}
+        }
+        Again::WhenWoken
+    }
+
+    fn times_changed(&self) -> u32 {
+        match self.state() {
+            State::Local { end: Some(end) } => socket::times_changed(end),
+            State::Mailbox { number, .. } => mailbox::times_changed(number),
+            _ => 0,
         }
     }
 

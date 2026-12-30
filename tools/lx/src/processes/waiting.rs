@@ -13,6 +13,7 @@ use crate::linux::Ending::{Exit, Signal};
 use crate::linux::*;
 use crate::memory::PAGE;
 use crate::report::Report;
+use crate::signals::{block, count_signal, is_in, pending, set_action};
 use crate::waits::*;
 
 /// Asks again and again for up to ten seconds.
@@ -80,11 +81,46 @@ fn check_looks_at_ending_programs(report: &mut Report) {
     report.check(looks > 0 && ended > 0, format_args!("{looks} looks at programs, of which {ended} ended meanwhile"));
 }
 
+fn check_signals_of_ends(report: &mut Report) {
+    const ENDED: i32 = 17;
+    const COUNT: usize = 100;
+    count_signal(ENDED);
+    block(ENDED, true);
+    let forget_signal = || [false, true].map(|is_blocked| block(ENDED, is_blocked));
+    let has_signal = || is_in(pending(), ENDED);
+    let after_result = (0..COUNT).filter(|_| {
+        let child = in_child(|| 0);
+        while child.look().is_none() {
+            spin_loop();
+        }
+        let has_come = has_signal();
+        forget_signal();
+        has_come
+    });
+    report.check_eq(after_result.count(), COUNT, "who has the result of a child has its signal too");
+    let after_signal = (0..COUNT).filter(|_| {
+        let child = in_child(|| 0);
+        while !has_signal() {
+            spin_loop();
+        }
+        let is_there = child.look().is_some();
+        if !is_there {
+            child.wait();
+        }
+        forget_signal();
+        is_there
+    });
+    report.check_eq(after_signal.count(), COUNT, "...and who has the signal gets the result without waiting");
+    block(ENDED, false);
+    set_action(ENDED, 0, 0, 0).expect("sigaction");
+}
+
 pub fn lxwait(_: &[String]) -> i32 {
     const CHILDREN: i32 = 40;
     let mut report = Report::new("LXWAIT");
     check_crowd(&mut report);
     check_looks_at_ending_programs(&mut report);
+    check_signals_of_ends(&mut report);
     let right = (0..CHILDREN).filter(|_| in_child(|| 7).wait() == Exit(7)).count();
     report.check_eq(right, CHILDREN as usize, "children end one after another");
     const AT_ONCE: usize = 100;

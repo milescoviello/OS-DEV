@@ -87,7 +87,7 @@ require "AML method evaluation OK"           "ACPI AML method-evaluation VM (rec
 require "eBPF JIT OK"                         "eBPF JIT: bytecode compiled to native x86-64, == interpreter (M1290)"
 require "sched: 64 sub-millisecond yields advanced vruntime"  "CFS charges sub-ms yields (M1912: a yield-spinner cannot starve a lock holder)"
 require "concurrent CMOS reads from 2 tasks"  "RTC CMOS index/data pair is atomic under concurrent readers (M1913)"
-require "still owe a flush after the timeout"  "a TLB shootdown that times out KEEPS the flush obligation (M2065)"
+require "still owes a flush after the timeout"  "a TLB shootdown that times out KEEPS the flush obligation (M2065)"
 require "shootdown nobody answered reports failure"  "...and reports failure rather than success, so a caller does not free a frame another core still maps (M2065)"
 require "TLBSELFTEST PASSED"                   "the TLB shootdown self-test (M2065)"
 if grep -aq "^\[tlbtest\] FAIL" "$LOG"; then

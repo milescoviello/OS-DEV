@@ -117,6 +117,11 @@ impl Timers {
         alarm_interval: 0,
         next_reminder: 0,
     };
+
+    /// The timers that a program made for itself end with it, and the alarm does not.
+    pub fn go_on_to_next_program(&mut self) {
+        self.all = [None; MOST];
+    }
 }
 
 impl Countdown {

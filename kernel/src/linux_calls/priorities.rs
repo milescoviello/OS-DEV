@@ -57,8 +57,17 @@ fn set_priority(a: &Arguments) -> Result<(), Errno> {
 }
 
 /// A real-time program that never waits would keep a whole CPU, so Linux programs only get the usual kinds.
+fn check_thread(id: c_int) -> Result<(), Errno> {
+    match id {
+        0 => Ok(()),
+        ..0 => Err(EINVAL),
+        _ => Process::with_thread(id).map(|_| ()).ok_or(ESRCH),
+    }
+}
+
 fn set_policy(a: &Arguments) -> Result<(), Errno> {
     const FOR_ITSELF: c_int = 0x4000_0000;
+    check_thread(a.int(0))?;
     is_policy_possible(a.int(1) & !FOR_ITSELF, a.read(2)?)
 }
 
@@ -123,8 +132,8 @@ calls! {
     sched_getattr 315 |a| => describe_policy(a)?;
     getpriority 140 |a| => priority(a)?;
     setpriority 141 |a| => set_priority(a)?;
-    sched_setparam 142 |a| => if a.read::<c_int>(1)? != 0 { Err(EINVAL)? };
-    sched_getparam 143 |a| => a.write_if_wanted(1, 0i32)?;
+    sched_setparam 142 |a| => { check_thread(a.int(0))?; if a.read::<c_int>(1)? != 0 { Err(EINVAL)? } };
+    sched_getparam 143 |a| => { check_thread(a.int(0))?; a.write(1, 0i32)? };
     sched_setscheduler 144 |a| => set_policy(a)?;
-    sched_getscheduler 145 |_a| => ();
+    sched_getscheduler 145 |a| => check_thread(a.int(0))?;
 }

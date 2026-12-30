@@ -2,7 +2,8 @@ use core::ffi::c_int;
 use core::fmt::{self, Write};
 
 use super::epoll;
-use super::kinds::{Caller, FAILED, File, HAS_FAILED, HUNG_UP, Kind, NoCount, Refusal, Step};
+use super::kinds::{Caller, FAILED, File, HAS_FAILED, HUNG_UP, Kind, NoCount, Refusal, Step, TO_WRITE};
+use super::polling::Again;
 use crate::files::{binds, watch};
 use crate::ipc::{pipe, terminal};
 use crate::processes::Process;
@@ -62,9 +63,7 @@ impl File for Pipe {
         match step {
             Step::Done(Err(_)) => signals::send_or_end(by.process, BROKEN_PIPE),
             Step::Done(Ok(1..)) | Step::Blocked { moved: 1.. } => {
-                epoll::note_other_side_ready(
-                    |kind| matches!(kind, Kind::Pipe(other) if other.end_to(false) == Some(index)),
-                );
+                epoll::signal_change(|kind| matches!(kind, Kind::Pipe(other) if other.end_to(false) == Some(index)));
             }
             _ => {}
         }
@@ -94,6 +93,15 @@ impl File for Pipe {
 
     fn unread(&self, _: Process) -> Result<usize, NoCount> {
         pipe::unread(self.index).ok_or(NoCount::NotKept)
+    }
+
+    fn hear(&self, _: u32, joins: bool) -> Again {
+        pipe::hear(self.index, self.is_write_end, joins);
+        Again::WhenWoken
+    }
+
+    fn times_changed(&self) -> u32 {
+        pipe::times_changed(self.index, self.is_write_end)
     }
 
     fn print(&self, out: &mut dyn Write) -> fmt::Result {
@@ -142,7 +150,7 @@ impl File for Terminal {
         }
         let step = terminal::write_all(self.0, data, by.wait);
         if matches!(step, Step::Done(Ok(1..)) | Step::Blocked { moved: 1.. }) {
-            epoll::note_other_side_ready(|kind| matches!(kind, Kind::Terminal(other) if other.0 == self.0 ^ 1));
+            epoll::signal_change(|kind| matches!(kind, Kind::Terminal(other) if other.0 == self.0 ^ 1));
         }
         step
     }
@@ -165,6 +173,15 @@ impl File for Terminal {
 
     fn unread(&self, _: Process) -> Result<usize, NoCount> {
         terminal::unread(self.0).ok_or(NoCount::NotKept)
+    }
+
+    fn hear(&self, wanted: u32, joins: bool) -> Again {
+        terminal::hear(self.0, wanted & TO_WRITE != 0, joins);
+        Again::WhenWoken
+    }
+
+    fn times_changed(&self) -> u32 {
+        terminal::times_changed(self.0)
     }
 
     fn print(&self, out: &mut dyn Write) -> fmt::Result {
@@ -209,6 +226,15 @@ impl File for Watches {
 
     fn unread(&self, _: Process) -> Result<usize, NoCount> {
         watch::unread(self.0).ok_or(NoCount::NotKept)
+    }
+
+    fn hear(&self, _: u32, joins: bool) -> Again {
+        watch::hear(joins);
+        Again::WhenWoken
+    }
+
+    fn times_changed(&self) -> u32 {
+        watch::times_changed()
     }
 
     fn print(&self, out: &mut dyn Write) -> fmt::Result {

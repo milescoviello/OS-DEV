@@ -7,6 +7,7 @@ use super::event::{Event, Timer};
 use super::file::{MemoryFile, RegularFile};
 use super::handles::{Buffer, Console, Program};
 use super::pcm;
+use super::polling::Again;
 use super::signal_file::Signals;
 use super::sockets::Socket;
 use super::sound::Sound;
@@ -49,6 +50,10 @@ pub enum Step {
     LookAgain {
         after_ms: u64,
     },
+    /// The task hears of changes, and has to look again at this time if nothing wakes it.
+    Hearing {
+        again: Again,
+    },
     Slow(Slow),
 }
 
@@ -90,6 +95,8 @@ impl Refusal {
     }
 }
 
+pub const TO_READ: u32 = 0x1;
+pub const TO_WRITE: u32 = 0x4;
 pub const HAS_FAILED: u32 = 0x8;
 pub const HUNG_UP: u32 = 0x10;
 pub const PEER_WRITES_NO_MORE: u32 = 0x2000;
@@ -116,6 +123,15 @@ pub trait File {
     }
 
     fn ended(&self) -> u32 {
+        0
+    }
+
+    fn hear(&self, _wanted: u32, _joins: bool) -> Again {
+        Again::Soon
+    }
+
+    /// Moves when there is something new, for those that ask only for changes.
+    fn times_changed(&self) -> u32 {
         0
     }
 

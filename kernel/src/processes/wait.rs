@@ -13,6 +13,8 @@ use abi::siginfo;
 
 /// Also held while a process becomes a zombie and while one is taken off the table, so that only one parent gets it.
 static WAITING: Lock<[Waiters; MOST]> = Lock::new([const { Waiters::new() }; MOST]);
+/// Those that wait for a process through a file.
+static WAITING_FOR_ENDS: Lock<Waiters> = Lock::new(Waiters::new());
 
 #[derive(Clone, Copy)]
 pub enum Who {
@@ -98,9 +100,14 @@ enum Found {
 
 pub fn forget(task: *mut Task) {
     WAITING.lock().iter_mut().for_each(|waiters| waiters.forget(task));
+    WAITING_FOR_ENDS.lock().forget(task);
 }
 
-fn parent_of(process: Process) -> Option<Process> {
+pub fn hear_of_ends(joins: bool) {
+    WAITING_FOR_ENDS.lock().hear(joins);
+}
+
+pub fn parent_of(process: Process) -> Option<Process> {
     Process::find(process.parent()).filter(|parent| process.parent() != 0 && !parent.has_ended())
 }
 
@@ -108,6 +115,10 @@ pub fn child_changed(process: Process) {
     if let Some(parent) = parent_of(process) {
         WAITING.lock()[parent.slot()].wake();
     }
+}
+
+pub fn is_waited_for(process: Process) -> bool {
+    parent_of(process).is_some_and(|parent| !WAITING.lock()[parent.slot()].is_empty())
 }
 
 pub fn has_news(parent: Process) {
@@ -130,7 +141,7 @@ pub fn wait_for_release(parent: Process, child: Process) {
 }
 
 /// A process that has ended is only microseconds from leaving its CPU, far less than the shortest sleep.
-fn wait_until_off_its_cpu(is_gone: impl Fn() -> bool) {
+pub fn wait_until_off_its_cpu(is_gone: impl Fn() -> bool) {
     const SHORT_NS: u64 = 100_000;
     const LONG_MS: u64 = 1;
     let start = timer::ns();
@@ -157,6 +168,10 @@ fn event_of_end(process: Process) -> Event {
 pub fn leave_result(process: Process) {
     tracees::process_ends(process, event_of_end(process).status());
     let parent = parent_of(process);
+    // Whoever takes the result knows that the signal has come before it.
+    if let Some(parent) = parent {
+        signals::send(parent, CHILD);
+    }
     {
         let mut waiting = WAITING.lock();
         process.children().filter(|child| child.is_zombie()).for_each(|child| child.set_stage(Stage::Free));
@@ -165,9 +180,7 @@ pub fn leave_result(process: Process) {
             waiting[parent.slot()].wake();
         }
     }
-    if let Some(parent) = parent {
-        signals::send(parent, CHILD);
-    }
+    WAITING_FOR_ENDS.lock().wake();
 }
 
 fn look(process: Process, wanted: &Wanted) -> Found {
@@ -204,10 +217,12 @@ fn look(process: Process, wanted: &Wanted) -> Found {
 
 /// Another task may clean up the child and need this CPU for it, so the parent must not only look again.
 fn is_ending(child: Process) -> bool {
-    child.is_at(Stage::Leaving) || child.is_at(Stage::Ended) && !threads::are_others_gone(child)
+    child.is_at(Stage::Leaving) || child.is_at(Stage::Ended) && !threads::are_gone(child)
 }
 
 pub fn wait(process: Process, wanted: &Wanted) -> Result<Option<Outcome>, NoOutcome> {
+    // The signal of these has come already, and it says that there is a result.
+    let is_leaving = || process.children().any(|child| wanted.who.is(child) && child.is_at(Stage::Leaving));
     loop {
         for child in process.children() {
             end::clean(child);
@@ -218,6 +233,7 @@ pub fn wait(process: Process, wanted: &Wanted) -> Result<Option<Outcome>, NoOutc
         match look(process, wanted) {
             Found::Outcome(result) => return Ok(Some(result)),
             Found::Nobody => return Err(NoOutcome::NoChild),
+            Found::Ending if is_leaving() => wait_until_off_its_cpu(|| !is_leaving()),
             _ if !wanted.can_wait => return Ok(None),
             _ if process.is_linux() && signals::is_any_deliverable() => return Err(NoOutcome::Interrupted),
             Found::Ending => wait_until_off_its_cpu(|| !process.children().any(is_ending)),

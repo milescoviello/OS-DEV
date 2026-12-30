@@ -9,7 +9,7 @@ pub enum Ended {
     Interrupted,
 }
 
-fn take_any(process: Process, task: &Task, wanted: Set) -> Option<Sent> {
+pub fn take_any(process: Process, task: &Task, wanted: Set) -> Option<Sent> {
     let waiting = (pending(process).load(Acquire) | pending_of(task).load(Acquire)) & wanted;
     let signal = Signal::all().find(|&signal| signal.is_in(waiting) && take(process, task, signal))?;
     Some(take_sent(process, signal))

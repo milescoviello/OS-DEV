@@ -529,6 +529,6 @@ calls! {
     copy_file_range 326 |a| => copy_file_range(a)?;
     preadv2 327 |a| => read_parts(a, Some(a.signed(3)))?;
     pwritev2 328 |a| => write_parts(a, Some(a.signed(3)))?;
-    pidfd_open 434 |a| => open_files::open_process(a.int(0)).ok_or(ESRCH)?;
+    pidfd_open 434 |a| => { if a.int(0) <= 0 { return Err(EINVAL) }; open_files::open_process(a.int(0)).ok_or(ESRCH)? };
     close_range 436 |a| => open_files::close_range(a.word(0) as u32, a.word(1) as u32, a.int(2)).ok_or(EINVAL)?;
 }

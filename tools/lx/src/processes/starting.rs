@@ -1,10 +1,11 @@
 use std::arch::asm;
 use std::fs::{File, read_to_string};
+use std::io::Read;
 use std::os::fd::{AsRawFd, FromRawFd, OwnedFd};
 use std::os::unix::fs::symlink;
 use std::process::Command;
 use std::thread::{sleep, spawn};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use crate::linux::Ending::Exit;
 use crate::linux::*;
@@ -89,6 +90,23 @@ fn check_link(report: &mut Report) {
     report.check_eq(program, own.to_string_lossy(), "/proc/self/exe of a program behind a link is the program itself");
     report.check_eq(name, "lxstart-link", "...and its name is that of the link");
     std::fs::remove_file(LINK).expect(LINK);
+}
+
+fn check_places(report: &mut Report) {
+    const COUNT: i32 = 100;
+    const LONGER_THAN_CLEANING_UP: Duration = Duration::from_millis(5);
+    let codes = (0..COUNT).map(|code| {
+        let (mut reader, writer) = std::io::pipe().expect("a pipe");
+        let child = in_child(|| {
+            let start = Instant::now();
+            while start.elapsed() < LONGER_THAN_CLEANING_UP {}
+            code
+        });
+        drop(writer);
+        reader.read_to_end(&mut Vec::new()).expect("the end of the pipe");
+        child.wait() == Exit(code)
+    });
+    report.check_eq(codes.filter(|is_right| *is_right).count(), 100, "each child runs on when the one before is gone");
 }
 
 fn name_of(thread: i32) -> String {
@@ -223,6 +241,7 @@ pub fn lxstart(arguments: &[String]) -> i32 {
     let mut report = Report::new("LXSTART");
     check_clone(&mut report);
     check_ids(&mut report);
+    check_places(&mut report);
     check_link(&mut report);
     check_names(&mut report);
     check_end_of_parent(&mut report);

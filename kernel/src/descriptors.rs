@@ -7,6 +7,7 @@ mod kinds;
 pub mod listing;
 mod options;
 pub mod pcm;
+pub mod polling;
 pub mod programs;
 mod signal_file;
 pub mod socket_programs;
@@ -25,15 +26,15 @@ use crate::ipc::file_lock::{self, Place};
 use crate::lock::Lock;
 use crate::processes::limits::{self, Limit};
 use crate::processes::{MOST as MOST_PROCESSES, Process};
+use crate::task::Task;
 use crate::wait::Wait;
 use crate::{log, memory_files};
-pub use event::forget;
 pub use file::set_times;
 use kinds::Kind;
-pub use kinds::{FAILED, HAS_FAILED, HUNG_UP, Outcome, PEER_WRITES_NO_MORE, Refusal, Step};
+pub use kinds::{FAILED, HAS_FAILED, HUNG_UP, Outcome, PEER_WRITES_NO_MORE, Refusal, Step, TO_READ, TO_WRITE};
 pub use listing::{count_streams, numbers, print_all, report};
 pub use programs::{code, end, end_at_exec, fork, has_console, process_of, start};
-pub use sockets::note_local_ready;
+pub use sockets::signal_local_change;
 pub use transfer::wait_until_done;
 
 pub const MOST: usize = 1024;
@@ -107,8 +108,6 @@ impl Open {
     }
 
     fn ready(&self, process: Process, wanted: u32) -> u32 {
-        const TO_READ: u32 = 1;
-        const TO_WRITE: u32 = 4;
         const NOT_POLLED: u32 = 0x20;
         let file = self.kind.file();
         if !file.is_polled() {
@@ -164,6 +163,11 @@ impl Table {
             None => Err(descriptor),
         }
     }
+}
+
+pub fn forget(task: *mut Task) {
+    epoll::forget(task);
+    event::forget(task);
 }
 
 fn table(process: Process) -> &'static Lock<Table> {

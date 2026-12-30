@@ -21,6 +21,7 @@ use crate::ipc::{named_pipe, pipe, terminal};
 use crate::lock::with_interrupts;
 use crate::render_node::{self, Node};
 use crate::signals::Signal;
+use crate::timer::Deadline;
 use crate::usb;
 use crate::wait::is_interrupted;
 use crate::{memory_files, signals, task};
@@ -595,12 +596,12 @@ pub fn new_timer() -> Option<c_int> {
     add_own(Kind::Timer(Timer::new()), true, false)
 }
 
-pub fn set_timer(number: c_int, delay_ms: c_long, interval_ms: c_long) -> Option<()> {
-    on_timer(number, |timer| timer.set(delay_ms, interval_ms))
+pub fn set_timer(number: c_int, first: Option<Deadline>, interval_ns: u64) -> Option<()> {
+    on_timer(number, |timer| timer.set(first, interval_ns))
 }
 
-pub fn timer_interval_and_rest(number: c_int) -> Option<[c_long; 2]> {
-    on_timer(number, |timer| [timer.interval_ms(), timer.remaining_ms().unwrap_or(0)].map(u64::cast_signed))
+pub fn timer_interval_and_left_ns(number: c_int) -> Option<[u64; 2]> {
+    on_timer(number, Timer::interval_and_left_ns)
 }
 
 pub fn follow_the_clock(number: c_int, follows: bool) {
@@ -623,7 +624,7 @@ pub fn new_event(value: c_uint, flags: c_int) -> Option<c_int> {
     const GIVES_ONE: c_int = 1;
     const ENDS_AT_EXEC: c_int = 2;
     const DOES_NOT_WAIT: c_int = 4;
-    let event = Event::new(value, flags & GIVES_ONE != 0);
+    let event = Event::new(value, flags & GIVES_ONE != 0)?;
     add_own(Kind::Event(event), flags & DOES_NOT_WAIT == 0, flags & ENDS_AT_EXEC != 0)
 }
 

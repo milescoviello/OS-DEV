@@ -133,6 +133,14 @@ pub fn forget(task: *mut Task) {
     }
 }
 
+pub fn hear(index: usize, is_write_end: bool, joins: bool) {
+    with(index, (), |pipe| if is_write_end { &mut pipe.writers } else { &mut pipe.readers }.hear(joins));
+}
+
+pub fn times_changed(index: usize, is_write_end: bool) -> u32 {
+    with(index, 0, |pipe| if is_write_end { &pipe.writers } else { &pipe.readers }.times_woken())
+}
+
 pub fn read(index: usize, out: &mut [u8], wait: Wait) -> Step {
     with(index, FAILED, |pipe| {
         pipe.readers.leave();

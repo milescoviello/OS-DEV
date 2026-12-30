@@ -230,6 +230,11 @@ fn compare(a: &Arguments) -> Result<c_int, Errno> {
     }
 }
 
+fn start_session(a: &Arguments) -> Result<i32, Errno> {
+    let process = a.process()?;
+    if process.group() == process.id() { Err(EPERM) } else { Ok(groups::setsid()) }
+}
+
 calls! {
     getpid 39 |a| => a.process()?.id();
     clone 56 |a| => clone(a)?;
@@ -241,7 +246,7 @@ calls! {
     setpgid 109 |a| => known(groups::setpgid(a.int(0), a.int(1)))?;
     getppid 110 |a| => a.process()?.living_parent();
     getpgrp 111 |a| => a.process()?.group();
-    setsid 112 |_a| => groups::setsid();
+    setsid 112 |a| => start_session(a)?;
     getpgid 121 |a| => known(groups::getpgid(a.int(0)))?;
     getsid 124 |a| => known(groups::getsid(a.int(0)))?;
     gettid 186 |_a| => task::id();

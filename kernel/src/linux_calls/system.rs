@@ -127,7 +127,16 @@ fn random_bytes(a: &Arguments) -> Result<usize, Errno> {
 fn cpus(a: &Arguments) -> Result<usize, Errno> {
     let len = usize::try_from(a.signed(1)).ok().filter(|&len| len >= 8).ok_or(EINVAL)?;
     let mut out = a.output(2, len)?;
-    let mask = task::own_affinity();
+    let mask = match a.int(0) {
+        0 => task::own_affinity(),
+        id => {
+            let of_thread = |process: Process| {
+                process
+                    .with_tasks(|mut tasks| Iterator::find(&mut tasks, |task| task.id == id).map(|task| task.affinity))
+            };
+            Process::with_thread(id).and_then(of_thread).ok_or(ESRCH)?
+        }
+    };
     for cpu in (0..cpu::count().min(len * 8)).filter(|cpu| mask >> cpu & 1 != 0) {
         out[cpu / 8] |= 1 << (cpu % 8);
     }

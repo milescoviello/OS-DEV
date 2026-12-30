@@ -39,7 +39,7 @@ impl Machine {
     }
 
     fn event(&self) -> c_int {
-        self.add(Kind::Event(Event::new(0, false)))
+        self.add(Kind::Event(Event::new(0, false).unwrap()))
     }
 
     fn run_as(&mut self, process: Process) {
@@ -81,7 +81,7 @@ fn a_new_descriptor_gets_the_lowest_free_number() {
     assert_eq!(duplicate(process, 3, MOST, false), None);
     assert_eq!((close(process, 40), get(process, -1).is_none()), (None, true));
     limits::set(process, Limit::Files, 5);
-    assert_eq!(add(process, Open::new(Kind::Event(Event::new(0, false)), false), false), None);
+    assert_eq!(add(process, Open::new(Kind::Event(Event::new(0, false).unwrap()), false), false), None);
     close(process, 7).unwrap();
     assert_eq!(machine.event(), 7);
 }

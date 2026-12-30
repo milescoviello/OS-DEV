@@ -6,7 +6,7 @@ use net::tcp::Read;
 
 use super::kinds::{Caller, FAILED, Kind, Outcome, Refusal, Step};
 use super::sockets;
-use super::{Open, epoll, get};
+use super::{Open, get};
 use crate::ipc::mailbox::Message;
 use crate::ipc::socket;
 use crate::lock::with_interrupts;
@@ -143,7 +143,7 @@ fn run(
                 }
             }
             Step::Blocked { moved } => done += moved,
-            Step::LookAgain { .. } => {}
+            Step::LookAgain { .. } | Step::Hearing { .. } => {}
         }
         if wait == Wait::GiveUp || left_ms == Some(0) {
             return after(done, Refusal::TryAgain);
@@ -151,6 +151,10 @@ fn run(
         match (step, left_ms) {
             (Step::Slow(_), _) => {}
             (Step::LookAgain { after_ms }, _) => task::sleep_ms(after_ms),
+            (Step::Hearing { again }, _) => {
+                let next = again.next_look(0);
+                task::sleep_until(end.map_or(next, |end| end.min(next)));
+            }
             (_, Some(left_ms)) => task::sleep_until_woken(left_ms),
             _ => task::block(),
         }
@@ -174,9 +178,6 @@ fn note(number: c_int, outcome: Outcome, is_write: bool) -> Outcome {
         let is_used_up = || if is_write { !file.can_write(process) } else { !file.can_read(process) };
         if is_posted || moved && Arc::weak_count(&open) > 0 && is_used_up() {
             open.note_change();
-        }
-        if is_posted {
-            epoll::wake_pollers(process);
         }
         trace(process, number, &open, outcome, is_write);
     }

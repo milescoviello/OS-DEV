@@ -161,10 +161,6 @@ impl Deadline {
     pub fn ns(self) -> u64 {
         self.0
     }
-
-    pub fn at_ms(self) -> u64 {
-        self.0.div_ceil(NS_PER_MS)
-    }
 }
 
 /// A virtual machine that stood still gets every tick it missed at once, which would end a wait that has just begun. The

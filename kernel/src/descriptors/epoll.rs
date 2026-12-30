@@ -6,14 +6,14 @@ use core::fmt::{self, Write};
 use core::sync::atomic::{AtomicBool, Ordering::Relaxed};
 
 use super::kinds::{File, Kind};
+use super::polling::Again;
 use super::{Open, count};
-use crate::linux_calls::waiting;
-use crate::lock::TaskLock;
+use crate::lock::{Lock, TaskLock};
 use crate::processes::Process;
 use crate::signals::CHANGE;
 use crate::signals::send::raise_for;
-use crate::task::BLOCKED;
-use crate::task::{self, Task};
+use crate::task::Task;
+use crate::wait::Waiters;
 use abi::{EPOLL_CTL_ADD, EPOLL_CTL_DEL, EPOLL_CTL_MOD, epoll_event};
 
 const MOST: usize = 4096;
@@ -25,8 +25,18 @@ const NOT_WATCHED: c_int = -2;
 const ALREADY_WATCHED: c_int = -17;
 const WRONG_ARGUMENT: c_int = -22;
 const NO_ROOM: c_int = -28;
+const NOT_POSSIBLE: c_int = -1;
+const TOO_DEEP: c_int = -40;
+const MOST_LEVELS: usize = 5;
 
 pub static ANY_SIGNALS: AtomicBool = AtomicBool::new(false);
+
+/// Those that wait for any set of files, because what is added to one has to be waited for too.
+static WAITING: Lock<Waiters> = Lock::new(Waiters::new());
+
+pub fn forget(task: *mut Task) {
+    WAITING.lock().forget(task);
+}
 
 struct Item {
     number: c_int,
@@ -65,9 +75,14 @@ impl Epoll {
         events: u32,
         data: c_ulong,
     ) -> Result<(), c_int> {
-        let Some(open) = open else {
-            return Err(if operation as u32 == EPOLL_CTL_DEL { NOT_WATCHED } else { BAD_DESCRIPTOR });
-        };
+        let open = open.ok_or(BAD_DESCRIPTOR)?;
+        match &open.kind {
+            Kind::File(_) | Kind::Memory(_) => return Err(NOT_POSSIBLE),
+            Kind::Epoll(other) if operation as u32 == EPOLL_CTL_ADD && !other.can_be_in(self, MOST_LEVELS) => {
+                return Err(TOO_DEEP);
+            }
+            _ => {}
+        }
         let new =
             Item { number, open: Arc::downgrade(&open), events, data, reported_at: None, reported: 0, is_done: false };
         let mut items = self.0.lock();
@@ -88,7 +103,20 @@ impl Epoll {
             (EPOLL_CTL_MOD | EPOLL_CTL_DEL, None) => return Err(NOT_WATCHED),
             _ => return Err(WRONG_ARGUMENT),
         }
+        drop(items);
+        WAITING.lock().wake();
         Ok(())
+    }
+
+    /// A set that holds itself would be asked forever.
+    fn can_be_in(&self, outer: &Self, levels: usize) -> bool {
+        let can_be = |open: Arc<Open>| match &open.kind {
+            Kind::Epoll(inner) => inner.can_be_in(outer, levels - 1),
+            _ => true,
+        };
+        levels > 0
+            && !core::ptr::eq(self, outer)
+            && self.0.lock().iter().filter_map(|item| item.open.upgrade()).all(can_be)
     }
 
     pub fn take_events(&self, process: Process, out: &mut [epoll_event]) -> usize {
@@ -96,7 +124,7 @@ impl Epoll {
         let mut count = 0;
         for item in self.0.lock().iter_mut().filter(|item| !item.is_done) {
             let Some(open) = item.open.upgrade() else { continue };
-            let changes = open.changes.load(Relaxed);
+            let changes = open.changes.load(Relaxed).wrapping_add(open.kind.file().times_changed());
             let events = open.ready(process, item.events & !(ONCE_PER_CHANGE | ONCE));
             let is_known = item.reported_at == Some(changes) && events & !item.reported == 0;
             if events != 0 && !(item.wants(ONCE_PER_CHANGE) && is_known) {
@@ -112,8 +140,19 @@ impl Epoll {
 }
 
 impl File for Epoll {
-    fn is_polled(&self) -> bool {
-        false
+    fn can_read(&self, process: Process) -> bool {
+        self.0.lock().iter().filter(|item| !item.is_done).any(|item| {
+            item.open.upgrade().is_some_and(|open| open.ready(process, item.events & !(ONCE_PER_CHANGE | ONCE)) != 0)
+        })
+    }
+
+    fn hear(&self, _: u32, joins: bool) -> Again {
+        WAITING.lock().hear(joins);
+        let items = self.0.lock();
+        let open =
+            items.iter().filter(|item| !item.is_done || !joins).filter_map(|item| Some((item, item.open.upgrade()?)));
+        let again = open.map(|(item, open)| open.kind.file().hear(item.events, joins)).min();
+        again.unwrap_or(Again::WhenWoken)
     }
 
     fn print(&self, out: &mut dyn Write) -> fmt::Result {
@@ -128,35 +167,20 @@ impl File for Epoll {
     }
 }
 
-fn naps_until_ready(task: *mut Task) -> bool {
-    // SAFETY: a task stays in its process until it is freed.
-    unsafe { task.as_ref() }.is_some_and(|task| task.state == BLOCKED && waiting::naps(task.id))
-}
-
-pub fn wake_pollers(process: Process) {
-    for task in process.threads().chain([process.main_task()]).filter(|&task| naps_until_ready(task)) {
-        // SAFETY: as above.
-        unsafe { task::wake(task) };
-    }
-}
-
-pub fn note_other_side_ready(is_it: impl Fn(&Kind) -> bool) {
-    if !waiting::is_anyone_napping() && !ANY_SIGNALS.load(Relaxed) {
+/// For programs that asked for a signal when a file changes. Who waits for the file hears of it from the file.
+pub fn signal_change(is_it: impl Fn(&Kind) -> bool) {
+    if !ANY_SIGNALS.load(Relaxed) {
         return;
     }
     let owner = Cell::new(None);
     for process in Process::alive() {
-        let note = |open: &Arc<Open>| {
+        count(process, |open: &Arc<Open>| {
             let is_it = is_it(&open.kind);
             if is_it {
-                open.note_change();
                 owner.set(open.owner_to_signal().or(owner.get()));
             }
             is_it
-        };
-        if count(process, note) > 0 {
-            wake_pollers(process);
-        }
+        });
     }
     if let Some(owner) = owner.get() {
         raise_for(owner, CHANGE);

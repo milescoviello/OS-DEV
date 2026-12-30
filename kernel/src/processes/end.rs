@@ -1,11 +1,13 @@
 use core::ffi::c_int;
-use core::sync::atomic::Ordering::*;
+use core::ptr::null_mut;
+use core::sync::atomic::{AtomicBool, AtomicPtr, Ordering::*};
 
-use super::{MOST, Process, Stage, core_dump, ended_at, exec, screen, threads, wait};
+use super::{MOST, Process, Stage, core_dump, ended_at, exec, run, screen, threads, wait};
 use crate::cpu::Registers;
 use crate::ipc::{file_lock, keyed, terminal};
 use crate::linux_calls::record;
 use crate::signals::{self, Signal};
+use crate::task::Task;
 use crate::{descriptors, futex, mappings, task, window};
 
 fn end(process: Process, code: c_int, signal: c_int) -> ! {
@@ -17,9 +19,44 @@ fn end(process: Process, code: c_int, signal: c_int) -> ! {
         threads::stop_others(process);
         threads::release_all_locks(process);
         process.release_parent();
+        let is_waited_for = wait::is_waited_for(process);
         wait::child_changed(process);
+        call_cleaner(!is_waited_for);
     }
     task::exit()
+}
+
+static CLEANER: AtomicPtr<Task> = AtomicPtr::new(null_mut());
+static IS_URGENT: AtomicBool = AtomicBool::new(false);
+
+pub fn call_cleaner(is_urgent: bool) {
+    IS_URGENT.fetch_or(is_urgent, AcqRel);
+    let cleaner = CLEANER.load(Acquire);
+    if !cleaner.is_null() {
+        // SAFETY: the cleaner never ends.
+        unsafe { task::wake(cleaner) };
+    }
+}
+
+/// A parent that waits for its child cleans up after it by itself, and is faster than a third task between them. Others
+/// hear of the end only after this.
+pub fn clean_up_forever() {
+    const TIME_FOR_THE_PARENT_MS: u64 = 2;
+    CLEANER.store(task::current(), Release);
+    loop {
+        if !IS_URGENT.swap(false, AcqRel) {
+            task::sleep_until_woken(TIME_FOR_THE_PARENT_MS);
+        }
+        let ended = || (0..MOST).filter_map(ended_at).filter(|&process| !run::cleans_up_after(process));
+        ended().for_each(|process| {
+            clean(process);
+        });
+        if ended().next().is_some() {
+            wait::wait_until_off_its_cpu(|| ended().any(threads::are_gone));
+        } else {
+            task::block();
+        }
+    }
 }
 
 impl Process {
@@ -68,7 +105,7 @@ pub fn clean(process: Process) -> bool {
     if !process.is_at(Stage::Ended) {
         return !process.has_ended() || process.is_zombie();
     }
-    if !threads::are_others_gone(process) || !process.advance(Stage::Ended, Stage::Leaving) {
+    if !threads::leave(process) {
         return false;
     }
     record::ENDS.measure(|| release(process));

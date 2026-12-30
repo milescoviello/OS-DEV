@@ -1,21 +1,20 @@
 use core::ffi::c_int;
 
 use super::{Arguments, calls};
+use crate::descriptors::polling::{self, Again};
 use crate::descriptors::programs as own;
-use crate::descriptors::{Refusal, code, transfer};
+use crate::descriptors::{Refusal, TO_READ, TO_WRITE, code, transfer};
 use crate::ipc::file_lock::{self, Owner, Place};
 use crate::ipc::{named_pipe, terminal};
 use crate::lock::with_interrupts;
 use crate::processes::end_if_killed;
 use crate::signals::{self, settings::change_mask};
-use crate::task;
-use crate::{storage, timer, user, window};
+use crate::timer::{Deadline, NS_PER_MS};
+use crate::{storage, user, window};
 use abi::{O_CLOEXEC, epoll_event, flock};
 
 const POLL_ENTRY: u64 = 8;
 const MOST_POLLED: c_int = 64;
-const TO_READ: u32 = 1;
-const TO_WRITE: u32 = 4;
 
 fn flush(number: c_int) -> Option<()> {
     own::is_file(number)?;
@@ -87,35 +86,21 @@ fn write_part(a: &Arguments, start: u64, len: usize, offset: Option<i64>) -> i64
     }))
 }
 
-enum Ended<T> {
-    Found(T),
-    OutOfTime,
-    Interrupted,
+fn set_timer(a: &Arguments) -> Option<()> {
+    let [first, interval] = [a.signed(1), a.signed(2)].map(|ms| u64::try_from(ms).unwrap_or(0));
+    own::set_timer(a.int(0), (first > 0).then(|| Deadline::after_ms(first)), interval.saturating_mul(NS_PER_MS))
 }
 
-pub fn look_until<T>(most_ms: i64, stops_for_signals: bool, mut look: impl FnMut() -> Option<T>) -> Option<Option<T>> {
-    match watch(most_ms, stops_for_signals, &mut look) {
-        Ended::Found(found) => Some(Some(found)),
-        Ended::OutOfTime => Some(None),
-        Ended::Interrupted => None,
-    }
-}
-
-fn watch<T>(most_ms: i64, stops_for_signals: bool, look: &mut dyn FnMut() -> Option<T>) -> Ended<T> {
-    const LOOK_AGAIN_MS: u64 = 10;
-    let start = timer::ms();
-    loop {
-        if let Some(found) = look() {
-            return Ended::Found(found);
-        }
-        if stops_for_signals && signals::is_any_deliverable() {
-            return Ended::Interrupted;
-        }
-        if most_ms >= 0 && (timer::ms() - start).cast_signed() >= most_ms {
-            return Ended::OutOfTime;
-        }
-        task::sleep_ms(LOOK_AGAIN_MS);
-    }
+/// Nothing when a signal ended the wait, and nothing found when the time did.
+pub fn look_until<T>(
+    most_ms: i64,
+    stops_for_signals: bool,
+    hear: impl Fn(bool) -> Again,
+    look: impl FnMut() -> Option<T>,
+) -> Option<Option<T>> {
+    let end = u64::try_from(most_ms).ok().map(Deadline::after_ms);
+    let is_interrupted = || stops_for_signals && signals::is_any_deliverable();
+    polling::look_until(end, is_interrupted, hear, look, || {}).ok()
 }
 
 /// Signals that arrive while the program waits with another mask are handled before the old mask is back.
@@ -137,13 +122,22 @@ fn with_mask(a: &mut Arguments, mask: u64, run: impl FnOnce(&Arguments) -> Optio
 
 fn poll(a: &Arguments, stops_for_signals: bool) -> Option<Option<i64>> {
     let process = a.process?;
-    look_until(a.signed(2), stops_for_signals, || {
+    let entries = || (a.word(0)..).step_by(POLL_ENTRY as usize).take(a.len(1));
+    let asked = |address: u64| {
+        let mut entry = [0; POLL_ENTRY as usize];
+        user::read(address, &mut entry);
+        let [n0, n1, n2, n3, wanted @ .., _, _] = entry;
+        (i32::from_le_bytes([n0, n1, n2, n3]), u32::from(u16::from_le_bytes(wanted)))
+    };
+    let hear = |joins| {
+        let again = entries().map(asked).map(|(number, wanted)| polling::hear(process, number, wanted, joins)).min();
+        again.unwrap_or(Again::WhenWoken)
+    };
+    look_until(a.signed(2), stops_for_signals, hear, || {
         let mut count = 0;
-        for address in (a.word(0)..).step_by(POLL_ENTRY as usize).take(a.len(1)) {
-            let mut entry = [0; POLL_ENTRY as usize];
-            user::read(address, &mut entry);
-            let [n0, n1, n2, n3, wanted @ .., _, _] = entry;
-            let ready = own::ready(process, i32::from_le_bytes([n0, n1, n2, n3]), u16::from_le_bytes(wanted).into());
+        for address in entries() {
+            let (number, wanted) = asked(address);
+            let ready = own::ready(process, number, wanted);
             user::write(address + 6, &(ready as u16).to_le_bytes());
             count += i64::from(ready != 0);
         }
@@ -173,14 +167,20 @@ fn select(a: &Arguments) -> Option<i64> {
         -1
     };
     let has = |set: &Set, number: c_int| set[number as usize / 64] >> (number % 64) & 1 != 0;
+    let asked = || {
+        let wanted_of = |number| {
+            let wanted = [(TO_READ, &to_read), (TO_WRITE, &to_write)].into_iter();
+            wanted.filter(|(_, set)| has(set, number)).map(|(bit, _)| bit).sum::<u32>()
+        };
+        (0..count).map(move |number| (number, wanted_of(number))).filter(|&(_, wanted)| wanted != 0)
+    };
+    let hear = |joins| {
+        let again = asked().map(|(number, wanted)| polling::hear(process, number, wanted, joins)).min();
+        again.unwrap_or(Again::WhenWoken)
+    };
     let look = || {
         let (mut readable, mut writable, mut ready_count) = ([0; 4], [0; 4], 0);
-        for number in 0..count {
-            let wanted = [(TO_READ, &to_read), (TO_WRITE, &to_write)].into_iter();
-            let wanted: u32 = wanted.filter(|(_, set)| has(set, number)).map(|(bit, _)| bit).sum();
-            if wanted == 0 {
-                continue;
-            }
+        for (number, wanted) in asked() {
             let ready = own::ready(process, number, wanted);
             if ready == NOT_OPEN {
                 return Some(None);
@@ -194,7 +194,8 @@ fn select(a: &Arguments) -> Option<i64> {
         }
         (ready_count > 0).then_some(Some((readable, writable, ready_count)))
     };
-    let (readable, writable, ready_count) = look_until(most_ms, false, look)?.unwrap_or(Some(([0; 4], [0; 4], 0)))?;
+    let (readable, writable, ready_count) =
+        look_until(most_ms, false, hear, look)?.unwrap_or(Some(([0; 4], [0; 4], 0)))?;
     a.write_if_wanted(1, readable)?;
     a.write_if_wanted(2, writable)?;
     Some(ready_count)
@@ -203,7 +204,9 @@ fn select(a: &Arguments) -> Option<i64> {
 fn wait_for_events(a: &Arguments, stops_for_signals: bool) -> Option<Option<i64>> {
     let mut events = [epoll_event { events: 0, data: 0 }; MOST_POLLED as usize];
     let events = &mut events[..a.len(2)];
-    look_until(a.signed(3), stops_for_signals, || {
+    let process = a.process?;
+    let hear = |joins| polling::hear(process, a.int(0), TO_READ, joins);
+    look_until(a.signed(3), stops_for_signals, hear, || {
         let count = own::epoll_events(a.int(0), events);
         let taken = events.iter().take(count.max(0) as usize).enumerate();
         for (index, event) in taken {
@@ -303,7 +306,7 @@ calls! {
     SYS_memfd_create NOTHING |a| => own::new_memory_file(&a.text_or_empty(0)?)?;
     SYS_memfd_seal NOTHING |a| => own::seal(a.int(0), a.word(1) as u32).map(i64::from);
     SYS_timerfd_create NOTHING |_a| => own::new_timer();
-    SYS_timerfd_settime NOTHING |a| => own::set_timer(a.int(0), a.signed(1), a.signed(2));
+    SYS_timerfd_settime NOTHING |a| => set_timer(a)?;
     SYS_eventfd STDIO |a| => own::new_event(a.word(0) as u32, a.int(1));
     SYS_inotify_init NOTHING |_a| => own::new_watches();
     SYS_inotify_add_watch NOTHING |a| => own::watch_path(a.int(0), a.path(1)?.bytes(), a.word(2) as u32)?.ok()?;

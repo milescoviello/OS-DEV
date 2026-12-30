@@ -40,12 +40,16 @@ pub fn ms_rounded_up([seconds, ns]: Time) -> i64 {
     ms_of([seconds, ns.saturating_add(NS_PER_MS - 1)])
 }
 
-/// The kernel counts every wait on the clock that starts with it.
-pub fn end_of_wait([seconds, ns]: Time, is_absolute: bool, is_real_time: bool) -> Result<Deadline, Errno> {
+fn ns_of([seconds, ns]: Time) -> Result<u64, Errno> {
     if seconds < 0 || !(0..NS_PER_SECOND).contains(&ns) {
         return Err(EINVAL);
     }
-    let ns = seconds.saturating_mul(NS_PER_SECOND).saturating_add(ns).cast_unsigned();
+    Ok(seconds.saturating_mul(NS_PER_SECOND).saturating_add(ns).cast_unsigned())
+}
+
+/// The kernel counts every wait on the clock that starts with it.
+pub fn end_of_wait(time: Time, is_absolute: bool, is_real_time: bool) -> Result<Deadline, Errno> {
+    let ns = ns_of(time)?;
     let start = u64::from(clock_chip::seconds_at_start()) * NS_PER_SECOND.cast_unsigned();
     Ok(match (is_absolute, is_real_time) {
         (false, _) => Deadline::after_ns(ns),
@@ -160,28 +164,21 @@ fn new_timer(a: &Arguments) -> Result<i32, Errno> {
 }
 
 fn timer_times(number: i32) -> Option<[Time; 2]> {
-    open_files::timer_interval_and_rest(number).map(|times| times.map(time_of))
+    open_files::timer_interval_and_left_ns(number).map(|times| times.map(time_of_ns))
 }
 
 fn set_timer(a: &Arguments) -> Result<(), Errno> {
     const ABSOLUTE: u64 = 1;
     const CANCEL_ON_CHANGE: u64 = 2;
-    const LONGEST_SECONDS: i64 = 1_000_000_000;
     let number = a.int(0);
-    let times = a.read::<[Time; 2]>(2)?;
-    let is_valid = |&[seconds, ns]: &Time| seconds >= 0 && (0..NS_PER_SECOND).contains(&ns);
-    if !times.iter().all(is_valid) || a.word(1) & !(ABSOLUTE | CANCEL_ON_CHANGE) != 0 {
+    let [interval, first] = a.read::<[Time; 2]>(2)?;
+    if a.word(1) & !(ABSOLUTE | CANCEL_ON_CHANGE) != 0 {
         return Err(EINVAL);
     }
-    let [interval, first] = times.map(|[seconds, ns]| ms_rounded_up([seconds.min(LONGEST_SECONDS), ns]));
-    let is_real_time = open_files::follows_the_clock(number);
-    let delay = match times[1] {
-        [0, 0] => 0,
-        _ if a.flag(1, ABSOLUTE) => (first - now_ms(is_real_time)).max(1),
-        _ => first,
-    };
+    let end = end_of_wait(first, a.flag(1, ABSOLUTE), open_files::follows_the_clock(number))?;
+    let interval_ns = ns_of(interval)?;
     a.write_if_wanted(3, timer_times(number).ok_or(EINVAL)?)?;
-    open_files::set_timer(number, delay, interval).ok_or(EINVAL)
+    open_files::set_timer(number, (first != [0, 0]).then_some(end), interval_ns).ok_or(EINVAL)
 }
 
 fn show_timer(a: &Arguments) -> Result<(), Errno> {
