@@ -12,14 +12,14 @@ use crate::processes::{Process, identity};
 const NOT_CHANGED: u32 = u32::MAX;
 const PERMISSIONS: u64 = 0o7777;
 
-fn id(number: u64) -> Result<Option<u16>, Errno> {
-    if number as u32 == NOT_CHANGED { Ok(None) } else { u16::try_from(number as u32).map(Some).map_err(|_| EINVAL) }
+fn id(number: u64) -> Option<u32> {
+    Some(number as u32).filter(|&number| number != NOT_CHANGED)
 }
 
-fn check_new_owner(process: Process, path: &Path, user: Option<u16>, group: Option<u16>) -> Result<(), Errno> {
+fn check_new_owner(process: Process, path: &Path, user: Option<u32>, group: Option<u32>) -> Result<(), Errno> {
     let who = identity::of(process);
-    let is_own = |user: u16| u32::from(user) == who.user.effective;
-    let is_allowed = user.is_none_or(is_own) && group.is_none_or(|group| who.is_in(group.into()));
+    let is_own = |user| user == who.user.effective;
+    let is_allowed = user.is_none_or(is_own) && group.is_none_or(|group| who.is_in(group));
     if who.can(ChangeOwners) {
         return Ok(());
     }
@@ -30,7 +30,7 @@ fn check_new_owner(process: Process, path: &Path, user: Option<u16>, group: Opti
 }
 
 fn change_owner(process: Process, path: &Path, user: u64, group: u64) -> Result<(), Errno> {
-    let (user, group) = (id(user)?, id(group)?);
+    let (user, group) = (id(user), id(group));
     check_new_owner(process, path, user, group)?;
     if let Some(index) = terminal_in_path(path.bytes()) {
         terminal::change_owner(index as usize, |owner| {
@@ -38,8 +38,8 @@ fn change_owner(process: Process, path: &Path, user: u64, group: u64) -> Result<
         });
         return Ok(());
     }
-    files::status(path.bytes(), true).map_err(|_| ENOENT)?;
-    let number = |id: Option<u16>| id.map_or(-1, i64::from);
+    files::status(path.bytes(), true)?;
+    let number = |id: Option<u32>| id.map_or(-1, i64::from);
     files::set_owner(path.bytes(), number(user), number(group)).map_err(|_| EPERM)
 }
 

@@ -5,11 +5,11 @@ use std::path::{Path, PathBuf};
 use std::process::Command;
 use std::rc::Rc;
 
-use disk::ext2::{Error, Volume};
+use disk::ext2::{Error, Time, Volume};
 use disk::{Disk, SECTOR};
 use testkit::Rng;
 
-const NOW: u32 = 1_766_000_000;
+const NOW: Time = Time { seconds: 1_766_000_000, ns: 999_999_999 };
 const DIRECTORIES: [&str; 6] = ["", "a/", "a/b/", "a/b/c/", "d/", "d/e/"];
 const FILES: u32 = 120;
 const STEPS: usize = 1500;
@@ -218,7 +218,9 @@ impl Trial<'_> {
     fn move_directory(&mut self, path: &str, other: &str) {
         let is_inside = other.starts_with(path) && other.as_bytes().get(path.len()).is_none_or(|&byte| byte == b'/');
         let is_there = self.model.directories.contains(path);
-        let is_possible = is_there && (path == other || self.model.is_free(other) && !is_inside);
+        let takes_place = self.model.directories.contains(other) && self.model.is_empty(other);
+        let has_place = self.model.is_free(other) || self.model.can_hold(other) && takes_place;
+        let is_possible = is_there && (path == other || has_place && !is_inside);
         if !Self::expect(self.volume.rename(path.as_bytes(), other.as_bytes(), true, NOW), is_possible, path) {
             return;
         }

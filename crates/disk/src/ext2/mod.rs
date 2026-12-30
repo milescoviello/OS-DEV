@@ -16,7 +16,7 @@ mod walk;
 use features::Features;
 pub use file::Run;
 pub use groups::Space;
-pub use inode::{Inode, InodeNumber, Node};
+pub use inode::{Inode, InodeNumber, Node, Time};
 pub use known::{Child, Kind, KnownNames, NameIn};
 pub use unnamed::{IsOpen, path_of};
 
@@ -46,6 +46,7 @@ pub enum Error {
     NotDirectory,
     NotEmpty,
     NotSymlink,
+    IntoItself,
     BadName,
     TooManyLinks,
     TooLarge,
@@ -67,6 +68,7 @@ impl Error {
             Self::Exists => c"the name is taken",
             Self::IsDirectory => c"it is a directory",
             Self::NotDirectory => c"it is not a directory",
+            Self::IntoItself => c"a directory cannot go into itself",
             Self::NotEmpty => c"the directory is not empty",
             Self::NotSymlink => c"it is not a symbolic link",
             Self::BadName => c"the name cannot be used",

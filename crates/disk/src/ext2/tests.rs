@@ -12,7 +12,7 @@ use crate::test_disk::TestDisk;
 use crate::{put_u16, put_u32};
 use testkit::{Fold, Recording, Rng};
 
-const NOW: u32 = 1_700_000_000;
+const NOW: Time = Time { seconds: 1_700_000_000, ns: 123_456_789 };
 
 type Place = (u32, InodeNumber, Vec<u8>);
 
@@ -206,7 +206,7 @@ fn show_node(fold: &mut Fold, volume: &Volume<impl Disk>, path: &str) -> Option<
         fold.number(inode.size() as i64);
         fold.number(inode.is_directory());
         fold.number(number.get());
-        fold.number(inode.time_modified());
+        fold.number(inode.time_modified().seconds);
         fold.number(inode.links());
         fold.number(inode.mode());
     })
@@ -290,8 +290,8 @@ fn change(rng: &mut Rng, volume: &Volume<impl Disk>, kind: usize, path: &str, co
             if is_simple() { volume.punch(name, offset, len).map(i64::from) } else { Err(Error::Unsupported) }
         }
         17 => done(volume.change_inode(name, now, |inode| {
-            inode.set_time_read(5);
-            inode.set_time_modified(6);
+            inode.set_time_read(Time::at_second(5));
+            inode.set_time_modified(Time { seconds: -6, ns: 7 });
             inode.set_permissions(0o751);
             inode.set_user(7);
         })),
@@ -647,4 +647,58 @@ fn a_file_can_be_larger_than_four_gigabytes() {
     assert_eq!(size(&volume), 3);
     let largest = (u64::from(u32::MAX)) * SECTOR as u64;
     assert_eq!(volume.resize(b"/large", largest + 1, NOW), Err(Error::TooLarge));
+}
+
+#[test]
+fn times_are_kept_as_well_as_the_volume_can() {
+    let times = [
+        Time { seconds: 1_700_000_000, ns: 999_999_999 },
+        Time { seconds: -7, ns: 5 },
+        Time { seconds: 5_000_000_000, ns: 0 },
+        Time { seconds: 15_032_385_535, ns: 1 },
+    ];
+    for inode_size in [128, 256] {
+        let disk = Shape { inode_size, ..SMALL }.small_disk();
+        let volume = Volume::open(&disk, 0).unwrap();
+        volume.write_file(b"a", b"content", NOW).unwrap();
+        for time in times {
+            volume.change_inode(b"a", NOW, |inode| inode.set_time_modified(time)).unwrap();
+            let kept = volume.find(b"a").unwrap().inode.time_modified();
+            let low = i64::from((time.seconds as u32).cast_signed());
+            assert_eq!(kept, if inode_size == 256 { time } else { Time { seconds: low, ns: 0 } });
+        }
+    }
+}
+
+#[test]
+fn a_new_name_leaves_the_time_of_the_content_alone() {
+    const LATER: Time = Time { seconds: NOW.seconds, ns: NOW.ns + 1 };
+    let disk = SMALL.small_disk();
+    let volume = Volume::open(&disk, 0).unwrap();
+    let times = |name: &[u8]| volume.find(name).map(|node| (node.inode.time_modified(), node.inode.time_changed()));
+    volume.make_directory(b"sub", NOW).unwrap();
+    volume.write_file(b"a", b"content", NOW).unwrap();
+    volume.link(b"a", b"b", LATER).unwrap();
+    assert_eq!(times(b"a"), Ok((NOW, LATER)));
+    volume.rename(b"a", b"sub/c", true, LATER).unwrap();
+    assert_eq!([times(b"sub/c"), times(b"sub")], [Ok((NOW, LATER)), Ok((LATER, LATER))]);
+}
+
+#[test]
+fn a_directory_takes_the_place_of_an_empty_one() {
+    let disk = SMALL.small_disk();
+    let volume = Volume::open(&disk, 0).unwrap();
+    for name in [&b"full"[..], b"full/deep", b"empty", b"other"] {
+        volume.make_directory(name, NOW).unwrap();
+    }
+    volume.write_file(b"file", b"content", NOW).unwrap();
+    let rename = |from: &[u8], to: &[u8]| volume.rename(from, to, true, NOW);
+    assert_eq!(rename(b"empty", b"full"), Err(Error::NotEmpty));
+    assert_eq!(rename(b"empty", b"file"), Err(Error::NotDirectory));
+    assert_eq!(rename(b"file", b"empty"), Err(Error::IsDirectory));
+    assert_eq!(rename(b"full", b"full/deep/x"), Err(Error::IntoItself));
+    let links = |name: &[u8]| volume.find(name).unwrap().inode.links();
+    assert_eq!((links(b"/"), rename(b"full", b"empty"), links(b"/")), (5, Ok(()), 4));
+    assert_eq!((rename(b"empty/deep", b"other"), links(b"empty"), links(b"/")), (Ok(()), 2, 4));
+    assert!(volume.find(b"other").unwrap().inode.is_directory() && volume.find(b"full").is_err());
 }

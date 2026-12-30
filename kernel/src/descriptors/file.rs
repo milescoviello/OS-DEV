@@ -6,11 +6,12 @@ use core::sync::atomic::{AtomicI64, Ordering::Relaxed};
 
 use super::kinds::{Caller, FAILED, File, NoCount, Refusal, Step};
 use crate::files::open_path::OpenPath;
-use crate::files::{self, Error, Status, binds, records, watch};
+use crate::files::{self, Error, Status, Time, binds, records, watch};
 use crate::lock::Lock;
 use crate::processes::Process;
 use crate::processes::limits::{self, Limit};
 use crate::signals::{self, FILE_TOO_LARGE};
+use crate::timer::clock_chip;
 use crate::{log, memory_files, storage};
 
 const LARGEST_REWRITTEN: u64 = 1 << 20;
@@ -309,7 +310,6 @@ impl File for MemoryFile {
 
 pub fn set_times(path: &[u8], read: c_long, modified: c_long) -> Option<()> {
     const NOW: c_long = -1;
-    let now = c_long::from(crate::timer::clock_chip::seconds());
-    let [read, modified] = [read, modified].map(|time| if time == NOW { now } else { time });
-    files::set_times(path, u32::try_from(read).ok(), u32::try_from(modified).ok()).ok()
+    let time = |seconds| if seconds == NOW { clock_chip::time() } else { Time { seconds, ns: 0 } };
+    files::set_times(path, Some(time(read)), Some(time(modified))).ok()
 }

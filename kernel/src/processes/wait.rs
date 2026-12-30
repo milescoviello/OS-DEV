@@ -93,6 +93,7 @@ impl Event {
 
 enum Found {
     Outcome(Outcome),
+    Leaving,
     Ending,
     Running,
     Nobody,
@@ -203,7 +204,10 @@ fn look(process: Process, wanted: &Wanted) -> Found {
             }
             return Found::Outcome(result);
         }
-        if child.has_ended() && wanted.sees_ends {
+        // `leave_result` needs the lock to go on from here, so the result cannot come between this look and the answer.
+        if child.is_at(Stage::Leaving) && wanted.sees_ends || matches!(found, Found::Leaving) {
+            found = Found::Leaving;
+        } else if child.has_ended() && wanted.sees_ends {
             found = Found::Ending;
         } else if matches!(found, Found::Nobody) {
             found = Found::Running;
@@ -233,7 +237,7 @@ pub fn wait(process: Process, wanted: &Wanted) -> Result<Option<Outcome>, NoOutc
         match look(process, wanted) {
             Found::Outcome(result) => return Ok(Some(result)),
             Found::Nobody => return Err(NoOutcome::NoChild),
-            Found::Ending if is_leaving() => wait_until_off_its_cpu(|| !is_leaving()),
+            Found::Leaving => wait_until_off_its_cpu(|| !is_leaving()),
             _ if !wanted.can_wait => return Ok(None),
             _ if process.is_linux() && signals::is_any_deliverable() => return Err(NoOutcome::Interrupted),
             Found::Ending => wait_until_off_its_cpu(|| !process.children().any(is_ending)),

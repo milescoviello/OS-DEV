@@ -1,6 +1,6 @@
 use core::num::NonZero;
 
-use super::{Error, Inode, InodeNumber, Node, Result, SUPERBLOCK, Volume};
+use super::{Error, Inode, InodeNumber, Node, Result, SUPERBLOCK, Time, Volume};
 use crate::{Disk, put_u32, u32_at};
 
 const FIRST_UNNAMED: usize = 232;
@@ -56,7 +56,7 @@ impl<D: Disk> Volume<D> {
         .take(MOST)
     }
 
-    pub fn delete_unnamed(&self, number: u32, now: u32) -> Result<()> {
+    pub fn delete_unnamed(&self, number: u32, now: Time) -> Result<()> {
         let mut before: Option<Node> = None;
         for node in self.unnamed() {
             let mut node = node?;
@@ -78,7 +78,7 @@ impl<D: Disk> Volume<D> {
     }
 
     /// What was open when the machine stopped.
-    pub fn delete_all_unnamed(&self, now: u32) -> Result<usize> {
+    pub fn delete_all_unnamed(&self, now: Time) -> Result<usize> {
         let mut count = 0;
         while let Some(number) = self.first_unnamed()?.filter(|_| count < MOST) {
             let mut node = self.node(number)?;

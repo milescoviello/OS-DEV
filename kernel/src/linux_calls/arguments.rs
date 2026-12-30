@@ -55,11 +55,13 @@ impl<'a> Arguments<'a> {
     }
 
     pub fn path(&self, at: usize) -> Result<Path, Errno> {
-        paths::translate(self.process()?, &self.name(at)?)
+        let name = self.name(at)?;
+        paths::refuse_slash_behind_file(&name, paths::translate(self.process()?, &name)?)
     }
 
     pub fn path_at(&self, directory_at: usize, name_at: usize) -> Result<Path, Errno> {
-        paths::translate_at(self.process()?, self.int(directory_at), &self.name(name_at)?)
+        let name = self.name(name_at)?;
+        paths::refuse_slash_behind_file(&name, paths::translate_at(self.process()?, self.int(directory_at), &name)?)
     }
 
     pub fn input(&self, at: usize, len: usize) -> Result<Input, Errno> {

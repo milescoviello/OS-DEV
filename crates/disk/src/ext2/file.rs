@@ -4,7 +4,7 @@ use super::directory::FILE_ENTRY;
 use super::extents::LONGEST;
 use super::inode::FILE;
 use super::map::Mapped;
-use super::{BlockNumber, Error, Inode, LARGEST_BLOCK, MOST_BLOCKS_AT_ONCE, Node, Result, Volume};
+use super::{BlockNumber, Error, Inode, LARGEST_BLOCK, MOST_BLOCKS_AT_ONCE, Node, Result, Time, Volume};
 use crate::{Disk, SECTOR};
 
 const NEW_FILE: u16 = FILE | 0o644;
@@ -109,7 +109,7 @@ impl<D: Disk> Volume<D> {
         self.write_block(block, &content)
     }
 
-    pub fn write_at(&self, path: &[u8], offset: u64, data: &[u8], now: u32) -> Result<()> {
+    pub fn write_at(&self, path: &[u8], offset: u64, data: &[u8], now: Time) -> Result<()> {
         if data.is_empty() {
             return Ok(());
         }
@@ -134,7 +134,7 @@ impl<D: Disk> Volume<D> {
         written.and(self.write_inode(number, &inode))
     }
 
-    pub fn write_file(&self, path: &[u8], data: &[u8], now: u32) -> Result<()> {
+    pub fn write_file(&self, path: &[u8], data: &[u8], now: Time) -> Result<()> {
         let size = self.size_after(0, data.len())?;
         self.note_large_file(size)?;
         let mut place = self.place_to_write(path)?;
@@ -188,14 +188,14 @@ impl<D: Disk> Volume<D> {
         if node.inode.is_directory() { Err(Error::IsDirectory) } else { Ok(node) }
     }
 
-    pub fn change_inode(&self, path: &[u8], now: u32, change: impl FnOnce(&mut Inode)) -> Result<()> {
+    pub fn change_inode(&self, path: &[u8], now: Time, change: impl FnOnce(&mut Inode)) -> Result<()> {
         let mut node = self.find(path)?;
         change(&mut node.inode);
         node.inode.set_time_changed(now);
         self.write_inode(node.number, &node.inode)
     }
 
-    pub fn resize(&self, path: &[u8], size: u64, now: u32) -> Result<()> {
+    pub fn resize(&self, path: &[u8], size: u64, now: Time) -> Result<()> {
         let size = self.check_size(size)?;
         self.note_large_file(size)?;
         let Node { number, mut inode, .. } = self.file_to_change(path)?;

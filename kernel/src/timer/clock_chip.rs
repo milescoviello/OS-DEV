@@ -1,9 +1,9 @@
 use core::sync::atomic::{AtomicBool, AtomicU32, Ordering::*};
 
 use crate::lock::TaskLock;
-use crate::log;
 use crate::port::Port;
 use crate::task::{self, new::Plan};
+use crate::{files, log};
 use core::ffi::c_int;
 
 #[derive(Clone, Copy, Debug)]
@@ -158,6 +158,14 @@ pub fn seconds_at_start() -> u32 {
         SECONDS_AT_START.store(seconds.wrapping_sub(seconds_running()), Relaxed);
     }
     SECONDS_AT_START.load(Relaxed)
+}
+
+/// The same clock that programs read, so a file never seems newer than now.
+pub fn time() -> files::Time {
+    const NS_PER_SECOND: u64 = 1_000_000_000;
+    let ns = super::ns();
+    let seconds = i64::from(seconds_at_start()) + (ns / NS_PER_SECOND).cast_signed();
+    files::Time { seconds, ns: (ns % NS_PER_SECOND) as u32 }
 }
 
 pub fn seconds() -> u32 {

@@ -14,7 +14,7 @@ use super::list::volume_starts;
 use super::memory::{Memory, loaded};
 use super::{Device, cache, devices, find_all_once};
 use crate::files::open_path::{self, Place};
-use crate::files::{Entry, Error, FileSystem, Kind, Path, Result, Run, Status};
+use crate::files::{Entry, Error, FileSystem, Kind, Path, Result, Run, Status, Time};
 use crate::lock::TaskLock;
 use crate::log;
 use crate::once::Once;
@@ -392,7 +392,7 @@ impl FileSystem for Mount {
         self.ext2()?.list_runs(path, show)
     }
 
-    fn set_times(&self, path: &Path, read: Option<u32>, modified: Option<u32>) -> Result<()> {
+    fn set_times(&self, path: &Path, read: Option<Time>, modified: Option<Time>) -> Result<()> {
         self.ext2()?.change_inode(path, |inode| {
             read.into_iter().for_each(|time| inode.set_time_read(time));
             modified.into_iter().for_each(|time| inode.set_time_modified(time));
@@ -407,7 +407,7 @@ impl FileSystem for Mount {
         self.ext2()?.change_inode(path, |inode| inode.set_permissions(permissions))
     }
 
-    fn set_owner(&self, path: &Path, user: Option<u16>, group: Option<u16>) -> Result<()> {
+    fn set_owner(&self, path: &Path, user: Option<u32>, group: Option<u32>) -> Result<()> {
         self.ext2()?.change_inode(path, |inode| {
             user.into_iter().for_each(|user| inode.set_user(user));
             group.into_iter().for_each(|group| inode.set_group(group));

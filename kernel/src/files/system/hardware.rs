@@ -86,9 +86,9 @@ pub fn alsa_devices() -> impl Iterator<Item = &'static [u8]> {
 }
 
 /// The groups have the numbers that Debian gives them.
-pub fn rights(name: &[u8]) -> (u32, u16) {
-    const SOUND: u16 = 29;
-    const VIDEO: u16 = 44;
+pub fn rights(name: &[u8]) -> (u32, u32) {
+    const SOUND: u32 = 29;
+    const VIDEO: u32 = 44;
     match name {
         b"video0" => (0o660, VIDEO),
         b"dsp" => (0o660, SOUND),

@@ -495,8 +495,8 @@ impl FileSystem for System {
         let path = behind.as_ref().map_or(path.bytes(), |behind| behind.as_bytes());
         let owned = |id, status| {
             process::owner(id).map_or(status, |who| Status {
-                user: who.user.effective as u16,
-                group: who.group.effective as u16,
+                user: who.user.effective,
+                group: who.group.effective,
                 ..status
             })
         };
@@ -512,7 +512,7 @@ impl FileSystem for System {
             Node::Directory => Status::new(Kind::Directory, 0o755),
             Node::Link(target) => Status { size: target.len() as u64, ..Status::new(Kind::Link, 0o777) },
             Node::Disk { region } => {
-                const DISK: u16 = 6;
+                const DISK: u32 = 6;
                 let device = u64::from(region.number.0) << 8 | u64::from(region.number.1);
                 Status { device, group: DISK, size: region.bytes(), ..Status::new(Kind::Disk, 0o660) }
             }

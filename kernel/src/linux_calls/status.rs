@@ -1,6 +1,6 @@
-use super::errors::{EBADF, ENOENT, Errno};
+use super::errors::{EBADF, Errno};
 use crate::descriptors::programs::{self as open_files, Sort};
-use crate::files::{self, volumes};
+use crate::files::{self, Time, Times, volumes};
 use crate::ipc::terminal;
 use crate::native_calls::Plain;
 use crate::processes::capabilities::Capability::IgnorePermissions;
@@ -25,7 +25,7 @@ pub struct Status {
     links: u64,
     pub size: u64,
     inode: u64,
-    modified: u64,
+    times: Times,
     device: u64,
     disk: [u32; 2],
     block: u64,
@@ -85,6 +85,10 @@ const fn device_number([major, minor]: [u32; 2]) -> u64 {
     (major as u64) << 8 | minor as u64
 }
 
+fn shown(time: Time) -> [u64; 2] {
+    [time.seconds.cast_unsigned(), time.ns.into()]
+}
+
 impl Status {
     const fn made_up(mode: u32, inode: u64) -> Self {
         Self {
@@ -92,7 +96,7 @@ impl Status {
             links: 1,
             size: 0,
             inode,
-            modified: 0,
+            times: Times::NONE,
             device: 0,
             disk: NO_DISK,
             block: BLOCK,
@@ -132,7 +136,7 @@ impl Status {
             return Ok(Self::of_terminal(index.cast_unsigned()));
         }
         let path = if follows && path == b"/dev/fd" { b"/proc/self/fd" } else { path };
-        let (found, name) = files::status(path, follows).map_err(|_| ENOENT)?;
+        let (found, name) = files::status(path, follows)?;
         let is_directory = found.is_directory();
         let usual = if is_directory { DIRECTORY | 0o755 } else { REGULAR | 0o644 };
         Ok(Self {
@@ -140,11 +144,11 @@ impl Status {
             links: u64::from(found.links).max(if is_directory { 2 } else { 0 }),
             size: if found.mode & KIND == DISK_NODE { 0 } else { found.size },
             inode: files::inode_of(&found, &name).into(),
-            modified: found.modified,
+            times: found.times,
             device: found.device,
             disk: volumes::number_of(name.bytes()),
             block: BLOCK,
-            owners: [found.user, found.group].map(u32::from),
+            owners: [found.user, found.group],
             sectors: found.sectors,
         })
     }
@@ -234,15 +238,16 @@ impl Status {
             size: self.size,
             block: self.block,
             sectors: self.sectors(),
-            read_modified_changed: [[self.modified, 0]; 3],
+            read_modified_changed: [self.times.read, self.times.modified, self.times.changed].map(shown),
             unused_at_the_end: [0; 3],
         }
     }
 
     pub fn statx(&self) -> Statx {
         const EVERYTHING_USUAL: u32 = 0x7FF;
+        const TIME_MADE: u32 = 0x800;
         Statx {
-            known: EVERYTHING_USUAL,
+            known: EVERYTHING_USUAL | if self.times.made.is_some() { TIME_MADE } else { 0 },
             block: BLOCK as u32,
             attributes: 0,
             links: self.links as u32,
@@ -254,7 +259,13 @@ impl Status {
             size: self.size,
             sectors: self.sectors(),
             known_attributes: 0,
-            read_created_changed_modified: [[self.modified, 0]; 4],
+            read_created_changed_modified: [
+                self.times.read,
+                self.times.made.unwrap_or_default(),
+                self.times.changed,
+                self.times.modified,
+            ]
+            .map(shown),
             device: [(self.device >> 8) as u32, (self.device & 0xFF) as u32],
             disk: self.disk,
             unused_at_the_end: [0; 14],
@@ -270,7 +281,12 @@ mod tests {
     fn the_fields_are_where_linux_has_them() {
         let status = Status {
             size: 1000,
-            modified: 77,
+            times: Times {
+                read: Time { seconds: 1, ns: 2 },
+                changed: Time { seconds: 3, ns: 4 },
+                modified: Time { seconds: -77, ns: 78 },
+                made: Some(Time { seconds: 5, ns: 6 }),
+            },
             device: device_number([226, 128]),
             ..Status::made_up(REGULAR | 0o644, 9)
         };
@@ -278,11 +294,12 @@ mod tests {
         // SAFETY: both are numbers without gaps.
         let (stat, statx) =
             unsafe { (core::mem::transmute::<Stat, [u64; 18]>(stat), core::mem::transmute::<Statx, [u64; 32]>(statx)) };
-        assert_eq!(stat[..11], [14, 9, 1, 0o100_644, 0, 226 << 8 | 128, 1000, 4096, 2, 77, 0]);
-        assert_eq!((stat[11], stat[13]), (77, 77));
+        let modified = [(-77_i64).cast_unsigned(), 78];
+        assert_eq!(stat[..11], [14, 9, 1, 0o100_644, 0, 226 << 8 | 128, 1000, 4096, 2, 1, 2]);
+        assert_eq!((&stat[11..13], &stat[13..15]), (&modified[..], &[3, 4][..]));
         assert_eq!((statx[2], statx[3]), (1, 0o100_644 << 32));
         assert_eq!((statx[4], statx[5], statx[6]), (9, 1000, 2));
-        assert_eq!([statx[8], statx[10], statx[12], statx[14]], [77; 4]);
+        assert_eq!((&statx[8..14], &statx[14..16]), (&[1, 2, 5, 6, 3, 4][..], &modified[..]));
         assert_eq!((statx[16], statx[17]), (128 << 32 | 226, 14 << 32));
     }
 }
