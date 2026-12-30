@@ -25,6 +25,13 @@ KEEPS_RESTARTING=""
 expect "\[last\] the kernel before this one ended without a goodbye" "the next kernel notices that this one did not end by itself"
 expect "\[last\] .*lock_up" "...and shows where it was"
 
+KEEPS_RESTARTING="-action reboot=reset"
+boot "nonetdemo lxdesktop trial=12" 90 "a restart with the power cut" -machine q35
+KEEPS_RESTARTING=""
+expect "\[trial\] nobody kept this kernel: a restart" "a kernel that nobody can use restarts the machine"
+expect "\[last\] .*nobody kept this kernel" "...the next one still has its log"
+expect "nobody could use the kernel before this one either" "...and after a second one, the power is cut for a moment"
+
 boot "watchdog nonetdemo netcon" 60 "launching the desktop" -machine q35 -global ICH9-LPC.noreboot=false
 sleep 40
 expect_no "LOCKUP|PANIC" "a machine that works goes on"

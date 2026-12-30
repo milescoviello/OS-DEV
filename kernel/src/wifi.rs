@@ -178,9 +178,10 @@ impl Driver<'_> {
         }
     }
 
-    /// What a new start of the card cannot change ends the wish to connect.
-    fn run(&mut self) -> Result<()> {
+    /// A network that starts again itself can refuse the right password, and nobody may be near this machine to repeat it.
+    fn run(&mut self) -> ! {
         const AGAIN_AFTER_MS: u64 = 5000;
+        const LATER_MS: u64 = 60_000;
         loop {
             let result = self.serve();
             boot::power_down(&self.card);
@@ -193,13 +194,28 @@ impl Driver<'_> {
                     Failure::RefusedByNetwork(_) => "is not connected: the network does not let this machine in",
                     _ => "lost the connection and tries again",
                 });
-                if matches!(failure, Failure::WrongPassword | Failure::Unsafe | Failure::RefusedByNetwork(_)) {
-                    self.wanted = None;
-                }
-                task::sleep_until_woken(AGAIN_AFTER_MS);
+                let is_refused =
+                    matches!(failure, Failure::WrongPassword | Failure::Unsafe | Failure::RefusedByNetwork(_));
+                task::sleep_until_woken(if is_refused { LATER_MS } else { AGAIN_AFTER_MS });
             }
-            self.storage = setup::start(&mut self.card, self.device, &self.firmware)?;
+            self.storage = start_until_it_works(&mut self.card, self.device, &self.firmware);
         }
+    }
+}
+
+fn start_until_it_works(card: &mut Card, device: Device, firmware: &Firmware) -> Storage {
+    const LONGEST_WAIT_MS: u64 = 60_000;
+    let mut wait_ms = 1000;
+    loop {
+        match setup::start(card, device, firmware) {
+            Ok(storage) => return storage,
+            Err(failure) => log!("[wifi] {failure}, so it is switched off and on"),
+        }
+        say("does not start, and is tried again");
+        boot::power_down(card);
+        device.switch_off_and_on();
+        task::sleep_ms(wait_ms);
+        wait_ms = LONGEST_WAIT_MS.min(wait_ms * 2);
     }
 }
 
@@ -216,7 +232,7 @@ fn start_card(device: Device) -> Result<()> {
     };
     say("starts");
     let firmware = Firmware::read(&file).ok_or(Failure::Stuck("have a firmware file that is whole"))?;
-    let storage = setup::start(&mut card, device, &firmware)?;
+    let storage = start_until_it_works(&mut card, device, &firmware);
     let [a, b, c, d, e, f] = storage.address;
     let count = storage.channels.len();
     log!("[wifi] Intel 7260 up, address {a:02x}:{b:02x}:{c:02x}:{d:02x}:{e:02x}:{f:02x}, {count} channels");
