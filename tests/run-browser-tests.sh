@@ -64,6 +64,7 @@ if ! shot_until python3 tests/gfx/ppm_check.py --white 50000; then
     echo "FAIL: browser did not render its home page"; exit 1
 fi
 echo "PASS: in-guest browser (Apps menu launch + home page rendered)"
+cp "$PPM" "$TMP/home.ppm"
 
 key slash
 for char in $(echo "https://$HOST:$(cat "$TMP/port")/" | sed 's/./& /g'); do
@@ -71,9 +72,22 @@ for char in $(echo "https://$HOST:$(cat "$TMP/port")/" | sed 's/./& /g'); do
 done
 key ret
 i=0; while ! grep -q "refused by the client" "$TMP/server.err" && [ $i -lt 120 ]; do sleep 0.5; i=$((i+1)); done
-sleep 2
+shows_other_page() {
+    python3 - "$TMP/home.ppm" "$1" <<'PY'
+import sys
+
+def middle(path):
+    data = open(path, 'rb').read()
+    width, height = map(int, data.split(maxsplit=3)[1:3])
+    pixels = data[-width * height * 3:]
+    return [pixels[(y * width + width // 4) * 3:(y * width + width * 3 // 4) * 3] for y in range(height // 4, height * 3 // 4)]
+
+home, now = map(middle, sys.argv[1:])
+sys.exit(sum(before != after for before, after in zip(home, now)) < 20)
+PY
+}
+shot_until shows_other_page || { echo "FAIL: browser still shows its home page"; exit 1; }
 shows_page() { python3 -c 'import sys; sys.exit(open(sys.argv[1], "rb").read().count(b"\x00\xc8\x00") < 50000)' "$1"; }
-printf 'screendump %s\n' "$PPM" | socat - UNIX-CONNECT:"$SOCK" >/dev/null 2>&1; sleep 0.4
 if ! grep -q "refused by the client" "$TMP/server.err" || shows_page "$PPM"; then
     echo "FAIL: browser did not refuse a certificate that no known authority signed"; exit 1
 fi
