@@ -246,6 +246,11 @@ fn place_outside(kept: &[Range<u64>], mut start: u64, len: u64) -> u64 {
     start
 }
 
+pub fn keep(range: &Range<u64>) {
+    let mut frames = FRAMES.lock();
+    (range.start / PAGE..range.end.div_ceil(PAGE)).for_each(|frame| frames.take(frame));
+}
+
 /// # Safety
 /// Nothing uses the memory behind the kernel's image yet, except for the ranges that are kept. This CPU is the only one
 /// that runs, with the tables of the boot code.

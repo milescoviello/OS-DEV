@@ -19,6 +19,12 @@ boot "watchdog stucktest nonetdemo" 60 "a lockup stays" -machine q35,hpet=off -g
 expect "hardware watch: a restart after 30 s" "the timer of the chipset runs"
 expect_restart "it restarts a machine that nothing else can"
 
+KEEPS_RESTARTING="-action reboot=reset"
+boot "watchdog stucktest nonetdemo" 90 "\[last\] +watchdog: rebooting" -machine q35
+KEEPS_RESTARTING=""
+expect "\[last\] the kernel before this one ended without a goodbye" "the next kernel notices that this one did not end by itself"
+expect "\[last\] .*lock_up" "...and shows where it was"
+
 boot "watchdog nonetdemo netcon" 60 "launching the desktop" -machine q35 -global ICH9-LPC.noreboot=false
 sleep 40
 expect_no "LOCKUP|PANIC" "a machine that works goes on"

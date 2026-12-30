@@ -1,6 +1,7 @@
 use core::fmt::{self, Write};
 use core::sync::atomic::{AtomicBool, AtomicI32, AtomicU8, AtomicU32, AtomicU64, Ordering::*};
 
+pub mod last_log;
 pub mod selftest;
 
 use crate::memory::flush;
@@ -98,6 +99,7 @@ fn log(byte: u8) {
         line.ns.store(timer::ns(), Relaxed);
     }
     LOG[index % LOG_SIZE].store(byte, Relaxed);
+    last_log::keep(byte);
 }
 
 fn put(byte: u8) {

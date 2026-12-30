@@ -29,6 +29,7 @@ use super::records::{BLOCKS, DEVICE, FILE, LINK};
 use super::{Entry, Error, FileSystem, Kind, Path, Result, Status, binds, shared_pages};
 use crate::audio;
 use crate::camera;
+use crate::console::last_log;
 use crate::cpu::{self, interrupt};
 use crate::descriptors;
 use crate::guests;
@@ -58,7 +59,7 @@ const VERSION: &str = "OS-DEV version 1.0 (x86_64) - a from-scratch kernel\n";
 
 type Print = fn(&mut Window) -> fmt::Result;
 
-const FILES: [(&[u8], Print); 49] = [
+const FILES: [(&[u8], Print); 50] = [
     (b"sys/kernel/hostname", |out| writeln!(out, "{}", kernel::Text(&crate::linux_calls::host_name()))),
     (b"cmdline", |out| print_command_line(out, &next::command_line(b""))),
     (b"trial", |out| writeln!(out, "{}", trial::seconds_left().unwrap_or(0))),
@@ -86,6 +87,7 @@ const FILES: [(&[u8], Print); 49] = [
     (b"mounts", |out| process::print_all_mounts(out)),
     (b"interrupts", |out| kernel::interrupts(out, interrupt::count_of_line)),
     (b"kmsg", print_log),
+    (b"last_log", |out| out.add(last_log::of_the_kernel_before())),
     (b"sched", print_schedule),
     (b"kallsyms", |out| symbols::print_all(out)),
     (b"net", |out| net::print(out)),
@@ -366,6 +368,7 @@ fn first_word(data: &[u8]) -> &[u8] {
 
 fn answer_key(key: Option<&u8>) {
     match key {
+        Some(b'c') => panic!("[sysrq] a crash was asked for"),
         Some(b'f') => {
             log!("[sysrq] manual OOM kill requested");
             memory_use::end_the_largest();
@@ -374,7 +377,7 @@ fn answer_key(key: Option<&u8>) {
             let (total, free) = (frames::bytes_of_ram() / 1024, frames::bytes_free() / 1024);
             log!("[sysrq] MemTotal: {total} kB  MemFree: {free} kB");
         }
-        _ => log!("[sysrq] HELP: f=oom-kill m=show-memory h=help"),
+        _ => log!("[sysrq] HELP: c=crash f=oom-kill m=show-memory h=help"),
     }
 }
 

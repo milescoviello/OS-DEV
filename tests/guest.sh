@@ -34,15 +34,17 @@ boot() {
     boots=$((boots + 1))
     : > "$LOG"
     echo "booting with $options..."
-    "$QEMU" -snapshot -no-reboot -no-shutdown -smp 4 -kernel "$KERNEL" -append "$options" \
+    "$QEMU" -snapshot ${KEEPS_RESTARTING:--no-reboot} -no-shutdown -smp 4 -kernel "$KERNEL" -append "$options" \
         -drive file="$DISK",format=raw,if=ide -display none -serial file:"$LOG" "$@" >/dev/null 2>"$ERRORS" &
     guest=$!
-    until grep -aqE "$end|KERNEL PANIC" "$LOG"; do
+    [ -n "$KEEPS_RESTARTING" ] || end="$end|KERNEL PANIC"
+    until grep -aqE "$end" "$LOG"; do
         left=$((left - 1))
         kill -0 "$guest" 2>/dev/null || { echo "  FAIL: QEMU ended: $(tail -n 1 "$ERRORS")"; failed=1; break; }
         [ $left -gt 0 ] || { echo "  FAIL: no line with $end"; failed=1; break; }
         sleep 0.2
     done
+    [ -z "$KEEPS_RESTARTING" ] || return 0
     ! grep -aq "KERNEL PANIC" "$LOG" || wait_until_quiet
     ! grep -aA2 "KERNEL PANIC" "$LOG" || failed=1
 }
