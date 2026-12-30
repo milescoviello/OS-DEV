@@ -18,8 +18,15 @@ const MOVES: u64 = 8192;
 const PRIVATE: u64 = 1 << 18;
 const OTHER_WAYS_TO_SHARE: u64 = 1 << 17 | 1 << 19 | 1 << 20;
 
-const KINDS: [(&[u8], &str); 5] =
-    [(b"vfat", "fat"), (b"msdos", "fat"), (b"ext2", "ext2"), (b"iso9660", "iso9660"), (b"auto", "")];
+const KINDS: [(&[u8], &str); 7] = [
+    (b"vfat", "fat"),
+    (b"msdos", "fat"),
+    (b"ext2", "ext2"),
+    (b"ext3", "ext2"),
+    (b"ext4", "ext2"),
+    (b"iso9660", "iso9660"),
+    (b"auto", ""),
+];
 
 fn existing(a: &Arguments, at: usize) -> Result<Path, Errno> {
     let path = paths::without_links(a.path(at)?)?;
@@ -45,6 +52,7 @@ fn volume_on(a: &Arguments, target: &Path, is_read_only: bool) -> Result<(Path, 
         }
     }
     if !is_read_only {
+        volume.can_change().then_some(()).ok_or(EROFS)?;
         volume.start_use();
     }
     Ok((Path::new(&[alloc::format!("/disk{}", index + 1).as_bytes()]).map_err(|_| ENAMETOOLONG)?, kind))

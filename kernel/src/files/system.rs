@@ -84,7 +84,8 @@ const FILES: [(&[u8], Print); 51] = [
     (b"diskstats", |out| kernel::disks(out, storage::uses())),
     (b"modules", |out| module::print(out)),
     (b"filesystems", |out| {
-        const FOR_LINUX: &str = "nodev\tproc\nnodev\tsysfs\nnodev\ttmpfs\nnodev\tdevtmpfs\n\text2\n\tvfat\n\tiso9660\n";
+        const FOR_LINUX: &str =
+            "nodev\tproc\nnodev\tsysfs\nnodev\ttmpfs\nnodev\tdevtmpfs\n\text2\n\text3\n\text4\n\tvfat\n\tiso9660\n";
         const USUAL: &str = "nodev\tprocfs\nnodev\tdevfs\n      \tfat32\n";
         out.write_str(if process::is_asked_by_linux() { FOR_LINUX } else { USUAL })
     }),

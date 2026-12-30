@@ -161,6 +161,10 @@ impl<D: Disk> Volume<D> {
         if is_sane { Ok(volume) } else { Err(Error::Damaged) }
     }
 
+    pub fn can_change(&self) -> bool {
+        self.features.can_change
+    }
+
     pub fn name(&self) -> &[u8] {
         self.name.split(|&byte| byte == 0).next().unwrap_or_default()
     }

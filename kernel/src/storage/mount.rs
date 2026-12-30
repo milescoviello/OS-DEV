@@ -276,6 +276,10 @@ impl Mount {
         self.index < NEVER_LET_GO || open_path::is_any_open(self.index) || binds::leads_to(name.as_bytes())
     }
 
+    pub fn can_change(&self) -> bool {
+        matches!(self.format(), Some(Format::Ext2(volume)) if volume.can_change())
+    }
+
     fn is_on(&self, device: usize, sectors: &Range<u64>) -> bool {
         matches!(self.source, Source::Device(own) if own.index == device) && sectors.contains(&self.start)
     }

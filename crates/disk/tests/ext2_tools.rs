@@ -473,3 +473,24 @@ fn a_volume_that_was_cut_short_stays_marked_until_it_was_checked() {
     run("e2fsck", &["-p", file.to_str().unwrap()]);
     assert_eq!([true, true].map(use_once), [Proper; 2]);
 }
+
+#[test]
+#[ignore = "needs mke2fs and debugfs"]
+fn a_volume_as_linux_makes_it_can_be_read() {
+    let folder = Folder::new("ext4");
+    let (file, content) = (folder.file("volume"), folder.file("content"));
+    let (path, content) = (file.to_str().unwrap(), content.to_str().unwrap());
+    let data: Vec<u8> = (0..300_000u32).map(|index| ((index * 7) >> 3) as u8).collect();
+    fs::write(content, &data).unwrap();
+    assert!(run("mke2fs", &["-q", "-F", "-t", "ext4", path, "64M"]).0);
+    assert!(run("debugfs", &["-w", "-R", &format!("write {content} file"), path]).0);
+    let memory = Memory(RefCell::new(fs::read(&file).unwrap()));
+    let volume = Volume::open(&memory, 0).unwrap();
+    let mut found = vec![0; data.len() + 1];
+    let node = volume.find(b"file").unwrap();
+    assert_eq!((volume.read_file(&node, 0, &mut found).unwrap(), &found[..data.len()]), (data.len(), &data[..]));
+    if !volume.can_change() {
+        assert!(volume.write_file(b"other", b"text", NOW).is_err());
+        assert!(*memory.0.borrow() == fs::read(&file).unwrap(), "nothing was changed");
+    }
+}
