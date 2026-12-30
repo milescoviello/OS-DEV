@@ -368,6 +368,7 @@ fn first_word(data: &[u8]) -> &[u8] {
 
 fn answer_key(key: Option<&u8>) {
     match key {
+        Some(b'c') => panic!("[sysrq] a crash was asked for"),
         Some(b'f') => {
             log!("[sysrq] manual OOM kill requested");
             memory_use::end_the_largest();
@@ -376,7 +377,7 @@ fn answer_key(key: Option<&u8>) {
             let (total, free) = (frames::bytes_of_ram() / 1024, frames::bytes_free() / 1024);
             log!("[sysrq] MemTotal: {total} kB  MemFree: {free} kB");
         }
-        _ => log!("[sysrq] HELP: f=oom-kill m=show-memory h=help"),
+        _ => log!("[sysrq] HELP: c=crash f=oom-kill m=show-memory h=help"),
     }
 }
 

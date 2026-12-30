@@ -98,6 +98,7 @@ running when another kernel is started, so that one needs a driver for it too.
 
 The kernel writes its log to a fixed place at the end of the memory as well, which keeps it through a restart. When a
 kernel ended by a panic or by a watch, the next one shows the last lines, and has all of it in `/proc/last_log`.
+`echo c > /proc/sysrq-trigger` makes a panic to try it.
 
 ## Development on the machine itself
 
