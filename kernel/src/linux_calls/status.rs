@@ -209,6 +209,10 @@ impl Status {
         self.mode & KIND == DIRECTORY
     }
 
+    pub fn is_regular(&self) -> bool {
+        self.mode & KIND == REGULAR
+    }
+
     pub fn is_pipe(&self) -> bool {
         self.mode & KIND == PIPE
     }

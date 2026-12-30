@@ -1,5 +1,6 @@
 mod addresses;
 mod answers;
+mod attributes;
 mod changes;
 mod cold;
 mod directories;
@@ -18,6 +19,7 @@ mod watchers;
 
 pub use addresses::lxbind;
 pub use answers::lxanswers;
+pub use attributes::lxattributes;
 pub use changes::*;
 pub use cold::{lxbusydisk, lxcold, lxrestart};
 pub use directories::*;

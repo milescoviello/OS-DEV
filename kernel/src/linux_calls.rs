@@ -1,5 +1,6 @@
 mod alsa;
 mod arguments;
+mod attributes;
 pub mod backtrace;
 mod camera;
 mod controls;
@@ -100,6 +101,7 @@ static TABLE: [Option<Call>; MOST] = {
         messages::CALLS,
         mounts::CALLS,
         owners::CALLS,
+        attributes::CALLS,
         priorities::CALLS,
         processes::CALLS,
         restart::CALLS,

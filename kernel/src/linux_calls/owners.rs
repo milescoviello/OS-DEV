@@ -72,24 +72,7 @@ pub fn permit_new(process: Process, path: &Path, wanted: u64, usual: u64) {
     }
 }
 
-/// The disks have no room for them, and programs that copy files ask.
-fn no_attributes() -> Result<(), Errno> {
-    Err(EOPNOTSUPP)
-}
-
 calls! {
-    setxattr 188 |_a| => no_attributes()?;
-    lsetxattr 189 |_a| => no_attributes()?;
-    fsetxattr 190 |_a| => no_attributes()?;
-    getxattr 191 |_a| => no_attributes()?;
-    lgetxattr 192 |_a| => no_attributes()?;
-    fgetxattr 193 |_a| => no_attributes()?;
-    listxattr 194 |_a| => no_attributes()?;
-    llistxattr 195 |_a| => no_attributes()?;
-    flistxattr 196 |_a| => no_attributes()?;
-    removexattr 197 |_a| => no_attributes()?;
-    lremovexattr 198 |_a| => no_attributes()?;
-    fremovexattr 199 |_a| => no_attributes()?;
     chmod 90 |a| => change_permissions(a.process()?, &behind_descriptor(a.path(0)?), a.word(1))?;
     fchmod 91 |a| => change_permissions(a.process()?, &path_of(a.int(0)).ok_or(EBADF)?, a.word(1))?;
     chown 92 |a| => change_owner(a.process()?, &behind_descriptor(a.path(0)?), a.word(1), a.word(2))?;
