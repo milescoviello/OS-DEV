@@ -105,6 +105,7 @@ else
     fail=1
 fi
 require "[conlock] ok   7 tasks and this one printed" "no task gave up waiting for the console"
+require "[conlock] ok   what a handler says" "what a handler says does not cut a line"
 require "Networking works!"                  "e1000 + ARP + ICMP echo (SLIRP gateway)"
 softrequire "200 OK"                         "TCP/HTTP GET to real example.com (needs internet)"
 softrequire "certificate and proof ok"                  "TLS 1.3 HTTPS to example.com: chain validated + certverify (needs internet)"

@@ -1,7 +1,7 @@
 use core::fmt;
 use core::sync::atomic::{AtomicU32, Ordering::*};
 
-use super::{HOLDER, IS_PANICKING, LOST_TURNS, PANIC_LOCK_TRIES, Turn, is_held_by};
+use super::{HOLDER, IS_PANICKING, LOST_TURNS, PANIC_LOCK_TRIES, Role, Turn, is_held_by, recent};
 use crate::lock::NoInterrupts;
 use crate::log;
 use crate::task::{self, give_way, new::Plan};
@@ -48,10 +48,26 @@ pub fn write_from_many_tasks() {
     log!("[conlock] {result} {started} tasks and this one printed {LINES} lines each, and {lost} gave up waiting");
 }
 
+struct Interrupted;
+
+impl fmt::Display for Interrupted {
+    fn fmt(&self, out: &mut fmt::Formatter) -> fmt::Result {
+        log!("[conlock] what a handler says");
+        out.write_str("comes out whole")
+    }
+}
+
+pub fn print_from_within_a_line() {
+    const WANTED: &[u8] = b"[conlock] a line comes out whole\n[conlock] what a handler says\n";
+    log!("[conlock] a line {Interrupted}");
+    let result = if recent(WANTED.len()).eq(WANTED.iter().copied()) { "ok  " } else { "FAIL" };
+    log!("[conlock] {result} what a handler says waits for the end of the line that it interrupted");
+}
+
 pub fn print_while_another_task_holds_the_console() {
     let tries = PANIC_LOCK_TRIES.load(Relaxed);
     let turn = Turn::take();
-    if !turn.is_holder {
+    if turn.role != Role::Holder {
         log!("[conlock] could not take the console lock to stage a foreign holder -- skipped");
         return log!("[conlock] CONLOCKSELFTEST PASSED (0 checks, skipped)");
     }
