@@ -109,7 +109,7 @@ pub fn enter(process: Process, task: &mut Task, now: &mut Registers, signal: Sig
         Some(_) => (task.lx_fault_code, Details::Fault { address: task.lx_fault_addr }),
         None => (task.sig_q_code, Details::Sender { who: task.sig_q_who, value: task.sig_q_value }),
     };
-    let mask = if task.lx_frame_mask_set != 0 { task.lx_frame_mask } else { task.sig_blocked } >> 1;
+    let mask = if task.lx_frame_mask_set != 0 { task.lx_frame_mask } else { task.sig_blocked }.rotate_right(1);
     let frame = Frame {
         returns_to: restorer,
         registers: now,
@@ -183,7 +183,7 @@ fn restore(task: &mut Task, now: &mut Registers) -> Option<()> {
     load_float_state(context.float_state)?;
     context.put_into(now);
     (now.cs, now.ss) = (USER_CODE.into(), USER_DATA.into());
-    task.sig_blocked = context.mask << 1 & !NEVER_BLOCKED;
+    task.sig_blocked = context.mask.rotate_left(1) & !NEVER_BLOCKED;
     task.sig_in = 0;
     Some(())
 }

@@ -68,6 +68,7 @@ fn next_id() -> c_int {
 }
 
 const USUAL_UMASK: u64 = 0o22;
+const CHILD_ENDED: c_int = 17;
 /// The window of a program is its terminal, until it starts a session of its own.
 const WINDOW: c_int = -1;
 const NO_TERMINAL: c_int = -2;
@@ -88,7 +89,9 @@ struct Place {
     namespace: AtomicI32,
     exit_code: AtomicI32,
     end_signal: AtomicI32,
+    signal_at_end: AtomicI32,
     signal_when_parent_ends: AtomicI32,
+    disk_priority: AtomicU32,
     stopped_by: AtomicI32,
     news: AtomicU8,
     main: AtomicPtr<Task>,
@@ -138,7 +141,9 @@ impl Place {
         namespace: AtomicI32::new(0),
         exit_code: AtomicI32::new(0),
         end_signal: AtomicI32::new(0),
+        signal_at_end: AtomicI32::new(CHILD_ENDED),
         signal_when_parent_ends: AtomicI32::new(0),
+        disk_priority: AtomicU32::new(0),
         stopped_by: AtomicI32::new(0),
         news: AtomicU8::new(0),
         main: AtomicPtr::new(null_mut()),
@@ -168,6 +173,8 @@ impl Place {
         ] {
             number.store(0, Relaxed);
         }
+        self.signal_at_end.store(CHILD_ENDED, Relaxed);
+        self.disk_priority.store(0, Relaxed);
         self.news.store(0, Relaxed);
         for number in [&self.id, &self.group, &self.session] {
             number.store(id, Relaxed);
@@ -178,6 +185,14 @@ impl Place {
 }
 
 impl Process {
+    pub fn disk_priority(self) -> u32 {
+        self.0.disk_priority.load(Relaxed)
+    }
+
+    pub fn set_disk_priority(self, priority: u32) {
+        self.0.disk_priority.store(priority, Relaxed);
+    }
+
     pub fn of(program: *mut c_void) -> Option<Self> {
         let offset = program.addr().checked_sub(PLACES.as_ptr().addr())?;
         PLACES.get(offset / size_of::<Place>()).filter(|_| offset.is_multiple_of(size_of::<Place>())).map(Self)

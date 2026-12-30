@@ -49,6 +49,15 @@ impl SharedPath {
     pub fn get(&self) -> Path {
         self.0.lock().clone()
     }
+
+    pub fn follow(&self, from: &[u8], to: &[u8]) {
+        let path = self.get();
+        if let Some(rest @ ([] | [b'/', ..])) = path.bytes().strip_prefix(from)
+            && let Ok(new) = Path::new(&[to, rest])
+        {
+            self.set(new);
+        }
+    }
 }
 
 impl<const SIZE: usize> Name<SIZE> {

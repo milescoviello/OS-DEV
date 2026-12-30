@@ -7,7 +7,7 @@ use core::sync::atomic::{AtomicI64, Ordering::Relaxed};
 use super::kinds::{Caller, FAILED, File, NoCount, Refusal, Step};
 use crate::files::open_path::OpenPath;
 use crate::files::{self, Error, Status, Time, binds, records, watch};
-use crate::lock::Lock;
+use crate::lock::{Lock, TaskLock};
 use crate::processes::Process;
 use crate::processes::limits::{self, Limit};
 use crate::signals::{self, FILE_TOO_LARGE};
@@ -21,7 +21,15 @@ const FROM_THE_END: c_int = 2;
 const TO_DATA: c_int = 3;
 const TO_HOLE: c_int = 4;
 
-struct Position(AtomicI64);
+struct Position {
+    at: AtomicI64,
+    /// Processes that share an opening, as a shell and its programs do, must not read or write the same place twice.
+    turn: TaskLock<()>,
+}
+
+/// Every opening has a position of its own, so what comes to the end of a file needs a lock for the file. Files can share
+/// one, which costs them only time.
+static APPENDS: [TaskLock<()>; 64] = [const { TaskLock::new(()) }; 64];
 
 #[derive(Clone, Copy)]
 pub struct Access {
@@ -74,24 +82,22 @@ pub trait Seek {
 }
 
 impl Position {
+    fn new(at: u64) -> Self {
+        Self { at: AtomicI64::new(at.cast_signed()), turn: TaskLock::new(()) }
+    }
+
     fn at(&self) -> Option<u64> {
-        u64::try_from(self.0.load(Relaxed)).ok()
+        u64::try_from(self.at.load(Relaxed)).ok()
     }
 
     fn go_to(&self, at: u64) {
-        self.0.store(at.cast_signed(), Relaxed);
+        self.at.store(at.cast_signed(), Relaxed);
     }
 }
 
 impl RegularFile {
     pub fn new(path: OpenPath, at: u64, access: Access) -> Self {
-        Self {
-            path: Arc::new(path),
-            at: Position(AtomicI64::new(at.cast_signed())),
-            access,
-            listing: Lock::new(Vec::new()),
-            told: None,
-        }
+        Self { path: Arc::new(path), at: Position::new(at), access, listing: Lock::new(Vec::new()), told: None }
     }
 
     pub fn tells_watchers(mut self, is_directory: bool) -> Self {
@@ -155,7 +161,24 @@ impl RegularFile {
         Some(data.len())
     }
 
+    fn append(&self, process: Process, data: &[u8]) -> Result<(u64, usize), Refusal> {
+        let hash =
+            self.path.bytes().iter().fold(0_usize, |hash, &byte| hash.wrapping_mul(31).wrapping_add(byte.into()));
+        let _turn = APPENDS[hash % APPENDS.len()].lock();
+        let at = self.size().ok_or(Refusal::Failed)?;
+        Ok((at, self.write_there(process, at, data)?))
+    }
+
+    /// Linux appends whatever the place is, and POSIX does not.
     pub fn write_at(&self, process: Process, at: u64, data: &[u8]) -> Result<usize, Refusal> {
+        if self.access.appends {
+            self.append(process, data).map(|(_, len)| len)
+        } else {
+            self.write_there(process, at, data)
+        }
+    }
+
+    fn write_there(&self, process: Process, at: u64, data: &[u8]) -> Result<usize, Refusal> {
         if !self.access.may_write {
             return Err(Refusal::Failed);
         }
@@ -181,6 +204,7 @@ impl RegularFile {
     }
 
     fn read_here(&self, out: &mut [u8]) -> Result<usize, Refusal> {
+        let _turn = self.at.turn.lock();
         let at = self.at.at().filter(|_| self.access.may_read).ok_or(Refusal::Failed)?;
         if self.status().is_some_and(|status| status.is_directory()) {
             return Err(Refusal::IsDirectory);
@@ -201,9 +225,13 @@ impl RegularFile {
     }
 
     fn write_here(&self, process: Process, data: &[u8]) -> Result<usize, Refusal> {
-        let end = if self.access.appends { self.size() } else { None };
-        let at = end.or_else(|| self.at.at()).ok_or(Refusal::Failed)?;
-        let len = self.write_at(process, at, data)?;
+        let _turn = self.at.turn.lock();
+        let (at, len) = if self.access.appends {
+            self.append(process, data)?
+        } else {
+            let at = self.at.at().ok_or(Refusal::Failed)?;
+            (at, self.write_there(process, at, data)?)
+        };
         self.at.go_to(at + len as u64);
         Ok(len)
     }
@@ -211,7 +239,7 @@ impl RegularFile {
 
 impl Seek for RegularFile {
     fn position(&self) -> &AtomicI64 {
-        &self.at.0
+        &self.at.at
     }
 
     fn size(&self) -> Option<u64> {
@@ -252,13 +280,13 @@ impl File for RegularFile {
     }
 
     fn print(&self, out: &mut dyn Write) -> fmt::Result {
-        write!(out, "file {} @{}", self.path.name().bytes().escape_ascii(), self.at.0.load(Relaxed))
+        write!(out, "file {} @{}", self.path.name().bytes().escape_ascii(), self.at.at.load(Relaxed))
     }
 }
 
 impl MemoryFile {
     pub fn new(file: memory_files::File) -> Self {
-        Self { file: memory_files::Shared::from_owned(file), at: Position(AtomicI64::new(0)) }
+        Self { file: memory_files::Shared::from_owned(file), at: Position::new(0) }
     }
 
     pub fn file(&self) -> memory_files::File {
@@ -268,7 +296,7 @@ impl MemoryFile {
 
 impl Seek for MemoryFile {
     fn position(&self) -> &AtomicI64 {
-        &self.at.0
+        &self.at.at
     }
 
     fn size(&self) -> Option<u64> {
@@ -283,6 +311,7 @@ impl Seek for MemoryFile {
 
 impl File for MemoryFile {
     fn read(&self, _: Caller, out: &mut [u8]) -> Step {
+        let _turn = self.at.turn.lock();
         let Some(at) = self.at.at() else { return FAILED };
         let len = self.file().read(at, out);
         self.at.go_to(at + len as u64);
@@ -290,6 +319,7 @@ impl File for MemoryFile {
     }
 
     fn write(&self, _: Caller, data: &[u8]) -> Step {
+        let _turn = self.at.turn.lock();
         let Some(at) = self.at.at().filter(|&at| self.file().write(at, data).is_some()) else { return FAILED };
         self.at.go_to(at + data.len() as u64);
         Step::Done(Ok(data.len()))
@@ -304,7 +334,7 @@ impl File for MemoryFile {
     }
 
     fn print(&self, out: &mut dyn Write) -> fmt::Result {
-        write!(out, "memory file {} @{}", self.file().index(), self.at.0.load(Relaxed))
+        write!(out, "memory file {} @{}", self.file().index(), self.at.at.load(Relaxed))
     }
 }
 

@@ -5,7 +5,7 @@ use super::errors::*;
 use super::time::{Time, end_of_wait};
 use super::{Arguments, calls};
 use crate::ipc::keyed::{self, Change, DOES_NOT_WAIT, Message, Owner, QUEUES, Refused, SEGMENTS, SETS, Semaphore};
-use crate::mappings::programs::{self as mappings, ANYWHERE, At};
+use crate::mappings::programs::{self as mappings, ANYWHERE, At, Sharing};
 use crate::memory::PAGE;
 use crate::processes::identity::{READ, WRITE};
 use crate::user;
@@ -63,12 +63,10 @@ fn attach(a: &Arguments) -> Result<u64, Errno> {
     }
     let (file, size) = keyed::file_to_attach(a.int(0), !only_reads)?;
     let at = if start == 0 { ANYWHERE } else { At::IfFree(start) };
-    let access = if only_reads { crate::mappings::READ } else { crate::mappings::READ | crate::mappings::WRITE };
-    crate::mappings::map_memory_file(a.process()?, at, file.file(), size, 0, access, true).ok_or(if start == 0 {
-        ENOMEM
-    } else {
-        EINVAL
-    })
+    let sharing = if only_reads { Sharing::ToRead } else { Sharing::ToWrite };
+    let access = crate::mappings::READ | crate::mappings::WRITE;
+    let start_at = crate::mappings::map_memory_file(a.process()?, at, file.file(), size, 0, access, sharing);
+    start_at.ok_or(if start == 0 { ENOMEM } else { EINVAL })
 }
 
 fn control_segment(a: &Arguments) -> Result<(), Errno> {
@@ -108,6 +106,10 @@ fn send(a: &Arguments) -> Result<(), Errno> {
 
 fn receive(a: &Arguments) -> Result<usize, Errno> {
     const KIND: u64 = 8;
+    const COPIES: u64 = 0o40000;
+    if a.flag(4, COPIES) {
+        return Err(ENOSYS);
+    }
     let room = usize::try_from(a.signed(2)).map_err(|_| EINVAL)?;
     let message = keyed::receive(a.int(0), room, a.signed(3), a.int(4)).map_err(|refused| match refused {
         Refused::TryAgain => ENOMSG,

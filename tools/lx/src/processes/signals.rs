@@ -9,6 +9,7 @@ use crate::signals::*;
 use crate::waits::{signal_thread, thread_id};
 
 pub fn lxsig(_: &[String]) -> i32 {
+    const LAST: i32 = 64;
     let mut report = Report::new("LXSIG");
     count_signal(USR1);
     raise(USR1);
@@ -24,6 +25,11 @@ pub fn lxsig(_: &[String]) -> i32 {
     report.check_eq((taken(WINCH), is_in(pending(), WINCH)), (0, true), "a blocked signal waits");
     block(WINCH, false);
     report.check_eq((taken(WINCH), is_in(blocked(), WINCH)), (1, false), "...and arrives once it is let in");
+    block(LAST, true);
+    raise(LAST);
+    report.check_eq((is_in(blocked(), LAST), is_in(pending(), LAST)), (true, true), "...and so does the last one, 64");
+    set_action(LAST, IGNORE, 0, 0).expect("sigaction");
+    block(LAST, false);
     report.check_eq(set_action(KILL, count as *const () as usize, 0, 0), Err(EINVAL), "SIGKILL takes no handler");
     report.finish()
 }

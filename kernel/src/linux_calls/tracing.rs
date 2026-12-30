@@ -2,6 +2,7 @@ use alloc::vec::Vec;
 use core::ffi::c_int;
 
 use super::errors::*;
+use super::signals::{linux_mask, own_mask};
 use super::{Arguments, calls};
 use crate::processes::trace::{read_memory, write_memory};
 use crate::processes::tracees::{self, Details, Goes, OPTIONS, Part, REGISTERS, Refused, Tracee};
@@ -203,10 +204,10 @@ impl Request<'_> {
             return Err(EINVAL);
         }
         if is_new {
-            let mask = u64::from_le_bytes(self.read()?) << 1;
+            let mask = own_mask(u64::from_le_bytes(self.read()?));
             return self.on_stopped(|tracee| tracee.set_mask(mask));
         }
-        write(self.data, &(self.on_stopped(|tracee| tracee.mask())? >> 1).to_le_bytes())
+        write(self.data, &linux_mask(self.on_stopped(|tracee| tracee.mask())?).to_le_bytes())
     }
 }
 

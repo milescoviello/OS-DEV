@@ -1,7 +1,7 @@
 use std::ffi::{CString, c_int, c_void};
 use std::fs::{self, File, OpenOptions};
 use std::io::{Read, Write};
-use std::os::fd::{AsRawFd, FromRawFd, OwnedFd};
+use std::os::fd::{AsFd, AsRawFd, FromRawFd, OwnedFd};
 use std::os::unix::fs::{MetadataExt, PermissionsExt, chown};
 use std::process::Command;
 
@@ -143,6 +143,114 @@ fn check_permissions(report: &mut Report) {
     mode(0o644);
 }
 
+fn check_processes_and_memory(report: &mut Report, files: &Files) {
+    const CLONE: i64 = 56;
+    const CLONE_BY_STRUCTURE: i64 = 435;
+    const SHARE_HANDLERS: usize = 0x800;
+    const THREAD: usize = 0x1_0000;
+    const CLASS_BEST_EFFORT: usize = 2 << 13;
+    let wish = |flags: u64, signal: u64, stack: u64| [flags, 0, 0, 0, signal, stack, 0, 0];
+    let clone = |wish: [u64; 8]| raw_call(CLONE_BY_STRUCTURE, [wish.as_ptr().addr(), 64, 0, 0]);
+    let page = Map::anonymous(4096);
+    let gone = Map::anonymous(4096).address();
+    let file = files.file.as_raw_fd() as usize;
+    let pipe = std::io::pipe().expect("a pipe");
+    let pipe = pipe.0.as_raw_fd() as usize;
+    let long = vec![0_u64; 1024];
+    let cases = [
+        ("clone with shared handlers and own memory", raw_call(CLONE, [SHARE_HANDLERS, 0, 0, 0]), Err(EINVAL)),
+        ("clone a thread with own handlers", raw_call(CLONE, [THREAD, 0, 0, 0]), Err(EINVAL)),
+        ("clone by a short structure", raw_call(CLONE_BY_STRUCTURE, [long.as_ptr().addr(), 8, 0, 0]), Err(EINVAL)),
+        ("clone by a long structure", raw_call(CLONE_BY_STRUCTURE, [long.as_ptr().addr(), 8192, 0, 0]), Err(E2BIG)),
+        ("clone by no structure", raw_call(CLONE_BY_STRUCTURE, [8, 64, 0, 0]), Err(EFAULT)),
+        ("clone with a signal among the flags", clone(wish(17, 0, 0)), Err(EINVAL)),
+        ("clone with an unknown signal", clone(wish(0, 65, 0)), Err(EINVAL)),
+        ("clone with a stack of no size", clone(wish(0, 17, 4096)), Err(EINVAL)),
+        ("wait in an unknown way", raw_call(61, [usize::MAX, 0, 0x10, 0]), Err(EINVAL)),
+        ("unknown advice for memory", raw_call(28, [page.address(), 4096, 999, 0]), Err(EINVAL)),
+        ("advice for a part of a page", raw_call(28, [page.address() + 1, 4096, 0, 0]), Err(EINVAL)),
+        ("advice for what is not mapped", raw_call(28, [gone, 4096, 0, 0]), Err(ENOMEM)),
+        ("unlock what is not mapped", raw_call(150, [gone, 4096, 0, 0]), Err(ENOMEM)),
+        ("advice for a pipe", raw_call(221, [pipe, 0, 0, 0]), Err(ESPIPE)),
+        ("unknown advice for a file", raw_call(221, [file, 0, 0, 99]), Err(EINVAL)),
+        ("advice for no file", raw_call(221, [NOWHERE, 0, 0, 0]), Err(EBADF)),
+        ("time zone to nowhere", raw_call(96, [0, 8, 0, 0]), Err(EFAULT)),
+        ("an unknown class for the disk", raw_call(251, [1, 0, 5 << 13, 0]), Err(EINVAL)),
+        ("a priority for the disk", raw_call(251, [1, 0, CLASS_BEST_EFFORT | 6, 0]), Ok(0)),
+        ("...and what it is then", raw_call(252, [1, 0, 0, 0]), Ok(CLASS_BEST_EFFORT as i32 | 6)),
+    ];
+    let wrong: Vec<_> = cases.iter().filter(|(_, found, wanted)| found != wanted).collect();
+    report.check(
+        wrong.is_empty(),
+        format_args!("{} answers for processes and memory are Linux's: {wrong:?}", cases.len()),
+    );
+}
+
+fn check_ways_to_open(report: &mut Report, files: &Files) {
+    const OPEN: i64 = 437;
+    const CREATE: u64 = 0o100;
+    let folder = files.folder.as_raw_fd() as usize;
+    let open = |name: &str, how: [u64; 4], len: usize| {
+        let name = CString::new(name).expect("a path");
+        raw_call(OPEN, [folder, name.as_ptr().addr(), how.as_ptr().addr(), len]).map(close)
+    };
+    let own = format!("/proc/self/fd/{folder}");
+    let cases = [
+        ("on the same disk", open("file", [0, 0, 1, 0], 24), Ok(())),
+        ("on another disk", open("/proc/self/status", [0, 0, 1, 0], 24), Err(EXDEV)),
+        ("not through a link of /proc", open(&own, [0, 0, 2, 0], 24), Err(ELOOP)),
+        ("a file, but no link of /proc", open("file", [0, 0, 2, 0], 24), Ok(())),
+        ("by a longer structure", open("file", [0; 4], 32), Ok(())),
+        ("by one with something unknown", open("file", [0, 0, 0, 1], 32), Err(E2BIG)),
+        ("with rights for no new file", open("file", [0, 0o600, 0, 0], 24), Err(EINVAL)),
+        ("with rights for a new file", open("new", [CREATE | 1, 0o600, 0, 0], 24), Ok(())),
+    ];
+    let wrong: Vec<_> = cases.iter().filter(|(_, found, wanted)| found != wanted).collect();
+    report.check(wrong.is_empty(), format_args!("{} answers of openat2 are Linux's: {wrong:?}", cases.len()));
+    let of_place = raw_call(91, [files.place.as_raw_fd() as usize, 0o600, 0, 0]);
+    report.check_eq(of_place, Err(EBADF), "the rights of a mere place cannot be changed");
+}
+
+fn check_protection(report: &mut Report) {
+    const PROTECT: i64 = 10;
+    const READ: usize = 1;
+    const WRITE: usize = 2;
+    const SHARED: i32 = 1;
+    const PRIVATE: i32 = 2;
+    fs::write(FILE, b"text").expect(FILE);
+    let file = File::open(FILE).expect(FILE);
+    let map = |kind| Map::new(4096, READ as i32, kind, Some((file.as_fd(), 0))).expect("mmap");
+    let write = |map: &Map| raw_call(PROTECT, [map.address(), 4096, READ | WRITE, 0]);
+    report.check_eq(write(&map(PRIVATE)), Ok(0), "a private mapping of a file to read can be written");
+    report.check_eq(write(&map(SHARED)), Err(EACCES), "...but not a shared one");
+    let gone = Map::anonymous(4096).address();
+    report.check_eq(raw_call(PROTECT, [gone, 4096, READ, 0]), Err(ENOMEM), "what is not mapped cannot be protected");
+}
+
+fn check_folder_behind_link(report: &mut Report) {
+    let [folder, link] = ["real", "way-to-real"].map(|name| format!("{FOLDER}/{name}"));
+    fs::create_dir_all(&folder).expect("mkdir");
+    std::os::unix::fs::symlink("real", &link).expect("symlink");
+    let child = in_child(|| {
+        std::env::set_current_dir(&link).expect("chdir");
+        i32::from(!std::env::current_dir().is_ok_and(|path| path.ends_with("real")))
+    });
+    report.check_eq(child.wait(), Ending::Exit(0), "a program that enters a folder through a link is in the real one");
+}
+
+fn check_moved_folder(report: &mut Report) {
+    let [before, after] = ["before", "after"].map(|name| format!("{FOLDER}/{name}"));
+    fs::create_dir_all(format!("{before}/below")).expect("mkdir");
+    let child = in_child(|| {
+        std::env::set_current_dir(format!("{before}/below")).expect("chdir");
+        fs::rename(&before, &after).expect("rename");
+        fs::write("file", b"x").expect("a file in the folder");
+        let is_right = std::env::current_dir().is_ok_and(|path| path.ends_with("after/below"));
+        i32::from(!(is_right && fs::exists(format!("{after}/below/file")).unwrap_or(false)))
+    });
+    report.check_eq(child.wait(), Ending::Exit(0), "a program stays in its folder when that is moved");
+}
+
 fn check_named_pipe(report: &mut Report) {
     const MKNOD: i64 = 133;
     const NAMED_PIPE: usize = 0o010_600;
@@ -155,6 +263,11 @@ fn check_named_pipe(report: &mut Report) {
     let mut writer = OpenOptions::new().write(true).open(&path).expect("a second end");
     writer.write_all(b"more").and_then(|()| both.read_exact(&mut room)).expect("the text of the other");
     report.check_eq(&room, b"more", "a named pipe can be opened to read and to write, and waits for nobody then");
+    drop((both, writer));
+    const OPEN: i64 = 2;
+    const DIRECTORY: usize = 0o200_000;
+    let as_directory = raw_call(OPEN, [name.as_ptr().addr(), DIRECTORY, 0, 0]);
+    report.check_eq(as_directory, Err(ENOTDIR), "...but is no directory, and says so at once");
 }
 
 fn check_the_rest(report: &mut Report) {
@@ -198,6 +311,11 @@ pub fn check(report: &mut Report) {
     check_descriptors(report, &files);
     check_addresses(report, &files);
     check_clocks_and_rights(report);
+    check_processes_and_memory(report, &files);
+    check_ways_to_open(report, &files);
+    check_protection(report);
+    check_folder_behind_link(report);
+    check_moved_folder(report);
     check_permissions(report);
     check_named_pipe(report);
     check_the_rest(report);

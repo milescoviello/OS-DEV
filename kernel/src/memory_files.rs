@@ -1,6 +1,7 @@
 pub mod self_test;
 
 use core::ffi::c_void;
+use core::ops::Range;
 use core::ptr::null_mut;
 use core::sync::atomic::{AtomicU64, Ordering::Relaxed};
 
@@ -11,10 +12,10 @@ use crate::memory::{PAGE, flush};
 use crate::{log, task};
 
 const MOST: usize = 2048;
-const LARGEST: u64 = 16 << 20;
+const LARGEST: u64 = 4 << 30;
 const PAGES_AT_ONCE: usize = 128;
 /// Each file has room here for its largest size, so it never moves while someone uses it.
-const PLACES: u64 = 0xFFFF_9030_0000_0000;
+const PLACES: Range<u64> = 0xFFFF_A000_0000_0000..0xFFFF_A000_0000_0000 + MOST as u64 * LARGEST;
 
 pub const NO_MORE_SEALS: u32 = 1 << 0;
 pub const NEVER_SHRINKS: u32 = 1 << 1;
@@ -78,8 +79,8 @@ impl Drop for Shared {
 }
 
 static ENTRIES: Lock<[Entry; MOST]> = Lock::new([const { Entry::FREE }; MOST]);
-/// Growing takes memory page by page, which can take long.
-static GROWING: [TaskLock<()>; MOST] = [const { TaskLock::new(()) }; MOST];
+/// Growing takes memory page by page, which can take long. A lock for each file would take 224 KiB.
+static GROWING: [TaskLock<()>; 64] = [const { TaskLock::new(()) }; 64];
 
 impl Entry {
     const FREE: Self = Self { state: State::Free, users: 0, seals: 0, size: 0, pages: 0 };
@@ -168,7 +169,7 @@ impl File {
     }
 
     fn address(self) -> u64 {
-        PLACES + self.0 as u64 * LARGEST
+        PLACES.start + self.0 as u64 * LARGEST
     }
 
     fn at(self, offset: u64) -> *mut u8 {
@@ -213,7 +214,9 @@ impl File {
     }
 
     fn grow_room(self, wanted: u64) -> Option<()> {
-        if wanted > LARGEST {
+        const LEFT_FOR_OTHERS: u64 = 32 << 20;
+        let more = wanted.saturating_sub(self.info().room);
+        if wanted > LARGEST || more > 0 && more + LEFT_FOR_OTHERS > frames::bytes_free() {
             return None;
         }
         loop {
@@ -230,14 +233,14 @@ impl File {
 
     pub fn reserve(self, wanted: u64) -> Option<()> {
         with_interrupts(|| {
-            let _turn = GROWING[self.0].lock();
+            let _turn = GROWING[self.0 % GROWING.len()].lock();
             self.grow_room(wanted)
         })
     }
 
     pub fn resize(self, size: u64) -> Option<()> {
         with_interrupts(|| {
-            let _turn = GROWING[self.0].lock();
+            let _turn = GROWING[self.0 % GROWING.len()].lock();
             let (before, seals) = {
                 let entries = ENTRIES.lock();
                 (entries[self.0].size, entries[self.0].seals)
@@ -249,10 +252,12 @@ impl File {
             if seals & forbids != 0 {
                 return None;
             }
+            // New pages are empty already. What an older and larger size left behind is not.
+            let used = size.min(self.info().room);
             self.grow_room(size)?;
-            if size > before {
+            if used > before {
                 // SAFETY: the file has room for its new size, and its pages stay as long as it has users.
-                unsafe { self.at(before).write_bytes(0, (size - before) as usize) };
+                unsafe { self.at(before).write_bytes(0, (used - before) as usize) };
             }
             ENTRIES.lock()[self.0].size = size;
             Some(())
@@ -298,6 +303,10 @@ unsafe extern "C" fn end_files(_: *mut c_void) {
 }
 
 pub fn start() {
+    // Every program gets a copy of the topmost table, so what is added to it later is missing for those that run.
+    if tables::share_from_now_on(tables::root(), &PLACES).is_none() {
+        log!("[memfd] no memory for the tables of shared memory");
+    }
     // SAFETY: the task takes no argument.
     unsafe { task::new::create(end_files, null_mut(), task::new::Plan::KERNEL) };
 }

@@ -5,20 +5,38 @@ use super::record::{self, Of};
 use super::time::shown_usage;
 use super::{Arguments, backtrace, calls};
 use crate::descriptors::programs::open_process;
-use crate::processes::capabilities::Capability::SignalAnyone;
+use crate::processes::capabilities::Capability::{Administer, SignalAnyone};
 use crate::processes::threads::{self, NewThread, SHARE_MEMORY};
 use crate::processes::usage::Used;
-use crate::processes::wait::{NoOutcome, Wanted, Who};
+use crate::processes::wait::{Kind, NoOutcome, Wanted, Who};
 use crate::processes::{Process, end_if_killed, fork, identity, tracees, wait};
-use crate::signals::{CONTINUE, Outcome, Signal, groups, send};
+use crate::signals::{CONTINUE, Outcome, Sent, Signal, groups, send};
 use crate::{log, task, user};
 
 const PARENT_WAITS: u64 = 0x4000;
 const THREAD: u64 = 0x1_0000;
 const SIGNAL_WHEN_IT_ENDS: u64 = 17;
+const SIGNALS: u64 = 0xFF;
+
+/// A program that asked for a space of its own must not believe that it has one.
+fn check_flags(process: Process, flags: u64) -> Result<(), Errno> {
+    const SHARES_HANDLERS: u64 = 0x800;
+    const NEW_USERS: u64 = 0x1000_0000;
+    const NEW_SPACES: u64 = 0x2_0000 | 0x200_0000 | 0x400_0000 | 0x800_0000 | NEW_USERS | 0x2000_0000 | 0x4000_0000;
+    let needs = |flag, other| flags & flag == 0 || flags & other != 0;
+    if !needs(SHARES_HANDLERS, SHARE_MEMORY) || !needs(THREAD, SHARES_HANDLERS) {
+        return Err(EINVAL);
+    }
+    match flags & NEW_SPACES {
+        0 => Ok(()),
+        spaces if spaces != NEW_USERS && !identity::can(process, Administer) => Err(EPERM),
+        _ => Err(EINVAL),
+    }
+}
 
 fn start(a: &Arguments, new: NewThread) -> Result<i64, Errno> {
     let process = a.process()?;
+    check_flags(process, new.flags)?;
     tracees::expect_child(new.flags);
     if new.flags & THREAD != 0 {
         if new.stack == 0 {
@@ -38,21 +56,46 @@ fn start(a: &Arguments, new: NewThread) -> Result<i64, Errno> {
 
 fn fork(a: &Arguments, flags: u64) -> Result<i64, Errno> {
     let (stack, id_for_parent, id_for_child, thread_pointer, descriptor_for_parent) = Default::default();
-    start(a, NewThread { flags, stack, id_for_parent, id_for_child, thread_pointer, descriptor_for_parent })
+    let signal_at_end = (flags & SIGNALS) as i32;
+    start(
+        a,
+        NewThread { flags, stack, id_for_parent, id_for_child, thread_pointer, descriptor_for_parent, signal_at_end },
+    )
 }
 
 fn clone(a: &Arguments) -> Result<i64, Errno> {
     let [flags, stack, id_for_parent, id_for_child, thread_pointer] = [0, 1, 2, 3, 4].map(|at| a.word(at));
-    let descriptor_for_parent = id_for_parent;
-    start(a, NewThread { flags, stack, id_for_parent, id_for_child, thread_pointer, descriptor_for_parent })
+    let (descriptor_for_parent, signal_at_end) = (id_for_parent, (flags & SIGNALS) as i32);
+    start(
+        a,
+        NewThread { flags, stack, id_for_parent, id_for_child, thread_pointer, descriptor_for_parent, signal_at_end },
+    )
 }
 
 fn clone_with_structure(a: &Arguments) -> Result<i64, Errno> {
-    const SIZE: usize = 64;
-    let words = if a.signed(1) < SIZE as i64 { Err(EINVAL) } else { a.read::<[u64; SIZE / 8]>(0).map_err(|_| EINVAL) };
-    let [flags, descriptor_for_parent, id_for_child, id_for_parent, _, stack, size, thread_pointer] = words?;
-    let stack = if stack == 0 { 0 } else { stack.wrapping_add(size) };
-    start(a, NewThread { flags, stack, id_for_parent, id_for_child, thread_pointer, descriptor_for_parent })
+    const LEAST: usize = 64;
+    const MOST: usize = 4096;
+    let len = a.len(1);
+    if len < LEAST {
+        return Err(EINVAL);
+    }
+    if len > MOST {
+        return Err(E2BIG);
+    }
+    // What a newer program sets and this kernel does not know cannot just be left out.
+    if a.input(0, len)?[LEAST..].iter().any(|&byte| byte != 0) {
+        return Err(if len > LEAST + 3 * size_of::<u64>() { E2BIG } else { EINVAL });
+    }
+    let words = a.read::<[u64; LEAST / 8]>(0)?;
+    let [flags, descriptor_for_parent, id_for_child, id_for_parent, signal, stack, size, thread_pointer] = words;
+    if flags & SIGNALS != 0 || signal > 64 || (stack == 0) != (size == 0) {
+        return Err(EINVAL);
+    }
+    let (stack, signal_at_end) = (stack.wrapping_add(size), signal as i32);
+    start(
+        a,
+        NewThread { flags, stack, id_for_parent, id_for_child, thread_pointer, descriptor_for_parent, signal_at_end },
+    )
 }
 
 fn known(id: c_int) -> Result<c_int, Errno> {
@@ -63,7 +106,11 @@ fn wait_for_child(a: &Arguments) -> Result<c_int, Errno> {
     const RETURNS: u64 = 1;
     const STOPS: u64 = 2;
     const GOING_ON: u64 = 8;
+    const KINDS: u64 = 0xE000_0000;
     let process = a.process()?;
+    if a.word(2) as u32 as u64 & !(RETURNS | STOPS | GOING_ON | KINDS) != 0 {
+        return Err(EINVAL);
+    }
     if a.has(1) {
         a.can_write::<c_int>(1)?;
     }
@@ -75,6 +122,7 @@ fn wait_for_child(a: &Arguments) -> Result<c_int, Errno> {
     };
     let wanted = Wanted {
         who,
+        kind: Kind::of(a.int(2)),
         can_wait: !a.flag(2, RETURNS),
         sees_stops: a.flag(2, STOPS),
         sees_going_on: a.flag(2, GOING_ON),
@@ -148,9 +196,9 @@ fn end_by_own_signal(a: &Arguments, process: Process, signal: c_int) -> ! {
     process.end_by_signal(signal)
 }
 
-fn send_signal(a: &Arguments, signal: c_int, raise: impl FnOnce(Signal) -> Option<Outcome>) -> Result<(), Errno> {
-    match raise(Signal::new(signal).ok_or(EINVAL)?).ok_or(ESRCH)? {
-        Outcome::EndsTheCaller => end_by_own_signal(a, a.process()?, signal),
+fn send_signal(a: &Arguments, sent: Sent, raise: impl FnOnce(Sent) -> Option<Outcome>) -> Result<(), Errno> {
+    match raise(sent).ok_or(ESRCH)? {
+        Outcome::EndsTheCaller => end_by_own_signal(a, a.process()?, sent.signal.number()),
         _ => Ok(()),
     }
 }
@@ -170,7 +218,7 @@ fn send_to_some(a: &Arguments, id: c_int, signal: c_int) -> Result<(), Errno> {
             Ok(()) => {
                 result = Ok(());
                 if let Some(signal) = signal {
-                    send_signal(a, signal.number(), |signal| Some(send::raise(to, signal)))?;
+                    send_signal(a, Sent::by(own, signal, Sent::BY_PROGRAM), |sent| Some(send::raise(to, sent)))?;
                 }
             }
             Err(error) => result = result.or(Err(error)),
@@ -180,29 +228,34 @@ fn send_to_some(a: &Arguments, id: c_int, signal: c_int) -> Result<(), Errno> {
 }
 
 fn send_to(a: &Arguments, id: c_int, signal: c_int) -> Result<(), Errno> {
+    let of_thread = || Process::with_thread(id).filter(|_| id > 0 && Process::find(id).is_none());
+    let id = of_thread().map_or(id, Process::id);
+    let own = a.process()?;
     if signal != 0 {
         Signal::new(signal).ok_or(EINVAL)?;
     }
-    if id <= 0 && !identity::can(a.process()?, SignalAnyone) {
+    if id <= 0 && !identity::can(own, SignalAnyone) {
         return send_to_some(a, id, signal);
     }
     if id > 0 {
         check_signal(a, Process::find(id).ok_or(ESRCH)?, Signal::new(signal))?;
     }
-    if signal == 0 {
-        return send::is_anyone(id).then_some(()).ok_or(ESRCH);
-    }
-    send_signal(a, signal, |signal| send::raise_for(id, signal))
+    let Some(signal) = Signal::new(signal) else { return send::is_anyone(id).then_some(()).ok_or(ESRCH) };
+    send_signal(a, Sent::by(own, signal, Sent::BY_PROGRAM), |sent| send::raise_for(id, sent))
 }
 
 fn send_to_thread(a: &Arguments, process: c_int, thread: c_int, signal: c_int) -> Result<(), Errno> {
-    check_signal(a, Process::find_or_current(process.max(0)).ok_or(ESRCH)?, Signal::new(signal))?;
-    if signal == 0 {
-        return send::is_thread(process, thread).then_some(()).ok_or(ESRCH);
+    if signal != 0 {
+        Signal::new(signal).ok_or(EINVAL)?;
     }
+    check_signal(a, Process::find_or_current(process.max(0)).ok_or(ESRCH)?, Signal::new(signal))?;
+    let Some(signal) = Signal::new(signal) else {
+        return send::is_thread(process, thread).then_some(()).ok_or(ESRCH);
+    };
     let main = if process > 0 { process } else { a.process()?.id() };
-    let raise_for_main = |signal| if thread == main { send::raise_for(main, signal) } else { None };
-    send_signal(a, signal, |signal| send::raise_for_thread(process, thread, signal).or_else(|| raise_for_main(signal)))
+    let raise_for_main = |sent| if thread == main { send::raise_for(main, sent) } else { None };
+    let sent = Sent::by(a.process()?, signal, Sent::TO_THREAD);
+    send_signal(a, sent, |sent| send::raise_for_thread(process, thread, sent).or_else(|| raise_for_main(sent)))
 }
 
 fn compare(a: &Arguments) -> Result<c_int, Errno> {

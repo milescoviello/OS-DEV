@@ -1,4 +1,4 @@
-use super::deliver::{take, take_sent};
+use super::deliver::take;
 use super::*;
 use crate::processes::end_if_killed;
 use crate::task;
@@ -11,8 +11,7 @@ pub enum Ended {
 
 pub fn take_any(process: Process, task: &Task, wanted: Set) -> Option<Sent> {
     let waiting = (pending(process).load(Acquire) | pending_of(task).load(Acquire)) & wanted;
-    let signal = Signal::all().find(|&signal| signal.is_in(waiting) && take(process, task, signal))?;
-    Some(take_sent(process, signal))
+    Signal::all().filter(|signal| signal.is_in(waiting)).find_map(|signal| take(process, task, signal))
 }
 
 pub fn wait_for_any(wanted: u64, end: Option<Deadline>) -> Result<Sent, Ended> {

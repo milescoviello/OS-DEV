@@ -1,5 +1,5 @@
 use core::ffi::c_void;
-use core::sync::atomic::{AtomicU32, Ordering::*};
+use core::sync::atomic::{AtomicU32, AtomicU64, Ordering::*};
 
 use super::settings::change_mask;
 use super::{
@@ -104,23 +104,25 @@ fn enter_handler(process: Process, task: &mut Task, now: &mut Registers, signal:
 }
 
 /// Another thread can look at the same signal, and only one of them may act on it.
-pub fn take(process: Process, task: &Task, signal: Signal) -> bool {
-    [pending_of(task), pending(process)].into_iter().any(|set| signal.is_in(set.fetch_and(!signal.bit(), AcqRel)))
+pub fn take(process: Process, task: &Task, signal: Signal) -> Option<Sent> {
+    with(process, |signals| {
+        let places = [(pending_of(task), Some(task.id)), (pending(process), None)];
+        let is_there = |set: &AtomicU64| signal.is_in(set.fetch_and(!signal.bit(), AcqRel));
+        let (set, for_thread) = places.into_iter().find(|(set, _)| is_there(set))?;
+        let sent = signals.queue.take(signal, for_thread);
+        if signals.queue.find(signal, for_thread).is_some() {
+            set.fetch_or(signal.bit(), AcqRel);
+        }
+        Some(sent.unwrap_or(Sent { for_thread, ..signal.into() }))
+    })
 }
 
-pub fn take_sent(process: Process, signal: Signal) -> Sent {
-    let (sent, has_more) = with(process, |signals| {
-        let sent = signals.queue.find(signal).map(|index| {
-            let sent = signals.queue.sent[index];
-            signals.queue.remove(index);
-            sent
-        });
-        (sent, signals.queue.find(signal).is_some())
+fn put_back(process: Process, task: &Task, sent: Sent) {
+    with(process, |signals| {
+        signals.queue.put_back(sent);
+        let set = if sent.for_thread.is_some() { pending_of(task) } else { pending(process) };
+        set.fetch_or(sent.signal.bit(), AcqRel);
     });
-    if has_more {
-        pending(process).fetch_or(signal.bit(), AcqRel);
-    }
-    sent.unwrap_or(Sent { signal, code: 0, value: 0, who: 0 })
 }
 
 fn act(process: Process, task: &mut Task, now: &mut Registers, signal: Signal) -> bool {
@@ -144,10 +146,9 @@ fn deliver_to_tracer(process: Process, task: &mut Task, now: &mut Registers) -> 
     loop {
         let waiting = (pending(process).load(Acquire) | pending_of(task).load(Acquire)) & !task.sig_blocked;
         let mut waiting = Signal::all().filter(|signal| signal.is_in(waiting));
-        let Some(signal) = waiting.find(|&signal| take(process, task, signal)) else { return false };
-        let sent = take_sent(process, signal);
-        let details = details_of(signal.number(), sent.code, [sent.who, sent.value]);
-        let given = tracees::show_signal(now, signal.number(), details);
+        let Some(sent) = waiting.find_map(|signal| take(process, task, signal)) else { return false };
+        let details = details_of(sent.signal.number(), sent.code, [sent.who, sent.value]);
+        let given = tracees::show_signal(now, sent.signal.number(), details);
         die_if_killed(process, now);
         task.note_sent(&sent);
         if Signal::new(given).is_some_and(|given| act(process, task, now, given)) {
@@ -194,30 +195,21 @@ fn deliver_next(process: Process, task: &mut Task, now: &mut Registers) -> bool 
         }
         let is_for_default = process.is_linux() && action.handler == DEFAULT.handler && !signal.is_in(task.sig_blocked);
         if is_for_default && !with(process, |signals| signal.is_in(signals.for_descriptor)) {
-            if take(process, task, signal) && send::raise(process, signal) == Outcome::EndsTheCaller {
+            if take(process, task, signal).is_some() && send::raise(process, signal) == Outcome::EndsTheCaller {
                 process.end_by_signal(signal.number());
             }
             continue;
         }
-        if !action.is_handled() || signal.is_in(task.sig_blocked) || !take(process, task, signal) {
+        if !action.is_handled() || signal.is_in(task.sig_blocked) {
             continue;
         }
-        let sent = with(process, |signals| signals.queue.find(signal).map(|index| signals.queue.sent[index]));
-        task.note_sent(&sent.unwrap_or(Sent { signal, code: 0, value: 0, who: 0 }));
-        if !enter_handler(process, task, now, signal) {
-            pending(process).fetch_or(signal.bit(), AcqRel);
-            return false;
+        let Some(sent) = take(process, task, signal) else { continue };
+        task.note_sent(&sent);
+        let is_entered = enter_handler(process, task, now, signal);
+        if !is_entered {
+            put_back(process, task, sent);
         }
-        let has_more = with(process, |signals| {
-            if let Some(index) = signals.queue.find(signal).filter(|_| sent.is_some()) {
-                signals.queue.remove(index);
-            }
-            signals.queue.find(signal).is_some()
-        });
-        if has_more {
-            pending(process).fetch_or(signal.bit(), AcqRel);
-        }
-        return true;
+        return is_entered;
     }
     false
 }

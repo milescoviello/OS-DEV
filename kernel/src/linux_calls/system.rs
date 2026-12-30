@@ -157,18 +157,51 @@ fn choose_cpus(a: &Arguments) -> Result<(), Errno> {
     (task::set_own_affinity(mask) == 0).then_some(()).ok_or(EINVAL)
 }
 
-fn use_thread_register(a: &Arguments) -> Result<(), Errno> {
+fn whose_disk_priority(a: &Arguments) -> Result<Process, Errno> {
+    const PROCESS: i32 = 1;
+    const GROUP: i32 = 2;
+    const USER: i32 = 3;
+    match a.int(0) {
+        PROCESS | GROUP if a.int(1) == 0 => a.process(),
+        PROCESS => Process::with_thread(a.int(1)).ok_or(ESRCH),
+        GROUP => Process::alive().find(|process| process.group() == a.int(1)).ok_or(ESRCH),
+        USER => a.process(),
+        _ => Err(EINVAL),
+    }
+}
+
+fn set_disk_priority(a: &Arguments) -> Result<(), Errno> {
+    const LEVELS: u32 = 8;
+    let wanted = a.word(2) as u32;
+    let (class, level) = (wanted >> 13, wanted & 0x1FFF);
+    match class {
+        0 if level == 0 => {}
+        1 if level < LEVELS => check_can(a.process()?, Administer)?,
+        2 if level < LEVELS => {}
+        3 => {}
+        _ => return Err(EINVAL),
+    }
+    whose_disk_priority(a)?.set_disk_priority(wanted);
+    Ok(())
+}
+
+fn use_thread_register(a: &Arguments) -> Result<u64, Errno> {
     const SET_GS: i32 = 0x1001;
     const SET_FS: i32 = 0x1002;
     const GET_FS: i32 = 0x1003;
     const GET_GS: i32 = 0x1004;
+    const IS_CPUID_ALLOWED: i32 = 0x1011;
+    const ALLOW_CPUID: i32 = 0x1012;
     match a.int(0) {
-        SET_GS => thread_pointer::change_second(a.word(1)).ok_or(EPERM),
-        SET_FS => thread_pointer::change(a.word(1)).ok_or(EPERM),
-        GET_FS => a.write(1, thread_pointer::saved()),
-        GET_GS => a.write(1, thread_pointer::saved_second()),
-        _ => Err(EINVAL),
+        SET_GS => thread_pointer::change_second(a.word(1)).ok_or(EPERM)?,
+        SET_FS => thread_pointer::change(a.word(1)).ok_or(EPERM)?,
+        GET_FS => a.write(1, thread_pointer::saved())?,
+        GET_GS => a.write(1, thread_pointer::saved_second())?,
+        IS_CPUID_ALLOWED => return Ok(1),
+        ALLOW_CPUID => return Err(ENODEV),
+        _ => return Err(EINVAL),
     }
+    Ok(0)
 }
 
 fn change_personality(a: &Arguments) -> Result<u64, Errno> {
@@ -199,8 +232,8 @@ calls! {
     arch_prctl 158 |a| => use_thread_register(a)?;
     sched_setaffinity 203 |a| => choose_cpus(a)?;
     sched_getaffinity 204 |a| => cpus(a)?;
-    ioprio_set 251 |_a| => ();
-    ioprio_get 252 |_a| => 2 << 13 | 4;
+    ioprio_set 251 |a| => set_disk_priority(a)?;
+    ioprio_get 252 |a| => u64::from(whose_disk_priority(a)?.disk_priority());
     set_robust_list 273 |a| => {
         if a.word(1) != HEAD_OF_LOCKS { return Err(EINVAL) };
         task::set_robust_list(a.word(0));

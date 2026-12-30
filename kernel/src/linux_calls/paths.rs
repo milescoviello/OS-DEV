@@ -1,9 +1,10 @@
 use alloc::vec::Vec;
 use core::sync::atomic::{AtomicU32, Ordering::Relaxed};
 
+use super::Arguments;
 use super::errors::{EBADF, ELOOP, ENAMETOOLONG, ENOENT, ENOMEM, ENOTDIR, Errno};
 use super::permissions::check_way;
-use crate::descriptors::programs::{is_directory, path_of, sort};
+use crate::descriptors::programs::{is_directory, is_only_a_place, path_of, sort};
 use crate::files::{self, Path};
 use crate::log;
 use crate::processes::{Process, names};
@@ -133,6 +134,10 @@ pub fn without_ups(path: Path) -> Result<Path, Errno> {
 /// The file systems follow a last link by themselves, but from the root of the volume.
 pub fn as_followed(path: Path) -> Result<Path, Errno> {
     if has_own_root() && !is_made_by_the_kernel(path.bytes()) { without_links(path) } else { Ok(path) }
+}
+
+pub fn path_of_open(a: &Arguments) -> Result<Path, Errno> {
+    path_of(a.int(0)).filter(|_| !is_only_a_place(a.int(0))).ok_or(EBADF)
 }
 
 pub fn without_links(path: Path) -> Result<Path, Errno> {

@@ -1,5 +1,5 @@
 use super::errors::*;
-use super::paths::behind_descriptor;
+use super::paths::{behind_descriptor, path_of_open};
 use super::permissions::{check_owner, own_new};
 use super::status::Status;
 use super::{Arguments, calls};
@@ -96,9 +96,9 @@ pub fn permit_new(process: Process, path: &Path, wanted: u64, usual: u64) {
 
 calls! {
     chmod 90 |a| => change_permissions(a.process()?, &behind_descriptor(a.path(0)?), a.word(1))?;
-    fchmod 91 |a| => change_permissions(a.process()?, &path_of(a.int(0)).ok_or(EBADF)?, a.word(1))?;
+    fchmod 91 |a| => change_permissions(a.process()?, &path_of_open(a)?, a.word(1))?;
     chown 92 |a| => change_owner(a.process()?, &behind_descriptor(a.path(0)?), a.word(1), a.word(2))?;
-    fchown 93 |a| => change_owner(a.process()?, &path_of(a.int(0)).ok_or(EBADF)?, a.word(1), a.word(2))?;
+    fchown 93 |a| => change_owner(a.process()?, &path_of_open(a)?, a.word(1), a.word(2))?;
     lchown 94 |a| => change_owner(a.process()?, &to_link_itself(&a.path(0)?), a.word(1), a.word(2))?;
     umask 95 |a| => a.process()?.change_umask(a.word(0) & 0o777);
     fchownat 260 |a| => change_owner(a.process()?, &open_or_named(a, 4)?, a.word(2), a.word(3))?;

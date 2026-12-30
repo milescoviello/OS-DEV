@@ -15,6 +15,7 @@ pub mod watch;
 
 use core::ffi::{c_int, c_long};
 
+use crate::processes::{Process, names::names};
 use crate::storage::mount;
 use crate::trace;
 use abi::statx;
@@ -446,6 +447,9 @@ pub fn rename(name: &[u8], new: &[u8], flags: c_int) -> Result<()> {
     watch::tell_moved(from.bytes(), to.bytes(), flag, has_replaced);
     if let (Some(place), Ok(new)) = (place, Path::new(&[new])) {
         open_path::has_new_name(place, &new);
+    }
+    for directory in Process::alive().map(|process| &names(process).directory) {
+        directory.follow(from.bytes(), to.bytes());
     }
     Ok(())
 }

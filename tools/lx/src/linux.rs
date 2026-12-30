@@ -26,6 +26,7 @@ pub const EFAULT: i32 = 14;
 pub const ENOTDIR: i32 = 20;
 pub const ENOTTY: i32 = 25;
 pub const EPIPE: i32 = 32;
+pub const ESPIPE: i32 = 29;
 pub const E2BIG: i32 = 7;
 pub const ENOEXEC: i32 = 8;
 pub const ENAMETOOLONG: i32 = 36;

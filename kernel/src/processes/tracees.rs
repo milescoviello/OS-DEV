@@ -172,11 +172,11 @@ fn remove(tracees: &mut Vec<Tracee>, thread: c_int) {
     }
 }
 
-fn tell(tracer: c_int) {
+fn tell(tracer: c_int, event: Event) {
     let Some(tracer) = Process::find(tracer) else { return };
     wait::has_news(tracer);
-    if !signals::ignores_stops(tracer) {
-        signals::send(tracer, signals::CHILD);
+    if let Some(process) = Process::current().filter(|_| !signals::ignores_stops(tracer)) {
+        signals::send(tracer, wait::news_of(process, event));
     }
 }
 
@@ -217,7 +217,7 @@ fn stop(status: c_int, details: Option<Details>, part: Part) -> c_int {
         own.tracer
     });
     let Some(tracer) = tracer else { return 0 };
-    tell(tracer);
+    tell(tracer, Event::Trapped(status & 0x7F));
     wait_for_tracer()
 }
 
@@ -361,7 +361,7 @@ fn end_entries(status: c_int, does_end: impl Fn(&Tracee) -> bool) {
             tracers.push(tracee.tracer);
         }
     }
-    tracers.into_iter().for_each(tell);
+    tracers.into_iter().for_each(|tracer| tell(tracer, Event::of_status(status)));
 }
 
 pub fn thread_ends(status: c_int) {

@@ -3,7 +3,7 @@ use alloc::vec::Vec;
 use core::cell::Cell;
 use core::ffi::{c_int, c_ulong};
 use core::fmt::{self, Write};
-use core::sync::atomic::{AtomicBool, Ordering::Relaxed};
+use core::sync::atomic::{AtomicBool, AtomicUsize, Ordering::Relaxed};
 
 use super::kinds::{File, Kind};
 use super::polling::Again;
@@ -49,8 +49,15 @@ struct Item {
     is_done: bool,
 }
 
-/// Asking a network socket whether it is ready can take a while, so other tasks run meanwhile.
-pub struct Epoll(TaskLock<Vec<Item>>);
+pub struct Epoll {
+    /// Asking a network socket whether it is ready can take a while, so other tasks run meanwhile.
+    items: TaskLock<Vec<Item>>,
+    /// Stays when the sets above are gone, so that it is never too small.
+    sets_above: AtomicUsize,
+}
+
+/// Two tasks that each put a set into the other one's would make a circle that neither of them sees.
+static NESTING: TaskLock<()> = TaskLock::new(());
 
 impl Item {
     fn is_for(&self, number: c_int, open: &Arc<Open>) -> bool {
@@ -64,7 +71,7 @@ impl Item {
 
 impl Epoll {
     pub fn new() -> Self {
-        Self(TaskLock::new(Vec::new()))
+        Self { items: TaskLock::new(Vec::new()), sets_above: AtomicUsize::new(0) }
     }
 
     pub fn change(
@@ -76,16 +83,20 @@ impl Epoll {
         data: c_ulong,
     ) -> Result<(), c_int> {
         let open = open.ok_or(BAD_DESCRIPTOR)?;
-        match &open.kind {
+        let inner = match &open.kind {
             Kind::File(_) | Kind::Memory(_) => return Err(NOT_POSSIBLE),
-            Kind::Epoll(other) if operation as u32 == EPOLL_CTL_ADD && !other.can_be_in(self, MOST_LEVELS) => {
-                return Err(TOO_DEEP);
-            }
-            _ => {}
+            Kind::Epoll(inner) if operation as u32 == EPOLL_CTL_ADD => Some(inner),
+            _ => None,
+        };
+        let _one_at_a_time = inner.map(|_| NESTING.lock());
+        let sets_above = self.sets_above.load(Relaxed) + 1;
+        if inner.is_some_and(|inner| inner.levels_without(self).is_none_or(|levels| sets_above + levels > MOST_LEVELS))
+        {
+            return Err(TOO_DEEP);
         }
         let new =
             Item { number, open: Arc::downgrade(&open), events, data, reported_at: None, reported: 0, is_done: false };
-        let mut items = self.0.lock();
+        let mut items = self.items.lock();
         let place = items.iter().position(|item| item.is_for(number, &open));
         match (operation as u32, place) {
             (EPOLL_CTL_ADD, Some(_)) => return Err(ALREADY_WATCHED),
@@ -104,51 +115,73 @@ impl Epoll {
             _ => return Err(WRONG_ARGUMENT),
         }
         drop(items);
+        if let Some(inner) = inner {
+            inner.move_down(sets_above);
+        }
         WAITING.lock().wake();
         Ok(())
     }
 
-    /// A set that holds itself would be asked forever.
-    fn can_be_in(&self, outer: &Self, levels: usize) -> bool {
-        let can_be = |open: Arc<Open>| match &open.kind {
-            Kind::Epoll(inner) => inner.can_be_in(outer, levels - 1),
-            _ => true,
-        };
-        levels > 0
-            && !core::ptr::eq(self, outer)
-            && self.0.lock().iter().filter_map(|item| item.open.upgrade()).all(can_be)
+    fn levels_without(&self, outer: &Self) -> Option<usize> {
+        if core::ptr::eq(self, outer) {
+            return None;
+        }
+        let items = self.items.lock();
+        let deepest = items.iter().filter_map(|item| item.open.upgrade()).try_fold(0, |deepest, open| {
+            let levels = if let Kind::Epoll(inner) = &open.kind { inner.levels_without(outer)? } else { 0 };
+            Some(levels.max(deepest))
+        })?;
+        Some(deepest + 1)
+    }
+
+    fn move_down(&self, sets_above: usize) {
+        if self.sets_above.fetch_max(sets_above, Relaxed) >= sets_above {
+            return;
+        }
+        for open in self.items.lock().iter().filter_map(|item| item.open.upgrade()) {
+            if let Kind::Epoll(inner) = &open.kind {
+                inner.move_down(sets_above + 1);
+            }
+        }
     }
 
     pub fn take_events(&self, process: Process, out: &mut [epoll_event]) -> usize {
         let mut places = out.iter_mut();
         let mut count = 0;
-        for item in self.0.lock().iter_mut().filter(|item| !item.is_done) {
+        let mut items = self.items.lock();
+        let mut first_left_out = 0;
+        for (index, item) in items.iter_mut().enumerate().filter(|(_, item)| !item.is_done) {
             let Some(open) = item.open.upgrade() else { continue };
             let changes = open.changes.load(Relaxed).wrapping_add(open.kind.file().times_changed());
             let events = open.ready(process, item.events & !(ONCE_PER_CHANGE | ONCE));
             let is_known = item.reported_at == Some(changes) && events & !item.reported == 0;
             if events != 0 && !(item.wants(ONCE_PER_CHANGE) && is_known) {
-                let Some(place) = places.next() else { break };
+                let Some(place) = places.next() else {
+                    first_left_out = index;
+                    break;
+                };
                 *place = epoll_event { events, data: item.data };
                 item.is_done = item.wants(ONCE);
                 count += 1;
             }
             (item.reported_at, item.reported) = ((events != 0).then_some(changes), events);
         }
+        // Who asks for a few events at a time would never hear of the others.
+        items.rotate_left(first_left_out);
         count
     }
 }
 
 impl File for Epoll {
     fn can_read(&self, process: Process) -> bool {
-        self.0.lock().iter().filter(|item| !item.is_done).any(|item| {
+        self.items.lock().iter().filter(|item| !item.is_done).any(|item| {
             item.open.upgrade().is_some_and(|open| open.ready(process, item.events & !(ONCE_PER_CHANGE | ONCE)) != 0)
         })
     }
 
     fn hear(&self, _: u32, joins: bool) -> Again {
         WAITING.lock().hear(joins);
-        let items = self.0.lock();
+        let items = self.items.lock();
         let open =
             items.iter().filter(|item| !item.is_done || !joins).filter_map(|item| Some((item, item.open.upgrade()?)));
         let again = open.map(|(item, open)| open.kind.file().hear(item.events, joins)).min();
@@ -157,7 +190,7 @@ impl File for Epoll {
 
     fn print(&self, out: &mut dyn Write) -> fmt::Result {
         write!(out, "epoll")?;
-        for item in self.0.lock().iter() {
+        for item in self.items.lock().iter() {
             let kind = item.open.upgrade().map_or(-1, |open| open.kind.number());
             write!(out, "\n    fd {} type {kind} wants {:x}", item.number, item.events)?;
             write!(out, "{}", if item.reported_at.is_some() { " reported" } else { "" })?;
