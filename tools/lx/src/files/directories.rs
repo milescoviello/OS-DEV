@@ -74,7 +74,46 @@ pub fn lxfileio(_: &[String]) -> i32 {
     );
     fs::remove_file(path).expect(path);
     delete_while_reading(&mut report);
+    write_together(&mut report);
+    read_together(&mut report);
     report.finish()
+}
+
+const WRITERS: usize = 4;
+const LINES: usize = 1500;
+
+fn write_together(report: &mut Report) {
+    let path = "/tmp/lxio-together";
+    for appends in [false, true] {
+        let shared = fs::File::create(path).expect(path);
+        let children = [0; WRITERS].map(|_| {
+            in_child(|| {
+                let own = fs::OpenOptions::new().append(true).open(path).expect(path);
+                let mut file = if appends { &own } else { &shared };
+                let line = |number: usize| format!("{:<1$}|\n", std::process::id(), 10 + number * 7 % 60);
+                i32::from(!(0..LINES).all(|number| file.write_all(line(number).as_bytes()).is_ok()))
+            })
+        });
+        let are_done = children.into_iter().all(|child| child.wait() == Exit(0));
+        let text = fs::read_to_string(path).expect(path);
+        let whole = text.lines().filter(|line| line.ends_with('|') && line.matches('|').count() == 1).count();
+        let how = if appends { "with O_APPEND each" } else { "with one offset" };
+        let count = WRITERS * LINES;
+        report.check_eq((are_done, whole), (true, count), format_args!("{WRITERS} processes write lines {how}"));
+    }
+    fs::remove_file(path).expect(path);
+}
+
+fn read_together(report: &mut Report) {
+    let path = "/tmp/lxio-together";
+    fs::write(path, vec![b'a'; WRITERS * LINES]).expect(path);
+    let mut file = fs::File::open(path).expect(path);
+    let children =
+        [0; WRITERS].map(|_| in_child(|| i32::from(!(0..LINES).all(|_| (&file).read_exact(&mut [0]).is_ok()))));
+    let are_done = children.into_iter().all(|child| child.wait() == Exit(0));
+    let left = file.read(&mut [0; 16]).ok();
+    report.check_eq((are_done, left), (true, Some(0)), "...and read each byte once");
+    fs::remove_file(path).expect(path);
 }
 
 fn delete_while_reading(report: &mut Report) {
