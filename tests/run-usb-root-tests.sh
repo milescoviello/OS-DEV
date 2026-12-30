@@ -11,6 +11,8 @@ mkdir "$FILES/root"
 tools/stage-linux-tool.sh "$FILES/root" bash >/dev/null
 tools/stage-linux-tool.sh "$FILES/root" lxprobes "$PWD/build/lxroot/lxprobes" >/dev/null
 tools/stage-linux-tool.sh "$FILES/root" sync >/dev/null
+tools/stage-linux-tool.sh "$FILES/root" mke2fs >/dev/null
+tools/stage-linux-tool.sh "$FILES/root" e2fsck >/dev/null
 cat > "$FILES/root/mark.sh" <<'SH'
 marks=0 wrong=0 count=0
 while read -r mark; do marks=$((marks + 1)); done < /marks
@@ -51,6 +53,11 @@ boot "nodisk nonetdemo lxout root=work run=/usr/bin/lxprobes,lxbusydisk" 60 "^LX
 expect_probes LXBUSYDISK
 stop
 rm "$SLOW"
+truncate -s 64M "$FILES/blank.img"
+boot "nodisk nonetdemo lxout root=work run=/usr/bin/lxprobes,lxdisk,/dev/vda" 60 "^LXDISK: ([0-9]+ FAILED|ALL)" \
+    -cpu max -m 1G -initrd "$DISK" -device qemu-xhci,id=usb -device usb-storage,bus=usb.0,drive=stick \
+    -drive id=stick,file="$FILES/stick.img",format=raw,if=none -drive file="$FILES/blank.img",format=raw,if=virtio
+expect_probes LXDISK
 boot "nodisk nonetdemo lxout root=work run=/usr/bin/lxprobes,lxrestart,/next.elf" 90 "LXRESTART: .*restarting after 3 starts" \
     -cpu max -m 1G -action shutdown=poweroff -initrd "$DISK" -device qemu-xhci,id=usb -device usb-storage,bus=usb.0,drive=stick \
     -drive id=stick,file="$FILES/stick.img",format=raw,if=none,snapshot=off

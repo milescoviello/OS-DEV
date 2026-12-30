@@ -1,5 +1,7 @@
-use super::devices;
+use core::ops::Range;
+
 use super::names::{self, Named};
+use super::{Device, devices, mount};
 
 const SECTOR: u64 = 512;
 
@@ -31,12 +33,56 @@ impl Region {
     }
 
     pub fn volume(&self) -> Option<usize> {
-        super::mount::at(self.device, self.start)
+        mount::at(self.device, self.start)
+    }
+
+    fn sectors_on_disk(&self) -> Range<u64> {
+        self.start..self.start + self.sectors
+    }
+
+    pub fn is_in_use(&self) -> bool {
+        mount::is_any_in_use(self.device, &self.sectors_on_disk())
+    }
+
+    pub fn can_be_written(&self) -> bool {
+        self.disk().is_some_and(|disk| disk.driver.can_write())
+    }
+
+    fn disk(&self) -> Option<&'static Device> {
+        devices().find(|device| device.index == self.device)
+    }
+
+    fn len_at(&self, offset: u64, wanted: usize) -> usize {
+        self.bytes().saturating_sub(offset).min(wanted as u64) as usize
+    }
+
+    pub fn write(&self, offset: u64, data: &[u8]) -> Option<usize> {
+        let device = self.disk().filter(|_| self.can_be_written() && !self.is_in_use())?;
+        mount::let_go(self.device, &self.sectors_on_disk());
+        let mut rest = &data[..self.len_at(offset, data.len())];
+        let (len, mut at) = (rest.len(), offset);
+        while !rest.is_empty() {
+            let (sector, skipped) = (self.start + at / SECTOR, (at % SECTOR) as usize);
+            let whole = rest.len() / SECTOR as usize * SECTOR as usize;
+            let written = if skipped == 0 && whole > 0 {
+                device.write_later(sector, &rest[..whole])?;
+                whole
+            } else {
+                let mut part = [0; SECTOR as usize];
+                device.read(sector, &mut part)?;
+                let moved = (part.len() - skipped).min(rest.len());
+                part[skipped..skipped + moved].copy_from_slice(&rest[..moved]);
+                device.write_later(sector, &part)?;
+                moved
+            };
+            (rest, at) = (&rest[written..], at + written as u64);
+        }
+        Some(len)
     }
 
     pub fn read(&self, offset: u64, out: &mut [u8]) -> Option<usize> {
-        let device = devices().find(|device| device.index == self.device)?;
-        let len = self.bytes().saturating_sub(offset).min(out.len() as u64) as usize;
+        let device = self.disk()?;
+        let len = self.len_at(offset, out.len());
         let mut done = 0;
         while done < len {
             let at = offset + done as u64;

@@ -405,8 +405,13 @@ fn check_open(process: Process, path: &Path, flags: u64) -> Result<(), Errno> {
     if changes && paths::is_made_by_the_kernel(path.bytes()) && status.is_regular() && !status.can_be_written() {
         return Err(EACCES);
     }
-    if changes && path.bytes().strip_prefix(b"/dev/").is_some_and(blocks::is_name) {
-        return Err(EPERM);
+    if let Some(disk) = path.bytes().strip_prefix(b"/dev/").filter(|_| changes).and_then(blocks::find) {
+        if !disk.can_be_written() {
+            return Err(EROFS);
+        }
+        if disk.is_in_use() {
+            return Err(EBUSY);
+        }
     }
     let reads = if flags & (WRITE_ONLY | READ_AND_WRITE) == WRITE_ONLY { 0 } else { READ };
     let writes = if changes { WRITE } else { 0 };

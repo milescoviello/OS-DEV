@@ -423,6 +423,13 @@ fn write_kernel(name: &[u8], data: &[u8]) -> Option<()> {
     Some(())
 }
 
+fn write_disk(name: &[u8], offset: u64, data: &[u8]) -> Result<usize> {
+    match blocks::find(name).and_then(|region| region.write(offset, data)).ok_or(Error::Failed)? {
+        0 if !data.is_empty() => Err(Error::Full),
+        len => Ok(len),
+    }
+}
+
 fn write_device(name: &[u8], data: &[u8]) -> Option<()> {
     match name {
         b"null" | b"zero" | b"random" | b"urandom" => {}
@@ -624,6 +631,7 @@ impl FileSystem for System {
         let path = path.bytes();
         let done = match path.strip_prefix(b"/dev/") {
             Some(b"full") if !data.is_empty() => return Err(Error::Full),
+            Some(name) if blocks::is_name(name) => return write_disk(name, 0, data),
             Some(name) => write_device(name, data),
             None if path.starts_with(b"/sys/") => tree::write(path, data),
             None => path.strip_prefix(b"/proc/").and_then(|name| write_kernel(name, data)),
@@ -634,6 +642,9 @@ impl FileSystem for System {
     fn write_at(&self, path: &Path, offset: u64, data: &[u8]) -> Result<usize> {
         if let Some(len) = write_memory_of(path.bytes(), offset, data) {
             return Ok(len);
+        }
+        if let Some(name) = path.bytes().strip_prefix(b"/dev/").filter(|name| blocks::is_name(name)) {
+            return write_disk(name, offset, data);
         }
         self.write(path, data)
     }

@@ -139,6 +139,7 @@ pub fn describe_disk(a: &Arguments, name: &[u8]) -> Result<(), Errno> {
     const SECTOR: i32 = 512;
     const IS_READ_ONLY: u64 = 0x125E;
     const SECTORS: u64 = 0x1260;
+    const READS_PARTS_AGAIN: u64 = 0x125F;
     const FORGET_CACHED: u64 = 0x1261;
     const SECTOR_SIZE: u64 = 0x1268;
     const REAL_SECTOR_SIZE: u64 = 0x127B;
@@ -150,7 +151,9 @@ pub fn describe_disk(a: &Arguments, name: &[u8]) -> Result<(), Errno> {
         SECTORS => a.write(2, region.sectors),
         SECTOR_SIZE | REAL_SECTOR_SIZE => a.write(2, SECTOR),
         BLOCK_SIZE => a.write(2, 4096i32),
-        IS_READ_ONLY => a.write(2, 1i32),
+        IS_READ_ONLY => a.write(2, i32::from(!region.can_be_written())),
+        READS_PARTS_AGAIN if region.is_in_use() => Err(EBUSY),
+        READS_PARTS_AGAIN => Ok(()),
         FORGET_CACHED => storage::flush_all().then_some(()).ok_or(EIO),
         _ => Err(ENOTTY),
     }

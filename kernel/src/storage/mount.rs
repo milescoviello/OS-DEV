@@ -1,9 +1,11 @@
 pub mod ext2;
 pub mod volatile;
 
+use alloc::boxed::Box;
 use alloc::vec::Vec;
 use core::ffi::c_int;
 use core::fmt::{self, Write};
+use core::ops::Range;
 use core::sync::atomic::{AtomicUsize, Ordering::*};
 
 use disk::ext2::{Space, Volume};
@@ -16,8 +18,8 @@ use super::list::volume_starts;
 use super::memory::{Memory, loaded};
 use super::{Device, cache, devices, find_all_once};
 use crate::files::open_path::{self, Place};
-use crate::files::{Entry, Error, FileSystem, Kind, Path, Result, Run, Status, Time};
-use crate::lock::TaskLock;
+use crate::files::{Entry, Error, FileSystem, Kind, Path, Result, Run, Status, Time, binds};
+use crate::lock::{Lock, TaskLock};
 use crate::log;
 use crate::once::Once;
 
@@ -42,7 +44,8 @@ pub struct Mount {
     pub index: usize,
     source: Source,
     start: u64,
-    format: Format,
+    /// Nothing while a program writes to the disk itself. A format stays in memory for good, because calls use it.
+    format: Lock<Option<&'static Format>>,
 }
 
 static MOUNTS: [Once<Mount>; MOST_MOUNTS] = [const { Once::new() }; MOST_MOUNTS];
@@ -116,22 +119,30 @@ fn format_of(source: Source, start: u64) -> Option<Format> {
     fat::Volume::open(source, start).map(|_| Format::Fat)
 }
 
-fn add(source: Source, start: u64) -> Option<&'static Mount> {
-    let format = format_of(source, start)?;
-    let _turn = ADDING.lock();
-    let index = COUNT.load(Relaxed);
-    let format = match format {
+fn open(source: Source, start: u64, index: usize) -> Option<Format> {
+    Some(match format_of(source, start)? {
         Format::Ext2(volume) => {
             Format::Ext2(volume.keep_open_files(index as u32, open_path::is_open).remember_names(&NAMES))
         }
         other => other,
-    };
-    let mount = MOUNTS.get(index)?.get(|| Mount { index, source, start, format });
+    })
+}
+
+fn add(source: Source, start: u64) -> Option<&'static Mount> {
+    let _turn = ADDING.lock();
+    let index = COUNT.load(Relaxed);
+    let format = open(source, start, index)?;
+    let place = MOUNTS.get(index)?;
+    let mount = place.get(|| Mount { index, source, start, format: Lock::new(Some(format.keep())) });
     COUNT.store(index + 1, Release);
     Some(mount)
 }
 
 impl Format {
+    fn keep(self) -> &'static Self {
+        Box::leak(Box::new(self))
+    }
+
     fn name(&self) -> &'static str {
         match self {
             Self::Fat => "fat",
@@ -150,7 +161,7 @@ fn mount_loaded(images: impl Iterator<Item = Memory>) {
     for image in images {
         match add(Source::Memory(image), 0) {
             Some(mount) => {
-                log!("[mount] disk{} = an image from the boot loader, fstype {}", mount.index + 1, mount.format.name())
+                log!("[mount] disk{} = an image from the boot loader, fstype {}", mount.index + 1, mount.kind())
             }
             None => log!("[mount] an image from the boot loader has no volume"),
         }
@@ -185,15 +196,54 @@ pub fn place_of(index: usize) -> Option<(usize, u64)> {
     if let Source::Device(device) = mount.source { Some((device.index, mount.start)) } else { None }
 }
 
+/// What a program has written there since the last look can be another volume, or the first one.
 pub fn at(device: usize, start: u64) -> Option<usize> {
-    let is_it =
-        |mount: &&Mount| mount.start == start && matches!(mount.source, Source::Device(own) if own.index == device);
-    mounts().find(is_it).map(|mount| mount.index)
+    let found = mounts().find(|mount| mount.start == start && mount.is_on(device, &(start..start + 1)));
+    let Some(mount) = found else {
+        let device = devices().find(|other| other.index == device)?;
+        return add(Source::Device(device), start).map(|mount| mount.index);
+    };
+    if mount.format().is_none() {
+        let format = open(mount.source, start, mount.index)?;
+        *mount.format.lock() = Some(format.keep());
+    }
+    Some(mount.index)
+}
+
+pub fn is_any_in_use(device: usize, sectors: &Range<u64>) -> bool {
+    mounts().any(|mount| mount.is_on(device, sectors) && mount.format().is_some() && mount.is_in_use())
+}
+
+pub fn let_go(device: usize, sectors: &Range<u64>) {
+    mounts().filter(|mount| mount.is_on(device, sectors)).for_each(Mount::let_go);
 }
 
 impl Mount {
+    fn format(&self) -> Option<&'static Format> {
+        *self.format.lock()
+    }
+
     pub fn kind(&self) -> &'static str {
-        self.format.name()
+        self.format().map_or("nothing", Format::name)
+    }
+
+    /// The first volume is this system's own, and Linux programs have the second one as their root.
+    fn is_in_use(&self) -> bool {
+        const NEVER_LET_GO: usize = 2;
+        let name = alloc::format!("/disk{}", self.index + 1);
+        self.index < NEVER_LET_GO || open_path::is_any_open(self.index) || binds::leads_to(name.as_bytes())
+    }
+
+    fn is_on(&self, device: usize, sectors: &Range<u64>) -> bool {
+        matches!(self.source, Source::Device(own) if own.index == device) && sectors.contains(&self.start)
+    }
+
+    fn let_go(&self) {
+        let had_format = self.format.lock().take().is_some();
+        if had_format {
+            log!("[mount] disk{} is let go, because a program writes to its disk", self.index + 1);
+            super::drop_caches(true, true);
+        }
     }
 
     fn is_at(&self, device: &Device, start: u64) -> bool {
@@ -212,7 +262,7 @@ pub(super) fn mount_from(first: usize) {
                 log!("[mount] blockdev {index} ({name}) has no volume at LBA {start}");
                 continue;
             };
-            let (number, kind) = (mount.index + 1, mount.format.name());
+            let (number, kind) = (mount.index + 1, mount.kind());
             log!("[mount] disk{number} = blockdev {index} ({name}) at LBA {start}, fstype {kind}");
         }
     }
@@ -260,12 +310,12 @@ impl Mount {
     }
 
     fn ext2(&self) -> Result<Files<'_>> {
-        let Format::Ext2(volume) = &self.format else { return Err(Error::Failed) };
+        let Some(Format::Ext2(volume)) = self.format() else { return Err(Error::Failed) };
         Ok(Files { volume })
     }
 
     fn find(&self, path: &[u8]) -> Option<(u32, bool)> {
-        if matches!(self.format, Format::Fat) {
+        if matches!(self.format(), Some(Format::Fat)) {
             self.fat()?.find(path).map(|found| (found.size, found.is_directory))
         } else {
             self.iso()?.find(path).map(|found| (found.size, found.is_directory))
@@ -310,7 +360,7 @@ impl FileSystem for Mount {
     }
 
     fn read(&self, path: &Path, offset: u64, out: &mut [u8]) -> Result<usize> {
-        let len = match self.format {
+        let len = match self.format().ok_or(Error::Failed)? {
             Format::Ext2(_) => return self.ext2()?.read(path, offset, out),
             Format::Iso9660 => self.iso().and_then(|volume| volume.read(path.bytes(), offset, out)),
             Format::Fat => self.fat().and_then(|volume| volume.read(path.bytes(), offset, out)),
@@ -319,7 +369,7 @@ impl FileSystem for Mount {
     }
 
     fn status(&self, path: &Path, follows: bool) -> Result<Status> {
-        if let Format::Ext2(_) = self.format {
+        if let Some(Format::Ext2(_)) = self.format() {
             return self.ext2()?.status(path, follows);
         }
         let (size, is_directory) = self.find(path.bytes()).ok_or(Error::Failed)?;
@@ -328,7 +378,7 @@ impl FileSystem for Mount {
     }
 
     fn list(&self, path: &Path, show: &mut dyn FnMut(&Entry) -> bool) -> Result<()> {
-        match self.format {
+        match self.format().ok_or(Error::Failed)? {
             Format::Ext2(_) => self.ext2()?.list(path, show),
             Format::Iso9660 => {
                 let list = |volume: iso::Volume<Source>| {
@@ -446,13 +496,13 @@ impl FileSystem for Mount {
 }
 
 pub fn first_ext2_volume() -> Option<&'static Mount> {
-    mounts().find(|mount| matches!(mount.format, Format::Ext2(_)))
+    mounts().find(|mount| matches!(mount.format(), Some(Format::Ext2(_))))
 }
 
 pub fn log_other_volumes(mut show: impl FnMut(&[u8], Option<u64>)) -> usize {
     let mut count = 0;
-    for mount in mounts().filter(|mount| !matches!(mount.format, Format::Fat)) {
-        let is_ext2 = matches!(mount.format, Format::Ext2(_));
+    for mount in mounts().filter(|mount| !matches!(mount.format(), None | Some(Format::Fat))) {
+        let is_ext2 = matches!(mount.format(), Some(Format::Ext2(_)));
         let (kind, access) = if is_ext2 { ("ext2", "read-write") } else { ("ISO 9660", "read-only") };
         let mut entries = 0;
         let each = |show: &mut dyn FnMut(&Entry)| {
