@@ -1,10 +1,12 @@
 use alloc::format;
+use alloc::string::String;
+use alloc::vec::Vec;
 use core::ffi::c_int;
 use core::fmt::{self, Write};
 use core::ops::Range;
 use core::sync::atomic::Ordering::Relaxed;
 
-use super::super::binds;
+use super::super::binds::{self, Rules};
 use super::kernel::{Text, WaitsIn};
 use super::window::Window;
 use crate::cpu::Registers;
@@ -81,22 +83,33 @@ fn seen(path: &[u8]) -> Text<'_> {
     Text(path.strip_prefix(b"/disk2").filter(|rest| rest.starts_with(b"/")).unwrap_or(path))
 }
 
+fn how(rules: &Rules) -> String {
+    let words = [
+        (true, if rules.is_read_only { "ro" } else { "rw" }),
+        (rules.ignores_set_ids, "nosuid"),
+        (rules.has_no_devices, "nodev"),
+        (rules.runs_nothing, "noexec"),
+        (true, "relatime"),
+    ];
+    words.iter().filter(|(is_shown, _)| *is_shown).map(|(_, word)| *word).collect::<Vec<_>>().join(",")
+}
+
 fn print_mounted(out: &mut impl Write) -> fmt::Result {
     binds::mounted().iter().try_for_each(|mounted| {
-        let how = if mounted.is_read_only { "ro" } else { "rw" };
+        let how = how(&mounted.rules);
         let (source, target) = (seen(mounted.source.bytes()), seen(mounted.to.bytes()));
-        writeln!(out, "{source} {target} {} {how},relatime 0 0", mounted.kind)
+        writeln!(out, "{source} {target} {} {how} 0 0", mounted.kind)
     })
 }
 
 fn print_mounted_with_numbers(out: &mut impl Write) -> fmt::Result {
     const FIRST: usize = 20;
     (FIRST..).zip(binds::mounted()).try_for_each(|(number, mounted)| {
-        let how = if mounted.is_read_only { "ro" } else { "rw" };
+        let (how, volume) = (how(&mounted.rules), if mounted.rules.is_read_only { "ro" } else { "rw" });
         let (source, target) = (seen(mounted.source.bytes()), seen(mounted.to.bytes()));
         let [major, minor] = volumes::number_of(mounted.from.bytes());
-        write!(out, "{number} 15 {major}:{minor} / {target} {how},relatime - ")?;
-        writeln!(out, "{} {source} {how}", mounted.kind)
+        write!(out, "{number} 15 {major}:{minor} / {target} {how} - ")?;
+        writeln!(out, "{} {source} {volume}", mounted.kind)
     })
 }
 

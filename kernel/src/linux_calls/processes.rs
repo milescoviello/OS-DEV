@@ -146,6 +146,8 @@ impl From<NoOutcome> for Errno {
 
 fn wait_for_details(a: &Arguments) -> Result<(), Errno> {
     const EVENTS: c_int = 0xE;
+    const RETURNS: c_int = 1;
+    const BY_DESCRIPTOR: c_int = 3;
     type Details = [c_int; 32];
     if a.int(3) & EVENTS == 0 {
         return Err(EINVAL);
@@ -153,7 +155,12 @@ fn wait_for_details(a: &Arguments) -> Result<(), Errno> {
     if a.has(2) {
         a.can_write::<Details>(2)?;
     }
-    let ended = wait::wait_for_kind(a.process()?, a.int(0), a.int(1), a.int(3))?;
+    let does_not_wait = a.int(0) == BY_DESCRIPTOR && !crate::descriptors::programs::waits(a.int(1));
+    let options = if does_not_wait { a.int(3) | RETURNS } else { a.int(3) };
+    let ended = wait::wait_for_kind(a.process()?, a.int(0), a.int(1), options)?;
+    if ended.is_none() && options != a.int(3) {
+        return Err(EAGAIN);
+    }
     let mut details: Details = [0; 32];
     if let Some(ended) = &ended {
         let found = wait::details(Some(ended));

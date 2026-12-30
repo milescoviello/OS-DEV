@@ -1,14 +1,17 @@
 use std::ffi::CString;
-use std::fs::{File, create_dir_all, metadata, read, read_dir, read_to_string, remove_dir_all, write};
+use std::fs::{
+    File, Permissions, create_dir_all, metadata, read, read_dir, read_to_string, remove_dir_all, set_permissions, write,
+};
 use std::io::Read;
 use std::os::fd::AsRawFd;
-use std::os::unix::fs::{MetadataExt, symlink};
+use std::os::unix::fs::{MetadataExt, PermissionsExt, symlink};
 use std::path::Path;
 
 use crate::linux::Ending::Exit;
 use crate::linux::*;
+use crate::processes::start;
 use crate::report::Report;
-use crate::waits::raw_call;
+use crate::waits::{raw_call, syscall};
 
 const READ_ONLY: usize = 1;
 const CHANGES_FLAGS: usize = 32;
@@ -69,6 +72,49 @@ fn check_directories(report: &mut Report) {
     report.check_eq(mount("/no/such", &to, "", SHOWS_DIRECTORY), Err(ENOENT), "what is not there cannot be shown");
 }
 
+fn check_rules(report: &mut Report) {
+    const MAKE_NODE: i64 = 133;
+    const CHARACTERS: usize = 0o020_666;
+    const NULL: usize = 0x103;
+    const RULES: usize = 2 | 4 | 8;
+    const OTHER: u32 = 2000;
+    let [from, to] = ["from", "to"].map(|name| format!("{PLACE}/{name}"));
+    let [program, node] = ["program", "node"].map(|name| format!("{to}/{name}"));
+    let copy = format!("{from}/program");
+    std::fs::copy(std::env::current_exe().expect("/proc/self/exe"), &copy).expect("a copy");
+    set_permissions(&copy, Permissions::from_mode(0o4755)).expect("chmod");
+    let name = CString::new(format!("{from}/node")).expect("no zero");
+    raw_call(MAKE_NODE, [name.as_ptr().addr(), CHARACTERS, NULL, 0]).expect("mknod");
+    mount(&from, &to, "", SHOWS_DIRECTORY | RULES).expect("mount");
+    report.check_eq(shown_flags(&to) & RULES as u64, 0, "the rules of a directory come with a second call");
+    let ids = |user: u32| Some(format!("{:?}", [OTHER, user, user]));
+    report.check_eq(start(&program, OTHER, false), ids(0), "without them, a marked program runs as its owner");
+    let change = |rules| mount("none", &to, "", SHOWS_DIRECTORY | CHANGES_FLAGS | rules).expect("mount");
+    change(2);
+    report.check_eq(start(&program, OTHER, false), ids(OTHER), "...and with nosuid it does not");
+    report.check(File::open(&node).is_ok(), "a node leads to its device");
+    change(RULES);
+    report.check_eq(error_of(File::open(&node)), Some(13), "...but not with nodev");
+    let refused = std::process::Command::new(&program).status();
+    report.check_eq(error_of(refused), Some(13), "noexec refuses programs");
+    let file = File::open(&program).expect("the program");
+    let map = |protection: usize| {
+        const MAP: i64 = 9;
+        const PRIVATE: usize = 2;
+        // SAFETY: the kernel chooses a free place.
+        let answer = unsafe { syscall(MAP, 0_usize, 4096_usize, protection, PRIVATE, file.as_raw_fd(), 0_usize) };
+        if answer == -1 { last_error() } else { 0 }
+    };
+    let child = in_child(|| i32::from([map(1), map(5)] != [0, 1]));
+    report.check_eq(child.wait(), Exit(0), "...and mappings that can run");
+    report.check_eq(shown_flags(&to) & 0xF, RULES as u64, "statfs shows the rules");
+    let lines = read_to_string("/proc/mounts").expect("/proc/mounts");
+    let line = lines.lines().find(|line| line.split(' ').nth(1) == Some(&to)).unwrap_or_default();
+    report.check(line.contains(" rw,nosuid,nodev,noexec,relatime"), format_args!("so does the list: {line}"));
+    drop(file);
+    unmount(&to).expect("umount2");
+}
+
 fn check_own_mounts(report: &mut Report) {
     const UNSHARE: i64 = 272;
     const NEW_MOUNTS: usize = 0x2_0000;
@@ -124,6 +170,7 @@ pub fn lxmount(_: &[String]) -> i32 {
     );
     check_directories(&mut report);
     check_own_mounts(&mut report);
+    check_rules(&mut report);
     let disks = read_dir("/sys/block").into_iter().flatten().flatten();
     let has_fat = |name: &String| {
         let mut start = [0; 512];

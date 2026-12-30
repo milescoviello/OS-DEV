@@ -315,6 +315,10 @@ pub fn next_records(number: c_int, room: usize) -> Option<Option<alloc::vec::Vec
     on_file(number, |file| file.next_records(room))
 }
 
+pub fn is_deleted(number: c_int) -> bool {
+    on_file(number, |file| crate::files::status(file.path().name().bytes(), true).is_err()).unwrap_or(false)
+}
+
 pub fn memory_size(number: c_int) -> Option<u64> {
     on_memory(number, |file| file.file().info().size)
 }
@@ -331,6 +335,11 @@ pub fn number_on_program_side(number: c_int) -> Option<c_int> {
     inner_number(number)
         .filter(|inner| matches!(sort(number), Some(Sort::Terminal)) && inner % 2 == 1)
         .map(|inner| inner / 2)
+}
+
+pub fn terminal_index(number: c_int) -> Option<usize> {
+    let inner = inner_number(number).filter(|_| matches!(sort(number), Some(Sort::Terminal)))?;
+    usize::try_from(inner / 2).ok()
 }
 
 pub fn terminal_number(number: c_int) -> Option<c_int> {

@@ -136,7 +136,7 @@ pub fn read_parts(a: &Arguments, offset: Option<i64>) -> Result<usize, Errno> {
         });
     }
     move_parts(a, |start, len, before| {
-        user::fill_in_parts(start, len, |out, done| match offset.filter(|&offset| offset >= 0) {
+        user::fill_in_parts(start, len, |out, done| match offset {
             Some(offset) => read_from(number, out, offset.saturating_add((before + done) as i64)),
             None => Ok(transfer::read_part(number, out, before + done == 0)?),
         })
@@ -145,7 +145,7 @@ pub fn read_parts(a: &Arguments, offset: Option<i64>) -> Result<usize, Errno> {
 
 pub fn write_parts(a: &Arguments, offset: Option<i64>) -> Result<usize, Errno> {
     let number = a.int(0);
-    let write_after = |data: &[u8], before: usize| match offset.filter(|&offset| offset >= 0) {
+    let write_after = |data: &[u8], before: usize| match offset {
         Some(offset) => write_at(number, data, offset.saturating_add(before as i64)),
         None => write(number, data),
     };
@@ -162,6 +162,20 @@ pub fn write_parts(a: &Arguments, offset: Option<i64>) -> Result<usize, Errno> {
 
 fn from_the_start(a: &Arguments) -> Result<i64, Errno> {
     Some(a.signed(3)).filter(|&offset| offset >= 0).ok_or(EINVAL)
+}
+
+fn open_process(a: &Arguments) -> Result<c_int, Errno> {
+    if a.int(0) <= 0 || a.word(1) as u32 as u64 & !DO_NOT_WAIT != 0 {
+        return Err(EINVAL);
+    }
+    let number = open_files::open_process(a.int(0)).ok_or(ESRCH)?;
+    set_waits(number, !a.flag(1, DO_NOT_WAIT));
+    Ok(number)
+}
+
+fn offset_if_any(a: &Arguments) -> Result<Option<i64>, Errno> {
+    const WHERE_THE_FILE_IS: i64 = -1;
+    if a.signed(3) == WHERE_THE_FILE_IS { Ok(None) } else { from_the_start(a).map(Some) }
 }
 
 fn check_ways(a: &Arguments) -> Result<(), Errno> {
@@ -432,7 +446,7 @@ fn check_advice(a: &Arguments) -> Result<(), Errno> {
     if open_files::is_pipe(a.int(0)) {
         return Err(ESPIPE);
     }
-    if a.word(3) > LAST_KNOWN { Err(EINVAL) } else { Ok(()) }
+    if a.word(3) > LAST_KNOWN || a.signed(2) < 0 { Err(EINVAL) } else { Ok(()) }
 }
 
 fn send_file(a: &Arguments) -> Result<usize, Errno> {
@@ -661,8 +675,8 @@ calls! {
     memfd_create 319 |a| => new_memory_file(a)?;
     sync_file_range 277 |a| => flush(a)?;
     copy_file_range 326 |a| => copy_file_range(a)?;
-    preadv2 327 |a| => { check_ways(a)?; read_parts(a, Some(a.signed(3)))? };
-    pwritev2 328 |a| => { check_ways(a)?; write_parts(a, Some(a.signed(3)))? };
-    pidfd_open 434 |a| => { if a.int(0) <= 0 { return Err(EINVAL) }; open_files::open_process(a.int(0)).ok_or(ESRCH)? };
+    preadv2 327 |a| => { check_ways(a)?; read_parts(a, offset_if_any(a)?)? };
+    pwritev2 328 |a| => { check_ways(a)?; write_parts(a, offset_if_any(a)?)? };
+    pidfd_open 434 |a| => open_process(a)?;
     close_range 436 |a| => open_files::close_range(a.word(0) as u32, a.word(1) as u32, a.int(2)).ok_or(EINVAL)?;
 }

@@ -124,7 +124,7 @@ fn check_programs(report: &mut Report, parent: i32) {
     report.check_eq(metadata(format!("/proc/{parent}")).map(|of| of.uid()).ok(), Some(0), "/proc shows whose they are");
 }
 
-fn start(program: &str, user: u32, never_gains: bool) -> Option<String> {
+pub fn start(program: &str, user: u32, never_gains: bool) -> Option<String> {
     const NEVER_GAIN: usize = 38;
     let mut command = Command::new(program);
     command.args(["lxusers", "named"]);

@@ -5,13 +5,17 @@ use super::errors::*;
 use super::permissions::check_can;
 use super::status::Status;
 use super::{Arguments, calls, loops, paths};
-use crate::files::{Path, binds, open_path};
+use crate::files::binds::{self, Rules};
+use crate::files::{Path, open_path};
 use crate::memory::frames;
 use crate::processes::capabilities::Capability::Administer;
 use crate::storage::mount::volatile;
 use crate::storage::{self, blocks, mount as volumes};
 
 const READ_ONLY: u64 = 1;
+const IGNORES_SET_IDS: u64 = 2;
+const HAS_NO_DEVICES: u64 = 4;
+const RUNS_NOTHING: u64 = 8;
 const CHANGES_FLAGS: u64 = 32;
 const SHOWS_DIRECTORY: u64 = 4096;
 const MOVES: u64 = 8192;
@@ -28,6 +32,24 @@ const KINDS: [(&[u8], &str); 7] = [
     (b"iso9660", "iso9660"),
     (b"auto", ""),
 ];
+
+fn rules_from(flags: u64) -> Rules {
+    let has = |flag| flags & flag != 0;
+    Rules {
+        is_read_only: has(READ_ONLY),
+        ignores_set_ids: has(IGNORES_SET_IDS),
+        has_no_devices: has(HAS_NO_DEVICES),
+        runs_nothing: has(RUNS_NOTHING),
+    }
+}
+
+pub fn flags_of(rules: Rules) -> u64 {
+    let flag = |is_set, flag| if is_set { flag } else { 0 };
+    flag(rules.is_read_only, READ_ONLY)
+        | flag(rules.ignores_set_ids, IGNORES_SET_IDS)
+        | flag(rules.has_no_devices, HAS_NO_DEVICES)
+        | flag(rules.runs_nothing, RUNS_NOTHING)
+}
 
 fn existing(a: &Arguments, at: usize) -> Result<Path, Errno> {
     let path = paths::without_links(a.path(at)?)?;
@@ -113,13 +135,15 @@ fn mount(a: &Arguments) -> Result<(), Errno> {
     if flags & MOVES != 0 {
         return Err(EINVAL);
     }
-    let is_read_only = flags & READ_ONLY != 0;
+    let mut rules = rules_from(flags);
     if flags & CHANGES_FLAGS != 0 {
-        return binds::set_read_only(target.bytes(), is_read_only).map_err(|_| EINVAL);
+        return binds::set_rules(target.bytes(), rules).map_err(|_| EINVAL);
     }
     let source = if a.has(0) { a.text(0)? } else { b"none".to_vec() };
     let (from, kind) = if flags & SHOWS_DIRECTORY != 0 {
         let from = existing(a, 0)?;
+        // Linux takes the flags for this only in a second call, which `CHANGES_FLAGS` belongs to.
+        rules = binds::rules_of(from.bytes());
         let is_directory = |path: &Path| Status::of_path(path.bytes(), true).is_ok_and(|status| status.is_directory());
         if is_directory(&from) != is_directory(&target) {
             return Err(ENOTDIR);
@@ -128,10 +152,10 @@ fn mount(a: &Arguments) -> Result<(), Errno> {
     } else if a.has(2) && a.text(2)? == b"tmpfs" {
         new_in_memory(a)?
     } else {
-        volume_on(a, &target, is_read_only)?
+        volume_on(a, &target, rules.is_read_only)?
     };
     let shown = Path::new(&[&source]).map_err(|_| ENAMETOOLONG)?;
-    binds::mount(binds::Mounted { from, to: target, source: shown, kind, is_read_only }).map_err(|_| ENOMEM)
+    binds::mount(binds::Mounted { from, to: target, source: shown, kind, rules }).map_err(|_| ENOMEM)
 }
 
 fn unmount(a: &Arguments) -> Result<(), Errno> {

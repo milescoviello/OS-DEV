@@ -23,6 +23,15 @@ fn control(a: &Arguments) -> Result<c_int, Errno> {
     const SECURITY: c_int = 27;
     const AMBIENT_CAPABILITIES: c_int = 47;
     const CLEAR: c_int = 4;
+    const HAS_ONE: c_int = 1;
+    const HOW_TIME_IS_COUNTED: c_int = 13;
+    const COUNT_TIME: c_int = 14;
+    const EXACTLY: u64 = 0;
+    const ENDS_AT_BROKEN_MEMORY: c_int = 34;
+    const AS_THE_SYSTEM_SAYS: c_int = 2;
+    const GUESSES: c_int = 52;
+    const GUESSES_FREELY: c_int = 2;
+    const HELPS_WITH_DISKS: c_int = 58;
     let number = || Some(a.int(1).cast_unsigned()).filter(|&number| number < COUNT).ok_or(EINVAL);
     const SET_NAME: c_int = 15;
     const NAME: c_int = 16;
@@ -56,6 +65,7 @@ fn control(a: &Arguments) -> Result<c_int, Errno> {
         }
         SECURITY => {}
         AMBIENT_CAPABILITIES if a.int(1) == CLEAR => {}
+        AMBIENT_CAPABILITIES if a.int(1) == HAS_ONE && number()? < 41 => return Ok(0),
         SET_CAN_BE_TRACED if a.word(1) <= 1 => process.make_private(a.word(1) == 0),
         // Nothing here counts events for a program, so there is nothing to stop or to go on with.
         STOP_COUNTING_EVENTS | COUNT_EVENTS => {}
@@ -73,6 +83,12 @@ fn control(a: &Arguments) -> Result<c_int, Errno> {
         SET_TIMER_SLACK => task::set_timer_slack_ns(a.word(1)),
         SET_NO_NEW_PRIVILEGES if a.word(1) == 1 => identity::change(process, |identity| identity.never_gains = true),
         SET_TRACER => {}
+        HOW_TIME_IS_COUNTED => return Ok(EXACTLY as c_int),
+        COUNT_TIME if a.word(1) == EXACTLY => {}
+        ENDS_AT_BROKEN_MEMORY => return Ok(AS_THE_SYSTEM_SAYS),
+        // Nothing here keeps the CPU from running ahead with the data of others, and nobody may believe that it does.
+        GUESSES if a.word(1) <= 2 => return Ok(GUESSES_FREELY),
+        HELPS_WITH_DISKS if [1, 2, 3, 4].iter().all(|&at| a.word(at) == 0) => return Ok(0),
         MODE_OF_FILTERS => return Ok(filters::mode_of(task::current()) as c_int),
         SET_FILTERS => filters::restrict_by_option(a)?,
         PASS_CALLS_BACK => filters::pass_back(a)?,

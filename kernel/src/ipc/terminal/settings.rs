@@ -22,6 +22,14 @@ const SHOWS_CONTROL_KEYS: u32 = 0x200;
 const HAS_MORE_KEYS: u32 = 0x8000;
 pub const MODES: u32 = RAISES_SIGNALS | EDITS_LINES | ECHOES;
 
+const CODE_OF_SPEED: u32 = 0o10_017;
+const OTHER_SPEED: u32 = 0o10_000;
+const SPEEDS: [u32; 32] = [
+    0, 50, 75, 110, 134, 150, 200, 300, 600, 1200, 1800, 2400, 4800, 9600, 19_200, 38_400, 0, 57_600, 115_200, 230_400,
+    460_800, 500_000, 576_000, 921_600, 1_000_000, 1_152_000, 1_500_000, 2_000_000, 2_500_000, 3_000_000, 3_500_000,
+    4_000_000,
+];
+
 const NO_KEY: u8 = 0;
 
 #[derive(Clone, Copy)]
@@ -55,6 +63,7 @@ pub struct Settings {
     control: u32,
     local: u32,
     keys: [u8; MOST_KEYS],
+    other_speeds: [u32; 2],
 }
 
 impl Settings {
@@ -64,6 +73,7 @@ impl Settings {
         control: 0x00BF,
         local: 0x8A3B,
         keys: [3, 28, 127, 21, 4, 0, 1, 0, 17, 19, 26, 0, 18, 15, 23, 22, 0, 0, 0],
+        other_speeds: [0; 2],
     };
 
     pub const OF_OWN_PROGRAMS: Self = Self {
@@ -80,7 +90,25 @@ impl Settings {
         let [input, output, control, local] = words;
         let mut keys = [0; MOST_KEYS];
         keys.copy_from_slice(&bytes[FIRST_KEY..]);
-        Self { input, output, control, local, keys }
+        Self { input, output, control, local, keys, other_speeds: [0; 2] }
+    }
+
+    pub fn with_speeds(self, other_speeds: [u32; 2]) -> Self {
+        Self { other_speeds, ..self }
+    }
+
+    /// Of the input and of the output. The flags have a code for the usual ones, and the input's code is zero when it is
+    /// as fast as the output.
+    pub fn speeds(&self) -> [u32; 2] {
+        const INPUT_SHIFT: u32 = 16;
+        let speed = |code: u32, other: u32| match code & CODE_OF_SPEED {
+            OTHER_SPEED => other,
+            code => SPEEDS.get((code & 0xF | (code & OTHER_SPEED) >> 8) as usize).copied().unwrap_or(0),
+        };
+        let [input, output] = self.other_speeds;
+        let output = speed(self.control, output);
+        let code_of_input = self.control >> INPUT_SHIFT;
+        [if code_of_input & CODE_OF_SPEED == 0 { output } else { speed(code_of_input, input) }, output]
     }
 
     pub fn bytes(&self) -> [u8; SIZE] {
