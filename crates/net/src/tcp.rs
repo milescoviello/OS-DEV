@@ -415,7 +415,7 @@ impl Connection {
 
     pub fn has_peer_ended_and_own(&self) -> [bool; 2] {
         let is_over = matches!(self.stage, Stage::Over(_) | Stage::Lingering { .. });
-        [self.receiver.is_finished(), self.sender.has_finished()].map(|has_ended| has_ended || is_over)
+        [self.receiver.has_no_more(), self.sender.has_finished()].map(|has_ended| has_ended || is_over)
     }
 
     fn receive_answer(&mut self, segment: &Segment, now: u64, send: &mut impl FnMut(&Segment)) {

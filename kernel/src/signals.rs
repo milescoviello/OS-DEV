@@ -13,7 +13,7 @@ use core::ffi::c_int;
 use core::sync::atomic::{AtomicU64, Ordering::*};
 
 use crate::lock::Lock;
-use crate::processes::{MOST as MOST_PROCESSES, Process};
+use crate::processes::{MOST as MOST_PROCESSES, Process, identity};
 use crate::task::Task;
 pub use awaited::{Ended, wait_for_any};
 pub use deliver::{
@@ -70,6 +70,7 @@ pub struct Sent {
     pub value: u64,
     /// The number of a process and its user, or of a timer and how often it was too late.
     pub who: u64,
+    pub for_thread: Option<c_int>,
 }
 
 struct Queue {
@@ -125,6 +126,30 @@ impl Signal {
     }
 }
 
+impl Sent {
+    const BY_KERNEL: i32 = 0x80;
+    pub const BY_PROGRAM: i32 = 0;
+    pub const TO_THREAD: i32 = -6;
+    const NOTHING: Self = Self { signal: Signal(0), code: 0, value: 0, who: 0, for_thread: None };
+
+    pub fn by(process: Process, signal: Signal, code: i32) -> Self {
+        let user = identity::of(process).user.real;
+        let who = u64::from(process.id().cast_unsigned()) | u64::from(user) << 32;
+        Self { signal, code, who, ..Self::NOTHING }
+    }
+
+    fn is_counted(&self) -> bool {
+        const FIRST_COUNTED: u8 = 32;
+        self.signal.0 >= FIRST_COUNTED || self.code == timers::FROM_TIMER
+    }
+}
+
+impl From<Signal> for Sent {
+    fn from(signal: Signal) -> Self {
+        Self { signal, code: Self::BY_KERNEL, ..Self::NOTHING }
+    }
+}
+
 impl Action {
     fn is_ignored(&self) -> bool {
         self.handler == IGNORE
@@ -136,9 +161,12 @@ impl Action {
 }
 
 impl Queue {
-    const EMPTY: Self = Self { sent: [Sent { signal: Signal(0), code: 0, value: 0, who: 0 }; MOST_QUEUED], len: 0 };
+    const EMPTY: Self = Self { sent: [Sent::NOTHING; MOST_QUEUED], len: 0 };
 
     fn push(&mut self, sent: Sent) -> bool {
+        if !sent.is_counted() && self.find(sent.signal, sent.for_thread).is_some() {
+            return true;
+        }
         let has_room = self.len < MOST_QUEUED;
         if has_room {
             self.sent[self.len] = sent;
@@ -147,13 +175,35 @@ impl Queue {
         has_room
     }
 
-    fn find(&self, signal: Signal) -> Option<usize> {
-        self.sent[..self.len].iter().position(|sent| sent.signal == signal)
+    fn put_back(&mut self, sent: Sent) {
+        if self.len < MOST_QUEUED {
+            self.sent.copy_within(..self.len, 1);
+            self.sent[0] = sent;
+            self.len += 1;
+        }
     }
 
-    fn remove(&mut self, index: usize) {
+    fn find(&self, signal: Signal, for_thread: Option<c_int>) -> Option<usize> {
+        self.sent[..self.len].iter().position(|sent| (sent.signal, sent.for_thread) == (signal, for_thread))
+    }
+
+    fn forget_thread(&mut self, id: c_int) {
+        let mut kept = 0;
+        for index in 0..self.len {
+            if self.sent[index].for_thread != Some(id) {
+                self.sent[kept] = self.sent[index];
+                kept += 1;
+            }
+        }
+        self.len = kept;
+    }
+
+    fn take(&mut self, signal: Signal, for_thread: Option<c_int>) -> Option<Sent> {
+        let index = self.find(signal, for_thread)?;
+        let sent = self.sent[index];
         self.sent.copy_within(index + 1..self.len, index);
         self.len -= 1;
+        Some(sent)
     }
 }
 
@@ -178,6 +228,10 @@ impl Signals {
 
 fn with<T>(process: Process, run: impl FnOnce(&mut Signals) -> T) -> T {
     run(&mut SIGNALS[process.slot()].lock())
+}
+
+pub fn thread_ends(process: Process) {
+    with(process, |signals| signals.queue.forget_thread(crate::task::id()));
 }
 
 fn action_of(process: Process, signal: Signal) -> Action {

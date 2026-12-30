@@ -101,6 +101,10 @@ pub fn fork_linux(process: Process, caller: &Registers, new: &NewThread, waits: 
     let shares_memory = new.shares_memory();
     let id = fork(process, start, shares_memory, waits, |child, task| {
         task.clear_child_tid = new.place_to_clear();
+        child.0.signal_at_end.store(new.signal_at_end, Relaxed);
+        if new.has_its_starter_as_brother() {
+            child.0.parent.store(process.parent(), Relaxed);
+        }
         let for_parent = new.place_in_parent().filter(|_| shares_memory);
         for place in [new.place_in_child(), for_parent].into_iter().flatten() {
             trace::write_memory(child, place, &task.id.to_ne_bytes(), false);

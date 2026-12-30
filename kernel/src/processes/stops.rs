@@ -3,7 +3,7 @@ use core::sync::atomic::Ordering::*;
 
 use super::wait::{self, Event, Wanted};
 use super::{Process, TASKS_STAY};
-use crate::signals::{self, CHILD};
+use crate::signals;
 use crate::task::{self, Task};
 
 #[repr(u8)]
@@ -67,7 +67,9 @@ impl Process {
         self.0.news.store(news as u8, Release);
         wait::child_changed(self);
         if let Some(parent) = Self::find(self.parent()).filter(|parent| !signals::ignores_stops(*parent)) {
-            signals::send(parent, CHILD);
+            let stopped_by = self.0.stopped_by.load(Acquire);
+            let event = if stopped_by == 0 { Event::GoesOn } else { Event::Stopped(stopped_by) };
+            signals::send(parent, wait::news_of(self, event));
         }
     }
 

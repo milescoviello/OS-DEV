@@ -1,11 +1,10 @@
 use alloc::vec::Vec;
 
 use super::errors::*;
-use super::paths::behind_descriptor;
+use super::paths::{behind_descriptor, path_of_open};
 use super::permissions::check_path;
 use super::status::Status;
 use super::{Arguments, calls};
-use crate::descriptors::programs::path_of;
 use crate::files::open_path::to_link_itself;
 use crate::files::{self, Path};
 use crate::processes::identity::{READ, WRITE};
@@ -18,10 +17,6 @@ fn followed(a: &Arguments) -> Result<Path, Errno> {
 
 fn itself(a: &Arguments) -> Result<Path, Errno> {
     Ok(to_link_itself(&a.path(0)?))
-}
-
-fn opened(a: &Arguments) -> Result<Path, Errno> {
-    path_of(a.int(0)).ok_or(EBADF)
 }
 
 fn name(a: &Arguments) -> Result<Vec<u8>, Errno> {
@@ -108,14 +103,14 @@ fn remove(a: &Arguments, path: &Path) -> Result<(), Errno> {
 calls! {
     setxattr 188 |a| => set(a, &followed(a)?)?;
     lsetxattr 189 |a| => set(a, &itself(a)?)?;
-    fsetxattr 190 |a| => set(a, &opened(a)?)?;
+    fsetxattr 190 |a| => set(a, &path_of_open(a)?)?;
     getxattr 191 |a| => get(a, &followed(a)?)?;
     lgetxattr 192 |a| => get(a, &itself(a)?)?;
-    fgetxattr 193 |a| => get(a, &opened(a)?)?;
+    fgetxattr 193 |a| => get(a, &path_of_open(a)?)?;
     listxattr 194 |a| => list(a, &followed(a)?)?;
     llistxattr 195 |a| => list(a, &itself(a)?)?;
-    flistxattr 196 |a| => list(a, &opened(a)?)?;
+    flistxattr 196 |a| => list(a, &path_of_open(a)?)?;
     removexattr 197 |a| => remove(a, &followed(a)?)?;
     lremovexattr 198 |a| => remove(a, &itself(a)?)?;
-    fremovexattr 199 |a| => remove(a, &opened(a)?)?;
+    fremovexattr 199 |a| => remove(a, &path_of_open(a)?)?;
 }

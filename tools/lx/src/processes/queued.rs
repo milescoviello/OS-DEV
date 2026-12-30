@@ -1,4 +1,4 @@
-use std::ffi::c_int;
+use std::ffi::{c_int, c_void};
 use std::sync::atomic::{AtomicU32, Ordering::SeqCst};
 use std::thread::{sleep, spawn};
 use std::time::Duration;
@@ -7,11 +7,18 @@ use crate::linux::Ending::{Exit, Signal};
 use crate::linux::*;
 use crate::report::Report;
 use crate::signals::*;
-use crate::waits::{raw_call, thread_id};
+use crate::waits::{raw_call, signal_thread, thread_id};
 
 const TERM: i32 = 15;
 const CHILD: i32 = 17;
 const QUEUED: i32 = 40;
+const CONTINUE: i32 = 18;
+const STOP: i32 = 19;
+
+const EXITED: i32 = 1;
+const KILLED: i32 = 2;
+const STOPPED: i32 = 5;
+const GOES_ON: i32 = 6;
 
 const WAIT: i64 = 128;
 const SEND: i64 = 129;
@@ -83,11 +90,79 @@ fn check_values(report: &mut Report) {
 
 fn check_child(report: &mut Report) {
     block(CHILD, true);
+    let news = || wait_for(bit(CHILD), Duration::from_secs(5)).map(|(_, info)| (info[2], info[4], info[6]));
     let child = in_child(|| 3);
-    let found = wait_for(bit(CHILD), Duration::from_secs(5)).map(|(signal, info)| (signal, info[4]));
-    report.check_eq(found, Ok((CHILD, child.id())), "a child that ends tells who it is");
+    report.check_eq(news(), Ok((EXITED, child.id(), 3)), "a child that ends tells who it is and how it ended");
     report.check_eq(child.wait(), Exit(3), "...and can still be waited for");
+    let child = in_child(|| {
+        sleep(Duration::from_secs(20));
+        1
+    });
+    child.signal(STOP).expect("kill");
+    report.check_eq(news(), Ok((STOPPED, child.id(), STOP)), "one that stops tells it too");
+    child.signal(CONTINUE).expect("kill");
+    report.check_eq(news(), Ok((GOES_ON, child.id(), CONTINUE)), "...and that it goes on");
+    child.signal(TERM).expect("kill");
+    report.check_eq(news(), Ok((KILLED, child.id(), TERM)), "...and which signal ended it");
+    child.wait();
     block(CHILD, false);
+}
+
+fn check_senders(report: &mut Report) {
+    const BY_PROGRAM: i32 = 0;
+    const TO_THREAD: i32 = -6;
+    let own = std::process::id() as i32;
+    let take = |signal| wait_for(bit(signal), SHORT).map(|(_, info)| (info[2], info[4]));
+    [USR2, QUEUED].iter().for_each(|&signal| block(signal, true));
+    Child(own).signal(USR2).expect("kill");
+    signal_thread(thread_id(), USR2).expect("tgkill");
+    let mut both = [take(USR2), take(USR2)];
+    both.sort();
+    report.check_eq(both, [Ok((TO_THREAD, own)), Ok((BY_PROGRAM, own))], "a signal says who sent it, and how");
+    (0..3).for_each(|_| _ = Child(own).signal(QUEUED).expect("kill"));
+    let count = (0..4).filter(|_| take(QUEUED).is_ok()).count();
+    report.check_eq(count, 3, "each one of a real-time signal arrives");
+    [USR2, QUEUED].iter().for_each(|&signal| block(signal, false));
+}
+
+fn check_cancelled(report: &mut Report) {
+    const CANCELLED: isize = -1;
+    let (mut thread, mut result) = (0, std::ptr::null_mut());
+    // SAFETY: the thread runs a function that takes nothing, and is joined before this one returns.
+    let answers = unsafe {
+        let started = pthread_create(&mut thread, std::ptr::null(), pause, std::ptr::null_mut());
+        sleep(SHORT);
+        [started, pthread_cancel(thread), pthread_join(thread, &mut result)]
+    };
+    report.check_eq((answers, result.addr() as isize), ([0; 3], CANCELLED), "a thread that waits can be cancelled");
+}
+
+fn check_own_signal_at_end(report: &mut Report) {
+    const CLONE: i64 = 56;
+    const WAIT_FOR_CHILD: i64 = 61;
+    const ALL: usize = 0x4000_0000;
+    block(USR2, true);
+    let id = raw_call(CLONE, [USR2 as usize, 0, 0, 0]).expect("clone");
+    if id == 0 {
+        leave(4);
+    }
+    let news = wait_for(bit(USR2), Duration::from_secs(5)).map(|(_, info)| (info[2], info[4], info[6]));
+    report.check_eq(news, Ok((EXITED, id, 4)), "a child can tell its end with a signal of its own");
+    let wait = |options| raw_call(WAIT_FOR_CHILD, [id as usize, 0, options, 0]);
+    report.check_eq([wait(0), wait(ALL)], [Err(ECHILD), Ok(id)], "...and is waited for only by those who say so");
+    block(USR2, false);
+}
+
+unsafe extern "C" {
+    fn pthread_create(
+        thread: *mut usize,
+        attributes: *const c_void,
+        run: unsafe extern "C" fn() -> c_int,
+        argument: *mut c_void,
+    ) -> c_int;
+    fn pause() -> c_int;
+    fn pthread_cancel(thread: usize) -> c_int;
+    fn pthread_join(thread: usize, result: *mut *mut c_void) -> c_int;
 }
 
 static TIMES: AtomicU32 = AtomicU32::new(0);
@@ -149,6 +224,9 @@ pub fn lxqueued(_: &[String]) -> i32 {
     check_held_back(&mut report);
     check_values(&mut report);
     check_child(&mut report);
+    check_senders(&mut report);
+    check_cancelled(&mut report);
+    check_own_signal_at_end(&mut report);
     check_timers(&mut report);
     report.finish()
 }

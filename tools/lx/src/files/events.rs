@@ -109,6 +109,32 @@ fn check_speed(report: &mut Report) {
     report.check(of_timer < SOON, format_args!("...and a timer {of_timer:?} after its time"));
 }
 
+fn next_event(watch: &Watch) -> Option<(u32, u32)> {
+    const WAIT: i64 = 232;
+    let mut event = [0_u32; 3];
+    let count = raw_call(WAIT, [watch.file() as usize, event.as_mut_ptr().addr(), 1, 0]).expect("epoll_wait");
+    (count == 1).then_some((event[0], event[1]))
+}
+
+fn check_turns(report: &mut Report) {
+    const ENDED_BY_PEER: u32 = 0x2000;
+    let watch = Watch::new().expect("epoll_create1");
+    let pipes: Vec<_> = (0..3).map(|_| pipe().expect("a pipe")).collect();
+    for (id, (reader, writer)) in pipes.iter().enumerate() {
+        watch.add(reader.as_raw_fd(), POLL_IN, id as u64).expect("EPOLL_CTL_ADD");
+        (&*writer).write_all(b"x").expect("write");
+    }
+    let mut seen: Vec<_> = (0..3).filter_map(|_| next_event(&watch)).map(|(_, id)| id).collect();
+    seen.sort();
+    report.check_eq(seen, vec![0, 1, 2], "who takes one event at a time hears of every file");
+    let listener = TcpListener::bind("127.0.0.1:0").expect("a server");
+    let client = TcpStream::connect(listener.local_addr().expect("its address")).expect("connect");
+    let watch = Watch::new().expect("epoll_create1");
+    watch.add(client.as_raw_fd(), ENDED_BY_PEER, 9).expect("EPOLL_CTL_ADD");
+    client.shutdown(std::net::Shutdown::Read).expect("shutdown");
+    report.check_eq(next_event(&watch), Some((ENDED_BY_PEER, 9)), "a connection that takes nothing any more says so");
+}
+
 fn check_timers(report: &mut Report) {
     let timer = new_timer();
     report.check_eq(number_from(&timer), Err(11), "a timer that nobody set has nothing to read");
@@ -188,6 +214,9 @@ fn check_sets(report: &mut Report) {
     let found = (outer.wait(Some(5000)).len(), state_of(inner.file(), POLL_IN, 0));
     report.check_eq(found, (1, POLL_IN), "...and ready when something in it is");
     report.check_eq(inner.add(outer.file(), POLL_IN, 0), Err(ELOOP), "a set cannot hold itself through another");
+    let sets: Vec<_> = (0..20).map(|_| Watch::new().expect("epoll_create1")).collect();
+    let refused = sets.windows(2).position(|pair| pair[0].add(pair[1].file(), POLL_IN, 0).is_err());
+    report.check_eq(refused, Some(4), "at most five sets lie in each other, also when the outer ones come first");
     report.check_eq(inner.add(inner.file(), POLL_IN, 0), Err(EINVAL), "...or directly");
     let file = File::open("/proc/self/exe").expect("the program");
     report.check_eq(inner.add(file.as_raw_fd(), POLL_IN, 0), Err(EPERM), "a regular file cannot be watched");
@@ -246,6 +275,7 @@ pub fn lxevents(_: &[String]) -> i32 {
     let mut report = Report::new("LXEVENTS");
     check_speed(&mut report);
     check_timers(&mut report);
+    check_turns(&mut report);
     check_counters(&mut report);
     check_sets(&mut report);
     check_ends(&mut report);

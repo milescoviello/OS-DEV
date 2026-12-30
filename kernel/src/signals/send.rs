@@ -18,13 +18,25 @@ pub enum Outcome {
 }
 
 /// The tracer sees every signal, also one that the program ignores, and decides what becomes of it.
-fn leave_to_tracer(process: Process, signal: Signal) -> bool {
-    if signal == KILL || !process.is_traced() {
+fn leave_to_tracer(process: Process, sent: Sent) -> bool {
+    if sent.signal == KILL || !process.is_traced() {
         return false;
     }
-    pending(process).fetch_or(signal.bit(), AcqRel);
-    wake_threads(process, signal);
+    keep(process, pending(process), sent);
+    wake_threads(process, sent.signal);
     true
+}
+
+/// With a full queue Linux loses the details and not the signal, unless each single one counts.
+fn keep(process: Process, set: &AtomicU64, sent: Sent) -> bool {
+    with(process, |signals| {
+        let is_known = sent.code == Sent::BY_KERNEL || signals.queue.push(sent);
+        let is_kept = is_known || !sent.is_counted() || sent.code == Sent::BY_PROGRAM;
+        if is_kept {
+            set.fetch_or(sent.signal.bit(), AcqRel);
+        }
+        is_kept
+    })
 }
 
 /// Those that read signals from a file, which blocked signals do not wake.
@@ -61,11 +73,6 @@ fn is_held_back(process: Process, signal: Signal) -> bool {
     process.is_linux() && !signal.is_in(NEVER_BLOCKED) && process.with_tasks(is_blocked)
 }
 
-fn hold_back(process: Process, signal: Signal) {
-    pending(process).fetch_or(signal.bit(), AcqRel);
-    wake_threads(process, signal);
-}
-
 /// The caller keeps the task from being freed.
 pub fn mark_for(task: &Task, signal: Signal) {
     pending_of(task).fetch_or(signal.bit(), AcqRel);
@@ -80,8 +87,9 @@ pub fn send_to_own_thread(signal: Signal) {
     }
 }
 
-fn stop_or_continue(process: Process, signal: Signal, note: &str) -> bool {
-    if leave_to_tracer(process, signal) {
+fn stop_or_continue(process: Process, sent: Sent, note: &str) -> bool {
+    let signal = sent.signal;
+    if leave_to_tracer(process, sent) {
         return true;
     }
     if signal == CONTINUE {
@@ -109,35 +117,40 @@ pub fn refuse_behind(process: Process, signal: Signal) -> Option<Refusal> {
     Some(Refusal::StopsFirst)
 }
 
-pub fn send(process: Process, signal: Signal) {
-    if stop_or_continue(process, signal, "")
-        || !with(process, |signals| signals.is_wanted(signal)) && !is_held_back(process, signal)
-    {
-        return;
+pub fn send(process: Process, sent: impl Into<Sent>) {
+    let sent = sent.into();
+    let is_wanted = || with(process, |signals| signals.is_wanted(sent.signal));
+    if !stop_or_continue(process, sent, "") && (is_wanted() || is_held_back(process, sent.signal)) {
+        keep_and_wake(process, sent);
     }
-    pending(process).fetch_or(signal.bit(), AcqRel);
-    process.wake();
-    wake_threads(process, signal);
+}
+
+fn keep_and_wake(process: Process, sent: Sent) -> bool {
+    let is_kept = keep(process, pending(process), sent);
+    if is_kept {
+        process.wake();
+        wake_threads(process, sent.signal);
+    }
+    is_kept
 }
 
 /// A signal that the process neither handles nor ignores does what it does by default.
-pub fn send_or_end(process: Process, signal: Signal) {
-    if leave_to_tracer(process, signal) {
+pub fn send_or_end(process: Process, sent: impl Into<Sent>) {
+    let sent = sent.into();
+    let signal = sent.signal;
+    if leave_to_tracer(process, sent) {
         return;
     }
     let is_wanted = || with(process, |signals| signals.is_wanted(signal));
     if signal.ends(process) && !is_wanted() && !is_held_back(process, signal) {
         process.kill_by(signal.number());
     } else {
-        send(process, signal);
+        send(process, sent);
     }
 }
 
 pub fn send_with_value(process: Process, sent: Sent) -> Option<()> {
-    if process.is_traced() {
-        with(process, |signals| signals.queue.push(sent)).then_some(())?;
-    }
-    if stop_or_continue(process, sent.signal, " (queued)") {
+    if stop_or_continue(process, sent, " (queued)") {
         return Some(());
     }
     let is_held_back = is_held_back(process, sent.signal);
@@ -145,22 +158,12 @@ pub fn send_with_value(process: Process, sent: Sent) -> Option<()> {
         process.kill_by(sent.signal.number());
         return Some(());
     }
-    let is_taken = with(process, |signals| match signals.action(sent.signal).handler {
-        0 if !is_held_back => sent.signal.is_in(signals.for_descriptor),
-        _ => signals.queue.push(sent),
-    });
-    if !is_taken {
-        return None;
-    }
-    pending(process).fetch_or(sent.signal.bit(), AcqRel);
-    process.wake();
-    wake_threads(process, sent.signal);
-    Some(())
+    let is_wanted = is_held_back || with(process, |signals| signals.is_wanted(sent.signal));
+    (!is_wanted || keep_and_wake(process, sent)).then_some(())
 }
 
 pub fn send_to_thread_with_value(process: Process, thread: c_int, sent: Sent) -> Option<()> {
-    with(process, |signals| signals.queue.push(sent)).then_some(())?;
-    raise_for_task(process, thread, sent.signal).map(|_| ())
+    raise_for_task(process, thread, sent).map(|_| ())
 }
 
 fn act_by_default(process: Process, signal: Signal, is_own: bool) -> Outcome {
@@ -174,19 +177,18 @@ fn act_by_default(process: Process, signal: Signal, is_own: bool) -> Outcome {
     }
 }
 
-pub fn raise(process: Process, signal: Signal) -> Outcome {
-    if stop_or_continue(process, signal, "") {
+pub fn raise(process: Process, sent: impl Into<Sent>) -> Outcome {
+    let sent = sent.into();
+    let signal = sent.signal;
+    if stop_or_continue(process, sent, "") {
         return Outcome::Done;
     }
     let action = action_of(process, signal);
-    if action.is_handled() {
-        send(process, signal);
-    }
-    if action.handler != 0 {
+    if action.is_handled() || is_held_back(process, signal) {
+        keep_and_wake(process, sent);
         return Outcome::Done;
     }
-    if is_held_back(process, signal) {
-        hold_back(process, signal);
+    if action.is_ignored() {
         return Outcome::Done;
     }
     act_by_default(process, signal, Some(process) == Process::current())
@@ -203,36 +205,38 @@ fn others() -> impl Iterator<Item = Process> {
         .filter(move |&process| !process.is_zombie() && Some(process) != own && process.id() != FIRST_PROCESS)
 }
 
-fn raise_in_group(group: c_int, signal: Signal) -> Option<Outcome> {
+fn raise_in_group(group: c_int, sent: Sent) -> Option<Outcome> {
     let own = Process::current();
     let mut has_any = false;
     for process in in_group(group) {
         has_any = true;
         if Some(process) != own {
-            raise(process, signal);
+            raise(process, sent);
         }
     }
-    let of_own = own.filter(|own| !own.has_ended() && own.group() == group).map(|own| raise(own, signal));
+    let of_own = own.filter(|own| !own.has_ended() && own.group() == group).map(|own| raise(own, sent));
     has_any.then(|| if of_own == Some(Outcome::EndsTheCaller) { Outcome::EndsTheCaller } else { Outcome::Done })
 }
 
-fn raise_everywhere(signal: Signal) -> Option<Outcome> {
+fn raise_everywhere(sent: Sent) -> Option<Outcome> {
     others().fold(None, |_, process| {
-        raise(process, signal);
+        raise(process, sent);
         Some(Outcome::Done)
     })
 }
 
-fn raise_for_task(process: Process, id: c_int, signal: Signal) -> Option<Outcome> {
+fn raise_for_task(process: Process, id: c_int, sent: Sent) -> Option<Outcome> {
+    let signal = sent.signal;
+    let for_task = Sent { for_thread: Some(id), ..sent };
     if process.is_traced() && signal != KILL {
-        let mark = |found: &Task| pending_of(found).fetch_or(signal.bit(), AcqRel);
+        let mark = |found: &Task| keep(process, pending_of(found), for_task);
         process.with_tasks(|tasks| tasks.filter(|task| task.id == id).map(mark).last())?;
         wake_threads(process, signal);
         return Some(Outcome::Done);
     }
     if signal.stops_the_process() || signal == CONTINUE {
         (process.with_tasks(|tasks| tasks.filter(|task| task.id == id).count()) > 0).then_some(())?;
-        return Some(raise(process, signal));
+        return Some(raise(process, sent));
     }
     let action = action_of(process, signal);
     let (is_own, waits) = process.with_tasks(|tasks| {
@@ -241,7 +245,7 @@ fn raise_for_task(process: Process, id: c_int, signal: Signal) -> Option<Outcome
         let task = core::ptr::from_ref(found).cast_mut();
         let waits = process.is_linux() && signal != KILL && signal.is_in(found.sig_blocked);
         if action.is_handled() || waits {
-            pending_of(found).fetch_or(signal.bit(), AcqRel);
+            keep(process, pending_of(found), for_task).then_some(())?;
             READERS.lock().wake();
             // SAFETY: the task stays.
             unsafe { task::wake(task) };
@@ -286,7 +290,7 @@ pub fn read_for_descriptor(process: Process, out: &mut [u8]) -> Option<usize> {
     (out.len() >= SMALLEST).then_some(())?;
     let signal = loop {
         if let Some(signal) = first_for_descriptor(process)
-            && pending(process).fetch_and(!signal.bit(), AcqRel) & signal.bit() != 0
+            && deliver::take(process, own_task()?, signal).is_some()
         {
             break signal;
         }
@@ -306,7 +310,7 @@ pub fn read_for_descriptor(process: Process, out: &mut [u8]) -> Option<usize> {
 pub fn sigqueue(id: c_int, number: c_int, value: u64) -> c_int {
     const SENT_WITH_VALUE: i32 = -1;
     let (Some(process), Some(signal)) = (Process::find_or_current(id), Signal::new(number)) else { return -1 };
-    let sent = Sent { signal, code: SENT_WITH_VALUE, value, who: 0 };
+    let sent = Sent { signal, code: SENT_WITH_VALUE, value, who: 0, for_thread: None };
     if send_with_value(process, sent).is_some() { 0 } else { -1 }
 }
 
@@ -316,12 +320,13 @@ pub fn signalfd(wanted: u32) -> c_long {
     0
 }
 
-pub fn raise_for(id: c_int, signal: Signal) -> Option<Outcome> {
+pub fn raise_for(id: c_int, sent: impl Into<Sent>) -> Option<Outcome> {
+    let sent = sent.into();
     match id {
-        1.. => Process::find(id).map(|process| raise(process, signal)),
-        0 => raise_in_group(Process::current().map_or(0, Process::group), signal),
-        -1 => raise_everywhere(signal),
-        _ => raise_in_group(id.wrapping_neg(), signal),
+        1.. => Process::find(id).map(|process| raise(process, sent)),
+        0 => raise_in_group(Process::current().map_or(0, Process::group), sent),
+        -1 => raise_everywhere(sent),
+        _ => raise_in_group(id.wrapping_neg(), sent),
     }
 }
 
@@ -342,6 +347,6 @@ pub fn is_thread(process: c_int, thread: c_int) -> bool {
     Process::find_or_current(process.max(0)).is_some_and(is_it)
 }
 
-pub fn raise_for_thread(process: c_int, thread: c_int, signal: Signal) -> Option<Outcome> {
-    raise_for_task(Process::find_or_current(process.max(0))?, thread, signal)
+pub fn raise_for_thread(process: c_int, thread: c_int, sent: Sent) -> Option<Outcome> {
+    raise_for_task(Process::find_or_current(process.max(0))?, thread, sent)
 }

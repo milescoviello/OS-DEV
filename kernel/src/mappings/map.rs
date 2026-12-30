@@ -112,11 +112,28 @@ pub fn map_huge_zeros(process: Process, len: u64) -> Option<u64> {
     space(process).map(process, At::Anywhere { align: HUGE_PAGE }, len, Content::HugeZeros, |_| {})
 }
 
-pub fn map_file(process: Process, at: At, path: Arc<OpenPath>, len: u64, offset: u64, is_shared: bool) -> Option<u64> {
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub enum Sharing {
+    Private,
+    ToRead,
+    ToWrite,
+}
+
+impl Sharing {
+    fn apply(self, mapping: &mut Mapping) {
+        (mapping.is_shared, mapping.may_be_written) = (self != Self::Private, self != Self::ToRead);
+        if self == Self::ToRead {
+            mapping.access &= !WRITE;
+        }
+    }
+}
+
+pub fn map_file(process: Process, at: At, path: Arc<OpenPath>, len: u64, offset: u64, sharing: Sharing) -> Option<u64> {
     let len = whole_pages(len).filter(|_| offset.is_multiple_of(PAGE))?;
+    let is_shared = sharing != Sharing::Private;
     let pages = if is_shared { Some(SharedPages::to_write(&path)?) } else { SharedPages::to_read(&path) };
     let content = Content::File { path, offset, filled: None, pages, _runs: None };
-    space(process).map(process, at, len, content, |mapping| mapping.is_shared = is_shared)
+    space(process).map(process, at, len, content, |mapping| sharing.apply(mapping))
 }
 
 /// The file gets its memory now, so that a program with a mapping never faults for want of it.
@@ -127,13 +144,14 @@ pub fn map_memory_file(
     len: u64,
     offset: u64,
     access: u8,
-    is_shared: bool,
+    sharing: Sharing,
 ) -> Option<u64> {
     let len = whole_pages(len).filter(|_| offset.is_multiple_of(PAGE))?;
     file.reserve(offset.checked_add(len)?)?;
     let content = Content::MemoryFile { file: Shared::new(file), offset };
     space(process).map(process, at, len, content, |mapping| {
-        (mapping.access, mapping.is_shared) = (access | READ, is_shared);
+        mapping.access = access | READ;
+        sharing.apply(mapping);
     })
 }
 

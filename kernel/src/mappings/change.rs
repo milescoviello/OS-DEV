@@ -26,8 +26,10 @@ fn aligned_range(call: &str, start: u64, len: u64) -> Option<Range<u64>> {
 pub fn protect(process: Process, start: u64, len: u64, access: u8) -> Option<()> {
     let range = aligned_range("mprotect", start, len)?;
     let mut space = space(process);
-    let is_free = !space.ranges.within(&range).iter().any(|mapping| mapping.is_sealed) && !space.cuts_huge(&range);
-    (is_free && (space.ranges.is_covered(&range) || range.end <= Layout::of(process).area.end)).then_some(())?;
+    let refuses = |mapping: &Mapping| mapping.is_sealed || access & WRITE != 0 && !mapping.may_be_written;
+    let is_free = !space.ranges.within(&range).iter().any(refuses) && !space.cuts_huge(&range);
+    let is_known = || !process.is_linux() && range.end <= Layout::of(process).area.end;
+    (is_free && (space.ranges.is_covered(&range) || is_known())).then_some(())?;
     space.ranges.split_around(&range).ok()?;
     split_huge_at_ends(process, &range)?;
     space.ranges.within_mut(&range).iter_mut().for_each(|mapping| mapping.access = access);
@@ -52,6 +54,7 @@ pub fn lock(process: Process, start: u64, len: u64, is_locked: bool) -> Option<(
     let range = pages_around(start, len)?;
     let limit = limits::get(process, Limit::LockedMemory);
     let mut space = space(process);
+    space.ranges.is_covered(&range).then_some(())?;
     if is_locked {
         let is_new = |mapping: &&Mapping| !mapping.is_locked;
         let before: u64 = space.ranges.all().iter().filter(|mapping| mapping.is_locked).map(Mapping::len).sum();
@@ -286,7 +289,8 @@ impl Space {
         self.ranges.split_around(old).ok()?;
         let mapping = self.ranges.find(old.start)?.clone();
         let new = self.map(process, to, new_len, mapping.content, |new| {
-            (new.access, new.is_shared) = (mapping.access, mapping.is_shared);
+            (new.access, new.is_shared, new.may_be_written) =
+                (mapping.access, mapping.is_shared, mapping.may_be_written);
         })?;
         if move_pages(process, old.clone(), new).is_none() {
             // There was room for the pages before, so they can all go back.

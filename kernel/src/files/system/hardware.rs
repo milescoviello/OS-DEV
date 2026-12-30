@@ -27,7 +27,11 @@ const GRAPHICS_DIRECTORIES: [&[u8]; 7] = [
 
 pub const RELEASE_LINE: &str = "6.1.0-osdev\n";
 
-const SETTINGS: [(&[u8], &str); 9] = [
+const SETTINGS: [(&[u8], &str); 13] = [
+    (b"/proc/sys/kernel/tainted", "0\n"),
+    (b"/proc/sys/fs/inotify/max_queued_events", "16384\n"),
+    (b"/proc/sys/fs/inotify/max_user_instances", "1024\n"),
+    (b"/proc/sys/fs/inotify/max_user_watches", "65536\n"),
     (b"/proc/sys/vm/overcommit_memory", "0\n"),
     (b"/proc/sys/vm/overcommit_ratio", "50\n"),
     (b"/proc/sys/vm/mmap_min_addr", "65536\n"),

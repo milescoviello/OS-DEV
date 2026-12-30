@@ -3,7 +3,7 @@ use alloc::sync::Arc;
 use core::ffi::{c_int, c_long};
 
 pub use super::change::{NotResized, Where};
-pub use super::map::{ANYWHERE, At};
+pub use super::map::{ANYWHERE, At, Sharing};
 use super::write_back::Tables;
 use super::*;
 use crate::descriptors::{
@@ -76,7 +76,8 @@ fn advise_other(process: Process, other: c_int, start: u64, len: u64, advice: c_
 }
 
 pub fn map_file(process: Process, path: &[u8], len: u64, is_shared: bool) -> Option<u64> {
-    map_file_at(process, Arc::new(OpenPath::new(path)?), ANYWHERE, len, 0, is_shared)
+    let sharing = if is_shared { Sharing::ToWrite } else { Sharing::Private };
+    map_file_at(process, Arc::new(OpenPath::new(path)?), ANYWHERE, len, 0, sharing)
 }
 
 pub fn map_file_at(
@@ -85,9 +86,9 @@ pub fn map_file_at(
     at: At,
     len: u64,
     offset: u64,
-    is_shared: bool,
+    sharing: Sharing,
 ) -> Option<u64> {
-    map::map_file(process, at, path, len, offset, is_shared)
+    map::map_file(process, at, path, len, offset, sharing)
 }
 
 pub fn aslr_base(id: c_int) -> u64 {
@@ -104,6 +105,23 @@ pub fn ringbuf(len: u64) -> u64 {
 
 pub fn mseal(start: u64, len: u64) -> c_int {
     counted(own(|process| change::seal(process, start, len).map(|count| count as u64)))
+}
+
+pub fn is_mapped(start: u64, len: u64) -> bool {
+    let is_covered = |process: Process| Some(space(process).ranges.is_covered(&pages_around(start, len)?));
+    Process::current().and_then(is_covered).unwrap_or(false)
+}
+
+pub fn may_be_written(start: u64, len: u64) -> bool {
+    let may_be = |process: Process| {
+        let range = pages_around(start, len)?;
+        Some(space(process).ranges.within(&range).iter().all(|mapping| mapping.may_be_written))
+    };
+    Process::current().and_then(may_be).unwrap_or(false)
+}
+
+pub fn locked_bytes(process: Process) -> u64 {
+    space(process).ranges.all().iter().filter(|mapping| mapping.is_locked).map(Mapping::len).sum()
 }
 
 pub fn mlock(start: u64, len: u64) -> c_int {
@@ -154,11 +172,11 @@ pub fn map_memory_file(
     len: u64,
     offset: u64,
     protection: c_int,
-    is_shared: bool,
+    sharing: Sharing,
 ) -> Option<u64> {
     own(|process| {
         let file = memory_file_of(process, number)?;
-        map::map_memory_file(process, at, file.file(), len, offset, access(protection), is_shared)
+        map::map_memory_file(process, at, file.file(), len, offset, access(protection), sharing)
     })
 }
 

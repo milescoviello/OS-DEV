@@ -5,7 +5,7 @@ use super::usage::Used;
 use super::{MOST, Process, Stage, end, threads, tracees};
 use crate::descriptors;
 use crate::lock::{Lock, with_interrupts};
-use crate::signals::{self, CHILD, CONTINUE};
+use crate::signals::{self, CHILD, CONTINUE, Sent, Signal};
 use crate::task::{self, Task};
 use crate::timer;
 use crate::wait::Waiters;
@@ -23,8 +23,16 @@ pub enum Who {
     Group(c_int),
 }
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub enum Kind {
+    Usual,
+    Clones,
+    All,
+}
+
 pub struct Wanted {
     pub who: Who,
+    pub kind: Kind,
     pub can_wait: bool,
     pub stays: bool,
     pub sees_ends: bool,
@@ -62,9 +70,27 @@ impl Who {
     }
 }
 
+impl Kind {
+    pub fn of(options: c_int) -> Self {
+        const ALL: c_int = 0x4000_0000;
+        const CLONES: c_int = c_int::MIN;
+        match options {
+            _ if options & ALL != 0 => Self::All,
+            _ if options & CLONES != 0 => Self::Clones,
+            _ => Self::Usual,
+        }
+    }
+}
+
 impl Wanted {
+    fn is(&self, child: Process) -> bool {
+        let is_clone = child.0.signal_at_end.load(Relaxed) != CHILD.number();
+        self.who.is(child) && (self.kind == Kind::All || is_clone == (self.kind == Kind::Clones))
+    }
+
     pub const END_OF_ANY: Self = Self {
         who: Who::Any,
+        kind: Kind::Usual,
         can_wait: true,
         stays: false,
         sees_ends: true,
@@ -170,8 +196,8 @@ pub fn leave_result(process: Process) {
     tracees::process_ends(process, event_of_end(process).status());
     let parent = parent_of(process);
     // Whoever takes the result knows that the signal has come before it.
-    if let Some(parent) = parent {
-        signals::send(parent, CHILD);
+    if let Some((parent, signal)) = parent.zip(Signal::new(process.0.signal_at_end.load(Relaxed))) {
+        signals::send_or_end(parent, Sent { signal, ..news_of(process, event_of_end(process)) });
     }
     {
         let mut waiting = WAITING.lock();
@@ -191,7 +217,7 @@ fn look(process: Process, wanted: &Wanted) -> Found {
         Some(None) => Found::Running,
         None => Found::Nobody,
     };
-    for child in process.children().filter(|&child| wanted.who.is(child)) {
+    for child in process.children().filter(|&child| wanted.is(child)) {
         if let Some(event) = child.take_news(wanted).filter(|_| !child.has_ended()) {
             return Found::Outcome(Outcome { id: child.id(), event, used: child.used() });
         }
@@ -226,7 +252,7 @@ fn is_ending(child: Process) -> bool {
 
 pub fn wait(process: Process, wanted: &Wanted) -> Result<Option<Outcome>, NoOutcome> {
     // The signal of these has come already, and it says that there is a result.
-    let is_leaving = || process.children().any(|child| wanted.who.is(child) && child.is_at(Stage::Leaving));
+    let is_leaving = || process.children().any(|child| wanted.is(child) && child.is_at(Stage::Leaving));
     loop {
         for child in process.children() {
             end::clean(child);
@@ -265,6 +291,7 @@ pub fn wait_for_kind(process: Process, kind: c_int, id: c_int, options: c_int) -
     let sees = |option| options & option != 0;
     let wanted = Wanted {
         who,
+        kind: Kind::of(options),
         can_wait: !sees(RETURNS),
         stays: sees(STAYS),
         sees_ends: sees(ENDS),
@@ -273,6 +300,11 @@ pub fn wait_for_kind(process: Process, kind: c_int, id: c_int, options: c_int) -
         sees_traps: sees(STOPS),
     };
     wait(process, &wanted)
+}
+
+pub fn news_of(child: Process, event: Event) -> Sent {
+    let found = details(Some(&Outcome { id: child.id(), event, used: Used::default() }));
+    Sent { value: u64::from(found.si_status.cast_unsigned()), ..Sent::by(child, CHILD, found.si_code) }
 }
 
 pub fn details(result: Option<&Outcome>) -> siginfo {

@@ -218,6 +218,7 @@ pub fn become_main(process: Process) {
 }
 
 fn let_go(process: Process) {
+    signals::thread_ends(process);
     let own = running();
     held_locks::release(process, own.id, own.robust);
     if own.clear_child_tid != 0 {
@@ -295,11 +296,17 @@ pub struct NewThread {
     pub id_for_child: u64,
     pub thread_pointer: u64,
     pub descriptor_for_parent: u64,
+    pub signal_at_end: i32,
 }
 
 pub const SHARE_MEMORY: u64 = 0x100;
 
 impl NewThread {
+    pub fn has_its_starter_as_brother(&self) -> bool {
+        const SAME_PARENT: u64 = 0x8000;
+        self.has(SAME_PARENT)
+    }
+
     fn has(&self, flag: u64) -> bool {
         self.flags & flag != 0
     }

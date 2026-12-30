@@ -4,7 +4,7 @@ use core::sync::atomic::Ordering::*;
 use super::identity::{self, Identity};
 use super::load::{self, File, Loaded};
 use super::names::ROOM_FOR_ARGUMENT;
-use super::{MOST, Process, embedded, names, screen, threads, tracees, wait};
+use super::{CHILD_ENDED, MOST, Process, embedded, names, screen, threads, tracees, wait};
 use crate::cpu::Registers;
 use crate::cpu::segments::{USER_CODE, USER_DATA};
 use crate::lock::Lock;
@@ -59,6 +59,7 @@ fn replace(process: Process, loaded: Loaded, caller: &mut Registers, is_linux: b
     process.release_parent();
     if was_linux && is_linux {
         signals::go_on_to_next_program(process);
+        process.0.signal_at_end.store(CHILD_ENDED, Relaxed);
     } else {
         signals::start(process);
         signals::start_task();

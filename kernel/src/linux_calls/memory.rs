@@ -2,7 +2,7 @@ use super::errors::*;
 use super::{Arguments, calls};
 use crate::descriptors::programs::{self as open_files, Sort};
 use crate::mappings::heap;
-use crate::mappings::programs::{self as mappings, ANYWHERE, At, NotResized, Where};
+use crate::mappings::programs::{self as mappings, ANYWHERE, At, NotResized, Sharing, Where};
 use crate::memory::{PAGE, flush};
 use crate::processes::Process;
 use crate::user;
@@ -57,6 +57,15 @@ fn map(a: &Arguments) -> Result<u64, Errno> {
     let len = Some(a.word(1)).filter(|len| (1..=i64::MAX as u64).contains(len)).ok_or(EINVAL)?;
     let (at, protection, number, offset, is_shared) = (place(a), a.int(2), a.int(4), a.word(5), a.flag(3, SHARED));
     check_mapping(a)?;
+    let is_writable = || match open_files::sort(number) {
+        Some(Sort::Memory) => !is_sealed(number),
+        _ => open_files::access(number).is_some_and(|access| access.may_write),
+    };
+    let sharing = match is_shared {
+        true if is_writable() => Sharing::ToWrite,
+        true => Sharing::ToRead,
+        false => Sharing::Private,
+    };
     let found = if a.flag(3, ANONYMOUS) {
         map_zeros(a, len).inspect(|&start| _ = mappings::mprotect(start, len, protection))
     } else {
@@ -67,10 +76,10 @@ fn map(a: &Arguments) -> Result<u64, Errno> {
             Some(Sort::Guests) => mappings::map_guests(number, at, len, offset, protection),
             Some(Sort::Node) => mappings::map_graphics(number, at, len, offset, protection),
             Some(Sort::Memory) if is_shared && a.flag(2, WRITE) && is_sealed(number) => return Err(EPERM),
-            Some(Sort::Memory) => mappings::map_memory_file(number, at, len, offset, protection, is_shared),
+            Some(Sort::Memory) => mappings::map_memory_file(number, at, len, offset, protection, sharing),
             _ => {
                 let path = open_files::file_of(number).ok_or(ENODEV)?;
-                mappings::map_file_at(a.process()?, path, at, len, offset, is_shared)
+                mappings::map_file_at(a.process()?, path, at, len, offset, sharing)
                     .inspect(|&start| _ = mappings::mprotect(start, len, protection))
             }
         }
@@ -129,6 +138,45 @@ fn order_memory(command: u64) -> Result<i32, Errno> {
     }
 }
 
+fn unlock(a: &Arguments) -> Result<(), Errno> {
+    if a.word(1) == 0 {
+        return Ok(());
+    }
+    if mappings::munlock(a.word(0), a.word(1)) < 0 { Err(ENOMEM) } else { Ok(()) }
+}
+
+fn protect(a: &Arguments) -> Result<(), Errno> {
+    const KNOWN: u64 = 0x0300_000F;
+    let (start, len, writes) = (a.word(0), a.word(1), a.flag(2, 2));
+    if !start.is_multiple_of(PAGE) || a.word(2) & !KNOWN != 0 {
+        return Err(EINVAL);
+    }
+    if len == 0 || mappings::mprotect(start, len, a.int(2)) >= 0 {
+        return Ok(());
+    }
+    if !mappings::is_mapped(start, len) {
+        return Err(ENOMEM);
+    }
+    Err(if writes && !mappings::may_be_written(start, len) { EACCES } else { EPERM })
+}
+
+/// What must not reach a child, or must be empty there, is refused: a program counts on that for its secrets.
+fn advise(a: &Arguments) -> Result<(), Errno> {
+    const KNOWN: [i32; 16] = [0, 1, 2, 3, 4, 8, 12, 13, 14, 15, 16, 17, 20, 21, 22, 23];
+    const JOIN: i32 = 25;
+    let (start, len, advice) = (a.word(0), a.word(1), a.int(2));
+    if !(KNOWN.contains(&advice) || advice == JOIN) || !start.is_multiple_of(PAGE) {
+        return Err(EINVAL);
+    }
+    if len == 0 {
+        return Ok(());
+    }
+    if !mappings::is_mapped(start, len) {
+        return Err(ENOMEM);
+    }
+    done(mappings::madvise(start, len, advice))
+}
+
 fn lock(a: &Arguments, flags: u64) -> Result<(), Errno> {
     const ONLY_THOSE_THERE: u64 = 1;
     if flags & !ONLY_THOSE_THERE != 0 {
@@ -167,16 +215,16 @@ fn show_present(a: &Arguments) -> Result<(), Errno> {
 calls! {
     mincore 27 |a| => show_present(a)?;
     mlock 149 |a| => lock(a, 0)?;
-    munlock 150 |a| => done(mappings::munlock(a.word(0), a.word(1)))?;
+    munlock 150 |a| => unlock(a)?;
     mlockall 151 |a| => lock_all(a)?;
     munlockall 152 |_a| => done(mappings::munlockall())?;
     mlock2 325 |a| => lock(a, a.word(2))?;
     membarrier 324 |a| => order_memory(a.word(0))?;
     mmap 9 |a| => map(a)?;
-    mprotect 10 |a| => done(mappings::mprotect(a.word(0), a.word(1), a.int(2)))?;
+    mprotect 10 |a| => protect(a)?;
     munmap 11 |a| => done(mappings::munmap(a.word(0), a.word(1)))?;
     brk 12 |a| => heap::move_end(a.process()?, a.word(0));
     mremap 25 |a| => resize(a)?;
     msync 26 |a| => write_back(a)?;
-    madvise 28 |a| => done(mappings::madvise(a.word(0), a.word(1), a.int(2)))?;
+    madvise 28 |a| => advise(a)?;
 }

@@ -12,7 +12,7 @@ const ALARM: Signal = Signal(14);
 const OUT_OF_TIME: Signal = Signal(24);
 const PROGRAM_USED_TIME: Signal = Signal(26);
 const USED_TIME: Signal = Signal(27);
-const FROM_TIMER: i32 = -2;
+pub const FROM_TIMER: i32 = -2;
 const MS_PER_SECOND: u64 = 1000;
 
 #[derive(Clone, Copy)]
@@ -219,7 +219,7 @@ fn take_due(signals: &mut Signals, now_ms: u64, id: usize) -> Option<(Tells, Sen
         return None;
     }
     timer.missed = times - 1;
-    Some((timer.tells, Sent { signal, code: FROM_TIMER, value: timer.value, who: id as u64 }))
+    Some((timer.tells, Sent { signal, code: FROM_TIMER, value: timer.value, who: id as u64, for_thread: None }))
 }
 
 pub fn tick() {

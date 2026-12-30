@@ -235,7 +235,7 @@ fn enter(a: &Arguments, path: &Path) -> Result<(), Errno> {
     if !paths::is_made_by_the_kernel(&resolved) {
         directory::change(&resolved)?;
     }
-    enter_directory(a.process()?, path.bytes());
+    enter_directory(a.process()?, paths::without_links(path.clone())?.bytes());
     Ok(())
 }
 
@@ -489,27 +489,42 @@ fn open(a: &Arguments, directory: i32, name_at: usize) -> Result<c_int, Errno> {
 }
 
 fn open_in_a_way(a: &Arguments) -> Result<c_int, Errno> {
-    const LEN: u64 = 24;
+    const LEN: usize = 24;
+    const MOST: usize = 4096;
+    const SAME_DISK: u64 = 1;
+    const NO_LINKS_OF_PROC: u64 = 2;
     const NO_LINKS: u64 = 4;
     const STAYS_BELOW: u64 = 8;
-    if a.word(3) < LEN {
+    if a.len(3) < LEN {
         return Err(EINVAL);
+    }
+    if a.len(3) > MOST || a.input(2, a.len(3))?[LEN..].iter().any(|&byte| byte != 0) {
+        return Err(E2BIG);
     }
     let [flags, permissions, way] = a.read::<[u64; 3]>(2)?;
     let (directory, name) = (a.int(0), a.text(1)?);
-    if way & !(NO_LINKS | STAYS_BELOW) != 0 || permissions & !0o7777 != 0 {
+    let is_new = flags & (CREATE | WITHOUT_NAME) != 0;
+    if way & !(SAME_DISK | NO_LINKS_OF_PROC | NO_LINKS | STAYS_BELOW) != 0
+        || permissions & if is_new { !0o7777 } else { !0 } != 0
+    {
         return Err(EINVAL);
     }
     if way != 0 {
         let process = a.process()?;
         let path = paths::translate_at(process, directory, &name)?;
         let (named, settled) = (paths::without_ups(path.clone())?, paths::without_links(path)?);
-        if way & NO_LINKS != 0 && named.bytes() != settled.bytes() {
+        if way & NO_LINKS != 0 && named.bytes() != settled.bytes()
+            || way & NO_LINKS_OF_PROC != 0 && target_in_proc(a, &name).is_ok()
+        {
             return Err(ELOOP);
         }
         let start = paths::without_links(paths::translate_at(process, directory, b".")?)?;
         let is_below = settled.bytes().strip_prefix(start.bytes()).is_some_and(|rest| matches!(rest, [] | [b'/', ..]));
-        if way & STAYS_BELOW != 0 && (name.starts_with(b"/") || !is_below) {
+        let is_elsewhere = || {
+            let disk = |path: &Path| status(path, true).ok().map(|status| status.disk());
+            disk(&settled).is_some_and(|other| Some(other) != disk(&start))
+        };
+        if way & STAYS_BELOW != 0 && (name.starts_with(b"/") || !is_below) || way & SAME_DISK != 0 && is_elsewhere() {
             return Err(EXDEV);
         }
     }
@@ -554,11 +569,10 @@ fn open_as(a: &Arguments, directory: i32, name: &[u8], flags: u64, permissions: 
             Some(found) if name.ends_with(b"/") && !found.is_directory() => return Err(ENOTDIR),
             _ => {}
         }
-        let number = if flags & ONLY_THE_PLACE == 0 && found.is_some_and(|found| found.is_pipe()) {
-            open_pipe(&path, flags)?
-        } else {
-            open_path(&path, flags, itself, found)?
-        };
+        let is_refused = flags & DIRECTORY != 0 || flags & (CREATE | ONLY_NEW) == CREATE | ONLY_NEW;
+        let opens_pipe = flags & ONLY_THE_PLACE == 0 && found.is_some_and(|found| found.is_pipe());
+        let number =
+            if opens_pipe && !is_refused { open_pipe(&path, flags)? } else { open_path(&path, flags, itself, found)? };
         if let Some(terminal) = open_files::terminal_in_path(path.bytes()).filter(|_| flags & NOT_AS_OWN == 0) {
             a.process()?.adopt_terminal(terminal);
         }

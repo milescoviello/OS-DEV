@@ -3,7 +3,7 @@ use core::sync::atomic::{AtomicU64, Ordering::Relaxed};
 
 use super::kinds::{Caller, File, Refusal, Step};
 use super::polling::Again;
-use crate::processes::{Process, wait};
+use crate::processes::Process;
 use crate::signals::{self, CHILD, Sent};
 use crate::wait::Wait;
 
@@ -22,19 +22,18 @@ impl Signals {
     }
 }
 
-/// A program that waits for its children reads here which one has ended, before it asks for its result.
-fn fill(record: &mut [u8], sent: &Sent, process: Process) {
-    const RETURNS_AND_KEEPS_ALL: i32 = 0x0100_000F;
-    const ANY_CHILD: i32 = 0;
+fn fill(record: &mut [u8], sent: &Sent) {
     record.fill(0);
     let [process_id, user] = [sent.who as i32, (sent.who >> 32) as i32];
-    let mut fields =
-        [(0, sent.signal.number()), (8, sent.code), (12, process_id), (16, user), (40, 0), (44, sent.value as i32)];
-    if sent.signal == CHILD {
-        let ended = wait::wait_for_kind(process, ANY_CHILD, 0, RETURNS_AND_KEEPS_ALL).ok().flatten();
-        let found = wait::details(ended.as_ref());
-        (fields[1].1, fields[2].1, fields[4].1) = (found.si_code, found.si_pid, found.si_status);
-    }
+    let status = if sent.signal == CHILD { sent.value as i32 } else { 0 };
+    let fields = [
+        (0, sent.signal.number()),
+        (8, sent.code),
+        (12, process_id),
+        (16, user),
+        (40, status),
+        (44, sent.value as i32),
+    ];
     for (at, value) in fields {
         record[at..at + 4].copy_from_slice(&value.to_ne_bytes());
     }
@@ -46,7 +45,7 @@ impl File for Signals {
         let mut len = 0;
         for record in out.as_chunks_mut::<RECORD>().0 {
             let Some(sent) = signals::take_for_descriptor(by.process, self.0.load(Relaxed)) else { break };
-            fill(record, &sent, by.process);
+            fill(record, &sent);
             len += RECORD;
         }
         match len {

@@ -6,7 +6,7 @@ use super::errors::*;
 use crate::camera::{self, Handle, Picture, Refused, Setting, Stage, chosen, facts, nearest};
 use crate::descriptors::programs::on_camera;
 use crate::mappings::programs::At;
-use crate::mappings::{self, READ, WRITE};
+use crate::mappings::{self, READ, Sharing, WRITE};
 use crate::task;
 use crate::user;
 use crate::wait::is_interrupted;
@@ -410,5 +410,5 @@ pub fn map(a: &Arguments, number: i32, at: At, len: u64) -> Result<u64, Errno> {
     if len > file.file().info().size.next_multiple_of(crate::memory::PAGE) {
         return Err(EINVAL);
     }
-    mappings::map_memory_file(a.process()?, at, file.file(), len, 0, READ | WRITE, true).ok_or(ENOMEM)
+    mappings::map_memory_file(a.process()?, at, file.file(), len, 0, READ | WRITE, Sharing::ToWrite).ok_or(ENOMEM)
 }

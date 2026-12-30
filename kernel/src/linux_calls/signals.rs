@@ -6,24 +6,29 @@ use super::files::{CLOSE_AT_EXEC, DO_NOT_WAIT};
 use super::time::{Time, end_of_wait};
 use super::{Arguments, calls};
 use crate::descriptors::process_of;
-use crate::descriptors::programs::{path_of, read_signals};
-use crate::processes::{Process, identity, wait};
-use crate::signals::{self, CHILD, Ended, Outcome, Sent, Signal, send, settings};
+use crate::descriptors::programs::{path_of, read_signals, sort};
+use crate::processes::{Process, identity};
+use crate::signals::{self, Ended, Outcome, Sent, Signal, send, settings};
 use crate::{task, user};
 
 const SET: c_int = 2;
 const CHANGE_NOTHING: c_int = 3;
 
-/// The kernel gives signal 1 the bit 1, and Linux the bit 0.
-fn own_mask(linux: u64) -> u64 {
-    linux << 1
+/// The kernel gives signal 1 the bit 1 and signal 64 the bit 0. Linux starts with bit 0.
+pub fn own_mask(linux: u64) -> u64 {
+    linux.rotate_left(1)
 }
 
-fn linux_mask(own: u64) -> u64 {
-    own >> 1
+pub fn linux_mask(own: u64) -> u64 {
+    own.rotate_right(1)
+}
+
+fn check_size_of_set(a: &Arguments, at: usize) -> Result<(), Errno> {
+    if a.word(at) == size_of::<u64>() as u64 { Ok(()) } else { Err(EINVAL) }
 }
 
 fn change_action(a: &Arguments) -> Result<(), Errno> {
+    check_size_of_set(a, 3)?;
     const KILL: c_int = 9;
     const STOP: c_int = 19;
     let number = a.int(0);
@@ -41,6 +46,7 @@ fn change_action(a: &Arguments) -> Result<(), Errno> {
 }
 
 fn change_mask(a: &Arguments) -> Result<(), Errno> {
+    check_size_of_set(a, 3)?;
     a.write_if_wanted(2, linux_mask(settings::change_mask(CHANGE_NOTHING, 0)))?;
     if a.has(1) {
         let mask = a.read::<u64>(1)?;
@@ -119,6 +125,7 @@ pub fn with_mask_from<T>(
 }
 
 fn wait_with_mask(a: &mut Arguments) -> Result<(), Errno> {
+    check_size_of_set(a, 1)?;
     let mask = a.read::<u64>(0)?;
     signals::wait_with_mask(a.registers(), own_mask(mask));
     Err(EINTR)
@@ -127,25 +134,18 @@ fn wait_with_mask(a: &mut Arguments) -> Result<(), Errno> {
 const INFO_WORDS: usize = 16;
 
 fn wait_for_any(a: &Arguments) -> Result<c_int, Errno> {
+    check_size_of_set(a, 3)?;
     let wanted = own_mask(a.read::<u64>(0)?);
     let end = a.has(2).then(|| end_of_wait(a.read::<Time>(2)?, false, false)).transpose()?;
-    let Sent { signal, code, value, who } = signals::wait_for_any(wanted, end).map_err(|ended| match ended {
+    let Sent { signal, code, value, who, .. } = signals::wait_for_any(wanted, end).map_err(|ended| match ended {
         Ended::TooLate => EAGAIN,
         Ended::Interrupted => EINTR,
     })?;
     let mut info = [0u64; INFO_WORDS];
     (info[0], info[1]) = (signal.number() as u64, u64::from(code.cast_unsigned()));
-    (info[2], info[3]) = if signal == CHILD { news_of_child(a.process()?) } else { (who, value) };
+    (info[2], info[3]) = (who, value);
     a.write_if_wanted(1, info)?;
     Ok(signal.number())
-}
-
-fn news_of_child(process: Process) -> (u64, u64) {
-    const RETURNS_AND_KEEPS_ALL: c_int = 0x0100_000F;
-    const ANY_CHILD: c_int = 0;
-    let ended = wait::wait_for_kind(process, ANY_CHILD, 0, RETURNS_AND_KEEPS_ALL).ok().flatten();
-    let found = wait::details(ended.as_ref());
-    (found.si_pid as u64, found.si_status as u64)
 }
 
 /// Only the kernel itself may send what looks as if it came from the kernel.
@@ -154,11 +154,11 @@ fn send_with_info(a: &Arguments, process: c_int, thread: Option<c_int>, at: usiz
     let signal = Signal::new(a.int(at)).ok_or(EINVAL)?;
     let info = a.read::<[u64; INFO_WORDS]>(at + 1)?;
     let code = info[1] as u32 as c_int;
-    let to = Process::find(process).ok_or(ESRCH)?;
+    let to = Process::find(process).or_else(|| Process::with_thread(process)).ok_or(ESRCH)?;
     if !identity::of(own).may_signal(&identity::of(to)) || code >= 0 && to != own {
         return Err(EPERM);
     }
-    let sent = Sent { signal, code, who: info[2], value: info[3] };
+    let sent = Sent { signal, code, who: info[2], value: info[3], for_thread: None };
     let is_sent = match thread {
         Some(thread) => send::send_to_thread_with_value(to, thread, sent),
         None => send::send_with_value(to, sent),
@@ -189,7 +189,7 @@ fn send_by_descriptor(a: &Arguments) -> Result<(), Errno> {
         0 => Ok(()),
         number => {
             let signal = Signal::new(number).ok_or(EINVAL)?;
-            if send::raise(to, signal) == Outcome::EndsTheCaller {
+            if send::raise(to, Sent::by(a.process()?, signal, Sent::BY_PROGRAM)) == Outcome::EndsTheCaller {
                 to.end_by_signal(number);
             }
             Ok(())
@@ -199,10 +199,18 @@ fn send_by_descriptor(a: &Arguments) -> Result<(), Errno> {
 
 /// The flags have the numbers of the ones of `open`.
 fn read_by_descriptor(a: &Arguments, flags: u64) -> Result<c_int, Errno> {
+    const NEW: c_int = -1;
+    check_size_of_set(a, 2)?;
+    if flags & !(DO_NOT_WAIT | CLOSE_AT_EXEC) != 0 {
+        return Err(EINVAL);
+    }
     let wanted = own_mask(a.read::<u64>(1)?);
-    let number = Some(a.int(0)).filter(|&number| number >= 0);
+    let number = Some(a.int(0)).filter(|&number| number != NEW);
+    if let Some(number) = number {
+        sort(number).ok_or(EBADF)?;
+    }
     let made = read_signals(number, wanted).ok_or(if number.is_some() { EINVAL } else { EMFILE })?;
-    set_flags(made, flags & (DO_NOT_WAIT | CLOSE_AT_EXEC));
+    set_flags(made, flags);
     Ok(made)
 }
 

@@ -354,6 +354,15 @@ fn lock_file(a: &Arguments) -> Result<(), Errno> {
     Ok(file_lock::lock_file(file.place(), file.owner(), a.int(1))?)
 }
 
+fn check_advice(a: &Arguments) -> Result<(), Errno> {
+    const LAST_KNOWN: u64 = 5;
+    sort(a.int(0)).ok_or(EBADF)?;
+    if open_files::is_pipe(a.int(0)) {
+        return Err(ESPIPE);
+    }
+    if a.word(3) > LAST_KNOWN { Err(EINVAL) } else { Ok(()) }
+}
+
 fn send_file(a: &Arguments) -> Result<usize, Errno> {
     let mut offset = if a.has(2) { Some(a.read::<u64>(2)?) } else { None };
     if offset.is_some_and(|offset| offset.cast_signed() < 0) {
@@ -523,7 +532,7 @@ calls! {
     sync 162 |_a| => { storage::flush_all(); };
     syncfs 306 |a| => { sort(a.int(0)).ok_or(EBADF)?; storage::flush_all().then_some(()).ok_or(EIO)? };
     readahead 187 |_a| => ();
-    fadvise64 221 |_a| => ();
+    fadvise64 221 |a| => check_advice(a)?;
     inotify_init 253 |_a| => new_watches(0)?;
     inotify_add_watch 254 |a| => watch_path(a)?;
     inotify_rm_watch 255 |a| => open_files::stop_watching(a.int(0), a.int(1)).ok_or(EINVAL)?;

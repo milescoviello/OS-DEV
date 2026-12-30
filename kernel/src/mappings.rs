@@ -30,7 +30,7 @@ pub use ranges::{EXECUTE, READ, WRITE};
 
 pub use fault::{bring_in, handle as handle_fault, is_behind_a_file, read_other, write_other};
 pub use listing::{print_maps, print_pages, print_usage};
-pub use map::{map_graphics, map_memory_file, map_named, map_zeros};
+pub use map::{Sharing, map_graphics, map_memory_file, map_named, map_zeros};
 pub use memories::{Memory, Visit};
 pub use report::{describe, place_of};
 pub use supply::{forget, supply};

@@ -251,7 +251,7 @@ calls! {
     getitimer 36 |a| => a.write(1, interval_timer(clock_of_interval_timer(a)?))?;
     alarm 37 |a| => set_alarm(a);
     setitimer 38 |a| => set_interval_timer(a)?;
-    gettimeofday 96 |a| => a.write_if_wanted(0, time_of_day())?;
+    gettimeofday 96 |a| => { a.write_if_wanted(0, time_of_day())?; a.write_if_wanted(1, [0i32; 2])? };
     getrusage 98 |a| => usage(a)?;
     times 100 |a| => times(a)?;
     time 201 |a| => { a.write_if_wanted(0, now_seconds())?; now_seconds() };

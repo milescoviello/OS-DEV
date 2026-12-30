@@ -38,6 +38,7 @@ pub struct Mapping {
     pub content: Content,
     pub access: u8,
     pub is_shared: bool,
+    pub may_be_written: bool,
     pub is_sealed: bool,
     pub is_locked: bool,
     pub has_only_small_pages: bool,
@@ -86,6 +87,7 @@ impl Mapping {
             content,
             access,
             is_shared: false,
+            may_be_written: true,
             is_sealed: false,
             is_locked: false,
             has_only_small_pages: false,
@@ -117,7 +119,7 @@ impl Mapping {
         let rules = |mapping: &Self| {
             (
                 mapping.access,
-                mapping.is_shared,
+                (mapping.is_shared, mapping.may_be_written),
                 mapping.is_sealed,
                 mapping.is_locked,
                 mapping.has_only_small_pages,
