@@ -13,7 +13,7 @@ use crate::processes::{end_by_fault, trace};
 use crate::task::thread_pointer::{self, Facts};
 use crate::{acpi, console, log, mappings, signals, symbols, task, user};
 
-const DEBUG: usize = 1;
+pub const DEBUG: usize = 1;
 pub const BREAKPOINT: usize = 3;
 const INVALID_OPCODE: usize = 6;
 const DOUBLE_FAULT: usize = 8;
@@ -261,7 +261,11 @@ pub fn handle(registers: &mut Registers) {
             gdb::serve(registers);
         }
         DEBUG if is_from_program => trace::step_was_taken(registers),
-        DEBUG if trace::is_hit_by_kernel() => {}
+        // Some hypervisors do not say which watchpoint it was, and the kernel never has one of its own.
+        DEBUG => {
+            trace::note_hit_by_kernel();
+            registers.rflags &= !SINGLE_STEP;
+        }
         _ if is_from_program => {
             task::enter_kernel();
             in_program(registers);
