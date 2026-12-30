@@ -1,12 +1,15 @@
 use alloc::vec::Vec;
 use core::ffi::c_int;
 
-use super::errors::{EAGAIN, EFAULT, EINTR, EINVAL, ENOMEM, ENOSYS, ETIMEDOUT, Errno};
+use super::errors::{EAGAIN, EDEADLK, EFAULT, EINTR, EINVAL, ENOMEM, ENOSYS, EPERM, ESRCH, ETIMEDOUT, Errno};
 use super::time::{Time, end_of_wait};
 use super::{Arguments, calls};
 use crate::futex::{self, EVERY_BIT, Ended, Moved, Wanted};
+use crate::processes::Process;
 use crate::timer::Deadline;
-use crate::user;
+use crate::{task, user};
+
+const REAL_TIME: u64 = 256;
 
 fn wait(all: &[Wanted], end: Option<Deadline>) -> Result<usize, Errno> {
     match futex::wait(all, end) {
@@ -18,7 +21,6 @@ fn wait(all: &[Wanted], end: Option<Deadline>) -> Result<usize, Errno> {
 }
 
 fn wait_for_one(a: &Arguments, bits: u32, is_until: bool) -> Result<usize, Errno> {
-    const REAL_TIME: u64 = 256;
     let wanted = Wanted::new(a.process()?, a.word(0), a.int(2), bits).ok_or(EFAULT)?;
     if a.read::<c_int>(0)? != a.int(2) {
         return Err(EAGAIN);
@@ -67,8 +69,52 @@ fn wake_or_move(a: &Arguments, second: u64, most: [usize; 2], expected: Option<c
     }
 }
 
+const OWNER: u32 = 0x3FFF_FFFF;
+const OWNER_DIED: u32 = 0x4000_0000;
+const HAS_WAITERS: u32 = 0x8000_0000;
+
+/// Linux programs get no real-time priority here, so there is none that the owner of a lock could inherit.
+fn lock(a: &Arguments, end: Option<Deadline>, waits: bool) -> Result<usize, Errno> {
+    let (process, own) = (a.process()?, task::id().cast_unsigned());
+    // Others can still wait when this thread gets the lock after a wait of its own.
+    let mut taken = own;
+    loop {
+        let before = user::update(a.word(0), |now| match now & OWNER {
+            0 => now & OWNER_DIED | taken,
+            owner if owner == own || !waits => now,
+            _ => now | HAS_WAITERS,
+        });
+        let before = before.ok_or(EFAULT)?;
+        match before & OWNER {
+            0 => return Ok(0),
+            owner if owner == own => return Err(EDEADLK),
+            _ if !waits => return Err(EAGAIN),
+            owner => Process::with_thread(owner.cast_signed()).ok_or(ESRCH)?,
+        };
+        let expected = (before | HAS_WAITERS).cast_signed();
+        match wait(&[Wanted::new(process, a.word(0), expected, EVERY_BIT).ok_or(EFAULT)?], end) {
+            Ok(_) | Err(EAGAIN) => taken = own | HAS_WAITERS,
+            Err(error) => return Err(error),
+        }
+    }
+}
+
+fn unlock(a: &Arguments) -> Result<usize, Errno> {
+    let own = task::id().cast_unsigned();
+    let before = user::update(a.word(0), |now| if now & OWNER == own { 0 } else { now }).ok_or(EFAULT)?;
+    if before & OWNER != own {
+        return Err(EPERM);
+    }
+    if before & HAS_WAITERS != 0 {
+        futex::wake(a.process()?, a.word(0), 1).ok_or(EFAULT)?;
+    }
+    Ok(0)
+}
+
 fn use_futex(a: &Arguments) -> Result<usize, Errno> {
     const OPERATION: c_int = 0x7F;
+    const LOCK: c_int = 6;
+    const LOCK_BY_ANY_CLOCK: c_int = 13;
     let (address, second, bits) = (a.word(0), a.word(4), a.int(5).cast_unsigned());
     let most = [a.int(2), a.int(3)].map(|count| count.max(0) as usize);
     let operation = a.int(1) & OPERATION;
@@ -86,6 +132,13 @@ fn use_futex(a: &Arguments) -> Result<usize, Errno> {
         3 => wake_or_move(a, second, most, None),
         4 => wake_or_move(a, second, most, Some(a.int(5))),
         5 => change_and_wake(a, second, most),
+        LOCK | LOCK_BY_ANY_CLOCK => {
+            let is_real_time = operation == LOCK || a.flag(1, REAL_TIME);
+            let end = a.has(3).then(|| end_of_wait(a.read::<Time>(3)?, true, is_real_time)).transpose()?;
+            lock(a, end, true)
+        }
+        7 => unlock(a),
+        8 => lock(a, None, false),
         _ => Err(ENOSYS),
     }
 }

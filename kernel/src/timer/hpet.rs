@@ -1,5 +1,6 @@
 use core::ffi::c_int;
 
+use crate::cpu::time_stamp;
 use crate::once::Once;
 use crate::shared::Shared;
 use crate::{acpi, log};
@@ -56,10 +57,49 @@ impl Hpet {
     fn hz(&self) -> u64 {
         FS_PER_SECOND / self.period_fs
     }
+
+    fn mask(&self) -> u64 {
+        if self.read(CAPABILITIES) & IS_64_BIT != 0 { u64::MAX } else { u32::MAX.into() }
+    }
 }
 
 fn hpet() -> Option<&'static Hpet> {
     HPET.get(Hpet::find).as_ref()
+}
+
+pub struct Look {
+    pub cycles: u64,
+    pub width: u64,
+    count: u64,
+    period_fs: u64,
+    mask: u64,
+}
+
+impl Look {
+    pub fn now() -> Option<Self> {
+        let hpet = HPET.done()?.as_ref()?;
+        let before = time_stamp();
+        let count = hpet.read(COUNTER);
+        let width = time_stamp().saturating_sub(before);
+        Some(Self { cycles: before + width / 2, width, count, period_fs: hpet.period_fs, mask: hpet.mask() })
+    }
+
+    pub fn ns_since(&self, first: &Self) -> u64 {
+        let count = self.count.wrapping_sub(first.count) & self.mask;
+        (u128::from(count) * u128::from(self.period_fs) / u128::from(FS_PER_NS)) as u64
+    }
+
+    #[cfg(test)]
+    pub fn made_up(ns: u64, cycles: u64, width: u64) -> Self {
+        Self { cycles, width, count: ns, period_fs: FS_PER_NS, mask: u64::MAX }
+    }
+}
+
+pub fn longest_ns() -> u64 {
+    const LONGEST_USEFUL: u64 = 400_000_000_000;
+    let of_counter = |hpet: &Hpet| u128::from(hpet.mask()) * u128::from(hpet.period_fs) / u128::from(FS_PER_NS);
+    let longest = HPET.done().and_then(Option::as_ref).map_or(0, of_counter);
+    longest.min(LONGEST_USEFUL.into()) as u64
 }
 
 pub struct Alarm {

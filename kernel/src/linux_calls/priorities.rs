@@ -4,7 +4,7 @@ use super::errors::*;
 use super::{Arguments, calls};
 use crate::processes::capabilities::Capability::Prefer;
 use crate::processes::{Process, identity};
-use crate::task;
+use crate::task::{self, Share};
 
 const PROCESS: c_int = 0;
 const GROUP: c_int = 1;
@@ -65,20 +65,38 @@ fn check_thread(id: c_int) -> Result<(), Errno> {
     }
 }
 
+const NO_PREFERENCE_FOR_CHILDREN: c_int = 0x4000_0000;
+
 fn set_policy(a: &Arguments) -> Result<(), Errno> {
-    const FOR_ITSELF: c_int = 0x4000_0000;
-    check_thread(a.int(0))?;
-    is_policy_possible(a.int(1) & !FOR_ITSELF, a.read(2)?)
+    let share = share_for(a.int(1) & !NO_PREFERENCE_FOR_CHILDREN, a.read(2)?)?;
+    let (process, thread) = thread_to_change(a)?;
+    process.set_share_of(thread, share, a.int(1) & NO_PREFERENCE_FOR_CHILDREN != 0);
+    Ok(())
 }
 
-fn is_policy_possible(policy: c_int, priority: c_int) -> Result<(), Errno> {
-    const NORMAL: c_int = 0;
+fn thread_to_change(a: &Arguments) -> Result<(Process, c_int), Errno> {
+    check_thread(a.int(0))?;
+    let thread = if a.int(0) == 0 { task::id() } else { a.int(0) };
+    let process = Process::with_thread(thread).ok_or(ESRCH)?;
+    let may_change = identity::of(a.process()?).may_signal(&identity::of(process));
+    may_change.then_some((process, thread)).ok_or(EPERM)
+}
+
+fn policy(a: &Arguments) -> Result<c_int, Errno> {
+    check_thread(a.int(0))?;
+    let thread = if a.int(0) == 0 { task::id() } else { a.int(0) };
+    let (share, is_alone) = Process::with_thread(thread).and_then(|process| process.share_of(thread)).ok_or(ESRCH)?;
+    Ok(share as c_int | if is_alone { NO_PREFERENCE_FOR_CHILDREN } else { 0 })
+}
+
+fn share_for(policy: c_int, priority: c_int) -> Result<Share, Errno> {
     const FIRST_IN_FIRST_OUT: c_int = 1;
     const ROUND_ROBIN: c_int = 2;
-    const BATCH: c_int = 3;
     match policy {
-        NORMAL | BATCH if priority == 0 => Ok(()),
-        FIRST_IN_FIRST_OUT | ROUND_ROBIN => Err(EPERM),
+        0 if priority == 0 => Ok(Share::Usual),
+        3 if priority == 0 => Ok(Share::Batch),
+        5 if priority == 0 => Ok(Share::WhatIsLeft),
+        FIRST_IN_FIRST_OUT | ROUND_ROBIN if (1..=99).contains(&priority) => Err(EPERM),
         _ => Err(EINVAL),
     }
 }
@@ -92,19 +110,17 @@ fn limits_of(policy: c_int) -> Result<[c_int; 2], Errno> {
 }
 
 fn change_policy(a: &Arguments) -> Result<(), Errno> {
-    const KEEPS_POLICY: u32 = 8;
-    let thread = if a.int(0) == 0 { task::id() } else { a.int(0) };
-    let process = Process::with_thread(thread).ok_or(ESRCH)?;
+    const ALONE: c_int = 1;
+    const KEEPS_POLICY: c_int = 8;
     let [_, policy, flags, _, nice, priority]: [c_int; 6] = a.read(1)?;
-    if flags.cast_unsigned() & KEEPS_POLICY == 0 {
-        is_policy_possible(policy, priority)?;
-    }
-    let who = identity::of(a.process()?);
-    if !who.may_signal(&identity::of(process)) {
+    let share = if flags & KEEPS_POLICY == 0 { Some(share_for(policy, priority)?) } else { None };
+    let (process, thread) = thread_to_change(a)?;
+    let may_prefer = identity::of(a.process()?).can(Prefer);
+    if !may_prefer && process.nice(Some(thread)).is_some_and(|before| nice < before) {
         return Err(EPERM);
     }
-    if !who.can(Prefer) && process.nice(Some(thread)).is_some_and(|before| nice < before) {
-        return Err(EPERM);
+    if let Some(share) = share {
+        process.set_share_of(thread, share, flags & ALONE != 0);
     }
     process.set_nice(Some(thread), nice);
     Ok(())
@@ -112,14 +128,19 @@ fn change_policy(a: &Arguments) -> Result<(), Errno> {
 
 fn describe_policy(a: &Arguments) -> Result<(), Errno> {
     const SIZE: usize = 48;
+    const POLICY: usize = 4;
+    const FLAGS: usize = 8;
     const NICE: usize = 16;
     let thread = if a.int(0) == 0 { task::id() } else { a.int(0) };
     let process = Process::with_thread(thread).ok_or(ESRCH)?;
     if a.word(2) < SIZE as u64 {
         return Err(EINVAL);
     }
+    let (share, is_alone) = process.share_of(thread).ok_or(ESRCH)?;
     let mut bytes = [0; SIZE];
     bytes[..4].copy_from_slice(&(SIZE as u32).to_le_bytes());
+    bytes[POLICY] = share as u8;
+    bytes[FLAGS] = is_alone.into();
     bytes[NICE..NICE + 4].copy_from_slice(&process.nice(Some(thread)).unwrap_or(0).to_le_bytes());
     a.write(1, bytes)
 }
@@ -135,5 +156,5 @@ calls! {
     sched_setparam 142 |a| => { check_thread(a.int(0))?; if a.read::<c_int>(1)? != 0 { Err(EINVAL)? } };
     sched_getparam 143 |a| => { check_thread(a.int(0))?; a.write(1, 0i32)? };
     sched_setscheduler 144 |a| => set_policy(a)?;
-    sched_getscheduler 145 |a| => check_thread(a.int(0))?;
+    sched_getscheduler 145 |a| => policy(a)?;
 }

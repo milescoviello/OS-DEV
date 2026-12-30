@@ -73,6 +73,25 @@ fn check_child(report: &mut Report) {
     close(number);
 }
 
+fn shares() -> i32 {
+    const SET: i64 = 144;
+    const GET: i64 = 145;
+    const BATCH: usize = 3;
+    const IDLE: usize = 5;
+    const FOR_CHILDREN: usize = 0x4000_0000;
+    let none = 0_i32;
+    let set = |policy: usize| raw_call(SET, [0, policy, (&raw const none).addr(), 0]);
+    let get = || raw_call(GET, [0; 4]);
+    let inherited = |wanted: usize| in_child(|| i32::from(get() != Ok(wanted as i32))).wait() == Exit(0);
+    let found = [
+        (set(BATCH), get(), inherited(BATCH)),
+        (set(IDLE), get(), inherited(IDLE)),
+        (set(IDLE | FOR_CHILDREN), get(), inherited(IDLE)),
+    ];
+    let wanted = [BATCH, IDLE, IDLE | FOR_CHILDREN].map(|policy| (Ok(0), Ok(policy as i32), true));
+    i32::from(found != wanted || set(4) != Err(EINVAL))
+}
+
 fn check_policies(report: &mut Report) {
     const HIGHEST: i64 = 146;
     const LOWEST: i64 = 147;
@@ -92,6 +111,7 @@ fn check_policies(report: &mut Report) {
         i32::from(!is_set || !is_read || attributes.get::<i32>(NICE_AT) != 7)
     });
     report.check_eq(child.wait(), Exit(0), "...and sched_setattr changes one");
+    report.check_eq(in_child(shares).wait(), Exit(0), "a program can ask for less of a CPU, also for its children");
 }
 
 pub fn check(report: &mut Report) {

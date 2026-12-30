@@ -2,8 +2,7 @@ use net::Address;
 use net::tftp::{self, FULL_BLOCK, LARGEST_REQUEST, Message};
 
 use super::datagrams::{self, unused_port};
-use super::{names, wait};
-use crate::timer::clock_chip;
+use super::wait;
 
 const BLOCK_TRIES: u32 = 6;
 const BLOCK_MS: u64 = 1000;
@@ -44,20 +43,4 @@ pub fn fetch_file(server: Address, name: &[u8], out: &mut [u8]) -> Option<usize>
             _ => {}
         }
     }
-}
-
-pub fn set_clock() -> Option<()> {
-    const PORT: u16 = 123;
-    const ASKS_AS_VERSION_4: u8 = 0x23;
-    const SECONDS_SENT: usize = 40;
-    const FROM_1900_TO_1970: u32 = 2_208_988_800;
-    let mut question = [0; 48];
-    question[0] = ASKS_AS_VERSION_4;
-    let server = names::find(b"pool.ntp.org")?;
-    let seconds = datagrams::ask(server, PORT, &question, 2, 2000, |answer| {
-        let seconds = answer.get(SECONDS_SENT..).filter(|_| answer.len() >= question.len())?.first_chunk()?;
-        u32::from_be_bytes(*seconds).checked_sub(FROM_1900_TO_1970)
-    })?;
-    clock_chip::set(seconds);
-    Some(())
 }

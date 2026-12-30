@@ -1,5 +1,6 @@
 use core::ffi::{c_char, c_int, c_void};
 
+use super::Share;
 use super::watchpoints::Watchpoints;
 use crate::cpu::Registers;
 
@@ -52,6 +53,8 @@ pub struct Task {
     pub vruntime: u64,
     pub weight: u32,
     pub nice: c_int,
+    pub share: Share,
+    pub children_get_no_preference: bool,
     pub policy: c_int,
     pub rt_priority: c_int,
     pub rt_ticks: c_int,

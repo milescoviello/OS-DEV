@@ -96,7 +96,7 @@ pub fn add_task(process: Process, start: Registers) -> Option<&'static mut Task>
         }
         return None;
     }
-    new.set_nice(task::nice());
+    task::give_share(new);
     Some(new)
 }
 
