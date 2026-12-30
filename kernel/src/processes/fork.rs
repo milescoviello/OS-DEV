@@ -46,6 +46,8 @@ fn copy(child: Process, parent: Process, shares_memory: bool) -> Option<()> {
         number.store(from.load(Relaxed), Relaxed);
     }
     own.shown_in.store(of.shown_in.load(Relaxed), Relaxed);
+    child.make_private(parent.is_private());
+    child.use_only_small_pages(parent.has_only_small_pages());
     own.parent.store(parent.id(), Relaxed);
     Some(())
 }

@@ -1,6 +1,7 @@
 use core::sync::atomic::{AtomicU32, Ordering::*};
 
 use super::layout::Layout;
+use super::ranges::AtFork;
 use super::unmap::{drop_pages, split_huge_at_ends};
 use super::*;
 use crate::memory::space::swapped;
@@ -118,6 +119,21 @@ pub fn allow_huge_pages(process: Process, start: u64, len: u64, is_allowed: bool
     let mut space = space(process);
     space.ranges.split_around(&range).ok()?;
     space.ranges.within_mut(&range).iter_mut().for_each(|mapping| mapping.has_only_small_pages = !is_allowed);
+    space.ranges.join_around(&range);
+    Some(0)
+}
+
+/// Only memory that belongs to nobody else can be empty for a child.
+pub fn choose_for_fork(process: Process, start: u64, len: u64, at_fork: AtFork) -> Option<u64> {
+    let range = pages_around(start, len)?;
+    let mut space = space(process);
+    let can_be_empty =
+        |mapping: &Mapping| !mapping.is_shared && matches!(mapping.content, Content::Zeros | Content::HugeZeros);
+    if at_fork == AtFork::Empty && !space.ranges.within(&range).iter().all(can_be_empty) {
+        return None;
+    }
+    space.ranges.split_around(&range).ok()?;
+    space.ranges.within_mut(&range).iter_mut().for_each(|mapping| mapping.at_fork = at_fork);
     space.ranges.join_around(&range);
     Some(0)
 }

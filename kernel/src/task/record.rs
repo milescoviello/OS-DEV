@@ -55,6 +55,7 @@ pub struct Task {
     pub nice: c_int,
     pub share: Share,
     pub children_get_no_preference: bool,
+    pub timer_slack_ns: u64,
     pub policy: c_int,
     pub rt_priority: c_int,
     pub rt_ticks: c_int,

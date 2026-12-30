@@ -31,14 +31,19 @@ fn control(a: &Arguments) -> Result<c_int, Errno> {
     const SET_NO_NEW_PRIVILEGES: c_int = 38;
     const HAS_NO_NEW_PRIVILEGES: c_int = 39;
     const SET_TRACER: c_int = 0x5961_6D61;
-    const USUAL_SLACK_NS: c_int = 50_000;
+    const STOP_COUNTING_EVENTS: c_int = 31;
+    const COUNT_EVENTS: c_int = 32;
+    const SET_ADOPTS_ORPHANS: c_int = 36;
+    const ADOPTS_ORPHANS: c_int = 37;
+    const SET_ONLY_SMALL_PAGES: c_int = 41;
+    const ONLY_SMALL_PAGES: c_int = 42;
     let process = a.process()?;
     match a.int(0) {
         SET_SIGNAL_WHEN_PARENT_ENDS if a.int(1) == 0 || Signal::new(a.int(1)).is_some() => {
             process.set_signal_when_parent_ends(a.int(1))
         }
         SIGNAL_WHEN_PARENT_ENDS => a.write(1, process.signal_when_parent_ends())?,
-        CAN_BE_TRACED => return Ok(1),
+        CAN_BE_TRACED => return Ok((!process.is_private()).into()),
         HAS_NO_NEW_PRIVILEGES => return Ok(identity::of(process).never_gains.into()),
         KEEPS_CAPABILITIES => return Ok(identity::of(process).capabilities.are_kept.into()),
         KEEP_CAPABILITIES if a.word(1) <= 1 => {
@@ -51,12 +56,23 @@ fn control(a: &Arguments) -> Result<c_int, Errno> {
         }
         SECURITY => {}
         AMBIENT_CAPABILITIES if a.int(1) == CLEAR => {}
-        SET_CAN_BE_TRACED if a.word(1) <= 1 => {}
+        SET_CAN_BE_TRACED if a.word(1) <= 1 => process.make_private(a.word(1) == 0),
+        // Nothing here counts events for a program, so there is nothing to stop or to go on with.
+        STOP_COUNTING_EVENTS | COUNT_EVENTS => {}
+        SET_ADOPTS_ORPHANS => process.adopt_orphans(a.word(1) != 0),
+        ADOPTS_ORPHANS => a.write(1, c_int::from(process.adopts_orphans()))?,
+        SET_ONLY_SMALL_PAGES if [2, 3, 4].iter().all(|&at| a.word(at) == 0) => {
+            process.use_only_small_pages(a.word(1) != 0)
+        }
+        ONLY_SMALL_PAGES if [1, 2, 3, 4].iter().all(|&at| a.word(at) == 0) => {
+            return Ok(process.has_only_small_pages().into());
+        }
         SET_NAME => rename_own_thread(process, &a.text(1)?),
         NAME => a.write(1, own_name(names(process)).whole())?,
-        TIMER_SLACK => return Ok(USUAL_SLACK_NS),
+        TIMER_SLACK => return Ok(task::timer_slack_ns().try_into().unwrap_or(c_int::MAX)),
+        SET_TIMER_SLACK => task::set_timer_slack_ns(a.word(1)),
         SET_NO_NEW_PRIVILEGES if a.word(1) == 1 => identity::change(process, |identity| identity.never_gains = true),
-        SET_TIMER_SLACK | SET_TRACER => {}
+        SET_TRACER => {}
         MODE_OF_FILTERS => return Ok(filters::mode_of(task::current()) as c_int),
         SET_FILTERS => filters::restrict_by_option(a)?,
         PASS_CALLS_BACK => filters::pass_back(a)?,

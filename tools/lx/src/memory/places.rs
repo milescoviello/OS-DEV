@@ -138,6 +138,28 @@ fn unaligned_advice(report: &mut Report) {
     report.check(map.holds(0xA5), "...and takes no byte with it");
 }
 
+fn check_forks(report: &mut Report) {
+    const MISSING: i32 = 10;
+    const EMPTY: i32 = 18;
+    const KEPT: i32 = 19;
+    const LEN: usize = 8 * PAGE;
+    const SECRET: u8 = 0x5E;
+    let map = Map::anonymous(LEN);
+    map.fill(SECRET);
+    let found = [map.advise(PAGE, PAGE, EMPTY), map.advise(2 * PAGE, PAGE, MISSING)];
+    let child = in_child(|| {
+        let (first, second) = (map.get::<u8>(0), map.get::<u8>(PAGE));
+        let is_there = map.sync_part(2 * PAGE, PAGE, 1).is_ok();
+        let in_grandchild = in_child(|| i32::from(map.get::<u8>(PAGE) != 0)).wait();
+        i32::from(first != SECRET) + 2 * i32::from(second != 0) + 4 * i32::from(is_there || in_grandchild != Exit(0))
+    });
+    report.check_eq((found, child.wait()), ([Ok(0); 2], Exit(0)), "memory can be empty or missing for a child");
+    report.check(map.holds(SECRET), "...and stays with its parent");
+    map.advise(PAGE, PAGE, KEPT).expect("madvise");
+    let child = in_child(|| i32::from(map.get::<u8>(PAGE) != SECRET));
+    report.check_eq(child.wait(), Exit(0), "...who can change its mind");
+}
+
 pub fn lxmadv(_: &[String]) -> i32 {
     const LEN: usize = 64 * PAGE;
     const POISON: u8 = 0xE5;
@@ -163,5 +185,6 @@ pub fn lxmadv(_: &[String]) -> i32 {
     map.set(0, 0x4242_u16);
     report.check_eq([map.get::<u16>(0), map.get(PAGE)], [0x4242, 0], "the memory is writable again, page by page");
     unaligned_advice(&mut report);
+    check_forks(&mut report);
     report.finish()
 }

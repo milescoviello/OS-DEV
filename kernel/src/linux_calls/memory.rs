@@ -160,9 +160,8 @@ fn protect(a: &Arguments) -> Result<(), Errno> {
     Err(if writes && !mappings::may_be_written(start, len) { EACCES } else { EPERM })
 }
 
-/// What must not reach a child, or must be empty there, is refused: a program counts on that for its secrets.
 fn advise(a: &Arguments) -> Result<(), Errno> {
-    const KNOWN: [i32; 16] = [0, 1, 2, 3, 4, 8, 12, 13, 14, 15, 16, 17, 20, 21, 22, 23];
+    const KNOWN: [i32; 20] = [0, 1, 2, 3, 4, 8, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21, 22, 23];
     const JOIN: i32 = 25;
     let (start, len, advice) = (a.word(0), a.word(1), a.int(2));
     if !(KNOWN.contains(&advice) || advice == JOIN) || !start.is_multiple_of(PAGE) {

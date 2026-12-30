@@ -27,6 +27,7 @@ pub struct Message {
     pub data: Vec<u8>,
     pub files: Vec<Arc<Open>>,
     pub from: Option<Name>,
+    pub sender: Option<[u32; 3]>,
 }
 
 impl Message {
@@ -182,8 +183,15 @@ pub fn is_listening(number: u32) -> bool {
 }
 
 pub fn ended(number: u32) -> u32 {
-    let is_alone = with(number, |own| own.kind == Kind::Packets && own.has_lost_its_peer).unwrap_or(false);
-    if is_alone { HUNG_UP | PEER_WRITES_NO_MORE } else { 0 }
+    let ends = |own: &mut Mailbox| {
+        let is_alone = own.kind == Kind::Packets && own.has_lost_its_peer;
+        [is_alone || own.reads_no_more, is_alone || own.writes_no_more]
+    };
+    match with(number, ends) {
+        Some([true, true]) => HUNG_UP | PEER_WRITES_NO_MORE,
+        Some([true, false]) => PEER_WRITES_NO_MORE,
+        _ => 0,
+    }
 }
 
 pub fn listen(number: u32) -> Option<()> {
@@ -375,7 +383,7 @@ mod tests {
     use super::*;
 
     fn post(from: u32, to: Option<&[u8]>, text: &[u8]) -> Result<(), Option<Refusal>> {
-        let mut message = Some(Message { data: text.to_vec(), files: Vec::new(), from: None });
+        let mut message = Some(Message { data: text.to_vec(), ..Message::default() });
         match send(from, to, &mut message, Wait::GiveUp) {
             Sent::To(_) => Ok(()),
             Sent::Blocked => Err(None),

@@ -31,6 +31,13 @@ pub enum Content {
     },
 }
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub enum AtFork {
+    Copied,
+    Empty,
+    Missing,
+}
+
 #[derive(Clone)]
 pub struct Mapping {
     pub start: u64,
@@ -44,6 +51,7 @@ pub struct Mapping {
     pub has_only_small_pages: bool,
     /// Another thread supplies its pages.
     pub is_watched: bool,
+    pub at_fork: AtFork,
 }
 
 /// In order of their addresses, and no two of them ever have an address in common.
@@ -92,6 +100,7 @@ impl Mapping {
             is_locked: false,
             has_only_small_pages: false,
             is_watched: false,
+            at_fork: AtFork::Copied,
         }
     }
 
@@ -123,7 +132,7 @@ impl Mapping {
                 mapping.is_sealed,
                 mapping.is_locked,
                 mapping.has_only_small_pages,
-                mapping.is_watched,
+                (mapping.is_watched, mapping.at_fork),
             )
         };
         self.end == next.start && rules(self) == rules(next) && self.content.continues_as(&next.content, self.len())

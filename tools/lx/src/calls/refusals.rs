@@ -9,7 +9,7 @@ use std::process::Command;
 use super::{FILE, FOLDER};
 use crate::linux::*;
 use crate::report::Report;
-use crate::waits::raw_call;
+use crate::waits::{raw_call, syscall};
 
 const NOWHERE: usize = 77;
 const EAFNOSUPPORT: i32 = 97;
@@ -295,6 +295,44 @@ fn check_socket_of_another(report: &mut Report) {
     fs::remove_file(path).expect(path);
 }
 
+fn check_exchange(report: &mut Report) {
+    const RENAME: i64 = 316;
+    const HERE: usize = -100_isize as usize;
+    const EXCHANGE: usize = 2;
+    let at = |name: &str| format!("{FOLDER}/exchange/{name}");
+    _ = fs::remove_dir_all(at(""));
+    ["one/inside", "two"].iter().for_each(|name| fs::create_dir_all(at(name)).expect("folders"));
+    fs::write(at("two/file"), "text").expect("a file");
+    let exchange = |from: &str, to: &str| {
+        let [from, to] = [from, to].map(|name| CString::new(at(name)).expect("a path"));
+        // SAFETY: both paths end with a zero, and the call only reads them.
+        result(unsafe { syscall(RENAME, HERE, from.as_ptr(), HERE, to.as_ptr(), EXCHANGE) } as i32)
+    };
+    let found = [exchange("one/inside", "two/file"), exchange("one", "one/inside"), exchange("one", "none")];
+    report.check_eq(
+        found,
+        [Ok(0), Err(EINVAL), Err(ENOENT)],
+        "two names can be exchanged, when neither is in the other",
+    );
+    let is_right = fs::read_to_string(at("one/inside")).is_ok_and(|text| text == "text")
+        && fs::canonicalize(at("two/file/..")).is_ok_and(|path| path.ends_with("two"))
+        && fs::metadata(at("one")).is_ok_and(|status| status.nlink() == 2);
+    report.check(is_right, "...a folder and a file in other folders, too");
+    fs::remove_dir_all(at("")).expect("folders");
+}
+
+fn check_locks(report: &mut Report) {
+    let path = format!("{FOLDER}/locked");
+    let file = File::create(&path).expect(&path);
+    file.lock().expect("flock");
+    let inode = format!(":{} ", file.metadata().expect("a status").ino());
+    let locks = fs::read_to_string("/proc/locks").expect("/proc/locks");
+    let line = locks.lines().find(|line| line.contains(&inode)).unwrap_or_default();
+    let words: Vec<_> = line.split_whitespace().skip(1).take(3).collect();
+    report.check_eq(words, ["FLOCK", "ADVISORY", "WRITE"], "/proc/locks lists a lock with its file");
+    fs::remove_file(&path).expect(&path);
+}
+
 fn check_without_numbers(report: &mut Report) {
     const EMFILE: i32 = 24;
     let path = format!("{FOLDER}/without-number");
@@ -431,6 +469,8 @@ pub fn check(report: &mut Report) {
     check_socket_of_another(report);
     check_devices(report);
     check_without_numbers(report);
+    check_exchange(report);
+    check_locks(report);
     check_folder_behind_link(report);
     check_moved_folder(report);
     check_permissions(report);

@@ -17,19 +17,23 @@ const IP: c_int = 0;
 const SOCKET: c_int = 1;
 const TCP: c_int = 6;
 
-const FLAGS: [(c_int, c_int); 11] = [
+const FLAGS: [(c_int, c_int); 13] = [
     (SOCKET, 2),
     (SOCKET, 5),
     (SOCKET, 6),
     (SOCKET, 9),
     (SOCKET, 10),
     (SOCKET, 15),
-    (SOCKET, 16),
+    WANTS_SENDER,
+    (SOCKET, 29),
+    (SOCKET, 35),
     (TCP, 1),
     (IP, 8),
     (IP, 11),
     (IP, 15),
 ];
+
+const WANTS_SENDER: (c_int, c_int) = (SOCKET, 16);
 
 const KEPT: [(c_int, c_int); 6] = [
     (TCP, TIME_UNTIL_CHECK),
@@ -164,6 +168,14 @@ impl Socket {
 
     pub fn shares_ports(&self) -> bool {
         self.options.lock().shares_ports()
+    }
+
+    pub fn is_flag_set(&self, level: c_int, option: c_int) -> bool {
+        flag(level, option).is_some_and(|flag| self.options.lock().flags & flag != 0)
+    }
+
+    pub fn wants_sender(&self) -> bool {
+        self.is_flag_set(WANTS_SENDER.0, WANTS_SENDER.1)
     }
 
     fn option(&self, level: c_int, option: c_int) -> Result<[c_int; 4], c_int> {

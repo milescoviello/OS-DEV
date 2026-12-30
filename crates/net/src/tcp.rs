@@ -262,6 +262,10 @@ impl Connection {
         self.receiver.unread()
     }
 
+    pub fn received_to(&self) -> u32 {
+        self.receiver.next().0
+    }
+
     pub fn is_readable(&self) -> bool {
         self.unread() > 0 || self.receiver.has_no_more() || self.end().is_some()
     }

@@ -455,17 +455,33 @@ pub fn add_name(name: &[u8], new: &[u8]) -> Result<()> {
 }
 
 pub fn rename(name: &[u8], new: &[u8], flags: c_int) -> Result<()> {
-    let place = open_path::place_of(name);
+    const EXCHANGES: c_int = 2;
+    let exchanges = flags == EXCHANGES;
+    let places = [(open_path::place_of(name), new), (open_path::place_of(new).filter(|_| exchanges), name)];
     let is_watched = watch::is_anything_wanted();
-    let (is_directory, has_replaced) = (is_watched && is_directory(name), is_watched && status(new, false).is_ok());
+    let has_replaced = is_watched && !exchanges && status(new, false).is_ok();
+    let flag = |name| if is_watched && is_directory(name) { watch::IS_DIRECTORY } else { 0 };
+    let flags_there = [flag(name), flag(new)];
     let (from, to) = change_both(name, new, b'r', |system, path, new| system.rename(path, new, flags))?;
-    let flag = if is_directory { watch::IS_DIRECTORY } else { 0 };
-    watch::tell_moved(from.bytes(), to.bytes(), flag, has_replaced);
-    if let (Some(place), Ok(new)) = (place, Path::new(&[new])) {
-        open_path::has_new_name(place, &new);
+    if exchanges {
+        for (name, flag) in [&from, &to].into_iter().zip(flags_there) {
+            watch::tell(watch::MOVED_AWAY | flag, name.bytes());
+        }
+        for (name, flag) in [&to, &from].into_iter().zip(flags_there) {
+            watch::tell(watch::MOVED_HERE | flag, name.bytes());
+        }
+    } else {
+        watch::tell_moved(from.bytes(), to.bytes(), flags_there[0], has_replaced);
+    }
+    for (place, name) in places {
+        if let (Some(place), Ok(name)) = (place, Path::new(&[name])) {
+            open_path::has_new_name(place, &name);
+        }
     }
     for directory in Process::alive().map(|process| &names(process).directory) {
-        directory.follow(from.bytes(), to.bytes());
+        if !directory.follow(from.bytes(), to.bytes()) && exchanges {
+            directory.follow(to.bytes(), from.bytes());
+        }
     }
     Ok(())
 }

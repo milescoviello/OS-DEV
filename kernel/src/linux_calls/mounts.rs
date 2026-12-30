@@ -117,7 +117,7 @@ fn mount(a: &Arguments) -> Result<(), Errno> {
     if flags & CHANGES_FLAGS != 0 {
         return binds::set_read_only(target.bytes(), is_read_only).map_err(|_| EINVAL);
     }
-    let source = a.text(0)?;
+    let source = if a.has(0) { a.text(0)? } else { b"none".to_vec() };
     let (from, kind) = if flags & SHOWS_DIRECTORY != 0 {
         let from = existing(a, 0)?;
         let is_directory = |path: &Path| Status::of_path(path.bytes(), true).is_ok_and(|status| status.is_directory());

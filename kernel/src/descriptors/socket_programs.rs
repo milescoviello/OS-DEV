@@ -234,6 +234,18 @@ pub fn peer_of(number: c_int) -> Option<Place> {
     on_socket(number, Socket::peer)?
 }
 
+pub fn is_flag_set(number: c_int, level: c_int, option: c_int) -> bool {
+    on_socket(number, |socket| socket.is_flag_set(level, option)).unwrap_or(false)
+}
+
+pub fn wants_sender(number: c_int) -> bool {
+    on_socket(number, Socket::wants_sender).unwrap_or(false)
+}
+
+pub fn program_of_peer(number: c_int) -> Option<c_int> {
+    on_socket(number, Socket::program_of_peer)?
+}
+
 pub fn get_option(number: c_int, level: c_int, name: c_int, out: &mut [u8]) -> c_int {
     answer(number, |socket| socket.get_option(level, name, out).map(|len| len as c_int))
 }

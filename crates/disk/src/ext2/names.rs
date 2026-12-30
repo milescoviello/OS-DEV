@@ -197,8 +197,11 @@ impl<D: Disk> Volume<D> {
         if node.number == other.number {
             return Ok(());
         }
-        if (node.inode.is_directory() || other.inode.is_directory()) && first.directory != second.directory {
-            return Err(Error::Unsupported);
+        let moves = first.directory != second.directory;
+        for (node, to) in [(&node, second.directory), (&other, first.directory)] {
+            if node.inode.is_directory() && self.is_below(to, node.number)? {
+                return Err(Error::IntoItself);
+            }
         }
         self.change_name(first.directory, first.name.bytes(), other.number, kind_of(&other))?;
         self.change_name(second.directory, second.name.bytes(), node.number, kind_of(&node))
@@ -207,7 +210,14 @@ impl<D: Disk> Volume<D> {
             node.inode.set_time_changed(now);
             self.write_inode(node.number, &node.inode)?;
         }
-        self.directory_has_changed(first.directory, 0, now)?;
-        self.directory_has_changed(second.directory, 0, now)
+        for (node, to) in [(&node, second.directory), (&other, first.directory)] {
+            if moves && node.inode.is_directory() {
+                self.change_name(node.number, Name::PARENT, to, DIRECTORY_ENTRY)?;
+            }
+        }
+        let links = i16::from(other.inode.is_directory()) - i16::from(node.inode.is_directory());
+        let links = if moves { links } else { 0 };
+        self.directory_has_changed(first.directory, links, now)?;
+        self.directory_has_changed(second.directory, -links, now)
     }
 }

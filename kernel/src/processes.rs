@@ -81,6 +81,9 @@ struct Place {
     is_traced: AtomicBool,
     has_filters: AtomicBool,
     holds_parent: AtomicBool,
+    adopts_orphans: AtomicBool,
+    is_private: AtomicBool,
+    has_only_small_pages: AtomicBool,
     id: AtomicI32,
     parent: AtomicI32,
     group: AtomicI32,
@@ -133,6 +136,9 @@ impl Place {
         is_traced: AtomicBool::new(false),
         has_filters: AtomicBool::new(false),
         holds_parent: AtomicBool::new(false),
+        adopts_orphans: AtomicBool::new(false),
+        is_private: AtomicBool::new(false),
+        has_only_small_pages: AtomicBool::new(false),
         id: AtomicI32::new(0),
         parent: AtomicI32::new(0),
         group: AtomicI32::new(0),
@@ -160,7 +166,15 @@ impl Place {
     };
 
     fn reset(&self, id: c_int) {
-        for flag in [&self.is_killed, &self.is_linux, &self.is_traced, &self.holds_parent] {
+        for flag in [
+            &self.is_killed,
+            &self.is_linux,
+            &self.is_traced,
+            &self.holds_parent,
+            &self.adopts_orphans,
+            &self.is_private,
+            &self.has_only_small_pages,
+        ] {
             flag.store(false, Relaxed);
         }
         for number in [
@@ -461,6 +475,30 @@ impl Process {
         let parent = self.parent();
         let is_alive = parent == 0 || Self::find(parent).is_some_and(|parent| !parent.has_ended());
         if is_alive { parent } else { ADOPTS }
+    }
+
+    pub fn adopts_orphans(self) -> bool {
+        self.0.adopts_orphans.load(Relaxed)
+    }
+
+    pub fn adopt_orphans(self, adopts: bool) {
+        self.0.adopts_orphans.store(adopts, Relaxed);
+    }
+
+    pub fn is_private(self) -> bool {
+        self.0.is_private.load(Relaxed)
+    }
+
+    pub fn make_private(self, is_private: bool) {
+        self.0.is_private.store(is_private, Relaxed);
+    }
+
+    pub fn has_only_small_pages(self) -> bool {
+        self.0.has_only_small_pages.load(Relaxed)
+    }
+
+    pub fn use_only_small_pages(self, only: bool) {
+        self.0.has_only_small_pages.store(only, Relaxed);
     }
 
     pub fn signal_when_parent_ends(self) -> c_int {

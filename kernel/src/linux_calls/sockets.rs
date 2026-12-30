@@ -189,7 +189,7 @@ fn accept(a: &Arguments, flags: u64) -> Result<c_int, Errno> {
         _ = a.write_if_wanted(1, internet_address(peer_of_accepted(number).unwrap_or((Address::THIS_COMPUTER, 0))));
         _ = a.write_if_wanted(2, INTERNET_SIZE as c_int);
     } else {
-        _ = write_name_if_wanted(a, 1, None);
+        _ = write_name_if_wanted(a, 1, own::name_of_peer(number).as_ref());
     }
     Ok(number)
 }

@@ -80,7 +80,7 @@ const FILES: [(&[u8], Print); 51] = [
     (b"mqueue", |out| queue::print(out)),
     (b"sysvipc", |out| system_v::print(out)),
     (b"unix", |out| socket::print(out)),
-    (b"locks", |out| file_lock::print(out)),
+    (b"locks", |out| if process::is_asked_by_linux() { linux::locks(out) } else { file_lock::print(out) }),
     (b"processes", |out| with_tasks(|tasks| kernel::processes(out, tasks))),
     (b"partitions", |out| {
         if process::is_asked_by_linux() { storage::names::print_for_linux(out) } else { storage::list::print_all(out) }

@@ -92,6 +92,7 @@ pub fn linux(
     drop((arguments, variables));
     replace(process, loaded, caller, true)?;
     identity::set(process, who);
+    process.make_private(false);
     names(process).change(title, path, b"");
     task::rename(b"");
     Some(())

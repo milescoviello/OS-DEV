@@ -309,6 +309,35 @@ pub fn lock_range(place: Place, owner: Owner, kind: c_int, range: Range, waits: 
     result.unwrap_or(Err(Refusal::Interrupted))
 }
 
+pub struct Shown {
+    pub path: Option<Path>,
+    pub owner: Owner,
+    pub is_for_writing: bool,
+    pub range: Option<(c_long, c_long)>,
+}
+
+pub fn all() -> Vec<Shown> {
+    let path = |place: &OwnPlace| if let OwnPlace::File(path) = place { Some(path.clone()) } else { None };
+    let mut shown = Vec::new();
+    let all = ALL.lock();
+    if shown.try_reserve(all.files.0.len() + all.ranges.len()).is_err() {
+        return shown;
+    }
+    shown.extend(all.files.iter().map(|lock| Shown {
+        path: path(&lock.place),
+        owner: lock.owner,
+        is_for_writing: lock.kind == EXCLUSIVE,
+        range: None,
+    }));
+    shown.extend(all.ranges.iter().map(|lock| Shown {
+        path: path(&lock.place),
+        owner: lock.owner,
+        is_for_writing: lock.kind == WRITE_RANGE,
+        range: Some((lock.start, lock.end)),
+    }));
+    shown
+}
+
 pub fn print(out: &mut impl Write) -> fmt::Result {
     let all = ALL.lock();
     writeln!(out, "  OWNER  TYPE  PATH")?;

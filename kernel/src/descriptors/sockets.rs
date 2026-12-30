@@ -262,6 +262,9 @@ impl Socket {
             return Err(Refusal::IsTaken);
         }
         *self.own_name.lock() = Some(name.clone());
+        if let Some(end) = self.local_end() {
+            socket::set_name(end, name.clone());
+        }
         Ok(())
     }
 
@@ -274,7 +277,11 @@ impl Socket {
     }
 
     pub fn name_of_peer(&self) -> Option<Name> {
-        self.mailbox().map_or_else(|| self.peer_name.lock().clone(), mailbox::name_of_peer)
+        if let Some(number) = self.mailbox() {
+            return mailbox::name_of_peer(number);
+        }
+        let name = self.peer_name.lock().clone();
+        name.or_else(|| socket::name_of_peer(self.local_end()?))
     }
 
     pub fn shut_down(&self, ends: Ends) -> Option<()> {
@@ -325,7 +332,7 @@ impl Socket {
             });
         }
         self.is_unconnected_local().then_some(()).ok_or(Refusal::Failed)?;
-        let end = socket::connect(name).ok_or_else(|| nobody(mailbox::has_name(name)))?;
+        let end = socket::connect(name, self.own_name()).ok_or_else(|| nobody(mailbox::has_name(name)))?;
         self.replace(State::Local { end: Some(end) });
         *self.peer_name.lock() = Some(name.clone());
         Ok(())
@@ -634,7 +641,12 @@ impl File for Socket {
         match self.state() {
             State::Local { end: Some(end) } => socket::times_changed(end),
             State::Mailbox { number, .. } => mailbox::times_changed(number),
-            _ => 0,
+            State::Datagrams { .. } => datagrams::times_arrived(),
+            State::Stream { socket, .. } => sockets::times_arrived(socket),
+            State::Accepted { stream, .. } => stream.times_arrived(),
+            State::Server { place } => stream::times_asked(place),
+            State::LocalServer { listener } => socket::times_asked(listener),
+            State::Local { end: None } | State::Netlink { .. } => 0,
         }
     }
 
