@@ -103,5 +103,5 @@ pub fn own_new(process: Process, path: &Path) -> Result<(), Errno> {
     if [user, group] == [identity::ROOT; 2] || is_ours(path.bytes()) {
         return Ok(());
     }
-    files::set_owner(to_link_itself(path).bytes(), user.into(), group.into()).map_err(|_| EPERM)
+    files::set_up_new(to_link_itself(path).bytes(), Some([user, group]), None).map_err(|_| EPERM)
 }

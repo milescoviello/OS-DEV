@@ -90,7 +90,7 @@ pub fn permit_new(process: Process, path: &Path, wanted: u64, usual: u64) {
     _ = own_new(process, path);
     let permissions = wanted & PERMISSIONS & !process.umask();
     if permissions != usual {
-        _ = files::set_permissions(path.bytes(), permissions as u16);
+        _ = files::set_up_new(path.bytes(), None, Some(permissions as u16));
     }
 }
 

@@ -196,7 +196,7 @@ pub fn connect(number: u32, name: &[u8]) -> Result<(), Refusal> {
     let mut all = ALL.lock();
     let kind = all.get(number).ok_or(Refusal::Failed)?.kind;
     let other = all.named(name).ok_or(Refusal::NobodyThere)?;
-    let there = all.get(other).filter(|there| there.kind == kind).ok_or(Refusal::NobodyThere)?;
+    let there = all.get(other).filter(|there| there.kind == kind).ok_or(Refusal::OtherKind)?;
     let peer = match kind {
         Kind::Datagrams => other,
         Kind::Packets => {
@@ -217,6 +217,10 @@ pub fn connect(number: u32, name: &[u8]) -> Result<(), Refusal> {
     let own = all.get(number).ok_or(Refusal::Failed)?;
     (own.peer, own.program) = (Some(peer), program);
     Ok(())
+}
+
+pub fn has_name(name: &[u8]) -> bool {
+    ALL.lock().named(name).is_some()
 }
 
 pub fn accept(number: u32) -> Option<u32> {
@@ -425,6 +429,9 @@ mod tests {
         let (server, client) = (new(Kind::Packets).unwrap(), new(Kind::Packets).unwrap());
         bind(server, &name(b"/packets")).unwrap();
         assert_eq!(connect(client, b"/packets"), Err(Refusal::NobodyThere));
+        let other = new(Kind::Datagrams).unwrap();
+        assert_eq!(connect(other, b"/packets"), Err(Refusal::OtherKind));
+        close(other);
         assert_eq!((listen(server), connect(client, b"/packets"), can_read(server)), (Some(()), Ok(()), true));
         post(client, None, b"early").unwrap();
         let accepted = accept(server).unwrap();

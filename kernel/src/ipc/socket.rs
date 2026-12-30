@@ -16,7 +16,8 @@ use crate::wait::{Wait, Waiters, wait_until_signal};
 
 const LISTENERS: usize = 256;
 const CONNECTIONS: usize = 1024;
-pub const ROOM: usize = 65535;
+/// Programs count on what Linux gives: they write this much before the other side reads.
+pub const ROOM: usize = 212_992;
 const MOST_FILES: usize = 1024;
 const STOP_WRITING: c_int = 1;
 const STOP_BOTH: c_int = 2;

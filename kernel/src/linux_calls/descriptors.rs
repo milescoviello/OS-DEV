@@ -3,12 +3,12 @@ use core::ffi::c_int;
 
 use super::errors::*;
 use super::files::{APPEND, CLOSE_AT_EXEC, DO_NOT_WAIT, READ_AND_WRITE, SIGNALS_CHANGES, WRITE_ONLY};
-use super::paths::as_followed;
+use super::paths::without_links;
 use super::status::Status;
 use super::{Arguments, calls};
 use crate::descriptors::programs::{self as open_files, Sort, State, set_ends_at_exec, set_waits, sort};
 use crate::descriptors::{Refusal, transfer};
-use crate::files::watch;
+use crate::files::{self, watch};
 use crate::ipc::file_lock::{self, Owner, Place, READ_RANGE, Range, UNLOCK_RANGE, WRITE_RANGE};
 use crate::ipc::pipe::{self, NotResized};
 use crate::lock::with_interrupts;
@@ -38,6 +38,7 @@ impl From<Refusal> for Errno {
             Refusal::IsTaken => EADDRINUSE,
             Refusal::NotConnected => ENOTCONN,
             Refusal::NobodyThere => ECONNREFUSED,
+            Refusal::OtherKind => EPROTOTYPE,
             Refusal::NoDestination => EDESTADDRREQ,
             Refusal::NotPossible => EINVAL,
         }
@@ -76,6 +77,10 @@ fn move_parts(a: &Arguments, mut run: impl FnMut(u64, usize, usize) -> Result<us
     let count = length(a, 2).ok().filter(|&count| count <= MOST_PARTS).ok_or(EINVAL)?;
     user::is_range_ready(a.word(1), (count * size_of::<[u64; 2]>()) as u64).then_some(()).ok_or(EFAULT)?;
     let mut total = 0;
+    let mut parts = (0..count).map(|index| a.read_nth::<[u64; 2]>(1, index));
+    if parts.any(|part| part.is_some_and(|[_, len]| len.cast_signed() < 0)) {
+        return Err(EINVAL);
+    }
     for index in 0..count {
         let [start, len] = a.read_nth::<[u64; 2]>(1, index).ok_or(EFAULT)?;
         if len == 0 {
@@ -99,9 +104,7 @@ pub fn read_parts(a: &Arguments, offset: Option<i64>) -> Result<usize, Errno> {
     let number = a.int(0);
     move_parts(a, |start, len, before| {
         user::fill_in_parts(start, len, |out, done| match offset.filter(|&offset| offset >= 0) {
-            Some(offset) => {
-                open_files::read_at(number, out, offset.saturating_add((before + done) as i64)).ok_or(EBADF)
-            }
+            Some(offset) => read_from(number, out, offset.saturating_add((before + done) as i64)),
             None => Ok(transfer::read_part(number, out, before + done == 0)?),
         })
     })
@@ -117,22 +120,39 @@ pub fn write_parts(a: &Arguments, offset: Option<i64>) -> Result<usize, Errno> {
     })
 }
 
+fn from_the_start(a: &Arguments) -> Result<i64, Errno> {
+    Some(a.signed(3)).filter(|&offset| offset >= 0).ok_or(EINVAL)
+}
+
+fn check_ways(a: &Arguments) -> Result<(), Errno> {
+    const HAS_HIGH_PRIORITY: u64 = 1;
+    const DOES_NOT_WAIT: u64 = 8;
+    if a.word(5) as u32 as u64 & !(HAS_HIGH_PRIORITY | DOES_NOT_WAIT) == 0 { Ok(()) } else { Err(EOPNOTSUPP) }
+}
+
 fn read_at(a: &Arguments) -> Result<usize, Errno> {
-    let (number, start) = (a.int(0), a.signed(3));
+    let start = from_the_start(a)?;
     user::fill_in_parts(a.word(1), length(a, 2)?, |out, done| {
-        let offset = start.saturating_add(done as i64);
-        match sort(number).ok_or(EBADF)? {
-            Sort::File if !open_files::access(number).is_some_and(|access| access.may_read) => Err(EBADF),
-            Sort::File => open_files::read_at(number, out, offset).ok_or(EIO),
-            Sort::Memory => {
-                open_files::read_memory_at(number, out, u64::try_from(offset).map_err(|_| EINVAL)?).ok_or(EBADF)
-            }
-            _ => Err(ESPIPE),
-        }
+        read_from(a.int(0), out, start.saturating_add(done as i64))
     })
 }
 
+fn read_from(number: c_int, out: &mut [u8], offset: i64) -> Result<usize, Errno> {
+    match sort(number).ok_or(EBADF)? {
+        Sort::File if open_files::is_directory(number) => Err(EISDIR),
+        Sort::File if !open_files::access(number).is_some_and(|access| access.may_read) => Err(EBADF),
+        Sort::File => open_files::read_at(number, out, offset).ok_or(EIO),
+        Sort::Memory => {
+            open_files::read_memory_at(number, out, u64::try_from(offset).map_err(|_| EINVAL)?).ok_or(EBADF)
+        }
+        _ => Err(ESPIPE),
+    }
+}
+
 pub fn write_at(number: c_int, data: &[u8], offset: i64) -> Result<usize, Errno> {
+    if offset < 0 {
+        return Err(EINVAL);
+    }
     match sort(number).ok_or(EBADF)? {
         Sort::File => Ok(open_files::write_at(number, data, offset)?),
         Sort::Memory => {
@@ -464,7 +484,17 @@ fn fill_holes(number: c_int, start: i64, end: i64) -> Result<(), Errno> {
 }
 
 fn make_room(a: &Arguments) -> Result<(), Errno> {
+    const MAKES_HOLE_AND_KEEPS_SIZE: c_int = 3;
     let (offset, len) = (a.signed(2), a.signed(3));
+    if a.int(1) == MAKES_HOLE_AND_KEEPS_SIZE && matches!(sort(a.int(0)), Some(Sort::File)) {
+        if offset < 0 || len <= 0 {
+            return Err(EINVAL);
+        }
+        let path = open_files::path_of(a.int(0))
+            .filter(|_| open_files::access(a.int(0)).is_some_and(|access| access.may_write));
+        files::punch(path.ok_or(EBADF)?.bytes(), offset.cast_unsigned(), len.cast_unsigned())?;
+        return Ok(());
+    }
     if a.int(1) == 0 && offset >= 0 && len > 0 && matches!(sort(a.int(0)), Some(Sort::File)) {
         return fill_holes(a.int(0), offset, offset.checked_add(len).ok_or(ENOSPC)?);
     }
@@ -487,7 +517,7 @@ fn watch_path(a: &Arguments) -> Result<c_int, Errno> {
         return Err(EINVAL);
     }
     let path = a.path(1)?;
-    let path = if has(watch::LINKS_THEMSELVES) { path } else { as_followed(path)? };
+    let path = if has(watch::LINKS_THEMSELVES) { path } else { without_links(path)? };
     if !Status::of_path(path.bytes(), true)?.is_directory() && has(watch::ONLY_DIRECTORIES) {
         return Err(ENOTDIR);
     }
@@ -542,13 +572,13 @@ calls! {
     dup3 292 |a| => duplicate_to(a)?;
     pipe2 293 |a| => open_pipe(a, a.word(1))?;
     inotify_init1 294 |a| => new_watches(a.word(0))?;
-    preadv 295 |a| => read_parts(a, Some(a.signed(3)))?;
-    pwritev 296 |a| => write_parts(a, Some(a.signed(3)))?;
+    preadv 295 |a| => read_parts(a, Some(from_the_start(a)?))?;
+    pwritev 296 |a| => write_parts(a, Some(from_the_start(a)?))?;
     memfd_create 319 |a| => new_memory_file(a)?;
     sync_file_range 277 |a| => flush(a)?;
     copy_file_range 326 |a| => copy_file_range(a)?;
-    preadv2 327 |a| => read_parts(a, Some(a.signed(3)))?;
-    pwritev2 328 |a| => write_parts(a, Some(a.signed(3)))?;
+    preadv2 327 |a| => { check_ways(a)?; read_parts(a, Some(a.signed(3)))? };
+    pwritev2 328 |a| => { check_ways(a)?; write_parts(a, Some(a.signed(3)))? };
     pidfd_open 434 |a| => { if a.int(0) <= 0 { return Err(EINVAL) }; open_files::open_process(a.int(0)).ok_or(ESRCH)? };
     close_range 436 |a| => open_files::close_range(a.word(0) as u32, a.word(1) as u32, a.int(2)).ok_or(EINVAL)?;
 }

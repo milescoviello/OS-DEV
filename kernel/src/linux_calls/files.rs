@@ -338,6 +338,9 @@ fn target_in_proc(a: &Arguments, name: &[u8]) -> Result<Path, Errno> {
 
 fn read_link(a: &Arguments, directory: c_int, name_at: usize) -> Result<usize, Errno> {
     let (process, name) = (a.process()?, a.text(name_at)?);
+    if a.int(name_at + 2) <= 0 {
+        return Err(EINVAL);
+    }
     let is_in_sys = name.starts_with(b"/sys/");
     let mut target = Vec::new();
     let link;
@@ -347,7 +350,8 @@ fn read_link(a: &Arguments, directory: c_int, name_at: usize) -> Result<usize, E
         link.bytes()
     } else {
         let path = paths::translate_at(process, directory, &name)?;
-        let missing = |_| if status(&path, false).is_ok() { EINVAL } else { ENOENT };
+        let no_link = if name.is_empty() { ENOENT } else { EINVAL };
+        let missing = |_| status(&path, false).err().unwrap_or(no_link);
         target.try_reserve_exact(Path::MOST).map_err(|_| ENOMEM)?;
         target.resize(Path::MOST, 0);
         let len = files::read_link(path.bytes(), &mut target).map_err(missing)?;

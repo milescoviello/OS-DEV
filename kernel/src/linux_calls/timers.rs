@@ -1,12 +1,12 @@
 use core::ffi::c_int;
 
 use super::errors::*;
-use super::time::{NS_PER_SECOND, Time, ms_rounded_up, now_ms, time_of};
+use super::time::{Time, ns_at_start, ns_of, time_of_ns};
 use super::{Arguments, calls};
 use crate::signals::Signal;
-use crate::signals::timers::{self, Tells};
+use crate::signals::timers::{self, Measure, Tells};
+use crate::task;
 
-const REAL_TIME: c_int = 0;
 const ALARM: c_int = 14;
 
 const TELLS_PROCESS: c_int = 0;
@@ -25,11 +25,18 @@ fn whom(a: &Arguments, [_, _, signal, how, thread]: Wish) -> Result<Tells, Errno
     }
 }
 
+fn measure(clock: c_int) -> Result<Measure, Errno> {
+    Ok(match clock {
+        0 | 8 | 11 => Measure::RealTime,
+        1 | 7 | 9 => Measure::Time,
+        2 => Measure::UsedByProcess,
+        3 => Measure::UsedByThread(task::id()),
+        _ => return Err(EINVAL),
+    })
+}
+
 fn create(a: &Arguments) -> Result<(), Errno> {
-    const CLOCKS: [c_int; 5] = [REAL_TIME, 1, 7, 8, 9];
-    if !CLOCKS.contains(&a.int(0)) {
-        return Err(EINVAL);
-    }
+    let measure = measure(a.int(0))?;
     a.can_write::<c_int>(2)?;
     let (tells, value) = if a.has(1) {
         let wish = a.read::<Wish>(1)?;
@@ -37,29 +44,26 @@ fn create(a: &Arguments) -> Result<(), Errno> {
     } else {
         (Tells::Process(Signal::new(ALARM).ok_or(EINVAL)?), None)
     };
-    let id = timers::add(a.process()?, tells, value, a.int(0) == REAL_TIME).ok_or(EAGAIN)?;
+    let id = timers::add(a.process()?, tells, value, measure).ok_or(EAGAIN)?;
     a.write(2, id)
 }
 
 fn shown(id: c_int) -> Result<[Time; 2], Errno> {
-    let [left, interval] = timers::left_and_interval_ms(id).ok_or(EINVAL)?;
-    Ok([interval, left].map(|ms| time_of(ms.cast_signed())))
+    let [left, interval] = timers::left_and_interval_ns(id).ok_or(EINVAL)?;
+    Ok([interval, left].map(time_of_ns))
 }
 
 fn set(a: &Arguments) -> Result<(), Errno> {
     const ABSOLUTE: u64 = 1;
     let (id, times) = (a.int(0), a.read::<[Time; 2]>(2)?);
-    if !times.iter().all(|[seconds, ns]| *seconds >= 0 && (0..NS_PER_SECOND).contains(ns)) {
-        return Err(EINVAL);
-    }
-    let [interval, first] = times.map(ms_rounded_up);
-    let before = shown(id)?;
-    let delay = match times[1] {
-        [0, 0] => 0,
-        _ if a.flag(1, ABSOLUTE) => (first - now_ms(timers::is_real_time(id).ok_or(EINVAL)?)).max(1),
-        _ => first,
+    let (interval, first) = (ns_of(times[0])?, ns_of(times[1])?);
+    let (measure, before) = (timers::measure_of(id).ok_or(EINVAL)?, shown(id)?);
+    let next = match measure {
+        Measure::RealTime if a.flag(1, ABSOLUTE) => first.saturating_sub(ns_at_start()),
+        _ if a.flag(1, ABSOLUTE) => first,
+        _ => measure.now_ns(a.process()?).saturating_add(first),
     };
-    timers::timer_settime(id, 0, delay.cast_unsigned(), interval.cast_unsigned());
+    timers::set(id, (first > 0).then_some(next), interval);
     a.write_if_wanted(3, before)
 }
 

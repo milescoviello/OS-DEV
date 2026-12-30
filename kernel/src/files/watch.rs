@@ -3,6 +3,8 @@ use alloc::vec::Vec;
 use core::ffi::c_int;
 use core::sync::atomic::{AtomicU32, Ordering::Relaxed};
 
+use super::Path;
+use crate::linux_calls::paths::without_links;
 use crate::lock::Lock;
 use crate::task::Task;
 use crate::wait::{Wait, Waiters};
@@ -288,18 +290,32 @@ pub fn is_anything_wanted() -> bool {
     is_wanted(EVERYTHING)
 }
 
+/// Watches have the real path of what they are for, and a program can use a file through a link or a path with dots.
+fn settled(path: &[u8]) -> Vec<u8> {
+    let path = without_slash(path);
+    let (parent, name) = match path.iter().rposition(|&byte| byte == b'/').map(|end| path.split_at(end)) {
+        Some((parent, name)) if !matches!(name, b"/." | b"/..") => (parent, name),
+        _ => (path, &b""[..]),
+    };
+    let real = Path::new(&[parent]).ok().and_then(|parent| without_links(parent).ok());
+    let parent = real.as_ref().map_or(parent, |real| if real.bytes() == b"/" { b"" } else { real.bytes() });
+    [parent, name].concat()
+}
+
 pub fn tell(mask: u32, path: &[u8]) {
     if is_wanted(mask) {
-        LISTS.lock().tell(mask, 0, path);
+        let path = settled(path);
+        LISTS.lock().tell(mask, 0, &path);
     }
 }
 
 /// The directory hears nothing of this.
 pub fn tell_itself(mask: u32, path: &[u8]) {
     if is_wanted(mask) {
+        let path = settled(path);
         let mut lists = LISTS.lock();
         for list in lists.all.iter_mut().flatten() {
-            list.tell(without_slash(path), mask, 0, b"");
+            list.tell(&path, mask, 0, b"");
         }
         lists.readers.wake();
     }
@@ -307,7 +323,8 @@ pub fn tell_itself(mask: u32, path: &[u8]) {
 
 pub fn tell_gone(path: &[u8]) {
     if is_anything_wanted() {
-        LISTS.lock().end_watches_of(path);
+        let path = settled(path);
+        LISTS.lock().end_watches_of(&path);
     }
 }
 
@@ -315,6 +332,7 @@ pub fn tell_moved(from: &[u8], to: &[u8], flag: u32, has_replaced: bool) {
     if !is_anything_wanted() {
         return;
     }
+    let (from, to) = (&settled(from)[..], &settled(to)[..]);
     let mut lists = LISTS.lock();
     let cookie = lists.next_cookie;
     lists.next_cookie = cookie.wrapping_add(1).max(1);
@@ -325,7 +343,7 @@ pub fn tell_moved(from: &[u8], to: &[u8], flag: u32, has_replaced: bool) {
     }
     for list in lists.all.iter_mut().flatten() {
         list.move_watches(from, to);
-        list.tell(to, WAS_MOVED | flag, 0, b"");
+        list.tell(to, WAS_MOVED, 0, b"");
     }
 }
 

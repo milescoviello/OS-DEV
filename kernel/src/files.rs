@@ -292,7 +292,9 @@ fn change<T>(name: &[u8], kind: Change, run: impl FnOnce(&dyn FileSystem, &Path)
     let result = run(system, &path);
     if result.is_ok() && system.keeps_files() {
         trace::file_changed(kind.letter(), name.as_c());
-        watch::tell(kind.told(), name.bytes());
+        let is_of_directory =
+            matches!(kind, Change::Facts) && watch::is_wanted(kind.told()) && is_directory(name.bytes());
+        watch::tell(kind.told() | if is_of_directory { watch::IS_DIRECTORY } else { 0 }, name.bytes());
     }
     result
 }
@@ -376,7 +378,10 @@ pub fn remove(name: &[u8]) -> Result<()> {
     let (is_directory, is_open) = (is_directory(name), open_path::is_in_use(name));
     change(name, Change::Removed { is_directory }, |system, path| system.remove(path))?;
     let name = binds::resolve(name)?;
-    watch::tell_itself(watch::FACTS_CHANGED, name.bytes());
+    // A file loses one of its links, and a directory all that it is.
+    if !is_directory {
+        watch::tell_itself(watch::FACTS_CHANGED, name.bytes());
+    }
     if !is_open {
         watch::tell_gone(name.bytes());
     }
@@ -456,6 +461,14 @@ pub fn rename(name: &[u8], new: &[u8], flags: c_int) -> Result<()> {
 
 pub fn set_permissions(name: &[u8], permissions: u16) -> Result<()> {
     change(name, Change::Facts, |system, path| system.set_permissions(path, permissions))
+}
+
+/// A program that watches the directory has heard of the new file, and nobody changed it since.
+pub fn set_up_new(name: &[u8], owners: Option<[u32; 2]>, permissions: Option<u16>) -> Result<()> {
+    on(name, |system, path| {
+        owners.map_or(Ok(()), |[user, group]| system.set_owner(path, Some(user), Some(group)))?;
+        permissions.map_or(Ok(()), |permissions| system.set_permissions(path, permissions))
+    })
 }
 
 /// A negative number leaves that owner as it is.

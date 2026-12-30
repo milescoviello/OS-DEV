@@ -4,7 +4,7 @@ use core::ffi::c_int;
 use super::descriptors::{length, read_parts, write_at, write_parts, write_some};
 use super::errors::*;
 use super::{Arguments, calls};
-use crate::descriptors::programs::{self as open_files, pipe_index};
+use crate::descriptors::programs::{self as open_files, Sort, pipe_index};
 use crate::descriptors::transfer::read_part;
 use crate::ipc::pipe;
 use crate::lock::with_interrupts;
@@ -60,6 +60,21 @@ fn into_pipe(from: c_int, start: Option<i64>, to: c_int, len: usize, waits: bool
     if found == 0 { Ok(0) } else { write_some(to, &part[..found], true) }
 }
 
+/// Before anything waits: the pipe can be empty for good, and the other end the wrong one all along.
+fn check_end(number: c_int, is_pipe: bool, writes: bool) -> Result<(), Errno> {
+    match open_files::sort(number).ok_or(EBADF)? {
+        _ if is_pipe => Ok(()),
+        _ if open_files::is_only_a_place(number) => Err(EBADF),
+        Sort::Memory | Sort::Socket(_) => Ok(()),
+        Sort::File => {
+            let access = open_files::access(number).ok_or(EBADF)?;
+            let is_allowed = if writes { access.may_write } else { access.may_read };
+            if is_allowed && !open_files::is_directory(number) { Ok(()) } else { Err(EBADF) }
+        }
+        _ => Err(EINVAL),
+    }
+}
+
 fn splice(a: &Arguments) -> Result<usize, Errno> {
     let (from, to, len) = (a.int(0), a.int(2), length(a, 4)?);
     let waits = !a.flag(5, DOES_NOT_WAIT);
@@ -67,6 +82,11 @@ fn splice(a: &Arguments) -> Result<usize, Errno> {
     if pipes[0].is_some() && a.has(1) || pipes[1].is_some() && a.has(3) {
         return Err(ESPIPE);
     }
+    if pipes == [None; 2] {
+        return Err(EINVAL);
+    }
+    check_end(from, pipes[0].is_some(), false)?;
+    check_end(to, pipes[1].is_some(), true)?;
     if len == 0 {
         return Ok(0);
     }

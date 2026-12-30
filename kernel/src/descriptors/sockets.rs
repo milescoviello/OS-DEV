@@ -317,11 +317,16 @@ impl Socket {
     }
 
     pub fn connect_local(&self, name: &Name) -> Result<(), Refusal> {
+        let nobody = |is_other| if is_other { Refusal::OtherKind } else { Refusal::NobodyThere };
         if let Some(number) = self.mailbox() {
-            return mailbox::connect(number, name);
+            return mailbox::connect(number, name).map_err(|refusal| match refusal {
+                Refusal::NobodyThere => nobody(socket::is_listened_on(name)),
+                refusal => refusal,
+            });
         }
         self.is_unconnected_local().then_some(()).ok_or(Refusal::Failed)?;
-        self.replace(State::Local { end: Some(socket::connect(name).ok_or(Refusal::NobodyThere)?) });
+        let end = socket::connect(name).ok_or_else(|| nobody(mailbox::has_name(name)))?;
+        self.replace(State::Local { end: Some(end) });
         *self.peer_name.lock() = Some(name.clone());
         Ok(())
     }

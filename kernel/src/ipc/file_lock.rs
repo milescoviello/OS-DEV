@@ -175,12 +175,13 @@ impl RangeLock {
 
 impl Locks {
     fn conflict(&self, wanted: &RangeLock) -> Option<&RangeLock> {
-        self.ranges.iter().find(|lock| {
+        let conflicts = self.ranges.iter().filter(|lock| {
             lock.owner != wanted.owner
                 && (wanted.kind == WRITE_RANGE || lock.kind == WRITE_RANGE)
                 && lock.overlaps(wanted.start, wanted.end)
                 && lock.place == wanted.place
-        })
+        });
+        conflicts.min_by_key(|lock| lock.start)
     }
 
     fn set(&mut self, mut wanted: RangeLock) -> Result<(), Refusal> {

@@ -8,11 +8,13 @@ use super::sockets::{
     ASKS_FOR_ERRORS, INTERNET, INTERNET_SIZE, JUST_TRIES, NETLINK_SIZE, PEEKS, Place, WHOLE_LENGTH, internet_address,
     is_netlink, netlink_address, next_answer, place, send_to,
 };
+use super::time::{Time, end_of_wait};
 use super::{Arguments, calls};
 use crate::descriptors::programs::{Sort, State, set_ends_at_exec, sort};
 use crate::descriptors::{socket_programs as own, transfer};
 use crate::ipc::mailbox::{self, Message};
 use crate::processes::Process;
+use crate::timer::Deadline;
 use crate::user;
 
 const HEADER: u64 = 56;
@@ -306,7 +308,12 @@ fn one(a: &Arguments, run: impl FnOnce(c_int, &Header) -> Result<usize, Errno>) 
     run(a.int(0), &Header::read(a.word(1))?)
 }
 
-fn many(a: &Arguments, mut run: impl FnMut(c_int, &Header) -> Result<usize, Errno>) -> Result<usize, Errno> {
+fn many(
+    a: &Arguments,
+    end: Option<Deadline>,
+    mut run: impl FnMut(c_int, &Header, u64) -> Result<usize, Errno>,
+) -> Result<usize, Errno> {
+    const WAITS_FOR_THE_FIRST: u64 = 0x1_0000;
     const MOST: usize = 64;
     let count = a.len(2).min(MOST);
     if count == 0 || !user::prepare_write(a.word(1), count as u64 * HEADER_AND_LENGTH) {
@@ -315,12 +322,14 @@ fn many(a: &Arguments, mut run: impl FnMut(c_int, &Header) -> Result<usize, Errn
     for index in 0..count {
         let start = a.word(1) + index as u64 * HEADER_AND_LENGTH;
         let len = Header::read(start).and_then(|header| {
-            let len = run(a.int(0), &header)?;
+            let later = if index > 0 && a.flag(3, WAITS_FOR_THE_FIRST) { JUST_TRIES } else { 0 };
+            let len = run(a.int(0), &header, a.word(3) & !WAITS_FOR_THE_FIRST | later)?;
             header.write(HEADER, &(len as u32).to_le_bytes())
         });
         match len {
             Err(error) if index == 0 => return Err(error),
             Err(_) => return Ok(index),
+            Ok(()) if end.is_some_and(Deadline::is_over) => return Ok(index + 1),
             Ok(()) => {}
         }
     }
@@ -330,6 +339,9 @@ fn many(a: &Arguments, mut run: impl FnMut(c_int, &Header) -> Result<usize, Errn
 calls! {
     sendmsg 46 |a| => one(a, |number, header| send_one(number, header, a.word(2)))?;
     recvmsg 47 |a| => one(a, |number, header| receive_one(number, header, a.word(2)))?;
-    recvmmsg 299 |a| => many(a, |number, header| receive_one(number, header, a.word(3)))?;
-    sendmmsg 307 |a| => many(a, |number, header| send_one(number, header, a.word(3)))?;
+    recvmmsg 299 |a| => {
+        let end = a.has(4).then(|| end_of_wait(a.read::<Time>(4)?, false, false)).transpose()?;
+        many(a, end, receive_one)?
+    };
+    sendmmsg 307 |a| => many(a, None, send_one)?;
 }
