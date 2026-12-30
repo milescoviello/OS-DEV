@@ -11,7 +11,7 @@ use crate::ipc::mailbox::Message;
 use crate::ipc::socket;
 use crate::lock::with_interrupts;
 use crate::net::Place;
-use crate::net::datagrams::{Datagram, Inbox, Line};
+use crate::net::datagrams::{Datagram, Inbox, Line, Taken};
 use crate::net::stream::Stream;
 use crate::net::{datagrams, sockets as streams};
 use crate::processes::Process;
@@ -21,6 +21,7 @@ use crate::wait::Wait;
 use crate::{ipc, log, task, timer};
 
 pub use net::wire::LARGEST_DATAGRAM;
+use net::wire::Marks;
 
 const DATAGRAM_WAIT_MS: u64 = 2000;
 const STREAM_WAIT_MS: u64 = 300_000;
@@ -32,7 +33,7 @@ pub static LOGS_NETWORK: AtomicBool = AtomicBool::new(false);
 /// which would then never be closed.
 #[derive(Clone, Copy)]
 pub enum Slow {
-    Datagrams { inbox: Inbox, to: Option<Place> },
+    Datagrams { inbox: Inbox, to: Option<(Place, Marks)> },
     Stream(c_int),
     Accepted(Stream),
 }
@@ -52,7 +53,10 @@ impl Patience {
     fn datagram(self, inbox: Inbox, stays: bool) -> Result<Datagram, Refusal> {
         let is_usual = self.wait != Wait::GiveUp && self.limit_ms.is_none();
         let or = if is_usual { Refusal::Failed } else { Refusal::TryAgain };
-        datagrams::take(inbox, self.ms(DATAGRAM_WAIT_MS), stays).ok_or(or)
+        match datagrams::take(inbox, self.ms(DATAGRAM_WAIT_MS), stays).ok_or(or)? {
+            Taken::Datagram(datagram) => Ok(datagram),
+            Taken::Refusal => Err(Refusal::NobodyThere),
+        }
     }
 }
 
@@ -71,7 +75,7 @@ impl Slow {
 
     fn write(self, wait: Wait, data: &[u8]) -> Outcome {
         match self {
-            Self::Datagrams { inbox, to: Some(to) } => send_to(inbox, to, data),
+            Self::Datagrams { inbox, to: Some((to, marks)) } => send_to(inbox, to, marks, data),
             Self::Datagrams { to: None, .. } => Err(Refusal::Failed),
             Self::Stream(socket) => streams::send(socket, data, wait),
             Self::Accepted(stream) => streams::send_on(stream, data, wait),
@@ -79,13 +83,16 @@ impl Slow {
     }
 }
 
-pub fn send_to(from: Inbox, (address, to_port): Place, data: &[u8]) -> Outcome {
+pub fn send_to(from: Inbox, (address, to_port): Place, marks: Marks, data: &[u8]) -> Outcome {
     let send = || match from.line {
-        Line::Port(port) => datagrams::send(address, to_port, port, data),
-        Line::Echo(id) => datagrams::send_echo(address, id, data),
+        Line::Port(port) => datagrams::send_with(marks, (address, to_port), port, data),
+        Line::Echo(id) => datagrams::send_echo(marks, address, id, data),
     };
     if data.len() > LARGEST_DATAGRAM {
         return Err(Refusal::TooLong);
+    }
+    if datagrams::take_refusal(from) {
+        return Err(Refusal::NobodyThere);
     }
     send().map(|()| data.len()).ok_or(Refusal::Failed)
 }

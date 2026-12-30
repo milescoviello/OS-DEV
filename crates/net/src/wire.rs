@@ -4,7 +4,6 @@ use crate::tcp::{Flags, Options, Ranges, Segment, Sequence};
 use crate::{Address, Mac, address_at, put, u16_at, u32_at};
 
 pub const LARGEST_FRAME: usize = 1514;
-pub const LARGEST_SEGMENT: u16 = 1460;
 const EVERYONE: Mac = [0xFF; 6];
 
 const LINK: usize = 14;
@@ -13,6 +12,11 @@ const TCP: usize = 20;
 pub const UDP: usize = 8;
 const ECHO: usize = 8;
 const ECHO_NUMBER: usize = 4;
+const UNDELIVERED: u8 = 3;
+const NOBODY_AT_PORT: u8 = 3;
+const TOO_LARGE: u8 = 4;
+/// RFC 792: this much of the message has the ports of both sides.
+const KEPT_OF_MESSAGE: usize = 8;
 const ARP: usize = 28;
 
 const IS_IP: u16 = 0x0800;
@@ -23,7 +27,6 @@ const ARP_REPLY: u16 = 2;
 pub const ICMP: u8 = 1;
 pub const IS_TCP: u8 = 6;
 pub const IS_UDP: u8 = 17;
-const TIME_TO_LIVE: u8 = 64;
 const DO_NOT_SPLIT: u16 = 0x4000;
 const MORE_PARTS: u16 = 0x2000;
 const PLACE_OF_PART: u16 = 0x1FFF;
@@ -91,7 +94,8 @@ impl Frame {
         put(header, 2, &((IP + len) as u16).to_be_bytes());
         put(header, 4, &number.to_be_bytes());
         put(header, 6, &options.to_be_bytes());
-        header[8] = TIME_TO_LIVE;
+        header[1] = route.marks.service;
+        header[8] = route.marks.hops;
         header[9] = protocol;
         put(header, 12, &route.own.0);
         put(header, 16, &route.to.0);
@@ -136,6 +140,20 @@ impl Frame {
         let mut frame = Self::ip(route, ICMP, 0, 0, len);
         let message = &mut frame.content()[IP..];
         put(message, ECHO_NUMBER, sent);
+        let sum = checksum(&[message]);
+        put(message, 2, &sum.to_be_bytes());
+        Some(frame)
+    }
+
+    pub fn nobody_at_port(route: &Route, start: &[u8]) -> Option<Self> {
+        let len = ECHO + start.len();
+        if LINK + IP + len > LARGEST_FRAME {
+            return None;
+        }
+        let mut frame = Self::ip(route, ICMP, 0, 0, len);
+        let message = &mut frame.content()[IP..];
+        put(message, 0, &[UNDELIVERED, NOBODY_AT_PORT]);
+        put(message, ECHO, start);
         let sum = checksum(&[message]);
         put(message, 2, &sum.to_be_bytes());
         Some(frame)
@@ -207,10 +225,11 @@ fn write_options(segment: &Segment) -> ([u8; LONGEST_OPTIONS], usize) {
         put(&mut all, len, option);
         len += option.len();
     };
-    let Options { window_shift, takes_ranges, ranges } = segment.options;
+    let Options { largest_segment, window_shift, takes_ranges, ranges } = segment.options;
     if segment.flags.has(Flags::SYN) && segment.data.is_empty() {
-        let [high, low] = LARGEST_SEGMENT.to_be_bytes();
-        add(&[SEGMENT_SIZE, 4, high, low]);
+        if let Some([high, low]) = largest_segment.map(u16::to_be_bytes) {
+            add(&[SEGMENT_SIZE, 4, high, low]);
+        }
         if let Some(shift) = window_shift {
             add(&[FILLER, WINDOW_SHIFT, 3, shift]);
         }
@@ -245,6 +264,7 @@ fn read_options(mut bytes: &[u8]) -> Options {
                 let len = rest.first().map_or(0, |&len| usize::from(len));
                 let (Some(content), Some(after)) = (bytes.get(2..len), bytes.get(len..)) else { break };
                 match (*kind, content) {
+                    (SEGMENT_SIZE, &[high, low]) => options.largest_segment = Some(u16::from_be_bytes([high, low])),
                     (WINDOW_SHIFT, &[shift]) => options.window_shift = Some(shift),
                     (TAKES_RANGES, []) => options.takes_ranges = true,
                     (RANGES, content) => options.ranges = read_ranges(content),
@@ -257,8 +277,19 @@ fn read_options(mut bytes: &[u8]) -> Options {
     options
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Marks {
+    pub hops: u8,
+    pub service: u8,
+}
+
+impl Marks {
+    pub const USUAL: Self = Self { hops: 64, service: 0 };
+}
+
 #[derive(Clone, Copy)]
 pub struct Route {
+    pub marks: Marks,
     pub own_mac: Mac,
     pub own: Address,
     pub mac: Mac,
@@ -295,10 +326,26 @@ pub struct Arp {
 pub enum Content<'a> {
     EchoRequest { sent: &'a [u8] },
     EchoReply { id: u16, sequence: u16, message: &'a [u8] },
+    Undelivered(Undelivered),
     Udp { from_port: u16, to_port: u16, data: &'a [u8] },
     Tcp(Segment<'a>),
     Part(Part<'a>),
     Other,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Why {
+    NobodyAtPort,
+    TooLargeFor { mtu: u16 },
+    Other,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Undelivered {
+    pub why: Why,
+    pub protocol: u8,
+    pub from: (Address, u16),
+    pub to: (Address, u16),
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -315,6 +362,8 @@ pub struct Packet<'a> {
     pub from: Address,
     pub to: Address,
     pub protocol: u8,
+    pub marks: Marks,
+    pub start: &'a [u8],
     pub content: Content<'a>,
 }
 
@@ -343,10 +392,10 @@ fn parse_arp(content: &[u8]) -> Option<Arp> {
     matches!(kind, ARP_REQUEST | ARP_REPLY).then_some(Arp { is_request: kind == ARP_REQUEST, from_mac, from, to })
 }
 
-fn parse_ip(from_mac: Mac, content: &[u8]) -> Option<Packet<'_>> {
-    let header_len = usize::from(content.first()? & 0x0F) * 4;
-    let header = content.get(..header_len).filter(|_| content[0] >> 4 == 4 && header_len >= IP)?;
-    let message = content.get(header_len..u16_at(header, 2).into())?;
+fn parse_ip(from_mac: Mac, packet: &[u8]) -> Option<Packet<'_>> {
+    let header_len = usize::from(packet.first()? & 0x0F) * 4;
+    let header = packet.get(..header_len).filter(|_| packet[0] >> 4 == 4 && header_len >= IP)?;
+    let message = packet.get(header_len..u16_at(header, 2).into())?;
     if checksum(&[header]) != 0 {
         return None;
     }
@@ -358,7 +407,9 @@ fn parse_ip(from_mac: Mac, content: &[u8]) -> Option<Packet<'_>> {
         let start = usize::from(split & PLACE_OF_PART) * PLACE_STEP;
         Content::Part(Part { number: u16_at(header, 4), start, is_last: split & MORE_PARTS == 0, data: message })
     };
-    Some(Packet { from_mac, from, to, protocol, content })
+    let marks = Marks { hops: header[8], service: header[1] };
+    let start = &packet[..(header_len + KEPT_OF_MESSAGE).min(packet.len())];
+    Some(Packet { from_mac, from, to, protocol, marks, start, content })
 }
 
 pub fn message_of(from: Address, to: Address, protocol: u8, message: &[u8]) -> Option<Content<'_>> {
@@ -377,8 +428,21 @@ fn parse_echo(message: &[u8]) -> Option<Content<'_>> {
     Some(match header[0] {
         REPLY => Content::EchoReply { id: u16_at(header, 4), sequence: u16_at(header, 6), message },
         REQUEST => Content::EchoRequest { sent: &message[ECHO_NUMBER..] },
+        UNDELIVERED => parse_undelivered(header, &message[ECHO..]).map_or(Content::Other, Content::Undelivered),
         _ => Content::Other,
     })
+}
+
+fn parse_undelivered(header: &[u8], packet: &[u8]) -> Option<Undelivered> {
+    let header_len = usize::from(packet.first()? & 0x0F) * 4;
+    let ports = packet.get(header_len..header_len + 4).filter(|_| header_len >= IP)?;
+    let why = match header[1] {
+        NOBODY_AT_PORT => Why::NobodyAtPort,
+        TOO_LARGE => Why::TooLargeFor { mtu: u16_at(header, 6) },
+        _ => Why::Other,
+    };
+    let (from, to) = ((address_at(packet, 12), u16_at(ports, 0)), (address_at(packet, 16), u16_at(ports, 2)));
+    Some(Undelivered { why, protocol: packet[9], from, to })
 }
 
 fn parse_udp(from: Address, to: Address, message: &[u8]) -> Option<Content<'_>> {

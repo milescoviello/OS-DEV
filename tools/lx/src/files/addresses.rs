@@ -10,7 +10,7 @@ use crate::linux::EINVAL;
 use crate::report::Report;
 
 const EADDRINUSE: i32 = 98;
-const EADDRNOTAVAIL: i32 = 99;
+pub const EADDRNOTAVAIL: i32 = 99;
 const HERE: Ipv4Addr = Ipv4Addr::LOCALHOST;
 const EVERYWHERE: Ipv4Addr = Ipv4Addr::UNSPECIFIED;
 const ELSEWHERE: Ipv4Addr = Ipv4Addr::new(192, 0, 2, 1);

@@ -9,6 +9,7 @@ use super::permissions::{check_new, check_path, own_new};
 use super::status::Status;
 use super::{Arguments, paths};
 use crate::descriptors::{Refusal, socket_programs as own};
+use crate::files::open_path::to_link_itself;
 use crate::files::{self, Path};
 use crate::ipc::mailbox::Name;
 use crate::ipc::socket;
@@ -112,6 +113,8 @@ pub fn bind(a: &Arguments) -> Result<(), Errno> {
             error => error.into(),
         })?;
         own_new(process, path)?;
+        let permissions = own::permissions(a.int(0)).ok_or(EBADF)? & !(process.umask() as u32);
+        files::set_up_new(to_link_itself(path).bytes(), None, Some(permissions as u16))?;
     }
     Ok(own::bind_local(a.int(0), &name.bytes)?)
 }

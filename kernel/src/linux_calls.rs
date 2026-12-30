@@ -1,3 +1,4 @@
+mod addresses;
 mod alsa;
 mod arguments;
 mod attributes;

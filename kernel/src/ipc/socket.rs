@@ -7,7 +7,7 @@ use alloc::sync::Arc;
 
 use super::ring::Ring;
 use super::{Name, mailbox};
-use crate::descriptors::{self, FAILED, HUNG_UP, Open, PEER_WRITES_NO_MORE, Refusal, Step};
+use crate::descriptors::{self, FAILED, HAS_FAILED, HUNG_UP, Open, PEER_WRITES_NO_MORE, Refusal, Step};
 use crate::lock::Lock;
 use crate::log;
 use crate::processes::Process;
@@ -43,6 +43,7 @@ struct Side {
     is_closed: bool,
     has_stopped_writing: bool,
     has_stopped_reading: bool,
+    was_reset: bool,
     readers: Waiters,
     writers: Waiters,
 }
@@ -58,6 +59,7 @@ impl Side {
             is_closed: false,
             has_stopped_writing: false,
             has_stopped_reading: false,
+            was_reset: false,
             readers: Waiters::new(),
             writers: Waiters::new(),
         }
@@ -200,6 +202,7 @@ pub fn stop_listening(index: usize) -> Option<()> {
     for connection in listener.pending {
         if let Some((accepted, asked)) = all.sides(End { connection, side: 1 }) {
             accepted.is_closed = true;
+            asked.was_reset = true;
             asked.readers.wake();
         }
     }
@@ -311,6 +314,9 @@ fn take(number: c_int, out: &mut [u8], wait: Wait, stays: bool) -> Step {
             }
             return Step::Done(Ok(len));
         }
+        if core::mem::take(&mut own.was_reset) {
+            return Step::Done(Err(Refusal::IsReset));
+        }
         if own.hears_no_more(peer) {
             if LOGS_SOCKETS.load(Relaxed) {
                 log!("[usock] recv(ep {number}) EOF: closed={} stopped={}", peer.is_closed, peer.has_stopped_writing);
@@ -390,6 +396,7 @@ pub fn close(number: c_int) -> Option<()> {
         log!("[usock] close(ep {number})");
     }
     own.is_closed = true;
+    peer.was_reset |= !own.incoming.is_empty();
     peer.readers.wake();
     own.readers.wake();
     own.writers.wake();
@@ -413,8 +420,13 @@ pub fn ended(number: c_int) -> u32 {
         let is_deaf = own.hears_no_more(peer);
         let is_mute = own.has_stopped_writing || peer.reads_no_more();
         let hung_up = if peer.is_closed || is_deaf && is_mute { HUNG_UP } else { 0 };
-        hung_up | if is_deaf { PEER_WRITES_NO_MORE } else { 0 }
+        let failed = if own.was_reset { HAS_FAILED } else { 0 };
+        hung_up | failed | if is_deaf { PEER_WRITES_NO_MORE } else { 0 }
     })
+}
+
+pub fn take_reset(number: c_int) -> bool {
+    with(number, false, |own, _| core::mem::take(&mut own.was_reset))
 }
 
 pub fn unread(number: c_int) -> Option<usize> {

@@ -1,19 +1,23 @@
 use std::ffi::c_int;
-use std::fs::{self, File};
-use std::io::{ErrorKind, Read, Write};
+use std::fs::{self, File, Permissions};
+use std::io::{ErrorKind, Read, Seek, SeekFrom, Write};
 use std::os::fd::{AsFd, AsRawFd};
 use std::os::linux::net::SocketAddrExt;
+use std::os::unix::fs::PermissionsExt;
 use std::os::unix::net::{SocketAddr, UnixDatagram, UnixListener, UnixStream};
 use std::path::Path;
 
-use super::pipes::pair;
-use super::sockets::{ECONNREFUSED, bind_to_any_name, receive_in_parts, send, send_two_files};
+use super::pipes::{ends, pair};
+use super::sockets::{
+    ECONNREFUSED, STREAM, bind_to_any_name, bind_to_bytes, new_socket_of, receive_in_parts, send, send_two_files,
+};
 use crate::linux::*;
 use crate::report::Report;
 use crate::signals::{IGNORE, PIPE, set_action};
 
 const FOLDER: &str = "/tmp/lxlocal";
 
+const LOCAL: c_int = 1;
 const DATAGRAMS: c_int = 2;
 const PACKETS: c_int = 5;
 const PEEKS: c_int = 2;
@@ -155,6 +159,83 @@ fn check_names_without_files(report: &mut Report) {
     report.check(room[..len] == *b"note" && from.is_unnamed(), "...also for datagrams, from one without a name");
 }
 
+unsafe extern "C" {
+    fn umask(mask: u32) -> u32;
+}
+
+fn check_modes(report: &mut Report) {
+    let mode = |path: &str| fs::metadata(path).map(|facts| facts.permissions().mode() & 0o7777).ok();
+    let path = format!("{FOLDER}/usual");
+    // SAFETY: the call takes a number only.
+    let before = unsafe { umask(0o27) };
+    let _server = UnixListener::bind(&path).expect("a server");
+    // SAFETY: as above.
+    unsafe { umask(before) };
+    report.check_eq(mode(&path), Some(0o750), "the file of a socket has the usual mode without what umask takes");
+    let path = format!("{FOLDER}/private");
+    let socket = new_socket_of(LOCAL, STREAM);
+    let file = File::from(socket.try_clone().expect("a copy"));
+    file.set_permissions(Permissions::from_mode(0o600)).expect("fchmod");
+    let name = [&(LOCAL as u16).to_ne_bytes()[..], path.as_bytes(), &[0]].concat();
+    bind_to_bytes(&socket, &name).expect("bind");
+    report.check_eq(mode(&path), Some(0o600), "...or the one that the socket got before");
+}
+
+fn check_resets(report: &mut Report) {
+    const ECONNRESET: i32 = 104;
+    let error = |stream: &UnixStream| stream.take_error().expect("SO_ERROR").and_then(|error| error.raw_os_error());
+    let (mut one, mut other) = UnixStream::pair().expect("a pair");
+    one.write_all(b"never read").expect("write");
+    other.write_all(b"read").expect("write");
+    drop(other);
+    let mut room = [0; 4];
+    one.read_exact(&mut room).expect("read");
+    let read = [(); 2].map(|()| one.read(&mut room).map_err(|error| error.raw_os_error()));
+    report.check_eq(read, [Err(Some(ECONNRESET)), Ok(0)], "who leaves without reading everything resets");
+    let path = format!("{FOLDER}/gone");
+    let server = UnixListener::bind(&path).expect("a server");
+    let client = UnixStream::connect(&path).expect("connect");
+    let early = error(&client);
+    drop(server);
+    let errors = [early, error(&client), error(&client)];
+    report.check_eq(errors, [None, Some(ECONNRESET), None], "...and so does a server that never took the client");
+}
+
+fn check_packets_in_pipes(report: &mut Report) {
+    const KEEPS_PACKETS: i32 = 0x4000;
+    let path = format!("{FOLDER}/appended");
+    fs::write(&path, "0123").expect("a file");
+    let mut file = File::options().write(true).open(&path).expect("the file");
+    control(file.as_raw_fd(), F_SETFL, 0x400).expect("O_APPEND");
+    file.write_all(b"45").expect("write");
+    let is_set = control(file.as_raw_fd(), F_GETFL, 0).expect("F_GETFL") & 0x400 != 0;
+    control(file.as_raw_fd(), F_SETFL, 0).expect("no O_APPEND");
+    file.seek(SeekFrom::Start(0)).expect("lseek");
+    file.write_all(b"X").expect("write");
+    let text = fs::read_to_string(&path).expect("the text");
+    report.check_eq((is_set, &text[..]), (true, "X12345"), "F_SETFL turns O_APPEND on and off");
+    let [mut from, mut to] = ends(false, KEEPS_PACKETS | O_NONBLOCK);
+    for text in [&b"first one"[..], b"second", &[7; 5000]] {
+        to.write_all(text).expect("write");
+    }
+    let mut room = [0; 6000];
+    let mut read = |most: usize| from.read(&mut room[..most]).map_err(|error| error.kind());
+    let lens = [read(5), read(6000), read(6000), read(6000), read(6000)];
+    let wanted = [Ok(5), Ok(6), Ok(4096), Ok(904), Err(ErrorKind::WouldBlock)];
+    report.check_eq(lens, wanted, "a pipe with O_DIRECT keeps what was written apart");
+    let count = std::iter::repeat_with(|| to.write(b"x")).take(100).take_while(Result::is_ok).count();
+    report.check_eq(count, 16, "...and has 16 places");
+    let [mut from, mut to] = ends(false, O_NONBLOCK);
+    let flags = control(to.as_raw_fd(), F_GETFL, 0).expect("F_GETFL");
+    control(to.as_raw_fd(), F_SETFL, (flags | KEEPS_PACKETS) as usize).expect("F_SETFL");
+    for text in [&b"before"[..], b"after"] {
+        to.write_all(text).expect("write");
+    }
+    let changed = [&from, &to].map(|end| control(end.as_raw_fd(), F_GETFL, 0).expect("F_GETFL") & KEEPS_PACKETS != 0);
+    let lens = [(); 2].map(|()| from.read(&mut room).ok());
+    report.check_eq((changed, lens), ([false, true], [Some(6), Some(5)]), "F_SETFL makes one of a usual pipe");
+}
+
 pub fn lxlocal(_: &[String]) -> i32 {
     let mut report = Report::new("LXLOCAL");
     _ = fs::remove_dir_all(FOLDER);
@@ -167,6 +248,9 @@ pub fn lxlocal(_: &[String]) -> i32 {
     check_names(&mut report);
     check_names_without_files(&mut report);
     check_any_name(&mut report);
+    check_modes(&mut report);
+    check_resets(&mut report);
+    check_packets_in_pipes(&mut report);
     fs::remove_dir_all(FOLDER).expect(FOLDER);
     report.finish()
 }

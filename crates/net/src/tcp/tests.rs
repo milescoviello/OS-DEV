@@ -53,7 +53,8 @@ fn exchange_and_close(seed: u64, loss_percent: usize, lens: [usize; 2], read_at_
     let mut sides = lens.map(|len| side(&mut rng, len));
     let mut link = Link { rng: Rng::new(!seed), loss_percent, on_the_way: VecDeque::new() };
     let first = Sequence(u32::MAX - 5000);
-    sides[0].connection = Some(Connection::ask(40_000, 80, first, 0, &mut |segment| link.send(1, segment, 0)));
+    sides[0].connection =
+        Some(Connection::ask([40_000, 80], first, Rules::default(), 0, &mut |segment| link.send(1, segment, 0)));
     for now in (0..1_000_000).step_by(2) {
         for _ in 0..link.on_the_way.len() {
             let (to, moving) = link.on_the_way.pop_front().unwrap();
@@ -65,7 +66,10 @@ fn exchange_and_close(seed: u64, loss_percent: usize, lens: [usize; 2], read_at_
             let mut send = |segment: &Segment| link.send(1 - to, segment, now);
             match &mut sides[to].connection {
                 Some(connection) => connection.receive(&segment, now, &mut send),
-                None => sides[to].connection = Some(Connection::answer(&segment, Sequence(9), now, &mut send)),
+                None => {
+                    sides[to].connection =
+                        Some(Connection::answer(&segment, Sequence(9), Rules::default(), now, &mut send))
+                }
             }
         }
         for (index, side) in sides.iter_mut().enumerate() {
@@ -107,7 +111,7 @@ fn a_slow_reader_slows_the_sender_down() {
 }
 
 fn open() -> (Connection, Vec<(Sequence, Flags, usize)>) {
-    let mut connection = Connection::ask(1, 2, Sequence(99), 0, &mut |_| {});
+    let mut connection = Connection::ask([1, 2], Sequence(99), Rules::default(), 0, &mut |_| {});
     let flags = Flags(Flags::SYN | Flags::ACK);
     connection.receive(&answer(100, flags, 4000), 0, &mut |_| {});
     assert!(connection.is_open());
@@ -115,7 +119,8 @@ fn open() -> (Connection, Vec<(Sequence, Flags, usize)>) {
 }
 
 fn answer(acknowledged: u32, flags: Flags, window: u16) -> Segment<'static> {
-    let (acknowledged, options) = (Sequence(acknowledged), Options::default());
+    let options = Options { largest_segment: Some(LARGEST_SEGMENT), ..Options::default() };
+    let acknowledged = Sequence(acknowledged);
     let sequence = Sequence(if flags.has(Flags::SYN) { 499 } else { 500 });
     Segment { from_port: 2, to_port: 1, sequence, acknowledged, flags, window, options, data: &[] }
 }
@@ -148,8 +153,9 @@ fn much_can_be_on_the_way_to_a_far_peer() {
 }
 
 fn open_with_ranges() -> Connection {
-    let mut connection = Connection::ask(1, 2, Sequence(99), 0, &mut |_| {});
-    let options = Options { window_shift: Some(7), takes_ranges: true, ..Options::default() };
+    let mut connection = Connection::ask([1, 2], Sequence(99), Rules::default(), 0, &mut |_| {});
+    let largest_segment = Some(LARGEST_SEGMENT);
+    let options = Options { largest_segment, window_shift: Some(7), takes_ranges: true, ..Options::default() };
     let accepted = Segment { options, ..answer(100, Flags(Flags::SYN | Flags::ACK), 60_000) };
     connection.receive(&accepted, 0, &mut |_| {});
     connection
@@ -284,11 +290,11 @@ fn an_end_that_stops_writing_can_still_read() {
 #[test]
 fn connections_that_get_no_answer_end() {
     let mut asked = 1;
-    let mut connection = Connection::ask(1, 2, Sequence(99), 0, &mut |_| {});
+    let mut connection = Connection::ask([1, 2], Sequence(99), Rules::default(), 0, &mut |_| {});
     (0..10_000).for_each(|now| connection.tick(now, &mut |_| asked += 1));
     assert_eq!((connection.end(), asked), (Some(End::TimedOut), HANDSHAKES));
 
-    let mut connection = Connection::ask(1, 2, Sequence(99), 0, &mut |_| {});
+    let mut connection = Connection::ask([1, 2], Sequence(99), Rules::default(), 0, &mut |_| {});
     connection.receive(&answer(7, Flags(Flags::RST | Flags::ACK), 0), 0, &mut |_| {});
     assert!(connection.is_asking());
     connection.receive(&answer(100, Flags(Flags::RST | Flags::ACK), 0), 0, &mut |_| {});
@@ -303,7 +309,8 @@ fn connections_that_get_no_answer_end() {
 #[test]
 fn who_talks_to_no_connection_hears_it_and_believes_it() {
     let mut asked = Vec::new();
-    let mut connection = Connection::ask(1, 2, Sequence(99), 0, &mut |segment| asked.extend(refusal_of(segment)));
+    let mut connection =
+        Connection::ask([1, 2], Sequence(99), Rules::default(), 0, &mut |segment| asked.extend(refusal_of(segment)));
     connection.receive(&asked[0], 0, &mut |_| {});
     assert_eq!(connection.end(), Some(End::Refused));
 
@@ -371,4 +378,97 @@ fn a_connection_keeps_no_more_than_it_is_told_to() {
     assert_eq!(connection.receiver.window(), promised - 4);
     connection.read(&mut [0; 9], &mut |_| {});
     assert_eq!(connection.receiver.window(), promised - 4);
+}
+
+fn lens_sent(run: impl FnOnce(&mut dyn FnMut(&Segment))) -> Vec<usize> {
+    let mut lens = Vec::new();
+    run(&mut |segment| lens.push(segment.data.len()));
+    lens
+}
+
+fn open_to(largest_segment: Option<u16>, rules: Rules) -> Connection {
+    let mut offered = None;
+    let mut connection = Connection::ask([1, 2], Sequence(99), rules, 0, &mut |segment| {
+        offered = segment.options.largest_segment;
+    });
+    assert_eq!(offered, Some(rules.largest_segment.unwrap_or(LARGEST_SEGMENT)));
+    let options = Options { largest_segment, ..Options::default() };
+    let answer = Segment { options, ..answer(100, Flags(Flags::SYN | Flags::ACK), 60_000) };
+    connection.receive(&answer, 0, &mut |_| {});
+    connection
+}
+
+#[test]
+fn segments_are_as_small_as_the_peer_or_the_program_wants() {
+    let small = Rules { largest_segment: Some(300), ..Rules::default() };
+    for (offered, rules, len) in
+        [(Some(1000), Rules::default(), 1000), (None, Rules::default(), 536), (Some(1000), small, 300)]
+    {
+        let mut connection = open_to(offered, rules);
+        let sent = lens_sent(|mut send| _ = connection.write(&[1; 2100], 0, &mut send));
+        assert_eq!((sent.iter().sum(), sent[0], connection.largest_segment()), (2100, len, len as u16));
+    }
+}
+
+#[test]
+fn a_rest_waits_for_more_when_the_program_wants_it() {
+    let corked = Rules { waits_for_whole_segments: true, ..Rules::default() };
+    let mut connection = open_to(Some(1000), corked);
+    let mut write = |len: usize, now| lens_sent(|mut send| _ = connection.write(&[1; 1000][..len], now, &mut send));
+    assert_eq!([write(600, 1), write(600, 2)], [std::vec![], std::vec![1000]]);
+    let tick = |connection: &mut Connection, now| lens_sent(|mut send| connection.tick(now, &mut send));
+    assert_eq!([tick(&mut connection, 201), tick(&mut connection, 202)], [std::vec![], std::vec![200]]);
+    connection.write(&[1; 50], 300, &mut |_| {});
+    let sent = lens_sent(|mut send| connection.obey(Rules::default(), 301, &mut send));
+    assert_eq!(sent, [50]);
+    connection.obey(corked, 302, &mut |_| {});
+    connection.write(&[1; 60], 303, &mut |_| {});
+    assert_eq!(lens_sent(|mut send| connection.close_after_sending(304, &mut send)), [60, 0]);
+}
+
+#[test]
+fn a_quiet_peer_is_asked_whether_it_is_there() {
+    let questions = Some(Questions { after_ms: 5000, every_ms: 1000, most: 2 });
+    let mut connection = open_to(Some(1000), Rules { questions, ..Rules::default() });
+    let mut asked = Vec::new();
+    let mut tick = |connection: &mut Connection, now| {
+        connection.tick(now, &mut |segment| asked.push((now, segment.sequence, segment.flags)));
+    };
+    tick(&mut connection, 4999);
+    tick(&mut connection, 5000);
+    connection.receive(&answer(100, Flags(Flags::ACK), 4000), 5500, &mut |_| {});
+    for now in [10_499, 10_500, 11_499, 11_500, 12_499, 12_500] {
+        assert_eq!(connection.end(), None);
+        tick(&mut connection, now);
+    }
+    let question = |now| (now, Sequence(99), Flags(Flags::ACK));
+    let last = (12_500, Sequence(100), Flags(Flags::RST | Flags::ACK));
+    assert_eq!(asked, [question(5000), question(10_500), question(11_500), last]);
+    assert_eq!((connection.end(), connection.take_failure()), (Some(End::TimedOut), Some(End::TimedOut)));
+
+    let (mut peer, mut answers) = (open_to(Some(1000), Rules::default()), 0);
+    let ask = Segment { sequence: Sequence(499), ..answer(100, Flags(Flags::ACK), 4000) };
+    peer.receive(&ask, 9, &mut |segment| answers += usize::from(segment.acknowledged == Sequence(500)));
+    assert_eq!(answers, 1);
+}
+
+#[test]
+fn a_program_says_how_long_data_may_stay_unanswered() {
+    let mut connection = open_to(Some(1000), Rules { longest_without_answer_ms: Some(700), ..Rules::default() });
+    connection.tick(5000, &mut |_| {});
+    connection.write(&[1; 10], 5000, &mut |_| {});
+    connection.tick(5699, &mut |_| {});
+    assert_eq!(connection.end(), None);
+    connection.tick(5700, &mut |_| {});
+    assert_eq!(connection.end(), Some(End::TimedOut));
+}
+
+#[test]
+fn a_path_for_smaller_packets_gets_them_at_once() {
+    let mut connection = open_to(Some(1460), Rules::default());
+    assert_eq!(lens_sent(|mut send| _ = connection.write(&[1; 2000], 0, &mut send)), [1400, 600]);
+    assert_eq!(lens_sent(|mut send| connection.use_path(1240, 1, &mut send)), [1200, 800]);
+    assert_eq!(lens_sent(|mut send| connection.use_path(1300, 2, &mut send)), [0; 0], "larger ones do not matter");
+    connection.use_path(68, 3, &mut |_| {});
+    assert_eq!(connection.largest_segment(), 512, "nobody can bring a connection to a stop with that");
 }

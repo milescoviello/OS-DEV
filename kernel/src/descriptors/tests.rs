@@ -6,7 +6,7 @@ use super::epoll::Epoll;
 use super::event::Event;
 use super::file::{Access, RegularFile, Seek};
 use super::kinds::Kind;
-use super::sockets::{NOWHERE_YET, Socket, State};
+use super::sockets::{Socket, State};
 use super::*;
 use crate::files::Path;
 use crate::ipc::socket;
@@ -117,7 +117,7 @@ fn copies_share_the_file_and_its_place() {
 #[test]
 fn a_pipe_ends_with_the_last_copy_of_its_write_end() {
     let mut machine = Machine::new();
-    let ends = Pipe::pair().unwrap().map(Kind::Pipe);
+    let ends = Pipe::pair(false).unwrap().map(Kind::Pipe);
     let [reader, writer] = add_pair(machine.first, ends, false, false).unwrap();
     copy_all(machine.second, machine.first).unwrap();
     assert_eq!(transfer::write(writer, b"ab"), Ok(2));
@@ -205,7 +205,7 @@ fn a_file_on_its_way_stays_open() {
     let machine = Machine::new();
     let ends = socket::pair().unwrap();
     let [own, peer] = ends.map(|end| machine.add(Kind::Socket(Socket::new(State::Local { end: Some(end) }))));
-    let ends_of_pipe = Pipe::pair().unwrap().map(Kind::Pipe);
+    let ends_of_pipe = Pipe::pair(false).unwrap().map(Kind::Pipe);
     let [reader, writer] = add_pair(machine.first, ends_of_pipe, false, false).unwrap();
     socket::send_file(ends[0], get(machine.first, writer).unwrap()).unwrap();
     close(machine.first, writer).unwrap();
@@ -224,7 +224,7 @@ fn a_file_comes_with_the_bytes_of_its_message() {
     let machine = Machine::new();
     let ends = socket::pair().unwrap();
     let [own, peer] = ends.map(|end| machine.add(Kind::Socket(Socket::new(State::Local { end: Some(end) }))));
-    let ends_of_pipe = Pipe::pair().unwrap().map(Kind::Pipe);
+    let ends_of_pipe = Pipe::pair(false).unwrap().map(Kind::Pipe);
     let [reader, _] = add_pair(machine.first, ends_of_pipe, false, false).unwrap();
     let pass = || socket::send_file(ends[0], get(machine.first, reader).unwrap()).unwrap();
     let has_file = || socket::receive_read_file(ends[1]).is_some();
@@ -244,14 +244,14 @@ fn a_file_comes_with_the_bytes_of_its_message() {
 
 #[test]
 fn socket_options_are_kept() {
-    let socket = Socket::new(State::Datagrams { place: NOWHERE_YET, peer: None, is_echo: false });
+    let socket = Socket::new(State::Datagrams { place: (net::Address::NONE, 0), peer: None, is_echo: false });
     let get = |level, option| {
         let mut out = [0xFF; 16];
         socket.get_option(level, option, &mut out).map(|len| out[..len].to_vec())
     };
     let number = |number: c_int| Ok(number.to_ne_bytes().to_vec());
     let set = |level, option, value: c_int| socket.set_option(level, option, &value.to_ne_bytes());
-    assert_eq!([get(1, 3), get(1, 39), get(1, 7)], [number(2), number(2), number(8192)]);
+    assert_eq!([get(1, 3), get(1, 39), get(1, 7)], [number(2), number(2), number(212_992)]);
     assert_eq!([set(1, 7, 10), set(1, 8, 3000), set(1, 8, -1)], [Ok(()), Ok(()), Err(-22)]);
     assert_eq!([get(1, 7), get(1, 8)], [number(2048), number(6000)]);
     assert_eq!([set(1, 2, 1), set(6, 1, 1), set(1, 77, 1)], [Ok(()), Err(-92), Err(-92)]);

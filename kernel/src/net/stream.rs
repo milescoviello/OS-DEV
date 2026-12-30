@@ -3,12 +3,13 @@ use core::sync::atomic::{AtomicU32, Ordering::Relaxed};
 use alloc::vec::Vec;
 
 use net::Address;
-use net::tcp::{Close, End, Read, Rooms};
+use net::tcp::{Close, End, Read, Rules};
+use net::wire::{Marks, Route};
 
 use super::neighbours::route_to;
 use super::{
-    ABANDONED_MS, Entry, Network, Place, Wire, copy, is_called_away, overlap, server, takes_in, wait, wait_unless,
-    with, zeroed,
+    ABANDONED_MS, Entry, Listener, Network, Place, Wire, copy, is_called_away, overlap, server, takes_in, wait,
+    wait_unless, with, zeroed,
 };
 use crate::descriptors::{HAS_FAILED, HUNG_UP, PEER_WRITES_NO_MORE};
 use crate::wait::Wait;
@@ -16,6 +17,18 @@ use crate::wait::Wait;
 const CONNECT_MS: u64 = 6000;
 const NO_PROGRESS_MS: u64 = 20_000;
 const LARGEST_COPY: usize = 16 * 1024;
+
+#[derive(Clone, Copy)]
+pub struct Wishes {
+    pub rules: Rules,
+    pub marks: Marks,
+}
+
+impl Default for Wishes {
+    fn default() -> Self {
+        Self { rules: Rules::default(), marks: Marks::USUAL }
+    }
+}
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub struct Stream(pub(super) u32);
@@ -94,20 +107,26 @@ pub fn has_request(server: Place) -> bool {
     })
 }
 
-pub fn listen(server: Place) -> Option<()> {
+pub fn listen(place: Place, wishes: Wishes) -> Option<()> {
     with(|network, _| {
-        if network.listeners.iter().any(|&known| overlap(known, server)) {
+        if network.listeners.iter().any(|known| overlap(known.place, place)) {
             return None;
         }
         network.listeners.try_reserve(1).ok()?;
-        network.listeners.push(server);
+        network.listeners.push(Listener { place, wishes });
         Some(())
     })
 }
 
+pub fn change_listener(place: Place, wishes: Wishes) {
+    with(|network, _| {
+        network.listeners.iter_mut().filter(|known| known.place == place).for_each(|known| known.wishes = wishes);
+    });
+}
+
 pub fn stop_listening(server: Place) {
     let waiting: Vec<Stream> = with(|network, _| {
-        network.listeners.retain(|&known| known != server);
+        network.listeners.retain(|known| known.place != server);
         let entries = network.connections.iter_mut().filter(|entry| entry.is_for(server));
         let leave = |entry: &mut Entry| {
             entry.is_accepted = true;
@@ -119,14 +138,14 @@ pub fn stop_listening(server: Place) {
 }
 
 impl Stream {
-    pub fn start((to, port): Place, own_port: Option<u16>) -> Result<Self, Failure> {
+    pub fn start((to, port): Place, own_port: Option<u16>, wishes: Wishes) -> Result<Self, Failure> {
         if port == 0 {
             return Err(Failure::Refused);
         }
-        let route = route_to(to).ok_or(Failure::Unreachable)?;
+        let route = Route { marks: wishes.marks, ..route_to(to).ok_or(Failure::Unreachable)? };
         let is_answered = with(|network, _| {
             let is_inside = network.wire.route_inside(to).is_some();
-            !is_inside || network.listeners.iter().any(|&server| takes_in(server, (to, port)))
+            !is_inside || network.listeners.iter().any(|server| takes_in(server.place, (to, port)))
         });
         if !is_answered && !server::is_expected_back(port) {
             return Err(Failure::Refused);
@@ -136,7 +155,7 @@ impl Stream {
             if network.connections.iter().any(is_same) {
                 return Err(Failure::PortIsUsed);
             }
-            network.ask_for_connection(route, own_port, port, now).map(Self).ok_or(Failure::NoRoom)
+            network.ask_for_connection(route, own_port, port, wishes.rules, now).map(Self).ok_or(Failure::NoRoom)
         })
     }
 
@@ -157,7 +176,7 @@ impl Stream {
     }
 
     pub fn connect(to: Address, port: u16) -> Result<Self, Failure> {
-        let stream = Self::start((to, port), None)?;
+        let stream = Self::start((to, port), None, Wishes::default())?;
         match stream.wait_for_answer() {
             Ok(()) => stream.keep(),
             Err(failure) => {
@@ -216,12 +235,17 @@ impl Stream {
         Some(done)
     }
 
-    pub fn limit(self, rooms: Rooms) {
-        with(|network, _| {
-            if let Some((entry, _)) = network.entry(self) {
-                entry.connection.limit(rooms);
+    pub fn obey(self, Wishes { rules, marks }: Wishes) {
+        with(|network, now| {
+            if let Some((Entry { route, connection, .. }, wire)) = network.entry(self) {
+                route.marks = marks;
+                connection.obey(rules, now, &mut |segment| wire.send_segment(route, segment));
             }
         });
+    }
+
+    pub fn largest_segment(self) -> u16 {
+        self.ask(0, |entry| entry.connection.largest_segment())
     }
 
     pub fn shut_down(self, ends: Ends) {

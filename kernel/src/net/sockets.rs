@@ -1,9 +1,9 @@
 use core::ffi::c_int;
 
-use net::tcp::{Close, Read, Rooms};
+use net::tcp::{Close, Read};
 
 use super::Place;
-use super::stream::{Ends, Failure, Stream};
+use super::stream::{Ends, Failure, Stream, Wishes};
 use crate::descriptors::{HAS_FAILED, HUNG_UP, Outcome, Refusal};
 use crate::lock::Lock;
 use crate::wait::Wait;
@@ -26,7 +26,7 @@ struct Socket {
     own_place: Option<Place>,
     is_connecting: bool,
     error: Option<Failure>,
-    rooms: Rooms,
+    wishes: Wishes,
     options: [c_int; OPTIONS.len()],
 }
 
@@ -49,7 +49,7 @@ pub fn open() -> Option<c_int> {
         own_place: None,
         is_connecting: false,
         error: None,
-        rooms: Rooms::default(),
+        wishes: Wishes::default(),
         options: [USUAL_WAIT_MS, 0, 0, 0],
     });
     Some(index as c_int)
@@ -107,12 +107,11 @@ fn finish(index: c_int) -> Result<(), u32> {
 }
 
 pub fn connect(index: c_int, to: Place, own_port: Option<u16>, wait: Wait) -> Result<(), u32> {
-    let Socket { stream, is_connecting, rooms, .. } = on(index, |socket| *socket).ok_or(EBADF)?;
+    let Socket { stream, is_connecting, wishes, .. } = on(index, |socket| *socket).ok_or(EBADF)?;
     if stream.is_some() {
         return if is_connecting { finish(index) } else { Err(EISCONN) };
     }
-    let stream = Stream::start(to, own_port).map_err(|failure| fail(index, failure))?;
-    stream.limit(rooms);
+    let stream = Stream::start(to, own_port, wishes).map_err(|failure| fail(index, failure))?;
     let own_place = stream.own_place();
     let is_first = on(index, |socket| {
         let is_first = socket.stream.is_none();
@@ -174,14 +173,18 @@ pub fn send_on(stream: Stream, data: &[u8], wait: Wait) -> Outcome {
     }
 }
 
-pub fn limit(index: c_int, rooms: Rooms) {
+pub fn largest_segment(index: c_int) -> Option<u16> {
+    stream(index).map(Stream::largest_segment)
+}
+
+pub fn obey(index: c_int, wishes: Wishes) {
     if let Some(stream) = on(index, |socket| {
-        socket.rooms = rooms;
+        socket.wishes = wishes;
         socket.stream
     })
     .flatten()
     {
-        stream.limit(rooms);
+        stream.obey(wishes);
     }
 }
 

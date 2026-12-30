@@ -3,14 +3,15 @@ use alloc::sync::Arc;
 use alloc::vec::Vec;
 use core::ffi::c_int;
 use core::fmt::{self, Write};
+use core::sync::atomic::AtomicU32;
 
-use net::tcp::{Close, Rooms};
+use net::tcp::Close;
 use net::{Address, netlink};
 
 use super::Open;
 use super::epoll;
-use super::kinds::{Caller, FAILED, File, HUNG_UP, Kind, NoCount, Outcome, Refusal, Step, TO_WRITE};
-use super::options::Options;
+use super::kinds::{Caller, FAILED, File, HAS_FAILED, HUNG_UP, Kind, NoCount, Outcome, Refusal, Step, TO_WRITE};
+use super::options::{ONLY_6, Options, TAKES_ANY_ADDRESS};
 use super::polling::Again;
 use super::transfer::Slow;
 use crate::ipc::mailbox::{Message, Name, Received, Sent};
@@ -23,13 +24,12 @@ use crate::net::{Place, datagrams, overlap, own_address, own_address_towards, se
 use crate::processes::Process;
 use crate::signals::{self, BROKEN_PIPE};
 use crate::wait::Wait;
+use abi::{ECONNREFUSED, ECONNRESET};
 
 const PORTS_TO_SEND_FROM: core::ops::RangeInclusive<u16> = 49_152..=65_472;
 const PORTS_TO_LISTEN_ON: core::ops::RangeInclusive<u16> = 45_000..=60_000;
 
 const LOOK_AGAIN_MS: u64 = 50;
-
-pub const NOWHERE_YET: Place = (Address::NONE, 0);
 
 #[derive(Clone, Copy)]
 pub enum State {
@@ -44,10 +44,12 @@ pub enum State {
 }
 
 pub struct Socket {
+    pub is_of_6: bool,
     state: Lock<State>,
     own_name: Lock<Option<Name>>,
     peer_name: Lock<Option<Name>>,
     pub options: Lock<Options>,
+    pub permissions: AtomicU32,
     answers: Lock<VecDeque<Vec<u8>>>,
 }
 
@@ -97,11 +99,17 @@ fn choose_port(
 
 impl Socket {
     pub fn new(state: State) -> Self {
+        Self::of(state, false)
+    }
+
+    pub fn of(state: State, is_of_6: bool) -> Self {
         Self {
+            is_of_6,
             state: Lock::new(state),
             own_name: Lock::new(None),
             peer_name: Lock::new(None),
             options: Lock::new(Options::default()),
+            permissions: AtomicU32::new(0o777),
             answers: Lock::new(VecDeque::new()),
         }
     }
@@ -127,15 +135,9 @@ impl Socket {
         match self.state() {
             State::Stream { socket, .. } => sockets::take_error(socket),
             State::Accepted { stream, .. } => stream.take_failure().map_or(0, sockets::number) as c_int,
+            State::Local { end: Some(end) } if socket::take_reset(end) => ECONNRESET as c_int,
+            State::Datagrams { .. } if self.inbox().is_some_and(datagrams::take_refusal) => ECONNREFUSED as c_int,
             _ => 0,
-        }
-    }
-
-    pub fn limit(&self, rooms: Rooms) {
-        match self.state() {
-            State::Stream { socket, .. } => sockets::limit(socket, rooms),
-            State::Accepted { stream, .. } => stream.limit(rooms),
-            _ => {}
         }
     }
 
@@ -172,6 +174,7 @@ impl Socket {
         match self.state() {
             State::Local { .. } | State::LocalServer { .. } | State::Mailbox { .. } => 1,
             State::Netlink { .. } => netlink::FAMILY.into(),
+            _ if self.is_of_6 => 10,
             _ => 2,
         }
     }
@@ -194,7 +197,7 @@ impl Socket {
     }
 
     pub fn room(&self) -> usize {
-        const DATAGRAM_ROOM: usize = 8192;
+        const DATAGRAM_ROOM: usize = 212_992;
         match self.state() {
             State::Datagrams { .. } => DATAGRAM_ROOM,
             State::Stream { .. } | State::Server { .. } | State::Accepted { .. } => sockets::ROOM_TO_RECEIVE,
@@ -350,8 +353,17 @@ impl Socket {
         }
     }
 
+    /// The network can let other tasks run, so `NEXT_PORTS` must be free again by now.
+    fn take_port(&self) -> Option<()> {
+        match self.state() {
+            State::Datagrams { place, is_echo: false, .. } => datagrams::take_port(place),
+            _ => Some(()),
+        }
+    }
+
     pub fn use_port(&self, port: u16) -> Option<()> {
-        self.is_for_datagrams().then(|| self.set_place((Address::NONE, port)))
+        self.is_for_datagrams().then(|| self.set_place((Address::NONE, port)))?;
+        self.take_port()
     }
 
     /// Streams and datagrams have ports of their own, so one of each can have the same number.
@@ -371,13 +383,16 @@ impl Socket {
     }
 
     pub fn bind(&self, (at, port): Place) -> Result<(), NoPlace> {
-        if at != Address::NONE && !at.is_loopback() && at != own_address() {
+        let is_here = at.is_any() || at.is_loopback() || at.is_group() || at == own_address();
+        if !is_here && !self.is_flag_set(TAKES_ANY_ADDRESS.0, TAKES_ANY_ADDRESS.1) {
             return Err(NoPlace::NotHere);
         }
+        let is_only_6 = at == Address::ANY_OF_BOTH && self.is_flag_set(ONLY_6.0, ONLY_6.1);
+        let at = if is_only_6 { Address::ANY_OF_6 } else { at };
         let (mut next, state) = (NEXT_PORTS.lock(), self.state());
         match state {
-            State::Datagrams { place: NOWHERE_YET, .. } => {}
-            State::Stream { place: NOWHERE_YET, socket } if !sockets::has_stream(socket) => {}
+            State::Datagrams { place: (_, 0), .. } => {}
+            State::Stream { place: (_, 0), socket } if !sockets::has_stream(socket) => {}
             _ => return Err(NoPlace::NotPossible),
         }
         let is_used = |port| is_there(|socket| socket.is_at((at, port), state));
@@ -387,19 +402,22 @@ impl Socket {
             _ => port,
         };
         self.set_place((at, port));
-        Ok(())
+        drop(next);
+        self.take_port().ok_or(NoPlace::Taken)
     }
 
     fn has_port_to_send_from(&self) -> bool {
         match self.state() {
-            State::Datagrams { place: (at, 0), .. } => {
+            State::Datagrams { place: (_, 0), .. } => {
                 let (mut next, state) = (NEXT_PORTS.lock(), self.state());
+                let State::Datagrams { place: (at, 0), .. } = state else { return true };
                 let is_used = |port| is_there(|socket| socket.is_at((at, port), state));
                 let port = choose_port(&mut next.to_send_from, PORTS_TO_SEND_FROM, is_used);
-                port.is_ok_and(|port| {
+                if let Ok(port) = port {
                     self.set_place((at, port));
-                    true
-                })
+                }
+                drop(next);
+                port.is_ok() && self.take_port().is_some()
             }
             State::Datagrams { .. } => true,
             _ => false,
@@ -425,9 +443,9 @@ impl Socket {
             return Some(());
         }
         self.stream()?;
-        _ = self.bind(NOWHERE_YET);
+        _ = self.bind(self.own_place()?);
         let State::Stream { place: place @ (_, 1..), .. } = self.state() else { return None };
-        stream::listen(place)?;
+        stream::listen(place, self.wishes())?;
         self.replace(State::Server { place });
         Some(())
     }
@@ -452,7 +470,7 @@ impl Socket {
 
     pub fn own_place(&self) -> Option<Place> {
         match self.state() {
-            State::Datagrams { place: (Address::NONE, port), peer: Some((peer, _)), .. } => {
+            State::Datagrams { place: (at, port), peer: Some((peer, _)), .. } if at.is_any() => {
                 Some((own_address_towards(peer), port))
             }
             State::Datagrams { place, .. } | State::Server { place } | State::Accepted { place, .. } => Some(place),
@@ -475,6 +493,7 @@ impl State {
             }
             Self::Server { place } => stream::stop_listening(place),
             Self::Mailbox { number, .. } => mailbox::close(number),
+            Self::Datagrams { place: place @ (_, 1..), is_echo: false, .. } => datagrams::give_port_back(place),
             Self::Datagrams { .. } | Self::Local { end: None } | Self::Netlink { .. } => {}
         }
     }
@@ -489,6 +508,19 @@ impl Drop for Socket {
 
 pub fn signal_local_change(number: c_int) {
     epoll::signal_change(|kind| matches!(kind, Kind::Socket(other) if other.local_end() == Some(number)));
+}
+
+fn send_to_local(end: c_int, data: &[u8], wait: Wait) -> Step {
+    let mut moved = 0;
+    loop {
+        match socket::send(end, &data[moved..], wait) {
+            Step::Done(Ok(len)) if len > 0 && moved + len < data.len() && wait == Wait::Join => moved += len,
+            Step::Done(Ok(len)) => return Step::Done(Ok(moved + len)),
+            Step::Done(Err(_)) if moved > 0 => return Step::Done(Ok(moved)),
+            Step::Blocked { .. } => return Step::Blocked { moved },
+            step => return step,
+        }
+    }
 }
 
 pub fn receive_message(number: u32, stays: bool, wait: Wait, out: &mut Option<Message>) -> Step {
@@ -568,14 +600,15 @@ impl File for Socket {
     fn write(&self, by: Caller, data: &[u8]) -> Step {
         match self.state() {
             State::Datagrams { peer: None, .. } => Step::Done(Err(Refusal::NoDestination)),
-            State::Datagrams { peer, .. } => {
-                self.inbox_to_send_from().map_or(FAILED, |inbox| Step::Slow(Slow::Datagrams { inbox, to: peer }))
-            }
+            State::Datagrams { peer, .. } => self.inbox_to_send_from().map_or(FAILED, |inbox| {
+                let to = peer.map(|to| (to, self.options.lock().marks_towards(to.0)));
+                Step::Slow(Slow::Datagrams { inbox, to })
+            }),
             State::Stream { socket, .. } => Step::Slow(Slow::Stream(socket)),
             State::Accepted { stream, .. } => Step::Slow(Slow::Accepted(stream)),
             State::Local { end: Some(end) } => {
                 let is_alone = socket::ended(end) & HUNG_UP != 0;
-                let step = if is_alone { FAILED } else { socket::send(end, data, by.wait) };
+                let step = if is_alone { FAILED } else { send_to_local(end, data, by.wait) };
                 if let Step::Done(Err(_)) = step {
                     signals::send(by.process, BROKEN_PIPE);
                     return Step::Done(Err(Refusal::PeerIsGone));
@@ -656,6 +689,7 @@ impl File for Socket {
             State::Accepted { stream, .. } => stream.ended(),
             State::Local { end } => end.map_or(HUNG_UP, socket::ended),
             State::Mailbox { number, .. } => mailbox::ended(number),
+            State::Datagrams { .. } if self.inbox().is_some_and(datagrams::was_refused) => HAS_FAILED,
             State::Server { .. } | State::LocalServer { .. } | State::Datagrams { .. } | State::Netlink { .. } => 0,
         }
     }

@@ -22,14 +22,61 @@ pub type Mac = [u8; 6];
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct Address(pub [u8; 4]);
 
+const LOOPBACK_6: [u8; 16] = 1u128.to_be_bytes();
+
 impl Address {
     pub const NONE: Self = Self([0; 4]);
     pub const THIS_COMPUTER: Self = Self([127, 0, 0, 1]);
     pub const EVERYONE: Self = Self([255; 4]);
 
-    /// As the address of a socket, `NONE` stands for every address of this computer.
+    /// No machine has an address in 0.0.0.0/8, so the few of IPv6 that mean this computer have their places there.
+    pub const THIS_COMPUTER_6: Self = Self([0, 0, 0, 1]);
+    pub const ANY_OF_6: Self = Self([0, 0, 0, 2]);
+    pub const ANY_OF_BOTH: Self = Self([0, 0, 0, 3]);
+
+    pub fn is_of_6(self) -> bool {
+        matches!(self, Self::THIS_COMPUTER_6 | Self::ANY_OF_6 | Self::ANY_OF_BOTH)
+    }
+
+    pub fn is_any(self) -> bool {
+        matches!(self, Self::NONE | Self::ANY_OF_6 | Self::ANY_OF_BOTH)
+    }
+
     pub fn takes_in(self, to: Self) -> bool {
-        self == Self::NONE || self == to
+        let is_only_of_6 = matches!(to, Self::THIS_COMPUTER_6 | Self::ANY_OF_6);
+        match self {
+            Self::ANY_OF_BOTH => true,
+            Self::ANY_OF_6 => is_only_of_6,
+            Self::NONE => !is_only_of_6,
+            _ => self == to,
+        }
+    }
+
+    /// To Linux, what is sent to no address at all is for this computer.
+    pub fn as_destination(self) -> Self {
+        match self {
+            Self::NONE => Self::THIS_COMPUTER,
+            Self::ANY_OF_6 | Self::ANY_OF_BOTH => Self::THIS_COMPUTER_6,
+            _ => self,
+        }
+    }
+
+    pub fn to_6(self) -> [u8; 16] {
+        match self {
+            Self::ANY_OF_6 | Self::ANY_OF_BOTH => [0; 16],
+            Self::THIS_COMPUTER_6 => LOOPBACK_6,
+            Self([a, b, c, d]) => [0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0xFF, 0xFF, a, b, c, d],
+        }
+    }
+
+    pub fn from_6(address: [u8; 16]) -> Option<Self> {
+        match address {
+            LOOPBACK_6 => Some(Self::THIS_COMPUTER_6),
+            [0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0xFF, 0xFF, a, b, c, d] => {
+                Some(Self([a, b, c, d])).filter(|address| !address.is_of_6())
+            }
+            address => (address == [0; 16]).then_some(Self::ANY_OF_BOTH),
+        }
     }
 
     pub fn parse(text: &[u8]) -> Option<Self> {
@@ -43,7 +90,11 @@ impl Address {
     }
 
     pub fn is_loopback(self) -> bool {
-        self.0[0] == 127
+        self.0[0] == 127 || self == Self::THIS_COMPUTER_6
+    }
+
+    pub fn is_group(self) -> bool {
+        self.0[0] & 0xF0 == 224
     }
 
     pub fn is_in_the_net_of(self, other: Self, mask: Self) -> bool {
@@ -54,7 +105,11 @@ impl Address {
 impl fmt::Display for Address {
     fn fmt(&self, out: &mut fmt::Formatter) -> fmt::Result {
         let [a, b, c, d] = self.0;
-        write!(out, "{a}.{b}.{c}.{d}")
+        match *self {
+            Self::THIS_COMPUTER_6 => write!(out, "::1"),
+            Self::ANY_OF_6 | Self::ANY_OF_BOTH => write!(out, "::"),
+            _ => write!(out, "{a}.{b}.{c}.{d}"),
+        }
     }
 }
 

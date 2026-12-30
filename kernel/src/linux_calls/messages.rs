@@ -1,35 +1,28 @@
 use alloc::vec::Vec;
 use core::ffi::c_int;
 
+use super::addresses::{self, Shown};
 use super::descriptors::write_some;
 use super::errors::*;
 use super::local_sockets::{read_name, write_name};
 use super::side_data::{self, NOBODY, Room};
 use super::sockets::{
-    ASKS_FOR_ERRORS, INTERNET, INTERNET_SIZE, JUST_TRIES, NETLINK_SIZE, PEEKS, Place, WHOLE_LENGTH, internet_address,
-    is_netlink, netlink_address, next_answer, place, send_to,
+    ASKS_FOR_ERRORS, JUST_TRIES, NETLINK_SIZE, PEEKS, Place, WHOLE_LENGTH, is_netlink, is_of_internet, netlink_address,
+    next_answer, send_to,
 };
 use super::time::{Time, end_of_wait};
 use super::{Arguments, calls};
 use crate::descriptors::programs::{Sort, State, sort};
 use crate::descriptors::{socket_programs as own, transfer};
 use crate::ipc::mailbox::{self, Message};
-use crate::net::datagrams::Datagram;
 use crate::processes::Process;
-use crate::timer::{Deadline, clock_chip};
+use crate::timer::Deadline;
 use crate::user;
 
 const HEADER: u64 = 56;
 const HEADER_AND_LENGTH: u64 = 64;
-const LARGEST: usize = 8192;
 const MOST_PARTS: u64 = 1024;
 const CLOSE_AT_EXEC: u64 = 0x4000_0000;
-const ADDRESS_LEAST: u32 = 8;
-const SOCKET: c_int = 1;
-const IP: c_int = 0;
-const WANTS_TIME: c_int = 29;
-const WANTS_TIME_IN_NS: c_int = 35;
-const WANTS_OWN_PLACE: c_int = 8;
 
 struct Header {
     start: u64,
@@ -90,12 +83,11 @@ impl Header {
         side_data::Sent::read(Process::current().ok_or(ESRCH)?, self.control, self.control_len)
     }
 
-    fn receiver(&self) -> Option<Place> {
-        if self.name == 0 || self.name_len < ADDRESS_LEAST {
-            return None;
+    fn receiver(&self, number: c_int) -> Result<Option<Place>, Errno> {
+        if self.name == 0 || self.name_len == 0 {
+            return Ok(None);
         }
-        let mut address = [0; 8];
-        user::read(self.name, &mut address).then(|| place(address))
+        addresses::read(number, self.name, self.name_len as usize)?.map(Some).ok_or(ENETUNREACH)
     }
 }
 
@@ -108,27 +100,24 @@ fn has_datagrams(number: c_int) -> bool {
 }
 
 /// A stream may take less than it was offered, but a datagram is sent whole or not at all.
-fn gather(header: &Header, most: usize, is_datagram: bool) -> Result<Vec<u8>, Errno> {
+fn gather(header: &Header, most: usize) -> Result<Vec<u8>, Errno> {
     let mut data = Vec::new();
-    data.try_reserve_exact(header.len()?.min(most)).map_err(|_| ENOMEM)?;
+    let len = Some(header.len()?).filter(|&len| len <= most).ok_or(EMSGSIZE)?;
+    data.try_reserve_exact(len).map_err(|_| ENOMEM)?;
     for part in header.all_parts() {
         let [start, len] = part?;
         let before = data.len();
-        let room = most - before;
-        if len as usize > room && is_datagram {
+        // The program can change the list meanwhile.
+        if len as usize > most - before {
             return Err(EMSGSIZE);
         }
-        data.resize(before + room.min(len as usize), 0);
+        data.resize(before + len as usize, 0);
         user::read(start, &mut data[before..]).then_some(()).ok_or(EFAULT)?;
-        if len as usize > room {
-            break;
-        }
     }
     Ok(data)
 }
 
-fn send_files(number: c_int, header: &Header, len: usize, waits: bool) -> Result<(), Errno> {
-    let files = header.side_data()?.files;
+fn send_files(number: c_int, files: Vec<c_int>, len: usize, waits: bool) -> Result<(), Errno> {
     if files.is_empty() {
         return Ok(());
     }
@@ -138,7 +127,7 @@ fn send_files(number: c_int, header: &Header, len: usize, waits: bool) -> Result
 
 fn send_message(number: c_int, header: &Header, waits: bool) -> Result<usize, Errno> {
     let process = Process::current().ok_or(ESRCH)?;
-    let data = gather(header, mailbox::ROOM, true)?;
+    let data = gather(header, mailbox::ROOM)?;
     let sent = header.side_data()?;
     let files = own::files_of(&sent.files).ok_or(EBADF)?;
     let has_name = header.name != 0 && header.name_len != 0;
@@ -180,15 +169,39 @@ fn send_one(number: c_int, header: &Header, flags: u64) -> Result<usize, Errno> 
     if own::mailbox(number).is_some() {
         return send_message(number, header, waits);
     }
-    let is_datagram = has_datagrams(number);
-    let most = if is_datagram { transfer::LARGEST_DATAGRAM } else { LARGEST };
-    let data = gather(header, most, is_datagram)?;
-    send_files(number, header, data.len(), waits)?;
-    match header.receiver() {
-        _ if is_netlink(number) => write_some(number, &data, waits),
-        Some(to) if is_datagram => send_to(number, to, &data),
-        _ => write_some(number, &data, waits),
+    let sent = header.side_data()?;
+    if !has_datagrams(number) {
+        send_files(number, sent.files, header.len()?, waits)?;
+        return write_stream(number, header, waits);
     }
+    let data = gather(header, transfer::LARGEST_DATAGRAM)?;
+    let to = header.receiver(number)?.or_else(|| own::peer_of(number).filter(|_| sent.has_marks()));
+    match to {
+        Some(to) => send_to(number, to, |usual| sent.marks_or(usual), &data),
+        None => write_some(number, &data, waits),
+    }
+}
+
+fn write_stream(number: c_int, header: &Header, waits: bool) -> Result<usize, Errno> {
+    const MOST_AT_ONCE: usize = 64 << 10;
+    if header.len()? <= MOST_AT_ONCE {
+        return write_some(number, &gather(header, MOST_AT_ONCE)?, waits);
+    }
+    let mut total = 0;
+    for part in header.all_parts() {
+        let [start, len] = part?;
+        match user::take_in_parts(start, len as usize, |data, _| write_some(number, data, waits)) {
+            Ok(moved) => {
+                total += moved;
+                if moved < len as usize {
+                    break;
+                }
+            }
+            Err(error) if total == 0 => return Err(error),
+            Err(_) => break,
+        }
+    }
+    Ok(total)
 }
 
 fn read_stream(number: c_int, header: &Header, waits: bool, stays: bool) -> Result<usize, Errno> {
@@ -215,7 +228,7 @@ fn read_datagram(
 ) -> Result<(usize, Place, bool), Errno> {
     let datagram = transfer::receive_datagram(number, waits, stays)?;
     let len = header.scatter(&datagram.data)?;
-    put_facts(number, &datagram, room)?;
+    room.put_facts(number, &datagram)?;
     Ok((len, (datagram.from, datagram.from_port), len < datagram.data.len()))
 }
 
@@ -234,25 +247,6 @@ fn put_sender_of_stream(number: c_int, room: &mut Room) -> Result<(), Errno> {
     Ok(())
 }
 
-fn put_facts(number: c_int, datagram: &Datagram, room: &mut Room) -> Result<(), Errno> {
-    const NS_PER_SECOND: u64 = 1_000_000_000;
-    const LOOPBACK: u32 = 1;
-    const CARD: u32 = 2;
-    let ns = clock_chip::ns_at_start() + datagram.arrived_ns;
-    let [seconds, part] = [ns / NS_PER_SECOND, ns % NS_PER_SECOND];
-    let time = |part: u64| [seconds.to_le_bytes(), part.to_le_bytes()];
-    if own::is_flag_set(number, SOCKET, WANTS_TIME_IN_NS) {
-        room.put(side_data::TIME_IN_NS, time(part).as_flattened())?;
-    } else if own::is_flag_set(number, SOCKET, WANTS_TIME) {
-        room.put(side_data::TIME_IN_US, time(part / 1000).as_flattened())?;
-    }
-    if own::is_flag_set(number, IP, WANTS_OWN_PLACE) {
-        let card = if datagram.to.is_loopback() { LOOPBACK } else { CARD };
-        room.put(side_data::OWN_PLACE, [card.to_le_bytes(), datagram.to.0, datagram.to.0].as_flattened())?;
-    }
-    Ok(())
-}
-
 fn receive_answer(number: c_int, header: &Header, flags: u64, waits: bool) -> Result<usize, Errno> {
     let answer = next_answer(number, flags, waits)?;
     let len = header.scatter(&answer)?;
@@ -266,14 +260,13 @@ fn receive_answer(number: c_int, header: &Header, flags: u64, waits: bool) -> Re
 }
 
 fn receive_one(number: c_int, header: &Header, flags: u64) -> Result<usize, Errno> {
-    const NOWHERE: Place = (net::Address([0; 4]), 0);
     if is_netlink(number) {
         return receive_answer(number, header, flags, flags & JUST_TRIES == 0);
     }
     if own::mailbox(number).is_some() {
         return receive_message(number, header, flags);
     }
-    if flags & ASKS_FOR_ERRORS != 0 && own::family(number) == Some(INTERNET.into()) {
+    if flags & ASKS_FOR_ERRORS != 0 && is_of_internet(number) {
         return Err(EAGAIN);
     }
     if header.len()? == 0 {
@@ -282,15 +275,17 @@ fn receive_one(number: c_int, header: &Header, flags: u64) -> Result<usize, Errn
     let (waits, stays) = (flags & JUST_TRIES == 0, flags & PEEKS != 0);
     let mut room = header.room();
     let (len, from, is_cut) = if has_datagrams(number) {
-        read_datagram(number, header, &mut room, [waits, stays])?
+        let (len, from, is_cut) = read_datagram(number, header, &mut room, [waits, stays])?;
+        (len, Some(from), is_cut)
     } else {
         own::drop_read_files(number);
         let len = read_stream(number, header, waits, stays)?;
         put_sender_of_stream(number, &mut room)?;
-        (len, NOWHERE, false)
+        (len, None, false)
     };
-    if header.name != 0 && user::write(header.name, &internet_address(from)) {
-        header.write(8, &INTERNET_SIZE.to_le_bytes())?;
+    if header.name != 0 {
+        let write = |from| Shown::to_owner_of(number, from).write(header.name, header.name_len as usize);
+        header.write(8, &from.map_or(Ok(0), write)?.to_le_bytes())?;
     }
     let is_side_data_cut = receive_files(number, &mut room, flags)? || room.is_too_small;
     header.write(40, &room.used().to_le_bytes())?;

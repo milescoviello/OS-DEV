@@ -14,6 +14,7 @@ pub enum Capability {
     SetUsers = 7,
     DropCapabilities = 8,
     UseFirstPorts = 10,
+    ManageNetwork = 12,
     UseRawPackets = 13,
     ChangeRoot = 18,
     LookIntoAnyone = 19,

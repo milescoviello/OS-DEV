@@ -19,7 +19,7 @@ unsafe extern "C" {
     fn ioctl(file: RawFd, request: u64, argument: *mut u8) -> i32;
 }
 
-fn ends(is_socket: bool, flags: i32) -> [File; 2] {
+pub fn ends(is_socket: bool, flags: i32) -> [File; 2] {
     const STREAM: i32 = 1;
     if is_socket {
         return pair(STREAM | flags);

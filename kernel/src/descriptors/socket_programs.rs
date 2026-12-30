@@ -1,10 +1,11 @@
 use core::ffi::c_int;
+use core::sync::atomic::Ordering::Relaxed;
 
 use super::file::MemoryFile;
 use super::kinds::Kind;
 use super::programs::add_own;
 pub use super::sockets::NoPlace;
-use super::sockets::{NOWHERE_YET, Socket, State};
+use super::sockets::{Socket, State};
 use super::*;
 use crate::ipc::mailbox::Name;
 use crate::ipc::{mailbox, socket};
@@ -15,6 +16,8 @@ use crate::net::stream::{Ends, Stream};
 use crate::net::{server, sockets};
 use crate::render_node::Buffer;
 use abi::{EBADF, EISCONN, ENOBUFS, ENOTSOCK, EOPNOTSUPP};
+use net::Address;
+use net::wire::Marks;
 
 const DOES_NOT_WAIT: c_int = 0x800;
 const ENDS_AT_EXEC: c_int = 0x8_0000;
@@ -42,6 +45,7 @@ fn kind_of_mailbox(kind: c_int) -> mailbox::Kind {
 pub fn open(family: c_int, kind: c_int, protocol: c_int) -> c_int {
     const LOCAL: c_int = 1;
     const INTERNET: c_int = 2;
+    const INTERNET_6: c_int = 10;
     const STREAM: c_int = 1;
     const DATAGRAMS: c_int = 2;
     const ANY: c_int = 0;
@@ -52,6 +56,8 @@ pub fn open(family: c_int, kind: c_int, protocol: c_int) -> c_int {
     const SEQUENCED: c_int = 5;
     const ROUTES: c_int = 0;
     const EVENTS: c_int = 15;
+    let is_of_6 = family == INTERNET_6;
+    let place = (if is_of_6 { Address::ANY_OF_BOTH } else { Address::NONE }, 0);
     let state = match (family, kind & 0xF) {
         (LOCAL, STREAM) => State::Local { end: None },
         (LOCAL, DATAGRAMS | SEQUENCED) => {
@@ -61,22 +67,23 @@ pub fn open(family: c_int, kind: c_int, protocol: c_int) -> c_int {
                 None => return -4,
             }
         }
-        (INTERNET, STREAM) if matches!(protocol, ANY | TCP) => match sockets::open() {
-            Some(socket) => State::Stream { socket, place: NOWHERE_YET },
+        (INTERNET | INTERNET_6, STREAM) if matches!(protocol, ANY | TCP) => match sockets::open() {
+            Some(socket) => State::Stream { socket, place },
             None => return -4,
         },
-        (INTERNET, DATAGRAMS) if matches!(protocol, ANY | UDP | ECHOES) => {
-            State::Datagrams { place: NOWHERE_YET, peer: None, is_echo: protocol == ECHOES }
+        (INTERNET, DATAGRAMS) if protocol == ECHOES => State::Datagrams { place, peer: None, is_echo: true },
+        (INTERNET | INTERNET_6, DATAGRAMS) if matches!(protocol, ANY | UDP) => {
+            State::Datagrams { place, peer: None, is_echo: false }
         }
-        (INTERNET, STREAM | DATAGRAMS) => return -5,
+        (INTERNET | INTERNET_6, STREAM | DATAGRAMS) => return -5,
         (NETLINK, STREAM..=SEQUENCED) if matches!(protocol, ROUTES | EVENTS) => {
             State::Netlink { number: Process::current().map_or(0, |process| process.id().cast_unsigned()) }
         }
         (NETLINK, STREAM..=SEQUENCED) => return -5,
-        (LOCAL | INTERNET, _) => return -2,
+        (LOCAL | INTERNET | INTERNET_6, _) => return -2,
         _ => return -1,
     };
-    let socket = Kind::Socket(Socket::new(state));
+    let socket = Kind::Socket(Socket::of(state, is_of_6));
     add_own(socket, kind & DOES_NOT_WAIT == 0, kind & ENDS_AT_EXEC != 0).unwrap_or(-3)
 }
 
@@ -86,8 +93,9 @@ pub fn accept(number: c_int) -> Result<c_int, Refusal> {
     server::announce(server.1);
     let stream = Stream::accept(server, MOST_MS).ok_or(Refusal::TryAgain)?;
     let place = stream.own_place().unwrap_or(server);
-    let accepted = Socket::new(State::Accepted { stream, place });
-    on_socket(number, |server| accepted.take_rooms_of(server));
+    let is_of_6 = on_socket(number, |server| server.is_of_6).unwrap_or(false);
+    let accepted = Socket::of(State::Accepted { stream, place }, is_of_6);
+    on_socket(number, |server| accepted.take_options_of(server));
     add_own(Kind::Socket(accepted), true, false).ok_or(Refusal::Failed)
 }
 
@@ -102,6 +110,7 @@ pub fn connect(number: c_int, to: Place) -> Result<(), u32> {
     match on_socket(number, Socket::state).ok_or(ENOTSOCK)? {
         State::Datagrams { .. } => on_socket(number, |socket| socket.set_peer(Some(to))).flatten().ok_or(ENOBUFS),
         State::Stream { socket, place: (_, port) } => {
+            on_socket(number, |own| own.apply_options(Some(to.0)));
             sockets::connect(socket, to, Some(port).filter(|&port| port != 0), wait)
         }
         State::Accepted { .. } => Err(EISCONN),
@@ -236,6 +245,18 @@ pub fn peer_of(number: c_int) -> Option<Place> {
 
 pub fn is_flag_set(number: c_int, level: c_int, option: c_int) -> bool {
     on_socket(number, |socket| socket.is_flag_set(level, option)).unwrap_or(false)
+}
+
+pub fn marks_towards(number: c_int, to: Address) -> Marks {
+    on_socket(number, |socket| socket.options.lock().marks_towards(to)).unwrap_or(Marks::USUAL)
+}
+
+pub fn permissions(number: c_int) -> Option<u32> {
+    on_socket(number, |socket| socket.permissions.load(Relaxed))
+}
+
+pub fn set_permissions(number: c_int, permissions: u32) -> Option<()> {
+    on_socket(number, |socket| socket.permissions.store(permissions, Relaxed))
 }
 
 pub fn wants_sender(number: c_int) -> bool {

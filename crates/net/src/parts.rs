@@ -90,10 +90,15 @@ impl Parts {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::wire::{Content, Frame, Received, Route, message_of, parse};
+    use crate::wire::{Content, Frame, Marks, Received, Route, message_of, parse};
 
-    const ROUTE: Route =
-        Route { own_mac: [1; 6], own: Address([10, 0, 2, 15]), mac: [2; 6], to: Address([10, 0, 2, 2]) };
+    const ROUTE: Route = Route {
+        marks: Marks::USUAL,
+        own_mac: [1; 6],
+        own: Address([10, 0, 2, 15]),
+        mac: [2; 6],
+        to: Address([10, 0, 2, 2]),
+    };
 
     fn send(number: u16, len: usize) -> (Vec<u8>, Vec<Vec<u8>>) {
         let data: Vec<u8> = (0..len).map(|at| (at * 7) as u8).collect();

@@ -102,8 +102,39 @@ fn move_parts(a: &Arguments, mut run: impl FnMut(u64, usize, usize) -> Result<us
     Ok(total)
 }
 
+/// Room for all parts when there are several small ones: whoever reads the other end must not see only some of them,
+/// and a message is not one message for each part.
+fn room_for_parts(a: &Arguments) -> Result<Option<Vec<u8>>, Errno> {
+    const MOST: usize = 64 << 10;
+    let (mut total, mut count) = (0_usize, 0);
+    move_parts(a, |_, len, _| {
+        (total, count) = (total.saturating_add(len), count + 1);
+        Ok(len)
+    })?;
+    let mut room = Vec::new();
+    if count < 2 || total > MOST || room.try_reserve_exact(total).is_err() {
+        return Ok(None);
+    }
+    room.resize(total, 0);
+    Ok(Some(room))
+}
+
+fn has_messages(number: c_int) -> bool {
+    use crate::descriptors::programs::State::{Datagrams, Mailbox, Netlink};
+    matches!(sort(number), Some(Sort::Socket(Datagrams { .. } | Mailbox { .. } | Netlink { .. })))
+}
+
 pub fn read_parts(a: &Arguments, offset: Option<i64>) -> Result<usize, Errno> {
     let number = a.int(0);
+    if has_messages(number)
+        && let Some(mut room) = room_for_parts(a)?
+    {
+        let len = transfer::read_part(number, &mut room, true)?;
+        return move_parts(a, |start, len_of_part, before| {
+            let part = &room[before..len.min(before.saturating_add(len_of_part))];
+            user::write(start, part).then_some(part.len()).ok_or(EFAULT)
+        });
+    }
     move_parts(a, |start, len, before| {
         user::fill_in_parts(start, len, |out, done| match offset.filter(|&offset| offset >= 0) {
             Some(offset) => read_from(number, out, offset.saturating_add((before + done) as i64)),
@@ -114,12 +145,19 @@ pub fn read_parts(a: &Arguments, offset: Option<i64>) -> Result<usize, Errno> {
 
 pub fn write_parts(a: &Arguments, offset: Option<i64>) -> Result<usize, Errno> {
     let number = a.int(0);
-    move_parts(a, |start, len, before| {
-        user::take_in_parts(start, len, |data, done| match offset.filter(|&offset| offset >= 0) {
-            Some(offset) => write_at(number, data, offset.saturating_add((before + done) as i64)),
-            None => write(number, data),
-        })
-    })
+    let write_after = |data: &[u8], before: usize| match offset.filter(|&offset| offset >= 0) {
+        Some(offset) => write_at(number, data, offset.saturating_add(before as i64)),
+        None => write(number, data),
+    };
+    if let Some(mut room) = room_for_parts(a)? {
+        let len = move_parts(a, |start, len, before| {
+            // The program can change the list after its lengths were added up.
+            let part = room.get_mut(before..before.saturating_add(len)).ok_or(EINVAL)?;
+            user::read(start, part).then_some(len).ok_or(EFAULT)
+        })?;
+        return write_after(&room[..len], 0);
+    }
+    move_parts(a, |start, len, before| user::take_in_parts(start, len, |data, done| write_after(data, before + done)))
 }
 
 fn from_the_start(a: &Arguments) -> Result<i64, Errno> {
@@ -180,8 +218,11 @@ fn duplicate_to(a: &Arguments) -> Result<c_int, Errno> {
 }
 
 fn open_pipe(a: &Arguments, flags: u64) -> Result<(), Errno> {
+    if flags & !(DO_NOT_WAIT | CLOSE_AT_EXEC | KEEPS_PACKETS) != 0 {
+        return Err(EINVAL);
+    }
     a.can_write::<[c_int; 2]>(0)?;
-    let ends = open_files::new_pipe(0).ok_or(EMFILE)?;
+    let ends = open_files::new_pipe((flags & KEEPS_PACKETS) as c_int).ok_or(EMFILE)?;
     for end in ends {
         set_flags(end, flags);
     }
@@ -285,6 +326,8 @@ fn lock_range(a: &Arguments, command: LockCommand, is_of_opening: bool) -> Resul
     a.write(2, found)
 }
 
+const KEEPS_PACKETS: u64 = 0x4000;
+
 fn flags(number: c_int) -> Result<c_int, Errno> {
     let access = open_files::access(number).ok_or(EBADF)?;
     let how = match (access.may_read, access.may_write) {
@@ -295,7 +338,9 @@ fn flags(number: c_int) -> Result<c_int, Errno> {
     let appends = if access.appends { APPEND } else { 0 };
     let does_not_wait = if open_files::waits(number) { 0 } else { DO_NOT_WAIT };
     let signals = if open_files::signals_changes(number) { SIGNALS_CHANGES } else { 0 };
-    Ok((how | appends | does_not_wait | signals) as c_int)
+    let keeps_packets = open_files::pipe_index(number, true).is_some_and(pipe::keeps_packets_apart);
+    let packets = if keeps_packets { KEEPS_PACKETS } else { 0 };
+    Ok((how | appends | does_not_wait | signals | packets) as c_int)
 }
 
 fn any_end(number: c_int) -> Result<usize, Errno> {
@@ -322,6 +367,10 @@ fn control(a: &Arguments) -> Result<c_int, Errno> {
         SET_FLAGS => {
             open_files::set_signals_changes(number, a.flag(2, SIGNALS_CHANGES))
                 .ok_or_else(|| missing(number, EINVAL))?;
+            if let Some(pipe) = open_files::pipe_index(number, true) {
+                pipe::keep_packets_apart(pipe, a.flag(2, KEEPS_PACKETS)).ok_or(ENOMEM)?;
+            }
+            open_files::append_from_now_on(number, a.flag(2, APPEND));
             set_waits(number, !a.flag(2, DO_NOT_WAIT));
             Ok(0)
         }

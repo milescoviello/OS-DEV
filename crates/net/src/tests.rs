@@ -7,8 +7,8 @@ use std::vec::Vec;
 use testkit::{Fold, Recording, Rng};
 
 use crate::filter::{Direction, Filter, Packet};
-use crate::tcp::{Flags, Options, Ranges, Segment, Sequence};
-use crate::wire::{Arp, Content, Frame, Received, Route, parse};
+use crate::tcp::{Flags, LARGEST_SEGMENT, Options, Ranges, Segment, Sequence};
+use crate::wire::{Arp, Content, Frame, Marks, Received, Route, Undelivered, Why, parse};
 use crate::{Address, Mac, dhcp, dns, put};
 
 const OWN_MAC: Mac = [2, 0, 0, 0, 0, 1];
@@ -29,7 +29,7 @@ fn any_address(rng: &mut Rng) -> Address {
 
 fn build(rng: &mut Rng, fold: &mut Fold, udp_number: &mut u16, bytes: &mut [u8]) {
     let (mac, to) = (any_mac(rng), any_address(rng));
-    let route = Route { own_mac: OWN_MAC, own: OWN, mac, to };
+    let route = Route { marks: Marks::USUAL, own_mac: OWN_MAC, own: OWN, mac, to };
     let (from_port, to_port) = (rng.next_u64() as u16, rng.next_u64() as u16);
     let (sequence, acknowledged) = (rng.next_u64() as u32, rng.next_u64() as u32);
     let len = rng.below(1400);
@@ -44,7 +44,7 @@ fn build(rng: &mut Rng, fold: &mut Fold, udp_number: &mut u16, bytes: &mut [u8])
         acknowledged: acknowledged_number,
         flags,
         window: 32_768,
-        options: Options::default(),
+        options: Options { largest_segment: Some(LARGEST_SEGMENT), ..Options::default() },
         data: data(rng),
     };
     fold.bytes(Frame::tcp(&route, number, &segment).bytes());
@@ -56,7 +56,8 @@ fn build(rng: &mut Rng, fold: &mut Fold, udp_number: &mut u16, bytes: &mut [u8])
     fold.number(1);
     fold.bytes(Frame::ask_for(OWN_MAC, OWN, to).bytes());
 
-    let everyone = Route { own_mac: OWN_MAC, own: Address::NONE, mac: [0xFF; 6], to: Address::EVERYONE };
+    let everyone =
+        Route { marks: Marks::USUAL, own_mac: OWN_MAC, own: Address::NONE, mac: [0xFF; 6], to: Address::EVERYONE };
     let server = Address([bytes[0], bytes[1], bytes[2], bytes[3]]);
     let offer = dhcp::Lease {
         kind: dhcp::Kind::Offer,
@@ -92,7 +93,7 @@ fn read_name(rng: &mut Rng, fold: &mut Fold, port: &mut u16) {
         message.truncate(12 + rng.below(message.len() as u32 - 11));
     }
     let host = HOSTS[rng.below(4)];
-    let route = Route { own_mac: OWN_MAC, own: OWN, mac: any_mac(rng), to: NAME_SERVER };
+    let route = Route { marks: Marks::USUAL, own_mac: OWN_MAC, own: OWN, mac: any_mac(rng), to: NAME_SERVER };
     *port += 1;
     let mut query = [0; dns::LARGEST_QUERY];
     let len = dns::write_query(&mut query, ID, host).unwrap();
@@ -193,6 +194,7 @@ fn any_options(rng: &mut Rng, flags: Flags, is_empty: bool) -> Options {
         return Options { ranges, ..Options::default() };
     }
     Options {
+        largest_segment: Some(LARGEST_SEGMENT),
         window_shift: (rng.below(2) == 0).then(|| rng.byte()),
         takes_ranges: rng.below(2) == 0,
         ..Options::default()
@@ -201,10 +203,10 @@ fn any_options(rng: &mut Rng, flags: Flags, is_empty: bool) -> Options {
 
 #[test]
 fn options_that_make_no_sense_are_passed_over() {
-    let route = Route { own_mac: OWN_MAC, own: OWN, mac: [2; 6], to: Address([10, 0, 2, 2]) };
+    let route = Route { marks: Marks::USUAL, own_mac: OWN_MAC, own: OWN, mac: [2; 6], to: Address([10, 0, 2, 2]) };
     let read = |options: &[u8; 8]| {
         let window_shift = Some(1);
-        let options_there = Options { window_shift, ..Options::default() };
+        let options_there = Options { window_shift, largest_segment: Some(LARGEST_SEGMENT), ..Options::default() };
         let numbers = (Sequence(0), Sequence(0));
         let segment = Segment {
             from_port: 1,
@@ -234,13 +236,21 @@ fn options_that_make_no_sense_are_passed_over() {
         assert_eq!(read(&wrong), Options::default());
     }
     assert_eq!(read(&[3, 4, 7, 7, 5, 4, 1, 1]), Options::default());
+    let largest = Options { largest_segment: Some(1360), ..Options::default() };
+    assert_eq!(read(&[1, 1, 2, 4, 5, 80, 0, 0]), largest);
 }
 
 #[test]
 fn a_frame_reads_as_it_was_built_and_damage_is_noticed() {
     let mut rng = Rng::new(46);
     for _ in 0..20_000 {
-        let route = Route { own_mac: OWN_MAC, own: OWN, mac: any_mac(&mut rng), to: any_address(&mut rng) };
+        let route = Route {
+            marks: Marks::USUAL,
+            own_mac: OWN_MAC,
+            own: OWN,
+            mac: any_mac(&mut rng),
+            to: any_address(&mut rng),
+        };
         let len = rng.below(200);
         let data = any(&mut rng, len);
         let flags = Flags(rng.byte() & 31);
@@ -267,7 +277,7 @@ fn a_frame_reads_as_it_was_built_and_damage_is_noticed() {
 
 #[test]
 fn an_echo_comes_back_with_its_data() {
-    let route = Route { own_mac: OWN_MAC, own: OWN, mac: [2; 6], to: Address([10, 0, 2, 2]) };
+    let route = Route { marks: Marks::USUAL, own_mac: OWN_MAC, own: OWN, mac: [2; 6], to: Address([10, 0, 2, 2]) };
     let sent = [&[0x12, 0x34, 0, 7][..], &[0xAB; 56]].concat();
     let mut request = Frame::echo_reply(&route, &sent).unwrap().bytes().to_vec();
     request[34] = 8;
@@ -284,7 +294,7 @@ fn an_echo_comes_back_with_its_data() {
 
 #[test]
 fn a_question_goes_out_with_the_number_of_this_side() {
-    let route = Route { own_mac: OWN_MAC, own: OWN, mac: [2; 6], to: Address([10, 0, 2, 2]) };
+    let route = Route { marks: Marks::USUAL, own_mac: OWN_MAC, own: OWN, mac: [2; 6], to: Address([10, 0, 2, 2]) };
     let question = [&[8, 0, 0xFF, 0xFF, 0x12, 0x34, 0, 7][..], &[0xAB; 57]].concat();
     let frame = Frame::echo_with(&route, 0x5678, &question).unwrap();
     let Some(Received::Ip(packet)) = parse(frame.bytes()) else { panic!("the question was not read") };
@@ -317,4 +327,23 @@ fn an_address_is_renewed_and_not_asked_for_again() {
     let (own, options) = write(dhcp::Question::Address { before: Some(OWN) });
     let wish = [&[53, 1, 1, 50, 4][..], &OWN.0].concat();
     assert_eq!((own, &options[..9]), (Address::NONE, &wish[..]), "after a restart it is a wish");
+}
+
+#[test]
+fn a_message_to_a_port_without_a_program_comes_back() {
+    let (here, there) = (Address([10, 0, 2, 2]), OWN);
+    let route = Route { marks: Marks::USUAL, own_mac: OWN_MAC, own: here, mac: [2; 6], to: there };
+    let sent = Frame::udp(&route, 7, 4000, 5000, b"is anybody there").unwrap();
+    let Some(Received::Ip(packet)) = parse(sent.bytes()) else { panic!("not read") };
+    assert_eq!(packet.start.len(), 28);
+    let back = Route { own: there, to: here, ..route };
+    let answer = Frame::nobody_at_port(&back, packet.start).unwrap();
+    let Some(Received::Ip(answer)) = parse(answer.bytes()) else { panic!("not read") };
+    let lost = Undelivered { why: Why::NobodyAtPort, protocol: 17, from: (here, 4000), to: (there, 5000) };
+    assert_eq!(answer.content, Content::Undelivered(lost));
+    let mut cut = Frame::nobody_at_port(&back, &packet.start[..21]).unwrap().bytes().to_vec();
+    let Some(Received::Ip(answer)) = parse(&cut) else { panic!("not read") };
+    assert_eq!(answer.content, Content::Other);
+    cut[40] ^= 1;
+    assert_eq!(parse(&cut), None, "its sum is wrong");
 }

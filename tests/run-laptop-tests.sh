@@ -47,10 +47,11 @@ max_brightness 5
 brightness 3" "$(ask "cat /sys/class/thermal/thermal_zone0/temp" "cat /sys/class/backlight/acpi_video0/max_brightness" \
     "cat /sys/class/backlight/acpi_video0/brightness")" "...the temperature and the brightness"
 
-# A press right after the start could be the one that turned the machine on, so it would not count.
-sleep 3
+# A press in the first 3 s could be the one that turned the machine on, so it would not count. The clock of the guest can
+# be a tenth too slow until it was corrected for the first time.
+sleep 4
 echo system_powerdown | socat - UNIX-CONNECT:"$FILES/monitor" >/dev/null
 left=50
 while kill -0 "$guest" 2>/dev/null && [ $left -gt 0 ]; do left=$((left - 1)); sleep 0.2; done
-[ $left -gt 0 ] && echo "  ok: the power button turns the machine off" || { echo "  FAIL: the power button"; failed=1; }
+[ $left -gt 0 ] && echo "  ok: the power button turns the machine off" || { echo "  FAIL: the power button"; grep -a "\[acpi\]" "$LOG"; tail -n 5 "$LOG"; failed=1; }
 finish "a laptop"

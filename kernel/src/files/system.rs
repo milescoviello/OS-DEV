@@ -64,7 +64,7 @@ const VERSION: &str = "OS-DEV version 1.0 (x86_64) - a from-scratch kernel\n";
 
 type Print = fn(&mut Window) -> fmt::Result;
 
-const FILES: [(&[u8], Print); 51] = [
+const FILES: [(&[u8], Print); 54] = [
     (b"sys/kernel/hostname", |out| writeln!(out, "{}", kernel::Text(&crate::linux_calls::host_name()))),
     (b"cmdline", |out| print_command_line(out, &next::command_line(b""))),
     (b"needs_check", |out| mount::print_to_check(out)),
@@ -101,9 +101,12 @@ const FILES: [(&[u8], Print); 51] = [
     (b"kallsyms", |out| symbols::print_all(out)),
     (b"net", |out| net::print(out)),
     (b"net/dev", |out| cards::print_traffic(out)),
-    (b"net/tcp", |out| net::print_connections(out)),
+    (b"net/tcp", |out| net::print_connections(out, false)),
+    (b"net/tcp6", |out| net::print_connections(out, true)),
+    (b"net/if_inet6", |out| writeln!(out, "{:032x} 01 80 10 80 {:>8}", 1, "lo")),
     (b"net/route", |out| net::print_routes(out)),
     (b"sys/kernel/random/boot_id", print_boot_id),
+    (b"sys/net/core/somaxconn", |out| writeln!(out, "{}", net::MOST_NOT_ACCEPTED)),
     (b"sys/vm/drop_caches", |out| writeln!(out, "0")),
     (b"fsevents", |out| trace::print_changes(out)),
     (b"profile", |out| profile::print(out)),

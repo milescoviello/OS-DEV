@@ -26,10 +26,14 @@ pub struct Terminal(pub(super) c_int);
 pub struct Watches(usize);
 
 impl Pipe {
-    pub fn pair() -> Option<[Self; 2]> {
+    pub fn pair(keeps_packets: bool) -> Option<[Self; 2]> {
         const NEVER: u32 = u32::MAX;
         let index = pipe::new(false)?;
-        Some([false, true].map(|is_write_end| Self { index, is_write_end, others_before: NEVER }))
+        let ends = [false, true].map(|is_write_end| Self { index, is_write_end, others_before: NEVER });
+        if keeps_packets {
+            pipe::keep_packets_apart(index, true)?;
+        }
+        Some(ends)
     }
 
     pub fn open(index: usize, is_write_end: bool) -> Self {
