@@ -163,6 +163,13 @@ fn directory(root: u64, address: u64, flags: u64) -> Option<&'static AtomicU64> 
     Some(&table_below(&tables[index(address, 30)], flags)?[index(address, DIRECTORY)])
 }
 
+pub fn share_from_now_on(root: u64, addresses: &Range<u64>) -> Option<()> {
+    const COVERED: usize = 1 << 39;
+    let _changes = CHANGES.lock();
+    let mut entries = addresses.clone().step_by(COVERED).map(|address| &table(root)[index(address, 39)]);
+    entries.try_for_each(|entry| table_below(entry, 0).map(drop))
+}
+
 pub fn map(root: u64, address: u64, frame: u64, flags: u64) -> Option<()> {
     let _changes = CHANGES.lock();
     let entry = directory(root, address, flags)?;

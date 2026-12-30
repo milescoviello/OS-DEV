@@ -140,6 +140,26 @@ fn grows(report: &mut Report) {
     report.check_eq(offset, Some(OFFSET), "/proc/self/maps gives the offset of a mapping");
 }
 
+/// One picture of a 4K screen has 32 MiB, and a program gets the room for three of them at once.
+fn large(report: &mut Report) {
+    const LEN: usize = 100 << 20;
+    let file = File::from(memory_file("large", 0).expect("memfd_create"));
+    file.set_len(LEN as u64).expect("ftruncate to 100 MiB");
+    let map = Map::shared(file.as_fd(), LEN).expect("a shared mapping");
+    let places = [0, LEN / 2 + 5, LEN - 1];
+    places.iter().for_each(|&place| map.set(place, 0x5D_u8));
+    let mut found = [0_u8; 3];
+    for (byte, &place) in found.iter_mut().zip(&places) {
+        file.read_exact_at(core::slice::from_mut(byte), place as u64).expect("pread");
+    }
+    report.check_eq(found, [0x5D; 3], "a memfd of 100 MiB holds what is written through a mapping");
+    drop(map);
+    file.set_len(PAGE as u64).and_then(|()| file.set_len(LEN as u64)).expect("ftruncate");
+    let mut byte = [1];
+    file.read_exact_at(&mut byte, places[1] as u64).expect("pread");
+    report.check_eq(byte, [0], "...and reads as zeros after it was cut and has grown again");
+}
+
 fn sealed(report: &mut Report) {
     let file: OwnedFd = memory_file("sealed", ALLOW_SEALING).expect("memfd_create");
     let file = File::from(file);
@@ -165,6 +185,7 @@ pub fn lxmemfd(_: &[String]) -> i32 {
     let mut report = Report::new("LXMEMFD");
     survives(&mut report);
     grows(&mut report);
+    large(&mut report);
     sealed(&mut report);
     report.finish()
 }

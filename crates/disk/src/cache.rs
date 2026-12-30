@@ -18,7 +18,7 @@ struct Slot {
     next: u32,
     was_read: bool,
     was_read_twice: bool,
-    waits_since: Option<Moment>,
+    waits_since: Moment,
     waits_before: u32,
     waits_behind: u32,
 }
@@ -28,6 +28,12 @@ struct Slot {
 pub struct Moment(u32);
 
 impl Moment {
+    const NEVER: Self = Self(0);
+
+    fn next(self) -> Self {
+        Self(self.0.wrapping_add(1).max(1))
+    }
+
     fn is_after(self, other: Self) -> bool {
         (self.0.wrapping_sub(other.0) as i32) > 0
     }
@@ -39,13 +45,13 @@ impl Slot {
         next: NONE,
         was_read: false,
         was_read_twice: false,
-        waits_since: None,
+        waits_since: Moment::NEVER,
         waits_before: NONE,
         waits_behind: NONE,
     };
 
     fn waits(&self) -> bool {
-        self.waits_since.is_some()
+        self.waits_since != Moment::NEVER
     }
 }
 
@@ -87,7 +93,7 @@ impl Cache {
             first_waiting: NONE,
             last_waiting: NONE,
             waiting: 0,
-            now: Moment(0),
+            now: Moment(1),
             hand: 0,
             counts: Counts { hits: 0, misses: 0, evicted: 0 },
         }
@@ -141,9 +147,10 @@ impl Cache {
 
     fn stop_waiting(&mut self, at: usize) {
         let slot = &mut self.slots[at];
-        if slot.waits_since.take().is_none() {
+        if !slot.waits() {
             return;
         }
+        slot.waits_since = Moment::NEVER;
         let (before, behind) = (slot.waits_before, slot.waits_behind);
         *self.behind(before) = behind;
         *self.before(behind) = before;
@@ -161,7 +168,7 @@ impl Cache {
     fn start_waiting(&mut self, at: usize) {
         let last = self.last_waiting;
         let slot = &mut self.slots[at];
-        (slot.waits_since, slot.waits_before, slot.waits_behind) = (Some(self.now), last, NONE);
+        (slot.waits_since, slot.waits_before, slot.waits_behind) = (self.now, last, NONE);
         *self.behind(last) = at as u32;
         self.last_waiting = at as u32;
         self.waiting += 1;
@@ -261,7 +268,7 @@ impl Cache {
 
     pub fn moment(&mut self) -> Moment {
         let before = self.now;
-        self.now = Moment(before.0.wrapping_add(1));
+        self.now = before.next();
         before
     }
 
@@ -270,7 +277,7 @@ impl Cache {
         let mut waiting = core::iter::successors(index(self.first_waiting), |&at| index(self.slots[at].waits_behind));
         let of_owner = |at: usize| self.slots[at].key.filter(|key| key.owner == owner).map(|key| (at, key.sector));
         let (oldest, some) = waiting.find_map(of_owner)?;
-        self.slots[oldest].waits_since.filter(|since| !since.is_after(until))?;
+        (!self.slots[oldest].waits_since.is_after(until)).then_some(())?;
         let slot = |cache: &Self, sector| cache.waiting_slot(Key { owner, sector });
         let before = (0..some).rev().take(out.len() - 1).take_while(|&sector| slot(self, sector).is_some()).count();
         let first = some - before as u64;
