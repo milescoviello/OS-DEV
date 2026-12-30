@@ -20,6 +20,7 @@ const TASK_STATE_WORDS: usize = 26;
 const RING_0_STACK: usize = 1;
 const DOUBLE_FAULT_STACK: usize = 9;
 const NON_MASKABLE_STACK: usize = 11;
+const DEBUG_STACK: usize = 13;
 const IO_MAP: usize = 25;
 
 type TaskState = [AtomicU32; TASK_STATE_WORDS];
@@ -49,6 +50,7 @@ static STACKS: [Stack<16384>; MOST_CPUS] = [const { Stack::new() }; MOST_CPUS];
 static DOUBLE_FAULT_STACKS: [Stack<8192>; MOST_CPUS] = [const { Stack::new() }; MOST_CPUS];
 /// The interrupt also comes between the start of a system call and its change of the stack.
 static NON_MASKABLE_STACKS: [Stack<8192>; MOST_CPUS] = [const { Stack::new() }; MOST_CPUS];
+static DEBUG_STACKS: [Stack<8192>; MOST_CPUS] = [const { Stack::new() }; MOST_CPUS];
 
 fn set_address(state: &TaskState, word: usize, address: u64) {
     state[word].store(address as u32, Relaxed);
@@ -82,6 +84,7 @@ fn fill() {
         set_address(state, RING_0_STACK, STACKS[cpu].top());
         set_address(state, DOUBLE_FAULT_STACK, DOUBLE_FAULT_STACKS[cpu].top());
         set_address(state, NON_MASKABLE_STACK, NON_MASKABLE_STACKS[cpu].top());
+        set_address(state, DEBUG_STACK, DEBUG_STACKS[cpu].top());
         let size = size_of::<TaskState>() as u32;
         state[IO_MAP].store(size << 16, Relaxed);
         let base = (&raw const *state).addr() as u64;

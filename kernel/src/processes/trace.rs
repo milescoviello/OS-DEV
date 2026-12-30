@@ -305,12 +305,12 @@ pub fn step_was_taken(registers: &mut Registers) {
 }
 
 /// The kernel reads and writes the memory of programs for them, and the CPU stops there, too.
-pub fn is_hit_by_kernel() -> bool {
-    let is_hit = watchpoints::take_hit().is_some();
-    if is_hit && let Some(trap) = Signal::new(TRAP) {
+pub fn note_hit_by_kernel() {
+    if watchpoints::take_hit().is_some()
+        && let Some(trap) = Signal::new(TRAP)
+    {
         signals::send_to_own_thread(trap);
     }
-    is_hit
 }
 
 pub fn steps(process: Process, out: &mut [u64]) -> usize {

@@ -14,6 +14,7 @@ const RING_3_MAY_CALL: u64 = 0x60;
 const DOUBLE_FAULT: usize = 8;
 const DOUBLE_FAULT_STACK: u64 = 1;
 const NON_MASKABLE_STACK: u64 = 2;
+const DEBUG_STACK: u64 = 3;
 
 static GATES: [[AtomicU64; 2]; VECTORS] = [const { [const { AtomicU64::new(0) }; 2] }; VECTORS];
 
@@ -28,10 +29,15 @@ global_asm!(
     "pushq $0",
     ".endif",
     "pushq $vector",
+    ".if vector == 1",
+    "jmp {enter_from_debug}",
+    ".else",
     "jmp {enter}",
+    ".endif",
     ".set vector, vector + 1",
     ".endr",
     enter = sym enter,
+    enter_from_debug = sym enter_from_debug,
     options(att_syntax),
 );
 
@@ -63,6 +69,50 @@ unsafe extern "C" fn enter() {
         "mov rdi, rsp",
         "call {dispatch}",
         "jmp {resume}",
+        dispatch = sym dispatch,
+        resume = sym resume,
+    )
+}
+
+/// A watchpoint on the operand of `mov ss` waits for the end of the next instruction. When that is `syscall`, the kernel
+/// is already running then, but still on the stack of the program (CVE-2018-8897). So this exception has a stack of its
+/// own, which only one can use at a time, and a program's exception, which can wait for its debugger, moves to the stack
+/// of the task.
+#[unsafe(naked)]
+unsafe extern "C" fn enter_from_debug() {
+    naked_asm!(
+        "push rax",
+        "push rbx",
+        "push rcx",
+        "push rdx",
+        "push rsi",
+        "push rdi",
+        "push rbp",
+        "push r8",
+        "push r9",
+        "push r10",
+        "push r11",
+        "push r12",
+        "push r13",
+        "push r14",
+        "push r15",
+        "cld",
+        "test byte ptr [rsp + {CS}], 3",
+        "jz 2f",
+        "mov rsi, rsp",
+        "swapgs",
+        "mov rdi, gs:[0]",
+        "swapgs",
+        "sub rdi, {FRAME}",
+        "mov ecx, {FRAME} / 8",
+        "mov rsp, rdi",
+        "rep movsq",
+        "2:",
+        "mov rdi, rsp",
+        "call {dispatch}",
+        "jmp {resume}",
+        CS = const offset_of!(Registers, cs),
+        FRAME = const size_of::<Registers>(),
         dispatch = sym dispatch,
         resume = sym resume,
     )
@@ -122,6 +172,7 @@ pub fn fill() {
         let stack = match vector {
             DOUBLE_FAULT => DOUBLE_FAULT_STACK,
             interrupt::NON_MASKABLE => NON_MASKABLE_STACK,
+            fault::DEBUG => DEBUG_STACK,
             _ => 0,
         };
         for (half, value) in GATES[vector].iter().zip(gate(handler as u64, kind, stack)) {

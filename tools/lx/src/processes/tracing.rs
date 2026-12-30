@@ -1,3 +1,4 @@
+use std::arch::asm;
 use std::ffi::{CString, c_int, c_long};
 use std::sync::atomic::{AtomicU64, Ordering::SeqCst};
 use std::thread::sleep;
@@ -187,6 +188,52 @@ extern "C" fn place_to_stop(value: i32) -> i32 {
     std::hint::black_box(value) + 1
 }
 
+static STACK_SEGMENT: AtomicU64 = AtomicU64::new(0);
+
+/// The CPU puts the exception off until the instruction after this one, which is already the first of the kernel then.
+fn touch_watched_segment_on_the_way_into_the_kernel(by_call: bool) -> i32 {
+    let place = STACK_SEGMENT.as_ptr();
+    // SAFETY: the segment stays the same, and both ways into the kernel come back.
+    unsafe {
+        if by_call {
+            asm!("mov ss, word ptr [{}]", "syscall", in(reg) place, inout("rax") GET_PID => _, out("rcx") _, out("r11") _);
+        } else {
+            asm!("mov ss, word ptr [{}]", "int3", in(reg) place);
+        }
+    }
+    0
+}
+
+fn check_watched_segment(report: &mut Report) {
+    const POKE_USER: c_int = 6;
+    const DEBUG_REGISTERS: usize = 848;
+    const READS_AND_WRITES_OF_TWO_BYTES: usize = 0b0111 << 16;
+    let segment: u64;
+    // SAFETY: only reads a register.
+    unsafe { asm!("mov {:x}, ss", out(reg) segment, options(nomem, nostack)) };
+    STACK_SEGMENT.store(segment & 0xFFFF, SeqCst);
+    for by_call in [false, true] {
+        let tracee = traced(|| touch_watched_segment_on_the_way_into_the_kernel(by_call));
+        let set = |register: usize, value| tracee.ask(POKE_USER, DEBUG_REGISTERS + 8 * register, value);
+        set(0, STACK_SEGMENT.as_ptr().addr())
+            .and_then(|()| set(7, 1 | READS_AND_WRITES_OF_TWO_BYTES))
+            .expect("a watchpoint");
+        let mut stops = 0;
+        let end = loop {
+            match tracee.go(GO_ON, 0) {
+                status if status == stopped(TRAP) && stops < 10 => stops += 1,
+                status => break status,
+            }
+        };
+        let way = if by_call { "syscall" } else { "int3" };
+        report.check_eq(
+            end,
+            0,
+            format_args!("a watchpoint that is hit on the way into the kernel by {way} hurts nobody"),
+        );
+    }
+}
+
 fn check_memory(report: &mut Report) {
     let tracee = traced(|| place_to_stop(std::hint::black_box(WORD.load(SeqCst)) as i32));
     let word = WORD.as_ptr().addr();
@@ -239,7 +286,8 @@ fn check_signals(report: &mut Report) {
         stopped(SEGV),
         "with the signal its handler runs, and the access fails again",
     );
-    report.check_eq(tracee.go(GO_ON, SEGV), SEGV, "without a handler it ends");
+    const LEFT_A_CORE: i32 = 0x80;
+    report.check_eq(tracee.go(GO_ON, SEGV) & !LEFT_A_CORE, SEGV, "without a handler it ends");
 }
 
 extern "C" fn do_nothing(_: c_int, _: *mut u8, _: *mut Context) {}
@@ -328,6 +376,7 @@ pub fn lxtrace(_: &[String]) -> i32 {
     let mut report = Report::new("LXTRACE");
     check_calls(&mut report);
     check_memory(&mut report);
+    check_watched_segment(&mut report);
     check_signals(&mut report);
     check_handler(&mut report);
     check_children(&mut report);
