@@ -6,11 +6,10 @@ use std::path::Path;
 use std::thread::sleep;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
-use crate::linux::{EINVAL, ENOENT, ENOTDIR};
+use crate::linux::{EINVAL, EISDIR, ENOENT, ENOTDIR};
 use crate::report::Report;
 
 const EEXIST: i32 = 17;
-const EISDIR: i32 = 21;
 const ENOTEMPTY: i32 = 39;
 const ELOOP: i32 = 40;
 const PLACE: &str = "/tmp/lxtimes";

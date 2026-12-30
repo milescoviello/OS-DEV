@@ -48,13 +48,12 @@ pub fn read_name(process: Process, address: u64, len: usize) -> Result<LocalName
 
 impl LocalName {
     pub fn check_reachable(&self, process: Process) -> Result<(), Errno> {
-        match &self.path {
+        let Some(path) = &self.path else { return Ok(()) };
+        match Status::of_path(path.bytes(), true) {
+            Ok(_) => check_path(process, path, WRITE),
             // The kernel's own servers have no file.
-            Some(path) if !socket::is_listened_on(path.bytes()) => {
-                Status::of_path(path.bytes(), true)?;
-                check_path(process, path, WRITE)
-            }
-            _ => Ok(()),
+            Err(_) if socket::is_listened_on(path.bytes()) => Ok(()),
+            Err(error) => Err(error),
         }
     }
 }

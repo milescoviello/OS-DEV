@@ -14,6 +14,7 @@ const PROGRAM_USED_TIME: Signal = Signal(26);
 const USED_TIME: Signal = Signal(27);
 pub const FROM_TIMER: i32 = -2;
 const MS_PER_SECOND: u64 = 1000;
+const NS_PER_MS: u64 = 1_000_000;
 
 #[derive(Clone, Copy)]
 pub enum Tells {
@@ -26,10 +27,32 @@ pub enum Tells {
 struct Timer {
     tells: Tells,
     value: u64,
-    next_ms: Option<u64>,
-    interval_ms: u64,
+    next_ns: Option<u64>,
+    interval_ns: u64,
     missed: u32,
-    is_real_time: bool,
+    measure: Measure,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub enum Measure {
+    RealTime,
+    Time,
+    UsedByProcess,
+    UsedByThread(c_int),
+}
+
+impl Measure {
+    /// Looks at the tasks of the process, so the caller must not hold its signals.
+    pub fn now_ns(self, process: Process) -> u64 {
+        let used_by = |id| {
+            process.with_tasks(|mut tasks| Iterator::find(&mut tasks, |task| task.id == id).map(task::cycles_used_by))
+        };
+        match self {
+            Self::RealTime | Self::Time => timer::ns(),
+            Self::UsedByProcess => timer::ns_of_cycles(process.used().cycles),
+            Self::UsedByThread(id) => used_by(id).map_or(0, timer::ns_of_cycles),
+        }
+    }
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -96,14 +119,14 @@ impl Owners {
 }
 
 impl Timer {
-    fn new(tells: Tells, value: u64, is_real_time: bool) -> Self {
-        Self { tells, value, next_ms: None, interval_ms: 0, missed: 0, is_real_time }
+    fn new(tells: Tells, value: u64, measure: Measure) -> Self {
+        Self { tells, value, next_ns: None, interval_ns: 0, missed: 0, measure }
     }
 
-    fn take_times_due(&mut self, now_ms: u64) -> Option<u32> {
-        let due = self.next_ms.filter(|&due| now_ms >= due)?;
-        let times = (now_ms - due).checked_div(self.interval_ms).map_or(1, |more| more + 1);
-        self.next_ms = (self.interval_ms > 0).then(|| due + times * self.interval_ms);
+    fn take_times_due(&mut self, now_ns: u64) -> Option<u32> {
+        let due = self.next_ns.filter(|&due| now_ns >= due)?;
+        let times = (now_ns - due).checked_div(self.interval_ns).map_or(1, |more| more + 1);
+        self.next_ns = (self.interval_ns > 0).then(|| due + times * self.interval_ns);
         Some(u32::try_from(times).unwrap_or(u32::MAX))
     }
 }
@@ -210,9 +233,9 @@ pub fn ticks_and_interval_of_alarm() -> [u64; 2] {
     })
 }
 
-fn take_due(signals: &mut Signals, now_ms: u64, id: usize) -> Option<(Tells, Sent)> {
+fn take_due(signals: &mut Signals, now_ns: u64, id: usize) -> Option<(Tells, Sent)> {
     let timer = signals.timers.all[id].as_mut()?;
-    let times = timer.take_times_due(now_ms)?;
+    let times = timer.take_times_due(now_ns)?;
     let (Tells::Process(signal) | Tells::Thread(signal, _)) = timer.tells else { return None };
     if signals.queue.has_of_timer(signal, id) {
         timer.missed = timer.missed.saturating_add(times);
@@ -224,8 +247,10 @@ fn take_due(signals: &mut Signals, now_ms: u64, id: usize) -> Option<(Tells, Sen
 
 pub fn tick() {
     for process in HAVE_TIMERS.all() {
-        let now = timer::ms();
         for id in 0..MOST {
+            let measure =
+                with(process, |signals| Some(signals.timers.all[id].filter(|timer| timer.next_ns.is_some())?.measure));
+            let Some(now) = measure.map(|measure| measure.now_ns(process)) else { continue };
             match with(process, |signals| take_due(signals, now, id)) {
                 Some((Tells::Thread(_, thread), sent)) => _ = send_to_thread_with_value(process, thread, sent),
                 Some((_, sent)) => _ = send_with_value(process, sent),
@@ -266,10 +291,10 @@ pub fn tick_limit() {
     }
 }
 
-pub fn add(process: Process, tells: Tells, value: Option<u64>, is_real_time: bool) -> Option<c_int> {
+pub fn add(process: Process, tells: Tells, value: Option<u64>, measure: Measure) -> Option<c_int> {
     let id = with(process, |signals| {
         let id = signals.timers.all.iter().position(Option::is_none)?;
-        signals.timers.all[id] = Some(Timer::new(tells, value.unwrap_or(id as u64), is_real_time));
+        signals.timers.all[id] = Some(Timer::new(tells, value.unwrap_or(id as u64), measure));
         Some(id)
     })?;
     HAVE_TIMERS.add(process);
@@ -278,36 +303,39 @@ pub fn add(process: Process, tells: Tells, value: Option<u64>, is_real_time: boo
 
 pub fn timer_create(number: c_int, value: u64) -> c_long {
     let (Some(process), Some(signal)) = (Process::current(), Signal::new(number)) else { return -1 };
-    add(process, Tells::Process(signal), Some(value), false).map_or(-1, c_long::from)
+    add(process, Tells::Process(signal), Some(value), Measure::Time).map_or(-1, c_long::from)
 }
 
-pub fn left_and_interval_ms(id: c_int) -> Option<[u64; 2]> {
+pub fn left_and_interval_ns(id: c_int) -> Option<[u64; 2]> {
     let timer = on_timer(id, |timer| *timer)??;
-    Some([timer.next_ms.map_or(0, |next| next.saturating_sub(timer::ms()).max(1)), timer.interval_ms])
+    let now = timer.measure.now_ns(Process::current()?);
+    Some([timer.next_ns.map_or(0, |next| next.saturating_sub(now).max(1)), timer.interval_ns])
 }
 
-pub fn is_real_time(id: c_int) -> Option<bool> {
-    on_timer(id, |timer| timer.map(|timer| timer.is_real_time))?
+pub fn measure_of(id: c_int) -> Option<Measure> {
+    on_timer(id, |timer| timer.map(|timer| timer.measure))?
 }
 
 pub fn missed(id: c_int) -> Option<u32> {
     on_timer(id, |timer| timer.map(|timer| timer.missed))?
 }
 
-pub fn timer_settime(id: c_int, is_absolute: c_int, value_ms: u64, interval_ms: u64) -> c_long {
-    let start = if is_absolute == 0 { timer::ms() } else { 0 };
-    let is_set = on_timer(id, |timer| {
+pub fn set(id: c_int, next_ns: Option<u64>, interval_ns: u64) -> Option<()> {
+    on_timer(id, |timer| {
         if let Some(timer) = timer {
-            timer.next_ms = (value_ms > 0).then(|| start.saturating_add(value_ms));
-            timer.interval_ms = if value_ms > 0 { interval_ms } else { 0 };
+            (timer.next_ns, timer.interval_ns) = (next_ns, next_ns.map_or(0, |_| interval_ns));
         }
-    });
-    if is_set.is_some() { 0 } else { -1 }
+    })
+}
+
+pub fn timer_settime(id: c_int, is_absolute: c_int, value_ms: u64, interval_ms: u64) -> c_long {
+    let start = if is_absolute == 0 { timer::ns() } else { 0 };
+    let next = (value_ms > 0).then(|| start.saturating_add(value_ms.saturating_mul(NS_PER_MS)));
+    if set(id, next, interval_ms.saturating_mul(NS_PER_MS)).is_some() { 0 } else { -1 }
 }
 
 pub fn timer_gettime(id: c_int) -> c_long {
-    let next = on_timer(id, |timer| timer.and_then(|timer| timer.next_ms));
-    next.map_or(-1, |next| next.unwrap_or(0).saturating_sub(timer::ms()) as c_long)
+    left_and_interval_ns(id).map_or(-1, |[left, _]| left.div_ceil(NS_PER_MS) as c_long)
 }
 
 pub fn timer_delete(id: c_int) -> c_long {
@@ -350,12 +378,12 @@ mod tests {
 
     #[test]
     fn a_timer_that_is_looked_at_late_counts_what_it_missed() {
-        let mut timer = Timer::new(Tells::Nobody, 0, false);
+        let mut timer = Timer::new(Tells::Nobody, 0, Measure::Time);
         assert_eq!(timer.take_times_due(1000), None);
-        (timer.next_ms, timer.interval_ms) = (Some(100), 10);
+        (timer.next_ns, timer.interval_ns) = (Some(100), 10);
         assert_eq!([99, 100, 105, 145].map(|now| timer.take_times_due(now)), [None, Some(1), None, Some(4)]);
-        assert_eq!(timer.next_ms, Some(150));
-        (timer.next_ms, timer.interval_ms) = (Some(200), 0);
+        assert_eq!(timer.next_ns, Some(150));
+        (timer.next_ns, timer.interval_ns) = (Some(200), 0);
         assert_eq!([250, 300].map(|now| timer.take_times_due(now)), [Some(1), None]);
     }
 }

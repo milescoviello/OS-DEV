@@ -52,11 +52,13 @@ pub fn check_way(process: Process, path: &Path) -> Result<(), Errno> {
 }
 
 fn check_can_change(path: &Path) -> Result<(), Errno> {
-    if binds::is_read_only(path.bytes()) { Err(EROFS) } else { Ok(()) }
+    let is_read_only = binds::is_any_read_only() && binds::is_read_only(&paths::without_links(path.clone())?);
+    if is_read_only { Err(EROFS) } else { Ok(()) }
 }
 
 pub fn check_new(process: Process, path: &Path) -> Result<(), Errno> {
-    check_can_change(path)?;
+    let parent = parent_of(path.bytes()).unwrap_or(b"/");
+    check_can_change(&Path::new(&[parent])?)?;
     let who = identity::of(process);
     match parent_of(path.bytes()).filter(|_| !who.can(IgnorePermissions)) {
         Some(parent) => match Status::of_path(parent, true) {
@@ -103,5 +105,5 @@ pub fn own_new(process: Process, path: &Path) -> Result<(), Errno> {
     if [user, group] == [identity::ROOT; 2] || is_ours(path.bytes()) {
         return Ok(());
     }
-    files::set_owner(to_link_itself(path).bytes(), user.into(), group.into()).map_err(|_| EPERM)
+    files::set_up_new(to_link_itself(path).bytes(), Some([user, group]), None).map_err(|_| EPERM)
 }

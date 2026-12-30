@@ -1,6 +1,7 @@
 pub mod binds;
 pub mod check;
 pub mod directory;
+pub mod links;
 mod memory;
 pub mod open_path;
 pub mod overlay;
@@ -20,8 +21,8 @@ use crate::storage::mount;
 use crate::trace;
 use abi::statx;
 pub use directory::boot_cluster;
-use disk::ext2::Space;
 pub use disk::ext2::Time;
+use disk::ext2::{Space, WayOut};
 use open_path::Place;
 pub use path::Path;
 pub use shared_pages::{punch, read_at, resize, write, write_at};
@@ -50,6 +51,7 @@ pub enum Error {
     NotEmpty,
     IntoItself,
     TooManyLinks,
+    LeadsAway,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -88,7 +90,6 @@ pub struct Status {
     pub device: u64,
     pub user: u32,
     pub group: u32,
-    /// How much of a file is on the disk, which is less than its size when it has holes.
     pub sectors: Option<u32>,
 }
 
@@ -97,7 +98,6 @@ pub struct Entry<'a> {
     pub inode: u32,
     pub size: u64,
     pub is_directory: bool,
-    /// The number that Linux has for it, or 0 when a program has to look at the file itself.
     pub kind: u8,
     pub date_and_time: (u16, u16),
 }
@@ -108,7 +108,6 @@ pub struct Run {
     pub bytes: u64,
 }
 
-/// What a path leads to. A file system leaves out what it cannot do.
 pub trait FileSystem: Sync {
     fn read(&self, _: &Path, _offset: u64, _: &mut [u8]) -> Result<usize> {
         Err(Error::Failed)
@@ -195,8 +194,11 @@ pub trait FileSystem: Sync {
     fn mount_with_inodes(&self) -> Option<usize> {
         None
     }
-    fn place_of_link(&self, _: &Path) -> Option<Place> {
-        None
+    fn place_of_link(&self, _: &Path) -> Result<Place> {
+        Err(Error::Failed)
+    }
+    fn way_out(&self, _: &Path) -> Result<Option<WayOut>> {
+        Ok(None)
     }
     fn keeps_files(&self) -> bool {
         false
@@ -281,20 +283,20 @@ impl Change {
     }
 }
 
-fn on<T>(name: &[u8], run: impl FnOnce(&dyn FileSystem, &Path) -> Result<T>) -> Result<T> {
-    let (system, path) = directory::find(&binds::resolve(name)?)?;
-    run(system, &path)
+fn on<T>(name: &[u8], mut run: impl FnMut(&dyn FileSystem, &Path) -> Result<T>) -> Result<T> {
+    links::follow(name, |_, system, path| run(system, path))
 }
 
-fn change<T>(name: &[u8], kind: Change, run: impl FnOnce(&dyn FileSystem, &Path) -> Result<T>) -> Result<T> {
-    let name = binds::resolve(name)?;
-    let (system, path) = directory::find(&name)?;
-    let result = run(system, &path);
-    if result.is_ok() && system.keeps_files() {
+fn change<T>(name: &[u8], kind: Change, run: impl Fn(&dyn FileSystem, &Path) -> Result<T>) -> Result<T> {
+    let (name, keeps_files, result) =
+        links::follow(name, |name, system, path| Ok((name.clone(), system.keeps_files(), run(system, path)?)))?;
+    if keeps_files {
         trace::file_changed(kind.letter(), name.as_c());
-        watch::tell(kind.told(), name.bytes());
+        let is_of_directory =
+            matches!(kind, Change::Facts) && watch::is_wanted(kind.told()) && is_directory(name.bytes());
+        watch::tell(kind.told() | if is_of_directory { watch::IS_DIRECTORY } else { 0 }, name.bytes());
     }
-    result
+    Ok(result)
 }
 
 fn is_directory(name: &[u8]) -> bool {
@@ -307,7 +309,8 @@ fn change_both(
     kind: u8,
     run: impl FnOnce(&dyn FileSystem, &Path, &Path) -> Result<()>,
 ) -> Result<(Path, Path)> {
-    let (name, new) = (binds::resolve(name)?, binds::resolve(new)?);
+    let settled = |name| binds::resolve(&links::settled(name, false)?);
+    let (name, new) = (settled(name)?, settled(new)?);
     let ((system, path), (new_system, new_path)) = (directory::find(&name)?, directory::find(&new)?);
     if !core::ptr::addr_eq(system, new_system) {
         return Err(Error::Failed);
@@ -317,13 +320,17 @@ fn change_both(
     Ok((name, new))
 }
 
-fn on_target<T>(name: &[u8], run: impl FnOnce(&dyn FileSystem, &Path) -> Result<T>) -> Result<T> {
-    let mut name = binds::resolve(name)?;
+fn on_target<T>(name: &[u8], mut run: impl FnMut(&dyn FileSystem, &Path) -> Result<T>) -> Result<T> {
+    let mut target = None;
     for _ in 0..=LINKS_TO_FOLLOW {
-        let (system, path) = directory::find(&name)?;
-        match system.target(&path) {
-            Some(target) => name = binds::resolve(target.bytes())?,
-            None => return run(system, &path),
+        let name = target.as_ref().map_or(name, Path::bytes);
+        let found = links::follow(name, |_, system, path| match system.target(path) {
+            Some(target) => Ok(Err(target)),
+            None => run(system, path).map(Ok),
+        })?;
+        match found {
+            Ok(found) => return Ok(found),
+            Err(next) => target = Some(next),
         }
     }
     Err(Error::Failed)
@@ -376,7 +383,10 @@ pub fn remove(name: &[u8]) -> Result<()> {
     let (is_directory, is_open) = (is_directory(name), open_path::is_in_use(name));
     change(name, Change::Removed { is_directory }, |system, path| system.remove(path))?;
     let name = binds::resolve(name)?;
-    watch::tell_itself(watch::FACTS_CHANGED, name.bytes());
+    // A file loses one of its links, and a directory all that it is.
+    if !is_directory {
+        watch::tell_itself(watch::FACTS_CHANGED, name.bytes());
+    }
     if !is_open {
         watch::tell_gone(name.bytes());
     }
@@ -384,13 +394,12 @@ pub fn remove(name: &[u8]) -> Result<()> {
 }
 
 pub fn status(name: &[u8], follows: bool) -> Result<(Status, Path)> {
-    let name = binds::resolve(name)?;
-    let (system, path) = directory::find(&name)?;
-    Ok((system.status(&path, follows)?, name))
+    links::follow(name, |name, system, path| Ok((system.status(path, follows)?, name.clone())))
 }
 
 pub fn is_in_memory(name: &[u8]) -> bool {
-    on(name, |system, _| Ok(system.mount_with_inodes().is_some_and(mount::volatile::is_one))).unwrap_or(false)
+    let mount = on(name, |system, path| system.status(path, true).map(|_| system.mount_with_inodes()));
+    mount.is_ok_and(|mount| mount.is_some_and(mount::volatile::is_one))
 }
 
 pub fn status_and_place(name: &[u8]) -> Result<(Status, Option<Place>)> {
@@ -458,7 +467,14 @@ pub fn set_permissions(name: &[u8], permissions: u16) -> Result<()> {
     change(name, Change::Facts, |system, path| system.set_permissions(path, permissions))
 }
 
-/// A negative number leaves that owner as it is.
+/// A program that watches the directory has heard of the new file, and nobody changed it since.
+pub fn set_up_new(name: &[u8], owners: Option<[u32; 2]>, permissions: Option<u16>) -> Result<()> {
+    on(name, |system, path| {
+        owners.map_or(Ok(()), |[user, group]| system.set_owner(path, Some(user), Some(group)))?;
+        permissions.map_or(Ok(()), |permissions| system.set_permissions(path, permissions))
+    })
+}
+
 pub fn set_owner(name: &[u8], user: c_long, group: c_long) -> Result<()> {
     let (user, group) = (unless_negative(user), unless_negative(group));
     change(name, Change::Facts, |system, path| system.set_owner(path, user, group))
@@ -484,11 +500,11 @@ pub fn remove_attribute(name: &[u8], attribute: &[u8]) -> Result<()> {
     change(name, Change::Facts, |system, path| system.set_attribute(path, attribute, None))
 }
 
-/// Files that nothing waits for are always ready, even when they are not there.
 pub fn space(name: &[u8]) -> Option<Space> {
-    on(name, |system, _| Ok(system.space())).ok()?
+    on(name, |system, path| system.status(path, true).map(|_| system.space())).ok()?
 }
 
+/// Files that nothing waits for are always ready, even when they are not there.
 pub fn is_ready(name: &[u8]) -> bool {
     on(name, |system, path| Ok(system.is_ready(path))).unwrap_or(true)
 }

@@ -5,18 +5,13 @@ use super::Arguments;
 use super::errors::{EBADF, ELOOP, ENAMETOOLONG, ENOENT, ENOMEM, ENOTDIR, Errno};
 use super::permissions::check_way;
 use crate::descriptors::programs::{is_directory, is_only_a_place, path_of, sort};
+pub use crate::files::links::is_made_by_the_kernel;
+use crate::files::links::{ROOT, as_seen_from, behind, has_dots, into_what_the_kernel_makes, own_root};
 use crate::files::{self, Path};
 use crate::log;
 use crate::processes::{Process, names};
 
-const ROOT: &[u8] = b"/disk2";
 pub const FROM_CURRENT_DIRECTORY: i32 = -100;
-
-/// A program that changed its root still sees what the kernel makes, as if someone had mounted it there.
-fn own_root() -> Path {
-    let root = Process::current().map(|process| names(process).root.get()).filter(|root| !root.is_empty());
-    root.or_else(|| Path::new(&[ROOT]).ok()).unwrap_or(Path::EMPTY)
-}
 
 fn has_own_root() -> bool {
     Process::current().is_some_and(|process| !names(process).root.get().is_empty())
@@ -73,11 +68,6 @@ pub fn own_descriptor(id: i32, name: &[u8]) -> Option<(i32, &[u8])> {
     split_number(in_own_proc(id, name)?.strip_prefix(b"fd/")?)
 }
 
-pub fn is_made_by_the_kernel(name: &[u8]) -> bool {
-    let below = |directory: &[u8]| name.strip_prefix(directory).is_some_and(|rest| rest.is_empty() || rest[0] == b'/');
-    [&b"/proc"[..], b"/dev", b"/sys"].into_iter().any(below)
-}
-
 fn without_dots(mut name: &[u8]) -> &[u8] {
     while let Some(rest) = name.strip_prefix(b"./") {
         name = rest;
@@ -85,44 +75,12 @@ fn without_dots(mut name: &[u8]) -> &[u8] {
     name
 }
 
-fn has_dots(path: &[u8]) -> bool {
-    path.split(|&byte| byte == b'/').any(|name| matches!(name, b"." | b".."))
-}
-
-/// What the kernel makes has no entries for `.` and `..`, and it is not on the disk where a relative path leads.
-fn into_what_the_kernel_makes(path: Path) -> Result<Path, Errno> {
-    let seen = as_seen(path.bytes());
-    if !has_dots(seen) {
-        return if is_made_by_the_kernel(seen) { join(&[seen]) } else { Ok(path) };
-    }
-    let mut parts: Vec<&[u8]> = Vec::new();
-    for name in seen.split(|&byte| byte == b'/').filter(|name| !name.is_empty() && *name != b".") {
-        if name == b".." {
-            parts.truncate(parts.len().saturating_sub(2));
-        } else {
-            parts.try_reserve(2).map_err(|_| ENOMEM)?;
-            parts.extend([b"/", name]);
-        }
-    }
-    let settled = join(&parts)?;
-    match (is_made_by_the_kernel(settled.bytes()), is_made_by_the_kernel(seen)) {
-        (true, _) => Ok(settled),
-        (false, true) => join(&[&own_root(), settled.bytes()]),
-        (false, false) => Ok(path),
-    }
-}
-
 fn target_of_link(link: &[u8]) -> Option<Path> {
     let mut target = Vec::new();
     target.try_reserve_exact(Path::MOST).ok()?;
     target.resize(Path::MOST, 0);
     let len = files::read_link(link, &mut target).ok()?;
-    let target = target.get(..len)?;
-    if target.starts_with(b"/") {
-        return join(&[&own_root(), target]).ok();
-    }
-    let slash = link.iter().rposition(|&byte| byte == b'/')?;
-    join(&[&link[..=slash], target]).ok()
+    behind(link, target.get(..len)?, b"").ok()
 }
 
 /// What is open keeps this name. With a `..` in it, it would lead nowhere once the directory before that is removed,
@@ -190,7 +148,7 @@ pub fn resolve(path: Path, follows_all: bool, may_pass: &dyn Fn(&[u8]) -> Result
 }
 
 pub fn translate(process: Process, name: &[u8]) -> Result<Path, Errno> {
-    let path = into_what_the_kernel_makes(translate_as_written(process, name)?)?;
+    let path = into_what_the_kernel_makes(translate_as_written(process, name)?).map_err(|_| ENAMETOOLONG)?;
     check_way(process, &path)?;
     Ok(path)
 }
@@ -237,7 +195,7 @@ pub fn translate_at(process: Process, directory: i32, name: &[u8]) -> Result<Pat
         Some(directory) => {
             let slash: &[u8] = if directory.bytes().ends_with(b"/") { b"" } else { b"/" };
             let path = join(&[directory.bytes(), slash, without_dots(name)])?;
-            let path = into_what_the_kernel_makes(without_slashes(path.bytes())?)?;
+            let path = into_what_the_kernel_makes(without_slashes(path.bytes())?).map_err(|_| ENAMETOOLONG)?;
             check_way(process, &path)?;
             Ok(path)
         }
@@ -258,14 +216,6 @@ pub fn as_seen(path: &[u8]) -> &[u8] {
 
 pub fn as_seen_by_caller(path: &Path) -> Vec<u8> {
     as_seen_from(&own_root(), path.bytes()).to_vec()
-}
-
-fn as_seen_from<'a>(root: &[u8], path: &'a [u8]) -> &'a [u8] {
-    match path.strip_prefix(root) {
-        Some(b"") => b"/",
-        Some(rest) if rest.starts_with(b"/") => rest,
-        _ => path,
-    }
 }
 
 #[cfg(test)]

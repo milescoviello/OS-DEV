@@ -39,6 +39,7 @@ pub enum Refusal {
     IsTaken,
     NotConnected,
     NobodyThere,
+    OtherKind,
     NoDestination,
     NotPossible,
 }
@@ -95,6 +96,7 @@ impl Refusal {
             Self::IsTaken => -98,
             Self::NotConnected => -107,
             Self::NobodyThere => -111,
+            Self::OtherKind => -91,
             Self::NoDestination => -89,
             Self::NotPossible => -22,
         }

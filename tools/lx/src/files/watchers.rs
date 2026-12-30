@@ -5,11 +5,12 @@ use std::fs::{
 };
 use std::io::{Read, Write};
 use std::os::fd::{AsRawFd, FromRawFd};
-use std::os::unix::fs::{PermissionsExt, symlink};
+use std::os::unix::fs::{OpenOptionsExt, PermissionsExt, symlink};
 use std::thread::{sleep, spawn};
 use std::time::Duration;
 
-use crate::linux::{EEXIST, EINVAL, ENOENT, ENOTDIR, F_SETFL, O_NONBLOCK, control, last_error};
+use crate::linux::Ending::Exit;
+use crate::linux::{EEXIST, EINVAL, ENOENT, ENOTDIR, F_SETFL, O_NONBLOCK, control, in_child, last_error};
 use crate::report::Report;
 use crate::waits::{Wanted, poll, raw_call};
 
@@ -104,6 +105,11 @@ fn check_a_directory(report: &mut Report) {
         ["1 made new", "1 opened new", "1 written new", "1 closed-written new"],
         "a new file",
     );
+    OpenOptions::new().write(true).create_new(true).mode(0o600).open(place("own")).expect("a file");
+    let expected = ["1 made own", "1 opened own", "1 closed-written own"];
+    report.check_eq(watcher.told(), expected, "...and one with rights of its own");
+    remove_file(place("own")).expect("no file");
+    watcher.told();
     let long = "a-component-with-a-really-long-name-like-build-tools-make-them.module.css.map";
     write(place(long), "").expect("a file");
     let expected = ["made", "opened", "closed-written"].map(|what| format!("1 {what} {long}"));
@@ -201,6 +207,39 @@ fn check_waiting(report: &mut Report) {
     late.join().expect("the thread");
 }
 
+fn check_other_ways(report: &mut Report) {
+    const FILES: usize = 3000;
+    create_dir_all(place("real/below")).and_then(|()| symlink("real", place("way"))).expect("a link to a directory");
+    let child = in_child(|| {
+        let mut watcher = Watcher::new();
+        std::env::set_current_dir(place("way")).expect("chdir");
+        let watches = [watcher.add(".", 0xF00), watcher.add(&place("way"), 0xF00)];
+        write("one", "").and_then(|()| write(place("way/two"), "")).expect("a file");
+        write(place("real/below/../three"), "").expect("a file");
+        let told = watcher.told();
+        println!("{watches:?} {told:?}");
+        i32::from((watches, &told[..]) != ([Ok(1); 2], &["1 made one", "1 made two", "1 made three"].map(String::from)))
+    });
+    report.check_eq(child.wait(), Exit(0), "\".\", a link and dots lead to the same directory");
+    let mut watcher = Watcher::new();
+    watcher.add(&place("real/below"), 0xC04).expect("a watch");
+    fs::set_permissions(place("real/below"), PermissionsExt::from_mode(0o700)).expect("chmod");
+    remove_dir(place("real/below")).expect("rmdir");
+    report.check_eq(watcher.told(), ["1 facts+directory", "1 gone", "1 ended"], "a directory tells of itself");
+    watcher.add(&place("real"), 0x200).expect("a watch");
+    let child = in_child(|| {
+        let turn = |number: usize| {
+            write(place("real/x"), "").and_then(|()| rename(place("real/x"), place(&format!("real/{number}"))))
+        };
+        let is_done =
+            (0..FILES).all(|number| turn(number).is_ok() && remove_file(place(&format!("real/{number}"))).is_ok());
+        i32::from(!is_done)
+    });
+    let ending = child.wait();
+    let count = watcher.told().iter().filter(|line| line.starts_with("2 removed ")).count();
+    report.check_eq((ending, count), (Exit(0), FILES), "nothing is lost when much happens");
+}
+
 fn check_many(report: &mut Report) {
     const COUNT: usize = 3000;
     let mut watcher = Watcher::new();
@@ -220,6 +259,7 @@ pub fn lxwatch(_: &[String]) -> i32 {
     check_a_file(&mut report);
     check_requests(&mut report);
     check_waiting(&mut report);
+    check_other_ways(&mut report);
     check_many(&mut report);
     remove_dir_all(PLACE).expect(PLACE);
     report.finish()

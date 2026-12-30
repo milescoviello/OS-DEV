@@ -15,7 +15,6 @@ use crate::timer::{self, Deadline, clock_chip};
 use crate::wait::is_interrupted;
 
 const REAL_TIME: i32 = 0;
-pub const MS_PER_SECOND: i64 = 1000;
 pub const NS_PER_MS: i64 = 1_000_000;
 pub const NS_PER_SECOND: i64 = 1_000_000_000;
 const US_PER_SECOND: i64 = 1_000_000;
@@ -27,42 +26,28 @@ pub fn now_seconds() -> i64 {
     clock_chip::seconds().into()
 }
 
-pub fn now_ms(is_real_time: bool) -> i64 {
-    let ms = timer::ms().cast_signed();
-    if is_real_time { now_seconds() * MS_PER_SECOND + ms % MS_PER_SECOND } else { ms }
-}
-
-pub fn ms_of([seconds, ns]: Time) -> i64 {
-    seconds.saturating_mul(MS_PER_SECOND).saturating_add(ns / NS_PER_MS)
-}
-
-pub fn ms_rounded_up([seconds, ns]: Time) -> i64 {
-    ms_of([seconds, ns.saturating_add(NS_PER_MS - 1)])
-}
-
-fn ns_of([seconds, ns]: Time) -> Result<u64, Errno> {
+pub fn ns_of([seconds, ns]: Time) -> Result<u64, Errno> {
     if seconds < 0 || !(0..NS_PER_SECOND).contains(&ns) {
         return Err(EINVAL);
     }
     Ok(seconds.saturating_mul(NS_PER_SECOND).saturating_add(ns).cast_unsigned())
 }
 
+pub fn ns_at_start() -> u64 {
+    u64::from(clock_chip::seconds_at_start()) * NS_PER_SECOND.cast_unsigned()
+}
+
 /// The kernel counts every wait on the clock that starts with it.
 pub fn end_of_wait(time: Time, is_absolute: bool, is_real_time: bool) -> Result<Deadline, Errno> {
     let ns = ns_of(time)?;
-    let start = u64::from(clock_chip::seconds_at_start()) * NS_PER_SECOND.cast_unsigned();
     Ok(match (is_absolute, is_real_time) {
         (false, _) => Deadline::after_ns(ns),
         (true, false) => Deadline::at_ns(ns),
-        (true, true) => Deadline::at_ns(ns.saturating_sub(start)),
+        (true, true) => Deadline::at_ns(ns.saturating_sub(ns_at_start())),
     })
 }
 
-pub fn time_of(ms: i64) -> Time {
-    [ms / MS_PER_SECOND, ms % MS_PER_SECOND * NS_PER_MS]
-}
-
-fn time_of_ns(ns: u64) -> Time {
+pub fn time_of_ns(ns: u64) -> Time {
     [(ns / NS_PER_SECOND as u64).cast_signed(), (ns % NS_PER_SECOND as u64).cast_signed()]
 }
 
@@ -263,17 +248,4 @@ calls! {
     timerfd_create 283 |a| => new_timer(a)?;
     timerfd_settime 286 |a| => set_timer(a)?;
     timerfd_gettime 287 |a| => show_timer(a)?;
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn times_become_whole_ms() {
-        assert_eq!(ms_of([2, 1_999_999]), 2001);
-        assert_eq!(ms_rounded_up([2, 1_000_001]), 2002);
-        assert_eq!(ms_rounded_up([0, 0]), 0);
-        assert_eq!(time_of(2001), [2, 1_000_000]);
-    }
 }

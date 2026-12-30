@@ -37,6 +37,7 @@ pub const EXDEV: i32 = 18;
 pub const ELOOP: i32 = 40;
 pub const EBUSY: i32 = 16;
 pub const ENODEV: i32 = 19;
+pub const EISDIR: i32 = 21;
 pub const EINVAL: i32 = 22;
 
 unsafe extern "C" {

@@ -3,6 +3,7 @@ use std::fs::{self, File, OpenOptions};
 use std::io::{Read, Write};
 use std::os::fd::{AsFd, AsRawFd, FromRawFd, OwnedFd};
 use std::os::unix::fs::{MetadataExt, PermissionsExt, chown};
+use std::os::unix::net::{UnixDatagram, UnixListener, UnixStream};
 use std::process::Command;
 
 use super::{FILE, FOLDER};
@@ -14,6 +15,7 @@ const NOWHERE: usize = 77;
 const EAFNOSUPPORT: i32 = 97;
 const ENOTSOCK: i32 = 88;
 const EOPNOTSUPP: i32 = 95;
+const EPROTOTYPE: i32 = 91;
 const EFAULT: i32 = 14;
 const ENAMETOOLONG: i32 = 36;
 
@@ -227,6 +229,64 @@ fn check_protection(report: &mut Report) {
     report.check_eq(raw_call(PROTECT, [gone, 4096, READ, 0]), Err(ENOMEM), "what is not mapped cannot be protected");
 }
 
+fn check_vectors(report: &mut Report, files: &Files) {
+    fs::write(FILE, vec![b'x'; 20_000]).expect(FILE);
+    let both = OpenOptions::new().read(true).write(true).open(FILE).expect(FILE);
+    let [file, folder] = [both.as_raw_fd(), files.folder.as_raw_fd()].map(|number| number as usize);
+    let mut room = [0_u8; 16];
+    let whole = [[room.as_mut_ptr().addr(), 16]];
+    let endless = [[room.as_mut_ptr().addr(), usize::MAX]];
+    let [whole, endless, out] = [whole.as_ptr().addr(), endless.as_ptr().addr(), room.as_mut_ptr().addr()];
+    let [link, empty] = [FILE, ""].map(|path| CString::new(path).expect("a path"));
+    let writer = OpenOptions::new().write(true).open(FILE).expect(FILE);
+    let written = writer.as_raw_fd() as usize;
+    let below_nothing = (raw_call(18, [file, out, 4, usize::MAX]), raw_call(17, [file, out, 4, usize::MAX]));
+    let cases = [
+        ("read before the start", below_nothing.1, Err(EINVAL)),
+        ("write before the start", below_nothing.0, Err(EINVAL)),
+        ("read a folder at a place", raw_call(17, [folder, out, 4, 0]), Err(EISDIR)),
+        ("parts before the start", raw_call(295, [file, whole, 1, usize::MAX]), Err(EINVAL)),
+        ("parts at the start", raw_call(295, [file, whole, 1, 0]), Ok(16)),
+        ("parts of a folder", raw_call(295, [folder, whole, 1, 0]), Err(EISDIR)),
+        ("parts of a file that is only written", raw_call(295, [written, whole, 1, 0]), Err(EBADF)),
+        ("a part without an end", raw_call(19, [file, endless, 1, 0]), Err(EINVAL)),
+        ("a link into no room", raw_call(89, [link.as_ptr().addr(), out, 0, 0]), Err(EINVAL)),
+        ("a link without a name", raw_call(89, [empty.as_ptr().addr(), out, 16, 0]), Err(ENOENT)),
+        ("a file that is no link", raw_call(89, [link.as_ptr().addr(), out, 16, 0]), Err(EINVAL)),
+        ("a hole in the middle", raw_call(285, [file, 3, 4096, 8192]), Ok(0)),
+        ("a hole before the start", raw_call(285, [file, 3, usize::MAX, 8192]), Err(EINVAL)),
+    ];
+    let wrong: Vec<_> = cases.iter().filter(|(_, found, wanted)| found != wanted).collect();
+    report.check(wrong.is_empty(), format_args!("{} answers for places in files are Linux's: {wrong:?}", cases.len()));
+    let text = fs::read(FILE).expect(FILE);
+    let is_right = text.len() == 20_000 && text[4096..12_288].iter().all(|&byte| byte == 0) && text[12_288] == b'x';
+    report.check(is_right, "...and the hole reads as zeros");
+}
+
+fn check_socket_of_another(report: &mut Report) {
+    let path = "/tmp/lxcalls-socket";
+    _ = fs::remove_file(path);
+    let _server = UnixListener::bind(path).expect(path);
+    let connect = |mode| {
+        fs::set_permissions(path, fs::Permissions::from_mode(mode)).expect("chmod");
+        let child = in_child(|| {
+            const SET_USER: i64 = 105;
+            const NOBODY: usize = 65534;
+            if raw_call(SET_USER, [NOBODY, 0, 0, 0]).is_err() {
+                return if mode == 0o666 { 0 } else { EACCES };
+            }
+            UnixStream::connect(path).err().and_then(|error| error.raw_os_error()).unwrap_or(0)
+        });
+        child.wait()
+    };
+    let found = [connect(0o600), connect(0o666)];
+    report.check_eq(found, [EACCES, 0].map(Ending::Exit), "a socket's file decides who may connect to it");
+    let datagrams = UnixDatagram::unbound().expect("a socket for datagrams");
+    let found = datagrams.connect(path).err().and_then(|error| error.raw_os_error());
+    report.check_eq(found, Some(EPROTOTYPE), "...and it takes only its own kind");
+    fs::remove_file(path).expect(path);
+}
+
 fn check_folder_behind_link(report: &mut Report) {
     let [folder, link] = ["real", "way-to-real"].map(|name| format!("{FOLDER}/{name}"));
     fs::create_dir_all(&folder).expect("mkdir");
@@ -314,6 +374,8 @@ pub fn check(report: &mut Report) {
     check_processes_and_memory(report, &files);
     check_ways_to_open(report, &files);
     check_protection(report);
+    check_vectors(report, &files);
+    check_socket_of_another(report);
     check_folder_behind_link(report);
     check_moved_folder(report);
     check_permissions(report);

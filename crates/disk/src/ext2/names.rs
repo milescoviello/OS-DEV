@@ -92,7 +92,7 @@ impl<D: Disk> Volume<D> {
     }
 
     pub fn link(&self, path: &[u8], new_path: &[u8], now: Time) -> Result<()> {
-        let mut node = self.find(path)?;
+        let mut node = self.find_without_following(path)?;
         if node.inode.is_directory() {
             return Err(Error::IsDirectory);
         }

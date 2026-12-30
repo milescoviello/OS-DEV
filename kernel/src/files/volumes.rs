@@ -38,6 +38,10 @@ pub fn number_of(name: &[u8]) -> [u32; 2] {
     }
 }
 
+pub fn is_of_the_kernel([major, minor]: [u32; 2]) -> bool {
+    major == 0 && OF_DIRECTORIES.iter().any(|&(_, own)| own == minor)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -46,5 +50,6 @@ mod tests {
     fn directories_of_the_kernel_are_volumes_of_their_own() {
         let numbers = [&b"/proc/1/stat"[..], b"/dev", b"/dev/shm/a", b"/sys/", b"/process", b"/tmp/a"].map(number_of);
         assert_eq!(numbers.map(|[_, minor]| minor), [15, 16, 17, 18, 19, 19]);
+        assert_eq!(numbers.map(is_of_the_kernel), [true, true, true, true, false, false]);
     }
 }

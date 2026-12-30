@@ -1,7 +1,7 @@
 use super::memory::MEMORY;
 use super::overlay::{self, OVERLAY};
 use super::system::{self, SYSTEM};
-use super::{Error, FileSystem, Path, Result, services, snapshots};
+use super::{Error, FileSystem, Path, Result, links, services, snapshots};
 use crate::lock::Lock;
 use crate::processes::{MOST as MOST_PROCESSES, Process};
 use crate::storage::boot_volume::BOOT;
@@ -105,13 +105,14 @@ pub fn boot_cluster() -> u32 {
 }
 
 fn enter_mount(index: usize, start: &Path, rest: &[u8]) -> Result<()> {
-    let below = start.normalized(rest)?;
-    let is_directory =
-        below.bytes().is_empty() || mount::nth(index).ok_or(Error::Failed)?.status(&below, true)?.is_directory();
-    if !is_directory {
+    let volume = alloc::format!("/disk{}/", index + 1);
+    let real = links::settled(&Path::new(&[volume.as_bytes(), &start.normalized(rest)?])?, true)?;
+    let (mount, rest) = real.strip_prefix(b"/").and_then(mount::by_name).ok_or(Error::Failed)?;
+    let below = Path::EMPTY.normalized(rest)?;
+    if !below.is_empty() && !mount.status(&below, true)?.is_directory() {
         return Err(Error::Failed);
     }
-    Directory { root: Root::Mount(index), below, ..Directory::current() }.save_as_current();
+    Directory { root: Root::Mount(mount.index), below, ..Directory::current() }.save_as_current();
     Ok(())
 }
 

@@ -19,7 +19,7 @@ mod messages;
 mod mounts;
 mod names;
 mod owners;
-mod paths;
+pub mod paths;
 mod permissions;
 mod priorities;
 pub mod processes;
