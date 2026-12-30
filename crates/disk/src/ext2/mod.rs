@@ -116,6 +116,10 @@ pub struct Volume<D> {
 }
 
 impl<D: Disk> Volume<D> {
+    pub fn make_room(&self, bytes: usize) {
+        self.disk.make_room(bytes);
+    }
+
     pub fn open(disk: D, start: u64) -> Result<Self> {
         let at = start.checked_add(SUPERBLOCK).ok_or(Error::Damaged)?;
         let superblock = read_checked(&disk, at, |sector| u16_at(sector, 56) == MAGIC)?;

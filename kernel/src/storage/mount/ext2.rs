@@ -75,6 +75,11 @@ impl Files<'_> {
     }
 
     fn change<T>(self, change: impl FnOnce(&Volume<Source>, Time) -> ext2::Result<T>) -> Result<T> {
+        self.change_by(0, change)
+    }
+
+    fn change_by<T>(self, bytes: usize, change: impl FnOnce(&Volume<Source>, Time) -> ext2::Result<T>) -> Result<T> {
+        self.volume.make_room(bytes);
         let _turn = TURN.lock();
         Ok(change(self.volume, clock_chip::time())?)
     }
@@ -111,11 +116,11 @@ impl Files<'_> {
     }
 
     pub fn write(self, path: &Path, data: &[u8]) -> Result<usize> {
-        self.change(|volume, now| volume.write_file(path.bytes(), data, now)).map(|()| data.len())
+        self.change_by(data.len(), |volume, now| volume.write_file(path.bytes(), data, now)).map(|()| data.len())
     }
 
     pub fn write_at(self, path: &Path, offset: u64, data: &[u8]) -> Result<usize> {
-        self.change(|volume, now| volume.write_at(path.bytes(), offset, data, now)).map(|()| data.len())
+        self.change_by(data.len(), |volume, now| volume.write_at(path.bytes(), offset, data, now)).map(|()| data.len())
     }
 
     pub fn remove(self, path: &Path) -> Result<()> {

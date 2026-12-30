@@ -217,8 +217,10 @@ fn write_to_drive(drive: Drive, first: u64, data: &[u8]) -> Option<()> {
 
 /// `take` chooses what to write once it is this write's turn, so nobody reads those sectors in between.
 pub fn write_taken<'a>(drive: Drive, take: impl FnOnce() -> Option<(u64, &'a [u8])>) -> Option<Option<()>> {
-    let _turn = TURN.lock();
-    take().map(|(first, data)| write_to_drive(drive, first, data))
+    let turn = TURN.lock();
+    let written = take().map(|(first, data)| write_to_drive(drive, first, data));
+    turn.hand_over();
+    written
 }
 
 pub fn write(drive: Drive, first: u64, data: &[u8]) -> Option<()> {

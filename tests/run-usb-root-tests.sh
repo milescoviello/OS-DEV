@@ -42,7 +42,14 @@ for bus in qemu-xhci usb-ehci qemu-xhci; do
     sleep 3
     grep -a "^\[mark\]" "$LOG" | tr -d '\r' >> "$FILES/seen"
 done
+SLOW="$FILES/slow.img"
+cp "$FILES/stick.img" "$SLOW"
+boot "nodisk nonetdemo lxout root=work run=/usr/bin/lxprobes,lxbusydisk" 60 "^LXBUSYDISK: ([0-9]+ FAILED|ALL)" \
+    -cpu max -m 1G -initrd "$DISK" -device qemu-xhci,id=usb -device usb-storage,bus=usb.0,drive=stick \
+    -drive id=stick,file="$SLOW",format=raw,if=none,throttling.bps-write=15000000
+expect_probes LXBUSYDISK
 stop
+rm "$SLOW"
 for place in "NVMe:-device nvme,serial=root,drive=stick" "an SD card:-device sdhci-pci -device sd-card,drive=stick"; do
     # shellcheck disable=SC2086
     boot "nodisk nonetdemo lxdesktop lxout root=work run=/usr/bin/bash,/mark.sh" 60 "\[mark\] start" \

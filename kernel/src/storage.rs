@@ -21,6 +21,7 @@ pub mod sdhci;
 use core::ffi::{CStr, c_char};
 use core::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering::*};
 
+use disk::cache::Moment;
 use disk::{Disk, SECTOR, Sector};
 
 use crate::lock::{TaskLock, with_interrupts};
@@ -219,13 +220,10 @@ impl Device {
     fn write_later(&self, first: u64, data: &[u8]) -> Option<()> {
         let count = (data.len() / SECTOR) as u64;
         self.has(first, count).then_some(())?;
-        let keep = || cache::keep_waiting(self.cache_owner(), first, data);
-        let is_kept = keep() || {
-            self.write_waiting();
-            keep()
-        };
-        if !is_kept {
-            return self.write(first, data);
+        while !cache::keep_waiting(self.cache_owner(), first, data) {
+            if !self.write_some(cache::moment()) {
+                return self.write(first, data);
+            }
         }
         self.count_write(count);
         Some(())
@@ -235,30 +233,38 @@ impl Device {
         if let Driver::Ata(drive) = self.driver {
             return ata::write_taken(drive, take);
         }
-        let _turn = self.turn.lock();
-        take().map(|(first, data)| self.driver.write(first, data))
+        let turn = self.turn.lock();
+        let written = take().map(|(first, data)| self.driver.write(first, data));
+        turn.hand_over();
+        written
+    }
+
+    fn write_some(&self, until: Moment) -> bool {
+        static ROOM: TaskLock<[Sector; MOST_AT_ONCE]> = TaskLock::new([[0; SECTOR]; MOST_AT_ONCE]);
+        let mut room = ROOM.lock();
+        let mut taken = (0, 0);
+        let written = self.write_taken(|| {
+            taken = cache::take_waiting(self.cache_owner(), until, &mut *room)?;
+            Some((taken.0, room[..taken.1].as_flattened()))
+        });
+        if written == Some(None) {
+            let (first, count) = taken;
+            log!("[storage] {}: {count} sectors at {first} could not be written and are lost", self.name());
+            cache::forget(self.cache_owner(), first, count as u32);
+            self.has_lost_writes.store(true, Relaxed);
+        }
+        written.is_some()
     }
 
     fn write_waiting(&self) {
-        static ROOM: TaskLock<[Sector; MOST_AT_ONCE]> = TaskLock::new([[0; SECTOR]; MOST_AT_ONCE]);
-        let mut room = ROOM.lock();
-        loop {
-            let mut taken = (0, 0);
-            let written = self.write_taken(|| {
-                taken = cache::take_waiting(self.cache_owner(), &mut *room)?;
-                Some((taken.0, room[..taken.1].as_flattened()))
-            });
-            match written {
-                None => return,
-                Some(Some(())) => {}
-                Some(None) => {
-                    let (first, count) = taken;
-                    log!("[storage] {}: {count} sectors at {first} could not be written and are lost", self.name());
-                    cache::forget(self.cache_owner(), first, count as u32);
-                    self.has_lost_writes.store(true, Relaxed);
-                }
-            }
-        }
+        let now = cache::moment();
+        while self.write_some(now) {}
+    }
+
+    /// Whoever writes much waits here for the disk, while nobody waits for a lock of theirs yet.
+    fn make_room(&self, bytes: usize) {
+        let batches = 1 + bytes / (MOST_AT_ONCE * SECTOR);
+        _ = (0..batches).all(|_| cache::is_almost_full() && self.write_some(cache::moment()));
     }
 
     /// Programs learn of a write that failed in the background from the next flush, as on Linux.
@@ -309,6 +315,10 @@ impl Disk for &'static Device {
 
     fn flush(&self) -> Option<()> {
         Device::flush(self)
+    }
+
+    fn make_room(&self, bytes: usize) {
+        Device::make_room(self, bytes);
     }
 
     fn read_again(&self, first: u64, out: &mut [u8]) -> Option<()> {

@@ -18,12 +18,34 @@ struct Slot {
     next: u32,
     was_read: bool,
     was_read_twice: bool,
-    place_in_waiting: u32,
+    waits_since: Option<Moment>,
+    waits_before: u32,
+    waits_behind: u32,
+}
+
+/// Wraps on purpose: nothing waits for as long as half of the numbers last.
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub struct Moment(u32);
+
+impl Moment {
+    fn is_after(self, other: Self) -> bool {
+        (self.0.wrapping_sub(other.0) as i32) > 0
+    }
 }
 
 impl Slot {
+    const UNUSED: Self = Self {
+        key: None,
+        next: NONE,
+        was_read: false,
+        was_read_twice: false,
+        waits_since: None,
+        waits_before: NONE,
+        waits_behind: NONE,
+    };
+
     fn waits(&self) -> bool {
-        self.place_in_waiting != NONE
+        self.waits_since.is_some()
     }
 }
 
@@ -39,7 +61,10 @@ pub struct Cache {
     slots: Vec<Slot>,
     data: Vec<Sector>,
     first_of_hash: Vec<u32>,
-    waiting: Vec<u32>,
+    first_waiting: u32,
+    last_waiting: u32,
+    waiting: usize,
+    now: Moment,
     hand: usize,
     counts: Counts,
 }
@@ -59,7 +84,10 @@ impl Cache {
             slots: Vec::new(),
             data: Vec::new(),
             first_of_hash: Vec::new(),
-            waiting: Vec::new(),
+            first_waiting: NONE,
+            last_waiting: NONE,
+            waiting: 0,
+            now: Moment(0),
             hand: 0,
             counts: Counts { hits: 0, misses: 0, evicted: 0 },
         }
@@ -67,14 +95,10 @@ impl Cache {
 
     pub fn new(sectors: usize) -> Option<Self> {
         assert!(sectors.is_power_of_two() && sectors < NONE as usize);
-        let unused = Slot { key: None, next: NONE, was_read: false, was_read_twice: false, place_in_waiting: NONE };
-        let mut waiting = Vec::new();
-        waiting.try_reserve_exact(sectors / SLOTS_PER_WAITING).ok()?;
         Some(Self {
-            slots: filled(unused, sectors)?,
+            slots: filled(Slot::UNUSED, sectors)?,
             data: filled([0; SECTOR], sectors)?,
             first_of_hash: filled(NONE, sectors)?,
-            waiting,
             ..Self::empty()
         })
     }
@@ -116,13 +140,31 @@ impl Cache {
     }
 
     fn stop_waiting(&mut self, at: usize) {
-        let place = core::mem::replace(&mut self.slots[at].place_in_waiting, NONE);
-        if place != NONE {
-            self.waiting.swap_remove(place as usize);
-            if let Some(&moved) = self.waiting.get(place as usize) {
-                self.slots[moved as usize].place_in_waiting = place;
-            }
+        let slot = &mut self.slots[at];
+        if slot.waits_since.take().is_none() {
+            return;
         }
+        let (before, behind) = (slot.waits_before, slot.waits_behind);
+        *self.behind(before) = behind;
+        *self.before(behind) = before;
+        self.waiting -= 1;
+    }
+
+    fn behind(&mut self, at: u32) -> &mut u32 {
+        if at == NONE { &mut self.first_waiting } else { &mut self.slots[at as usize].waits_behind }
+    }
+
+    fn before(&mut self, at: u32) -> &mut u32 {
+        if at == NONE { &mut self.last_waiting } else { &mut self.slots[at as usize].waits_before }
+    }
+
+    fn start_waiting(&mut self, at: usize) {
+        let last = self.last_waiting;
+        let slot = &mut self.slots[at];
+        (slot.waits_since, slot.waits_before, slot.waits_behind) = (Some(self.now), last, NONE);
+        *self.behind(last) = at as u32;
+        self.last_waiting = at as u32;
+        self.waiting += 1;
     }
 
     fn remove(&mut self, at: usize) {
@@ -176,8 +218,7 @@ impl Cache {
             }
             let hash = self.hash(key);
             let next = core::mem::replace(&mut self.first_of_hash[hash], at as u32);
-            self.slots[at] =
-                Slot { key: Some(key), next, was_read: false, was_read_twice: false, place_in_waiting: NONE };
+            self.slots[at] = Slot { key: Some(key), next, ..Slot::UNUSED };
             at
         })
     }
@@ -195,13 +236,12 @@ impl Cache {
 
     pub fn put_waiting(&mut self, key: Key, data: &Sector) -> bool {
         let is_waiting = self.waiting(key).is_some();
-        if !is_waiting && self.waiting.len() >= self.slots.len() / SLOTS_PER_WAITING {
+        if !is_waiting && self.waiting >= self.slots.len() / SLOTS_PER_WAITING {
             return false;
         }
         let at = self.place_for(key);
         if !is_waiting {
-            self.slots[at].place_in_waiting = self.waiting.len() as u32;
-            self.waiting.push(at as u32);
+            self.start_waiting(at);
         }
         self.data[at] = *data;
         true
@@ -215,9 +255,22 @@ impl Cache {
         self.waiting_slot(key).map(|at| &self.data[at])
     }
 
-    pub fn take_waiting(&mut self, owner: u32, out: &mut [Sector]) -> Option<(u64, usize)> {
-        let of_owner = |&at: &u32| self.slots[at as usize].key.filter(|key| key.owner == owner);
-        let Key { sector: some, .. } = self.waiting.iter().rev().find_map(of_owner)?;
+    pub fn is_almost_full(&self) -> bool {
+        self.waiting >= self.slots.len() / SLOTS_PER_WAITING / 4 * 3
+    }
+
+    pub fn moment(&mut self) -> Moment {
+        let before = self.now;
+        self.now = Moment(before.0.wrapping_add(1));
+        before
+    }
+
+    pub fn take_waiting(&mut self, owner: u32, until: Moment, out: &mut [Sector]) -> Option<(u64, usize)> {
+        let index = |at: u32| (at != NONE).then_some(at as usize);
+        let mut waiting = core::iter::successors(index(self.first_waiting), |&at| index(self.slots[at].waits_behind));
+        let of_owner = |at: usize| self.slots[at].key.filter(|key| key.owner == owner).map(|key| (at, key.sector));
+        let (oldest, some) = waiting.find_map(of_owner)?;
+        self.slots[oldest].waits_since.filter(|since| !since.is_after(until))?;
         let slot = |cache: &Self, sector| cache.waiting_slot(Key { owner, sector });
         let before = (0..some).rev().take(out.len() - 1).take_while(|&sector| slot(self, sector).is_some()).count();
         let first = some - before as u64;
@@ -270,7 +323,8 @@ mod tests {
         assert_eq!(cache.get(key(1)), None);
         assert_eq!(cache.get(key(2)), Some(&[2; SECTOR]));
         let mut out = [[0; SECTOR]];
-        assert_eq!((cache.take_waiting(1, &mut out), out), (Some((2, 1)), [[2; SECTOR]]));
+        let now = cache.moment();
+        assert_eq!((cache.take_waiting(1, now, &mut out), out), (Some((2, 1)), [[2; SECTOR]]));
         cache.forget_where(|_| true);
         assert_eq!(cache.get(key(2)), None);
     }
@@ -321,13 +375,29 @@ mod tests {
         }
         let mut out = [[0; SECTOR]; 8];
         let mut runs = Vec::new();
-        while let Some((first, count)) = cache.take_waiting(1, &mut out) {
+        let now = cache.moment();
+        while let Some((first, count)) = cache.take_waiting(1, now, &mut out) {
             runs.push((first, out[..count].iter().map(|sector| sector[0]).collect::<Vec<_>>()));
         }
-        runs.sort_unstable();
         assert_eq!(runs, [(10, vec![1, 2, 1, 1]), (40, vec![1])]);
         assert_eq!(cache.waiting(key(11)), None);
         assert_eq!(cache.waiting(Key { owner: 2, sector: 14 }), Some(&[3; SECTOR]));
+    }
+
+    #[test]
+    fn a_flush_ends_although_others_go_on_writing() {
+        let mut cache = Cache::new(256).unwrap();
+        let write = |cache: &mut Cache, sector| cache.put_waiting(Key { owner: 1, sector }, &[1; SECTOR]);
+        assert!((0..3).all(|index| write(&mut cache, index * 10)));
+        let (now, mut out, mut taken) = (cache.moment(), [[0; SECTOR]], Vec::new());
+        while let Some((first, _)) = cache.take_waiting(1, now, &mut out) {
+            taken.push(first);
+            assert!(write(&mut cache, 100 + first) && write(&mut cache, 20));
+        }
+        assert_eq!(taken, [0, 10, 20]);
+        let later = cache.moment();
+        assert_eq!(cache.take_waiting(1, now, &mut out), None);
+        assert_eq!(cache.take_waiting(1, later, &mut out), Some((100, 1)));
     }
 
     #[test]
@@ -335,7 +405,7 @@ mod tests {
         let mut cache = Cache::new(256).unwrap();
         let key = |sector| Key { owner: 0, sector };
         let kept = (0..200).take_while(|&sector| cache.put_waiting(key(sector * 2), &[7; SECTOR])).count();
-        assert_eq!(kept, 64);
+        assert_eq!((kept, cache.is_almost_full()), (64, true));
         assert!(cache.put_waiting(key(0), &[8; SECTOR]), "it waits already");
         cache.forget(key(0), 3);
         assert!(cache.put_waiting(key(1), &[9; SECTOR]));

@@ -77,6 +77,12 @@ impl Disk for Source {
         }
     }
 
+    fn make_room(&self, bytes: usize) {
+        if let Self::Device(device) = self {
+            device.make_room(bytes);
+        }
+    }
+
     fn read_again(&self, first: u64, out: &mut [u8]) -> Option<()> {
         match self {
             Self::Device(device) => device.read_again(first, out),
