@@ -73,7 +73,7 @@ fn pause_if_asked() {
     if with_current(true, |task| task.pause_pending == 0 || task.in_kernel != 0 || task.locks != 0) {
         return;
     }
-    stops::this_task_rests();
+    stops::this_task_rests(false);
     let _interrupts = NoInterrupts::new();
     let must_pause = {
         let _queue = QUEUE.lock();
@@ -89,6 +89,30 @@ fn pause_if_asked() {
         // SAFETY: interrupts are off, and the lock is free again.
         unsafe { switch::switch(0) };
     }
+}
+
+/// A program that is stopped just before it sleeps would tell nobody until the end of its sleep.
+pub fn pause_instead_of_sleeping() -> bool {
+    if with_current(true, |task| task.pause_pending == 0 || task.locks != 0) {
+        return false;
+    }
+    stops::this_task_rests(true);
+    let _interrupts = NoInterrupts::new();
+    let must_pause = {
+        let _queue = QUEUE.lock();
+        with_current(false, |task| {
+            let must_pause = core::mem::take(&mut task.pause_pending) != 0;
+            if must_pause {
+                task.state = STOPPED;
+            }
+            must_pause
+        })
+    };
+    if must_pause {
+        // SAFETY: as in `pause_if_asked`.
+        unsafe { switch::switch(0) };
+    }
+    must_pause
 }
 
 pub fn resume(task: &mut Task) {
