@@ -1,7 +1,7 @@
 use alloc::sync::Arc;
 use alloc::vec::Vec;
 
-use super::{Entry, Error, FileSystem, Kind, Path, Result, Status};
+use super::{Entry, Error, FileSystem, Kind, Path, Result, Status, Time, Times};
 use crate::lock::Lock;
 use crate::timer::clock_chip;
 
@@ -16,7 +16,7 @@ pub struct File {
     pub name: Path,
     pub content: Arc<Vec<u8>>,
     pub is_link: bool,
-    modified: u32,
+    modified: Time,
 }
 
 /// A removed file leaves its place to the next new one, so the order of the others stays.
@@ -56,7 +56,7 @@ fn put(name: &Path, content: &[u8], is_link: bool) -> Result<()> {
         return Err(Error::Failed);
     }
     let file =
-        File { name: name.clone(), content: copy([content], content.len())?, is_link, modified: clock_chip::seconds() };
+        File { name: name.clone(), content: copy([content], content.len())?, is_link, modified: clock_chip::time() };
     let before = FILES.lock().put(file);
     before.map(drop)
 }
@@ -101,8 +101,8 @@ impl FileSystem for Memory {
         }
         let file = find(name)?;
         let kind = if file.is_link { Kind::Link } else { Kind::File };
-        let (size, modified) = (file.content.len() as u64, file.modified.into());
-        Ok(Status { size, modified, ..Status::new(kind, 0o644) })
+        let (size, times) = (file.content.len() as u64, Times::all_at(file.modified));
+        Ok(Status { size, times, ..Status::new(kind, 0o644) })
     }
 
     fn list(&self, name: &Path, show: &mut dyn FnMut(&Entry) -> bool) -> Result<()> {
@@ -137,14 +137,14 @@ impl FileSystem for Memory {
         let content = copy([&file.content[..size.min(file.content.len())]], size)?;
         let mut files = FILES.lock();
         let file = files.find(name).ok_or(Error::Failed)?;
-        file.modified = clock_chip::seconds();
+        file.modified = clock_chip::time();
         let before = core::mem::replace(&mut file.content, content);
         drop(files);
         drop(before);
         Ok(())
     }
 
-    fn set_times(&self, name: &Path, _: Option<u32>, modified: Option<u32>) -> Result<()> {
+    fn set_times(&self, name: &Path, _: Option<Time>, modified: Option<Time>) -> Result<()> {
         let mut files = FILES.lock();
         let file = files.find(name).ok_or(Error::Failed)?;
         file.modified = modified.unwrap_or(file.modified);

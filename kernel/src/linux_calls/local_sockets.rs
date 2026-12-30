@@ -88,9 +88,7 @@ pub fn bind(a: &Arguments) -> Result<(), Errno> {
         check_new(process, path)?;
         files::make_socket(path.bytes()).map_err(|error| match error {
             files::Error::Exists => EADDRINUSE,
-            files::Error::Unsupported => EPERM,
-            files::Error::Full => ENOSPC,
-            files::Error::Failed => ENOENT,
+            error => error.into(),
         })?;
         own_new(process, path)?;
     }

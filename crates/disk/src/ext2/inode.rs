@@ -7,6 +7,8 @@ use crate::{Disk, SECTOR, put_u16, put_u32, u16_at, u32_at};
 const LARGEST_INODE: usize = 256;
 const MAP: usize = 40;
 const SIZE_HIGH: usize = 108;
+const USER: [usize; 2] = [2, 120];
+const GROUP: [usize; 2] = [24, 122];
 pub(super) const MAP_LEN: usize = 60;
 const KIND: u16 = 0xF000;
 const HAS_EXTENTS: u32 = 0x8_0000;
@@ -33,6 +35,28 @@ impl InodeNumber {
     }
 }
 
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, PartialOrd, Ord)]
+pub struct Time {
+    pub seconds: i64,
+    pub ns: u32,
+}
+
+impl Time {
+    pub const fn at_second(seconds: u32) -> Self {
+        Self { seconds: seconds as i64, ns: 0 }
+    }
+}
+
+/// Where a time has its low 32 bits, and where ext4 keeps two more bits of the seconds and the nanoseconds.
+struct TimePlace(usize, usize);
+
+const READ: TimePlace = TimePlace(8, 140);
+const CHANGED: TimePlace = TimePlace(12, 132);
+const MODIFIED: TimePlace = TimePlace(16, 136);
+const MADE: TimePlace = TimePlace(144, 148);
+const EXTRA_SIZE: usize = 128;
+const EXTRA: u16 = 32;
+
 #[derive(Clone)]
 pub struct Inode(pub(super) [u8; LARGEST_INODE]);
 
@@ -54,11 +78,12 @@ impl Node {
 }
 
 impl Inode {
-    pub(super) fn new(mode: u16, now: u32) -> Self {
+    pub(super) fn new(mode: u16, now: Time) -> Self {
         let mut inode = Self([0; LARGEST_INODE]);
         put_u16(&mut inode.0, 0, mode);
         inode.set_links(1);
-        inode.stamp(now);
+        put_u16(&mut inode.0, EXTRA_SIZE, EXTRA);
+        [READ, CHANGED, MODIFIED, MADE].into_iter().for_each(|place| inode.set_time(&place, now));
         inode
     }
 
@@ -95,20 +120,29 @@ impl Inode {
         self.mode() & KIND == PIPE
     }
 
-    pub fn user(&self) -> u16 {
-        u16_at(&self.0, 2)
+    pub fn user(&self) -> u32 {
+        self.in_halves(USER)
     }
 
-    pub fn group(&self) -> u16 {
-        u16_at(&self.0, 24)
+    pub fn group(&self) -> u32 {
+        self.in_halves(GROUP)
     }
 
-    pub fn set_user(&mut self, user: u16) {
-        put_u16(&mut self.0, 2, user);
+    pub fn set_user(&mut self, user: u32) {
+        self.put_in_halves(USER, user);
     }
 
-    pub fn set_group(&mut self, group: u16) {
-        put_u16(&mut self.0, 24, group);
+    pub fn set_group(&mut self, group: u32) {
+        self.put_in_halves(GROUP, group);
+    }
+
+    fn in_halves(&self, [low, high]: [usize; 2]) -> u32 {
+        u32::from(u16_at(&self.0, low)) | u32::from(u16_at(&self.0, high)) << 16
+    }
+
+    fn put_in_halves(&mut self, [low, high]: [usize; 2], number: u32) {
+        put_u16(&mut self.0, low, number as u16);
+        put_u16(&mut self.0, high, (number >> 16) as u16);
     }
 
     /// The upper half means something else for whatever is not a regular file.
@@ -124,26 +158,58 @@ impl Inode {
         }
     }
 
-    pub fn set_time_read(&mut self, time: u32) {
-        self.put(8, time);
+    /// Older volumes have inodes of 128 bytes, and what another system wrote can have less behind them.
+    fn has_place_for(&self, place: &TimePlace) -> bool {
+        place.1 + size_of::<u32>() <= EXTRA_SIZE + usize::from(u16_at(&self.0, EXTRA_SIZE))
     }
 
-    pub fn time_modified(&self) -> u32 {
-        self.u32_at(16)
+    fn time(&self, place: &TimePlace) -> Time {
+        const LAST_NS: u32 = 999_999_999;
+        let more = if self.has_place_for(place) { self.u32_at(place.1) } else { 0 };
+        let seconds = i64::from(self.u32_at(place.0).cast_signed()) + (i64::from(more & 3) << 32);
+        Time { seconds, ns: (more >> 2).min(LAST_NS) }
     }
 
-    pub fn set_time_modified(&mut self, time: u32) {
-        self.put(16, time);
+    fn set_time(&mut self, place: &TimePlace, time: Time) {
+        let low = time.seconds as u32;
+        self.put(place.0, low);
+        if self.has_place_for(place) {
+            let more = (time.seconds - i64::from(low.cast_signed())) >> 32;
+            self.put(place.1, time.ns << 2 | (more & 3) as u32);
+        }
     }
 
-    pub(super) fn stamp(&mut self, now: u32) {
-        self.set_time_read(now);
+    pub fn time_read(&self) -> Time {
+        self.time(&READ)
+    }
+
+    pub fn set_time_read(&mut self, time: Time) {
+        self.set_time(&READ, time);
+    }
+
+    pub fn time_modified(&self) -> Time {
+        self.time(&MODIFIED)
+    }
+
+    pub fn set_time_modified(&mut self, time: Time) {
+        self.set_time(&MODIFIED, time);
+    }
+
+    pub fn time_changed(&self) -> Time {
+        self.time(&CHANGED)
+    }
+
+    pub(super) fn set_time_changed(&mut self, now: Time) {
+        self.set_time(&CHANGED, now);
+    }
+
+    pub fn time_made(&self) -> Option<Time> {
+        self.has_place_for(&MADE).then(|| self.time(&MADE)).filter(|&time| time != Time::default())
+    }
+
+    pub(super) fn stamp(&mut self, now: Time) {
         self.set_time_changed(now);
         self.set_time_modified(now);
-    }
-
-    pub(super) fn set_time_changed(&mut self, now: u32) {
-        self.put(12, now);
     }
 
     pub(super) fn time_deleted(&self) -> u32 {
@@ -207,9 +273,9 @@ impl Inode {
         self.put(104, block.map_or(0, BlockNumber::get));
     }
 
-    fn mark_deleted(&mut self, now: u32) {
+    fn mark_deleted(&mut self, now: Time) {
         self.set_links(0);
-        self.set_time_deleted(now);
+        self.set_time_deleted(now.seconds as u32);
         self.put(28, 0);
         self.map_mut().fill(0);
     }
@@ -270,7 +336,7 @@ impl<D: Disk> Volume<D> {
         Ok(Node { number, inode: self.read_inode(number)? })
     }
 
-    pub(super) fn delete_inode(&self, number: InodeNumber, inode: &mut Inode, now: u32) -> Result<()> {
+    pub(super) fn delete_inode(&self, number: InodeNumber, inode: &mut Inode, now: Time) -> Result<()> {
         self.free_map(inode)?;
         self.leave_attribute_block(inode)?;
         inode.mark_deleted(now);

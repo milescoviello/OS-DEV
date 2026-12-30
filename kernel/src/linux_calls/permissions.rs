@@ -93,10 +93,13 @@ pub fn check_can(process: Process, capability: Capability) -> Result<(), Errno> 
     if identity::can(process, capability) { Ok(()) } else { Err(EPERM) }
 }
 
+pub fn group_handed_on_to(path: &Path) -> Option<u32> {
+    parent_of(path.bytes()).and_then(|parent| Status::of_path(parent, true).ok()?.group_for_new())
+}
+
 pub fn own_new(process: Process, path: &Path) -> Result<(), Errno> {
     let who = identity::of(process);
-    let of_parent = parent_of(path.bytes()).and_then(|parent| Status::of_path(parent, true).ok()?.group_for_new());
-    let (user, group) = (who.user.effective, of_parent.unwrap_or(who.group.effective));
+    let (user, group) = (who.user.effective, group_handed_on_to(path).unwrap_or(who.group.effective));
     if [user, group] == [identity::ROOT; 2] || is_ours(path.bytes()) {
         return Ok(());
     }

@@ -8,7 +8,17 @@ command -v python3   >/dev/null 2>&1 || { echo "SKIP: desktop test (python3 not 
 command -v socat     >/dev/null 2>&1 || { echo "SKIP: desktop test (socat not found)"; exit 0; }
 
 OUT=$(mktemp -d /tmp/osdev_desk.XXXXXX)
-cleanup() { rc=$?; rm -rf "$OUT"; exit "$rc"; }
+cleanup() {
+    rc=$?
+    if [ "$rc" -ne 0 ]; then
+        mkdir -p build/failed
+        cp "$OUT"/*.ppm "$OUT/serial.log" build/failed/ 2>/dev/null || true
+        echo "  the pictures are in build/failed, and this is the end of the log:"
+        tail -40 "$OUT/serial.log" | cut -c1-200
+    fi
+    rm -rf "$OUT"
+    exit "$rc"
+}
 trap cleanup EXIT
 
 echo "booting the desktop headlessly and driving the window manager..."

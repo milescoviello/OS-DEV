@@ -19,6 +19,7 @@ use crate::trace;
 use abi::statx;
 pub use directory::boot_cluster;
 use disk::ext2::Space;
+pub use disk::ext2::Time;
 use open_path::Place;
 pub use path::Path;
 pub use shared_pages::{punch, read_at, resize, write, write_at};
@@ -42,6 +43,28 @@ pub enum Error {
     Full,
     Exists,
     Unsupported,
+    IsDirectory,
+    NotDirectory,
+    NotEmpty,
+    IntoItself,
+    TooManyLinks,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Times {
+    pub read: Time,
+    pub changed: Time,
+    pub modified: Time,
+    pub made: Option<Time>,
+}
+
+impl Times {
+    pub const NONE: Self =
+        Self { read: Time::at_second(0), changed: Time::at_second(0), modified: Time::at_second(0), made: None };
+
+    pub fn all_at(time: Time) -> Self {
+        Self { read: time, changed: time, modified: time, made: Some(time) }
+    }
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -58,17 +81,18 @@ pub struct Status {
     pub mode: u32,
     pub links: u32,
     pub size: u64,
-    pub modified: u64,
+    pub times: Times,
     pub inode: u32,
     pub device: u64,
-    pub user: u16,
-    pub group: u16,
+    pub user: u32,
+    pub group: u32,
     /// How much of a file is on the disk, which is less than its size when it has holes.
     pub sectors: Option<u32>,
 }
 
 pub struct Entry<'a> {
     pub name: &'a [u8],
+    pub inode: u32,
     pub size: u64,
     pub is_directory: bool,
     /// The number that Linux has for it, or 0 when a program has to look at the file itself.
@@ -139,13 +163,13 @@ pub trait FileSystem: Sync {
     fn list_runs(&self, _: &Path, _show: &mut dyn FnMut(Run) -> bool) -> Result<()> {
         Err(Error::Failed)
     }
-    fn set_times(&self, _: &Path, _read: Option<u32>, _modified: Option<u32>) -> Result<()> {
+    fn set_times(&self, _: &Path, _read: Option<Time>, _modified: Option<Time>) -> Result<()> {
         Err(Error::Failed)
     }
     fn set_permissions(&self, _: &Path, _: u16) -> Result<()> {
         Err(Error::Failed)
     }
-    fn set_owner(&self, _: &Path, _user: Option<u16>, _group: Option<u16>) -> Result<()> {
+    fn set_owner(&self, _: &Path, _user: Option<u32>, _group: Option<u32>) -> Result<()> {
         Err(Error::Failed)
     }
     fn attribute(&self, _: &Path, _name: &[u8], _: &mut [u8]) -> Result<usize> {
@@ -189,7 +213,7 @@ impl Status {
             Kind::Disk => 0x6000,
         };
         let mode = kind | permissions;
-        Self { mode, links: 1, size: 0, modified: 0, inode: 0, device: 0, user: 0, group: 0, sectors: None }
+        Self { mode, links: 1, size: 0, times: Times::NONE, inode: 0, device: 0, user: 0, group: 0, sectors: None }
     }
 
     pub fn is_directory(&self) -> bool {
@@ -207,9 +231,9 @@ impl Status {
             stx_nlink: if self.is_directory() { self.links.max(2) } else { self.links },
             stx_size: self.size,
             stx_blocks: self.size.div_ceil(SECTOR),
-            stx_mtime: self.modified,
-            stx_ctime: self.modified,
-            stx_atime: self.modified,
+            stx_mtime: self.times.modified.seconds.cast_unsigned(),
+            stx_ctime: self.times.changed.seconds.cast_unsigned(),
+            stx_atime: self.times.read.seconds.cast_unsigned(),
             stx_ino: inode,
             stx_blksize: SECTOR as u32,
             stx_rdev: self.device,
@@ -219,7 +243,7 @@ impl Status {
 
 impl<'a> Entry<'a> {
     pub fn new(name: &'a [u8], size: u64) -> Self {
-        Self { name, size, is_directory: false, kind: 0, date_and_time: (0, 0) }
+        Self { name, inode: 0, size, is_directory: false, kind: 0, date_and_time: (0, 0) }
     }
 }
 
@@ -329,7 +353,7 @@ fn resize_stored(name: &[u8], size: u64) -> Result<()> {
     change(name, Change::Content, |system, path| system.resize(path, size))
 }
 
-pub fn set_times(name: &[u8], read: Option<u32>, modified: Option<u32>) -> Result<()> {
+pub fn set_times(name: &[u8], read: Option<Time>, modified: Option<Time>) -> Result<()> {
     change(name, Change::Facts, |system, path| system.set_times(path, read, modified))
 }
 

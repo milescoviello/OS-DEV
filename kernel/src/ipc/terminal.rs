@@ -67,16 +67,16 @@ static ALL: Lock<[Option<Terminal>; TERMINALS]> = Lock::new([const { None }; TER
 
 #[derive(Clone, Copy)]
 pub struct Owner {
-    pub user: u16,
-    pub group: u16,
+    pub user: u32,
+    pub group: u32,
     pub permissions: u16,
 }
 
 impl Owner {
     /// Debian's number for the group `tty`, whose programs write messages to the terminals of others.
-    const TERMINALS: u16 = 5;
+    const TERMINALS: u32 = 5;
 
-    const fn new(user: u16) -> Self {
+    const fn new(user: u32) -> Self {
         Self { user, group: Self::TERMINALS, permissions: 0o620 }
     }
 }
@@ -226,7 +226,7 @@ pub fn forget(task: *mut Task) {
 
 pub fn open() -> Option<c_int> {
     let (owner, user) =
-        Process::current().map_or((0, 0), |process| (process.id(), identity::of(process).user.effective as u16));
+        Process::current().map_or((0, 0), |process| (process.id(), identity::of(process).user.effective));
     let mut all = ALL.lock();
     let slot = all.iter().position(Option::is_none)?;
     all[slot] = Some(Terminal::new(owner, Owner::new(user)));

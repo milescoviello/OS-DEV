@@ -1,7 +1,7 @@
 use super::directory::{DIRECTORY_ENTRY, FILE_ENTRY, Name, PIPE_ENTRY, SOCKET_ENTRY, SYMLINK_ENTRY};
 use super::inode::{DIRECTORY, MAP_LEN, PIPE, SOCKET, SYMLINK};
 use super::walk::Place;
-use super::{Error, Inode, InodeNumber, LARGEST_BLOCK, Node, Result, Volume};
+use super::{Error, Inode, InodeNumber, LARGEST_BLOCK, Node, Result, Time, Volume};
 use crate::Disk;
 
 const NEW_DIRECTORY: u16 = DIRECTORY | 0o755;
@@ -20,9 +20,10 @@ fn kind_of(node: &Node) -> u8 {
 }
 
 impl<D: Disk> Volume<D> {
-    fn change_links(&self, number: InodeNumber, change: i16) -> Result<()> {
+    fn directory_has_changed(&self, number: InodeNumber, more_links: i16, now: Time) -> Result<()> {
         let mut inode = self.read_inode(number)?;
-        inode.set_links(inode.links().wrapping_add_signed(change));
+        inode.set_links(inode.links().wrapping_add_signed(more_links));
+        inode.stamp(now);
         self.write_inode(number, &inode)
     }
 
@@ -32,7 +33,7 @@ impl<D: Disk> Volume<D> {
         place: &Place,
         mut inode: Inode,
         kind: u8,
-        now: u32,
+        now: Time,
         fill: impl FnOnce(&mut Inode, InodeNumber) -> Result<()>,
     ) -> Result<InodeNumber> {
         let number = self.allocate_inode()?;
@@ -42,10 +43,12 @@ impl<D: Disk> Volume<D> {
         if result.is_err() {
             _ = self.delete_inode(number, &mut inode, now);
         }
-        result.map(|()| number)
+        result?;
+        self.directory_has_changed(place.directory, i16::from(kind == DIRECTORY_ENTRY), now)?;
+        Ok(number)
     }
 
-    pub fn make_directory(&self, path: &[u8], now: u32) -> Result<()> {
+    pub fn make_directory(&self, path: &[u8], now: Time) -> Result<()> {
         let place = self.place(path)?.require_free()?;
         let mut inode = Inode::new(NEW_DIRECTORY, now);
         inode.set_links(2);
@@ -54,11 +57,10 @@ impl<D: Disk> Volume<D> {
             let block = self.block_for(inode, 0)?.block;
             self.write_block(block, &self.empty_directory(number, place.directory))
         })?;
-        self.change_links(place.directory, 1)?;
         self.count_directory(number, 1)
     }
 
-    pub fn make_symlink(&self, path: &[u8], target: &[u8], now: u32) -> Result<()> {
+    pub fn make_symlink(&self, path: &[u8], target: &[u8], now: Time) -> Result<()> {
         if !(1..self.block_size).contains(&target.len()) {
             return Err(Error::Unsupported);
         }
@@ -79,65 +81,71 @@ impl<D: Disk> Volume<D> {
         self.create(&place, inode, SYMLINK_ENTRY, now, fill).map(|_| ())
     }
 
-    pub fn make_socket(&self, path: &[u8], now: u32) -> Result<()> {
+    pub fn make_socket(&self, path: &[u8], now: Time) -> Result<()> {
         let place = self.place(path)?.require_free()?;
         self.create(&place, Inode::new(NEW_SOCKET, now), SOCKET_ENTRY, now, |_, _| Ok(())).map(|_| ())
     }
 
-    pub fn make_pipe(&self, path: &[u8], now: u32) -> Result<()> {
+    pub fn make_pipe(&self, path: &[u8], now: Time) -> Result<()> {
         let place = self.place(path)?.require_free()?;
         self.create(&place, Inode::new(NEW_PIPE, now), PIPE_ENTRY, now, |_, _| Ok(())).map(|_| ())
     }
 
-    pub fn link(&self, path: &[u8], new_path: &[u8], now: u32) -> Result<()> {
+    pub fn link(&self, path: &[u8], new_path: &[u8], now: Time) -> Result<()> {
         let mut node = self.find(path)?;
         if node.inode.is_directory() {
             return Err(Error::IsDirectory);
         }
         let place = self.place(new_path)?.require_free()?;
         self.add_name(place.directory, &place.name, node.number, kind_of(&node))?;
+        self.directory_has_changed(place.directory, 0, now)?;
         node.inode.set_links(node.inode.links().wrapping_add(1));
-        node.inode.stamp(now);
+        node.inode.set_time_changed(now);
         self.write_inode(node.number, &node.inode)
     }
 
-    fn drop_link(&self, node: Node, now: u32) -> Result<()> {
+    fn drop_link(&self, node: Node, now: Time) -> Result<()> {
         let Node { number, mut inode, .. } = node;
         if inode.links() <= 1 && !(self.is_open)(self.number, number.get()) {
             return self.delete_inode(number, &mut inode, now);
         }
         if inode.links() <= 1 {
             inode.set_links(0);
-            inode.stamp(now);
+            inode.set_time_changed(now);
             return self.keep_unnamed(number, &mut inode);
         }
         inode.set_links(inode.links() - 1);
-        inode.stamp(now);
+        inode.set_time_changed(now);
         self.write_inode(number, &inode)
     }
 
-    pub fn remove(&self, path: &[u8], now: u32) -> Result<()> {
+    pub fn remove(&self, path: &[u8], now: Time) -> Result<()> {
         let mut place = self.place(path)?.require_ordinary_name()?;
-        let mut node = place.existing.take().ok_or(Error::NotFound)?;
+        let node = place.existing.take().ok_or(Error::NotFound)?;
         if node.inode.is_directory() && !self.is_empty(&node.inode)? {
             return Err(Error::NotEmpty);
         }
         self.remove_name(place.directory, place.name.bytes())?;
+        self.directory_has_changed(place.directory, -i16::from(node.inode.is_directory()), now)?;
+        self.drop_node(node, now)
+    }
+
+    fn drop_node(&self, mut node: Node, now: Time) -> Result<()> {
         if !node.inode.is_directory() {
             return self.drop_link(node, now);
         }
         self.delete_inode(node.number, &mut node.inode, now)?;
-        self.change_links(place.directory, -1)?;
         self.count_directory(node.number, -1)
     }
 
-    pub fn rename(&self, path: &[u8], new_path: &[u8], replaces: bool, now: u32) -> Result<()> {
+    pub fn rename(&self, path: &[u8], new_path: &[u8], replaces: bool, now: Time) -> Result<()> {
         let mut old = self.place(path)?.require_ordinary_name()?;
         let mut new = self.place(new_path)?.require_ordinary_name()?;
         let mut node = old.existing.take().ok_or(Error::NotFound)?;
         if node.inode.is_directory() && self.is_below(new.directory, node.number)? {
-            return Err(Error::BadName);
+            return Err(Error::IntoItself);
         }
+        let mut replaced_links = 0;
         if let Some(target) = new.existing.take() {
             if !replaces {
                 return Err(Error::Exists);
@@ -145,25 +153,29 @@ impl<D: Disk> Volume<D> {
             if target.number == node.number {
                 return Ok(());
             }
-            if target.inode.is_directory() || node.inode.is_directory() {
-                return Err(Error::IsDirectory);
+            match (node.inode.is_directory(), target.inode.is_directory()) {
+                (false, true) => return Err(Error::IsDirectory),
+                (true, false) => return Err(Error::NotDirectory),
+                (true, true) if !self.is_empty(&target.inode)? => return Err(Error::NotEmpty),
+                (is_directory, _) => replaced_links = i16::from(is_directory),
             }
             self.remove_name(new.directory, new.name.bytes())?;
-            self.drop_link(target, now)?;
+            self.drop_node(target, now)?;
         }
         self.add_name(new.directory, &new.name, node.number, kind_of(&node))?;
         self.remove_name(old.directory, old.name.bytes())
             .inspect_err(|_| _ = self.remove_name(new.directory, new.name.bytes()))?;
-        if node.inode.is_directory() && old.directory != new.directory {
+        let moved_links = i16::from(node.inode.is_directory() && old.directory != new.directory);
+        if moved_links != 0 {
             self.change_name(node.number, Name::PARENT, new.directory, DIRECTORY_ENTRY)?;
-            self.change_links(old.directory, -1)?;
-            self.change_links(new.directory, 1)?;
         }
-        node.inode.stamp(now);
+        self.directory_has_changed(old.directory, -moved_links, now)?;
+        self.directory_has_changed(new.directory, moved_links - replaced_links, now)?;
+        node.inode.set_time_changed(now);
         self.write_inode(node.number, &node.inode)
     }
 
-    pub fn exchange(&self, path: &[u8], other_path: &[u8], now: u32) -> Result<()> {
+    pub fn exchange(&self, path: &[u8], other_path: &[u8], now: Time) -> Result<()> {
         let [mut first, mut second] = [self.place(path)?, self.place(other_path)?];
         let [Some(mut node), Some(mut other)] = [&mut first, &mut second].map(|place| place.existing.take()) else {
             return Err(Error::NotFound);
@@ -178,9 +190,10 @@ impl<D: Disk> Volume<D> {
         self.change_name(second.directory, second.name.bytes(), node.number, kind_of(&node))
             .inspect_err(|_| _ = self.change_name(first.directory, first.name.bytes(), node.number, kind_of(&node)))?;
         for node in [&mut node, &mut other] {
-            node.inode.stamp(now);
+            node.inode.set_time_changed(now);
             self.write_inode(node.number, &node.inode)?;
         }
-        Ok(())
+        self.directory_has_changed(first.directory, 0, now)?;
+        self.directory_has_changed(second.directory, 0, now)
     }
 }

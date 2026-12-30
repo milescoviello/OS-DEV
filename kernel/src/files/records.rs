@@ -2,7 +2,7 @@ use alloc::vec::Vec;
 use core::ffi::{c_int, c_long, c_ulong};
 use core::ops::Range;
 
-use super::{Entry, Result, list};
+use super::{Entry, Path, Result, inode_of, list, status};
 use crate::user;
 
 const HEADER: usize = 19;
@@ -35,13 +35,23 @@ fn add(records: &mut Vec<u8>, number: u64, entry: &Entry, room: usize) -> Option
     add_record(records, [number; 2], if is_directory { DIRECTORY } else { FILE }, name, room)
 }
 
+/// Programs compare the inodes here with those of `stat`.
 pub fn all_for_linux(name: &[u8]) -> Result<Vec<u8>> {
     let mut records = Vec::new();
     let mut number = 0;
+    let made_up =
+        |entry: &[u8]| Path::new(&[name.strip_suffix(b"/").unwrap_or(name), b"/", entry]).map_or(1, |path| path.hash());
+    let parent = name.iter().rposition(|&byte| byte == b'/').map_or(name, |slash| &name[..slash.max(1)]);
+    for (shown, place) in [(&b"."[..], name), (b"..", parent)] {
+        number += 1;
+        let inode = status(place, true).map_or(1, |(status, path)| inode_of(&status, &path));
+        add_record(&mut records, [inode.into(), number], DIRECTORY, shown, usize::MAX);
+    }
     list(name, &mut |entry| {
         number += 1;
         let kind = if entry.is_directory { DIRECTORY } else { entry.kind };
-        add_record(&mut records, [number + 1, number], kind, entry.name, usize::MAX).is_some()
+        let inode = if entry.inode == 0 { made_up(entry.name) } else { entry.inode };
+        add_record(&mut records, [inode.into(), number], kind, entry.name, usize::MAX).is_some()
     })?;
     Ok(records)
 }

@@ -4,18 +4,21 @@ use core::ffi::c_int;
 use super::errors::*;
 use super::owners::permit_new;
 use super::paths::{self, FROM_CURRENT_DIRECTORY};
-use super::permissions::{check, check_can, check_new, check_owner, check_path, check_removal, own_new};
+use super::permissions::{
+    check, check_can, check_new, check_owner, check_path, check_removal, group_handed_on_to, own_new,
+};
 use super::status::{Stat, Status, Statx};
-use super::time::now_seconds;
+use super::time::NS_PER_SECOND;
 use super::{Arguments, calls};
 use crate::descriptors::programs::{self as open_files, Sort, set_ends_at_exec, set_waits};
 use crate::files::open_path::to_link_itself;
-use crate::files::{self, Path, binds, directory, shared_pages};
+use crate::files::{self, Path, Time, binds, directory, shared_pages};
 use crate::processes::capabilities::Capability::{ChangeRoot, IgnorePermissions};
 use crate::processes::identity::{self, READ, RUN, WRITE};
 use crate::processes::trace::may_look_into;
 use crate::processes::{Process, enter_directory, names};
 use crate::storage::blocks;
+use crate::timer::clock_chip;
 use crate::user;
 
 const NO_FOLLOW: u64 = 0x100;
@@ -92,16 +95,19 @@ fn rename(process: Process, path: &Path, new: &Path, flags: u64) -> Result<(), E
     if flags & KEEPS_EXISTING != 0 && status(new, false).is_ok() {
         return Err(EEXIST);
     }
-    files::rename(path.bytes(), new.bytes(), 0).map_err(|_| ENOENT)
+    Ok(files::rename(path.bytes(), new.bytes(), 0)?)
 }
 
 fn make_directory(process: Process, path: &Path, permissions: u64) -> Result<(), Errno> {
     const USUAL: u64 = 0o755;
+    const ALLOWED: u64 = 0o1777;
+    const HANDS_ON_GROUP: u64 = 0o2000;
     if status(path, true).is_err() {
         check_new(process, path)?;
     }
     let Err(error) = files::make_directory(path.bytes()) else {
-        permit_new(process, path, permissions, USUAL);
+        let handed_on = group_handed_on_to(path).map_or(0, |_| HANDS_ON_GROUP);
+        permit_new(process, path, permissions & ALLOWED | handed_on, USUAL);
         return Ok(());
     };
     if error == files::Error::Exists || status(path, true).is_ok() {
@@ -151,13 +157,13 @@ fn check_access(a: &Arguments, status: &Status, wanted: u64, flags: u64) -> Resu
     check(&if flags & AS_IT_ACTS != 0 { who } else { who.as_real() }, status, wanted as u32)
 }
 
-fn new_time([seconds, ns]: [i64; 2], now: i64) -> Result<Option<u32>, Errno> {
+fn new_time([seconds, ns]: [i64; 2], now: Time) -> Result<Option<Time>, Errno> {
     const NOW: i64 = 0x3FFF_FFFF;
     const LEAVE: i64 = 0x3FFF_FFFE;
     match ns {
-        NOW => Ok(u32::try_from(now).ok()),
+        NOW => Ok(Some(now)),
         LEAVE => Ok(None),
-        0..1_000_000_000 => Ok(u32::try_from(seconds).ok()),
+        0..1_000_000_000 => Ok(Some(Time { seconds, ns: ns as u32 })),
         _ => Err(EINVAL),
     }
 }
@@ -180,35 +186,34 @@ fn change_times(a: &Arguments) -> Result<(), Errno> {
             open_files::path_of(a.int(0))
         }
     };
-    let now = now_seconds();
+    let now = clock_chip::time();
     let [read, modified] = if a.has(2) {
         let [read, modified] = a.read::<[[i64; 2]; 2]>(2)?;
         [new_time(read, now)?, new_time(modified, now)?]
     } else {
-        [u32::try_from(now).ok(); 2]
+        [Some(now); 2]
     };
     let Some(path) = path else { return Ok(()) };
     if a.has(2) || check_path(a.process()?, &path, WRITE).is_err() {
         check_owner(a.process()?, &path)?;
     }
-    files::set_times(path.bytes(), read, modified).map_err(|_| ENOENT)
+    Ok(files::set_times(path.bytes(), read, modified)?)
 }
 
 fn change_times_as_before(a: &Arguments, path: &Path, times_at: usize, parts: i64) -> Result<(), Errno> {
-    let now = now_seconds();
     let [read, modified] = match a.has(times_at) {
-        false => [now; 2],
-        true if parts == 0 => a.read::<[i64; 2]>(times_at)?,
+        false => [clock_chip::time(); 2],
+        true if parts == 0 => a.read::<[i64; 2]>(times_at)?.map(|seconds| Time { seconds, ns: 0 }),
         true => {
             let times = a.read::<[[i64; 2]; 2]>(times_at)?;
             times.iter().all(|[_, part]| (0..parts).contains(part)).then_some(()).ok_or(EINVAL)?;
-            times.map(|[seconds, _]| seconds)
+            times.map(|[seconds, part]| Time { seconds, ns: (part * (NS_PER_SECOND / parts)) as u32 })
         }
     };
     if a.has(times_at) || check_path(a.process()?, path, WRITE).is_err() {
         check_owner(a.process()?, path)?;
     }
-    files::set_times(path.bytes(), u32::try_from(read).ok(), u32::try_from(modified).ok()).map_err(|_| ENOENT)
+    Ok(files::set_times(path.bytes(), Some(read), Some(modified))?)
 }
 
 fn list_as_before(a: &Arguments) -> Result<usize, Errno> {
@@ -227,16 +232,12 @@ fn list_as_before(a: &Arguments) -> Result<usize, Errno> {
     if user::write(a.word(1), &records) { Ok(records.len()) } else { Err(EFAULT) }
 }
 
-fn enter(a: &Arguments, path: &Path, error: Errno) -> Result<(), Errno> {
-    let resolved = binds::resolve(path.bytes()).map_err(|_| error)?;
-    if status(path, true).is_ok_and(|status| status.is_directory()) {
-        check_path(a.process()?, path, RUN)?;
-    }
-    if paths::is_made_by_the_kernel(&resolved) {
-        let (status, _) = files::status(&resolved, true).map_err(|_| error)?;
-        status.is_directory().then_some(()).ok_or(ENOTDIR)?;
-    } else {
-        directory::change(&resolved).map_err(|_| error)?;
+fn enter(a: &Arguments, path: &Path) -> Result<(), Errno> {
+    let resolved = binds::resolve(path.bytes())?;
+    status(path, true)?.is_directory().then_some(()).ok_or(ENOTDIR)?;
+    check_path(a.process()?, path, RUN)?;
+    if !paths::is_made_by_the_kernel(&resolved) {
+        directory::change(&resolved)?;
     }
     enter_directory(a.process()?, path.bytes());
     Ok(())
@@ -245,6 +246,9 @@ fn enter(a: &Arguments, path: &Path, error: Errno) -> Result<(), Errno> {
 fn print_directory(a: &Arguments) -> Result<usize, Errno> {
     let room = Some(a.signed(1)).filter(|&room| room > 0).ok_or(EINVAL)? as usize;
     let directory = names(a.process()?).directory.get();
+    if !directory.is_empty() {
+        status(&directory, false)?;
+    }
     let seen = paths::as_seen_by_caller(&directory);
     let len = seen.len() + 1;
     if len > room {
@@ -255,7 +259,7 @@ fn print_directory(a: &Arguments) -> Result<usize, Errno> {
 
 fn status_at(a: &Arguments, flags_at: usize) -> Result<Status, Errno> {
     let name = a.text(1)?;
-    let follows = !a.flag(flags_at, NO_FOLLOW);
+    let follows = !a.flag(flags_at, NO_FOLLOW) || name.ends_with(b"/");
     if !follows && let Ok(target) = target_in_proc(a, &name) {
         return Ok(Status::of_link(target.bytes()));
     }
@@ -298,6 +302,7 @@ fn status_of(a: &Arguments, follows: bool) -> Result<Stat, Errno> {
     if name.is_empty() {
         return Err(ENOENT);
     }
+    let follows = follows || name.ends_with(b"/");
     match target_in_proc(a, &name) {
         Ok(target) if !follows => Ok(Status::of_link(target.bytes()).stat()),
         Ok(target) if is_descriptor_of_other(a, &name) => Ok(Status::of_path(target.bytes(), true)?.stat()),
@@ -398,7 +403,7 @@ fn check_open(process: Process, path: &Path, flags: u64) -> Result<(), Errno> {
         return Ok(());
     }
     if status(path, true).is_err() {
-        return if flags & CREATE != 0 { check_new(process, path) } else { Err(ENOENT) };
+        return if flags & CREATE != 0 { check_new(process, path) } else { status(path, true).map(|_| ()) };
     }
     if changes && path.bytes().strip_prefix(b"/dev/").is_some_and(blocks::is_name) {
         return Err(EPERM);
@@ -419,6 +424,10 @@ fn open_path(path: &Path, flags: u64, itself: Option<Status>, found: Option<Stat
     }
     if flags & DIRECTORY != 0 && !opened.ok_or(ENOENT)?.is_directory() {
         return Err(ENOTDIR);
+    }
+    let changes = flags & (WRITE_ONLY | READ_AND_WRITE | CREATE | TRUNCATE) != 0 && flags & ONLY_THE_PLACE == 0;
+    if changes && opened.is_some_and(|opened| opened.is_directory()) {
+        return Err(EISDIR);
     }
     if flags & ONLY_THE_PLACE != 0 {
         opened.ok_or(ENOENT)?;
@@ -530,11 +539,22 @@ fn open_as(a: &Arguments, directory: i32, name: &[u8], flags: u64, permissions: 
         let path = if flags & (REFUSE_LINKS | ONLY_THE_PLACE) == 0 { paths::as_followed(path)? } else { path };
         check_open(a.process()?, &path, flags)?;
         let itself = status(&path, false).ok();
-        let found = if itself.is_some_and(|itself| itself.is_link()) { status(&path, true).ok() } else { itself };
+        let found = match itself {
+            Some(link) if link.is_link() => match status(&path, true) {
+                Err(ELOOP) if flags & REFUSE_LINKS == 0 => return Err(ELOOP),
+                target => target.ok(),
+            },
+            _ => itself,
+        };
         if flags & (WRITE_ONLY | READ_AND_WRITE) != 0 && shared_pages::is_running(path.bytes()) {
             return Err(ETXTBSY);
         }
         let is_new = flags & (CREATE | ONLY_THE_PLACE) == CREATE && found.is_none();
+        match found {
+            None if is_new && name.ends_with(b"/") => return Err(EISDIR),
+            Some(found) if name.ends_with(b"/") && !found.is_directory() => return Err(ENOTDIR),
+            _ => {}
+        }
         let number = if flags & ONLY_THE_PLACE == 0 && found.is_some_and(|found| found.is_pipe()) {
             open_pipe(&path, flags)?
         } else {
@@ -589,8 +609,8 @@ calls! {
     lstat 6 |a| => write_status(a, || status_of(a, false))?;
     access 21 |a| => check_access(a, &status(&a.path(0)?, true)?, a.word(1), 0)?;
     getcwd 79 |a| => print_directory(a)?;
-    chdir 80 |a| => enter(a, &paths::without_ups(a.path(0)?)?, ENOENT)?;
-    fchdir 81 |a| => enter(a, &open_files::path_of(a.int(0)).ok_or(EBADF)?, ENOTDIR)?;
+    chdir 80 |a| => enter(a, &paths::without_ups(a.path(0)?)?)?;
+    fchdir 81 |a| => enter(a, &open_files::path_of(a.int(0)).ok_or(EBADF)?)?;
     rename 82 |a| => rename(a.process()?, &a.path(0)?, &a.path(1)?, 0)?;
     mkdir 83 |a| => make_directory(a.process()?, &a.path(0)?, a.word(1))?;
     rmdir 84 |a| => remove(a.process()?, &a.path(0)?, true)?;
@@ -599,9 +619,9 @@ calls! {
     symlink 88 |a| => make_link(a, &a.path(1)?)?;
     readlink 89 |a| => read_link(a, FROM_CURRENT_DIRECTORY, 0)?;
     truncate 76 |a| => {
-        let path = a.path(0)?;
+        let (path, size) = (a.path(0)?, u64::try_from(a.signed(1)).map_err(|_| EINVAL)?);
         check_path(a.process()?, &path, WRITE)?;
-        files::resize(path.bytes(), a.word(1)).map_err(|_| ENOENT)?;
+        files::resize(path.bytes(), size)?;
     };
     creat 85 |a| => create(a)?;
     chroot 161 |a| => change_root(a)?;

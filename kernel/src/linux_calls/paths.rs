@@ -190,6 +190,11 @@ pub fn translate(process: Process, name: &[u8]) -> Result<Path, Errno> {
     Ok(path)
 }
 
+pub fn refuse_slash_behind_file(name: &[u8], path: Path) -> Result<Path, Errno> {
+    let is_file = || files::status(path.bytes(), true).is_ok_and(|(status, _)| !status.is_directory());
+    if name.ends_with(b"/") && is_file() { Err(ENOTDIR) } else { Ok(path) }
+}
+
 /// Linux programs see the second disk as their root.
 fn translate_as_written(process: Process, name: &[u8]) -> Result<Path, Errno> {
     if name.starts_with(b"/") {

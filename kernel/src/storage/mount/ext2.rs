@@ -2,10 +2,10 @@ use core::ffi::{c_char, c_int};
 use core::ptr::null_mut;
 use core::sync::atomic::{AtomicPtr, AtomicU64, Ordering::Relaxed};
 
-use disk::ext2::{self, Node, Volume};
+use disk::ext2::{self, Node, Time, Volume};
 
 use super::Source;
-use crate::files::{self, Entry, Kind, Path, Run, Status};
+use crate::files::{self, Entry, Kind, Path, Run, Status, Times};
 use crate::lock::{TaskGuard, TaskLock};
 use crate::timer::clock_chip;
 
@@ -26,6 +26,11 @@ impl From<ext2::Error> for files::Error {
         match error {
             ext2::Error::Exists => Self::Exists,
             ext2::Error::Full => Self::Full,
+            ext2::Error::IsDirectory => Self::IsDirectory,
+            ext2::Error::NotDirectory => Self::NotDirectory,
+            ext2::Error::NotEmpty => Self::NotEmpty,
+            ext2::Error::IntoItself => Self::IntoItself,
+            ext2::Error::TooManyLinks => Self::TooManyLinks,
             _ => Self::Failed,
         }
     }
@@ -44,7 +49,12 @@ fn status_of(node: &Node) -> Status {
         mode: inode.mode().into(),
         links: inode.links().into(),
         size: inode.size(),
-        modified: inode.time_modified().into(),
+        times: Times {
+            read: inode.time_read(),
+            changed: inode.time_changed(),
+            modified: inode.time_modified(),
+            made: inode.time_made(),
+        },
         inode: number.get(),
         user: inode.user(),
         group: inode.group(),
@@ -64,9 +74,9 @@ impl Files<'_> {
         Ok(self.volume.find(path.bytes())?)
     }
 
-    fn change<T>(self, change: impl FnOnce(&Volume<Source>, u32) -> ext2::Result<T>) -> Result<T> {
+    fn change<T>(self, change: impl FnOnce(&Volume<Source>, Time) -> ext2::Result<T>) -> Result<T> {
         let _turn = TURN.lock();
-        Ok(change(self.volume, clock_chip::seconds())?)
+        Ok(change(self.volume, clock_chip::time())?)
     }
 
     pub fn link(self, path: &Path) -> Option<u32> {
@@ -96,7 +106,7 @@ impl Files<'_> {
             let is_directory = node.inode.is_directory();
             let size = if is_directory { 0 } else { node.inode.size() };
             let kind = (node.inode.mode() >> 12) as u8;
-            show(&Entry { is_directory, kind, ..Entry::new(name, size) })
+            show(&Entry { inode: node.number.get(), is_directory, kind, ..Entry::new(name, size) })
         })?)
     }
 

@@ -1,3 +1,4 @@
+use crate::files;
 use crate::user::NotMapped;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -20,6 +21,22 @@ errors! {
 impl From<NotMapped> for Errno {
     fn from(_: NotMapped) -> Self {
         EFAULT
+    }
+}
+
+impl From<files::Error> for Errno {
+    fn from(error: files::Error) -> Self {
+        match error {
+            files::Error::Failed => ENOENT,
+            files::Error::Full => ENOSPC,
+            files::Error::Exists => EEXIST,
+            files::Error::Unsupported => EPERM,
+            files::Error::IsDirectory => EISDIR,
+            files::Error::NotDirectory => ENOTDIR,
+            files::Error::NotEmpty => ENOTEMPTY,
+            files::Error::IntoItself => EINVAL,
+            files::Error::TooManyLinks => ELOOP,
+        }
     }
 }
 

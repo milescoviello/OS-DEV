@@ -13,6 +13,7 @@ mod received;
 mod sockets;
 mod splices;
 mod terminals;
+mod times;
 mod watchers;
 
 pub use addresses::lxbind;
@@ -30,4 +31,5 @@ pub use received::*;
 pub use sockets::*;
 pub use splices::*;
 pub use terminals::*;
+pub use times::lxtimes;
 pub use watchers::*;
