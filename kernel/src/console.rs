@@ -4,6 +4,7 @@ use core::sync::atomic::{AtomicBool, AtomicI32, AtomicU8, AtomicU32, AtomicU64, 
 pub mod last_log;
 pub mod selftest;
 
+use crate::lock::Lock;
 use crate::memory::flush;
 use crate::{display, serial, task, text_screen, timer};
 
@@ -34,21 +35,66 @@ struct Line {
     ns: AtomicU64,
 }
 
-/// The holder is a task, not a core, so that interrupts can stay on: a line takes about 7 ms to send, and a handler
-/// that interrupts the holder counts as the holder. It is not preempted, because every CPU can be busy with a task that
-/// waits for it with interrupts off.
+struct Later {
+    bytes: [u8; 512],
+    len: usize,
+    printed: usize,
+}
+
+static LATER: Lock<Later> = Lock::new(Later { bytes: [0; 512], len: 0, printed: 0 });
+
+impl Later {
+    fn add(&mut self, text: &[u8]) -> bool {
+        let Some(room) = self.bytes.get_mut(self.len..self.len + text.len()) else { return false };
+        room.copy_from_slice(text);
+        self.len += text.len();
+        true
+    }
+
+    fn next(&mut self) -> Option<u8> {
+        if self.printed == self.len {
+            (self.len, self.printed) = (0, 0);
+            return None;
+        }
+        self.printed += 1;
+        Some(self.bytes[self.printed - 1])
+    }
+}
+
+fn put_what_waits() {
+    loop {
+        let Some(byte) = LATER.lock().next() else { return };
+        put(byte);
+    }
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Role {
+    Holder,
+    InterruptsHolder,
+    HasNoTurn,
+}
+
+/// The holder is a task, not a core, so that interrupts can stay on: a line takes about 7 ms to send. What a handler
+/// that interrupts the holder has to say waits until the line is whole. The holder is not preempted, because every CPU
+/// can be busy with a task that waits for it with interrupts off.
 struct Turn {
-    is_holder: bool,
+    role: Role,
 }
 
 impl Turn {
     fn take() -> Self {
         if IS_PANICKING.load(Relaxed) {
             PANIC_LOCK_TRIES.fetch_add(1, Relaxed);
-            return Self { is_holder: false };
+            return Self { role: Role::HasNoTurn };
         }
         let task = task::id();
-        Self { is_holder: !is_held_by(task) && (take_for(task) || wait_for_turn(task)) }
+        let role = match () {
+            () if is_held_by(task) => Role::InterruptsHolder,
+            () if take_for(task) || wait_for_turn(task) => Role::Holder,
+            () => Role::HasNoTurn,
+        };
+        Self { role }
     }
 }
 
@@ -78,15 +124,20 @@ pub fn is_held_by(task: i32) -> bool {
 
 impl Drop for Turn {
     fn drop(&mut self) {
-        if self.is_holder {
+        let mut is_holder = self.role == Role::Holder;
+        while is_holder {
+            put_what_waits();
             HOLDER.store(NOBODY, Release);
+            is_holder = LATER.lock().len > 0 && take_for(task::id());
         }
     }
 }
 
 impl Write for Turn {
     fn write_str(&mut self, text: &str) -> fmt::Result {
-        text.bytes().for_each(put);
+        if self.role != Role::InterruptsHolder || !LATER.lock().add(text.as_bytes()) {
+            text.bytes().for_each(put);
+        }
         Ok(())
     }
 }
@@ -156,6 +207,7 @@ pub fn add_to_log(line: &[u8]) {
 pub fn start_panic() {
     IS_PANICKING.store(true, Relaxed);
     serial::send_all_now();
+    put_what_waits();
 }
 
 pub fn is_panicking() -> bool {

@@ -384,6 +384,7 @@ fn test_kernel(options: &Options) {
         task::lock_test::test();
         console::selftest::write_from_many_tasks();
         flush::test();
+        console::selftest::print_from_within_a_line();
         console::selftest::print_while_another_task_holds_the_console();
     }
     memory_files::self_test::test();
