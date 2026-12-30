@@ -7,7 +7,7 @@ use std::os::unix::net::{SocketAddr, UnixDatagram, UnixListener, UnixStream};
 use std::path::Path;
 
 use super::pipes::pair;
-use super::sockets::{ECONNREFUSED, receive_in_parts, send};
+use super::sockets::{ECONNREFUSED, bind_to_any_name, receive_in_parts, send, send_two_files};
 use crate::linux::*;
 use crate::report::Report;
 use crate::signals::{IGNORE, PIPE, set_action};
@@ -62,6 +62,27 @@ fn check_files(report: &mut Report) {
         report
             .check(is_right, format_args!("a file comes with all parts of its message through {name}: {}", found.len));
     }
+}
+
+fn check_two_files(report: &mut Report) {
+    let one_file = File::open("/dev/zero").expect("/dev/zero");
+    let (stream, stream_end) = UnixStream::pair().expect("a pair");
+    let [one, other] = pair(PACKETS);
+    let found = [(stream.as_fd(), stream_end.as_fd()), (one.as_fd(), other.as_fd())].map(|(from, to)| {
+        send_two_files(&from, [one_file.as_fd(); 2]).expect("a message");
+        receive_in_parts(&to, [&mut [0; 9], &mut []], 0).map(|found| (found.len, found.files.len()))
+    });
+    report.check_eq(found, [Ok((3, 2)); 2], "files in two control messages arrive together");
+}
+
+fn check_any_name(report: &mut Report) {
+    let sockets = [(); 2].map(|()| UnixDatagram::unbound().expect("a socket"));
+    let names = sockets.each_ref().map(|socket| {
+        bind_to_any_name(socket).expect("bind");
+        socket.local_addr().expect("getsockname").as_abstract_name().map(<[u8]>::to_vec).unwrap_or_default()
+    });
+    let are_right = names.iter().all(|name| name.len() == 5 && name.iter().all(u8::is_ascii_hexdigit));
+    report.check(are_right && names[0] != names[1], "a socket that wants any name gets one of its own");
 }
 
 fn check_end(report: &mut Report) {
@@ -134,9 +155,11 @@ pub fn lxlocal(_: &[String]) -> i32 {
     check_borders(&mut report, PACKETS, "packets");
     check_borders(&mut report, DATAGRAMS, "datagrams");
     check_files(&mut report);
+    check_two_files(&mut report);
     check_end(&mut report);
     check_names(&mut report);
     check_names_without_files(&mut report);
+    check_any_name(&mut report);
     fs::remove_dir_all(FOLDER).expect(FOLDER);
     report.finish()
 }

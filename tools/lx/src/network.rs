@@ -1,7 +1,7 @@
 use std::collections::BTreeSet;
 use std::ffi::{CString, c_char, c_int};
 use std::fs::File;
-use std::io::ErrorKind::{BrokenPipe, WouldBlock};
+use std::io::ErrorKind::{BrokenPipe, ConnectionReset, NotConnected, WouldBlock};
 use std::io::{Read, Write};
 use std::net::{Ipv4Addr, Shutdown, SocketAddr, TcpListener, TcpStream, ToSocketAddrs, UdpSocket};
 use std::os::fd::{AsRawFd, FromRawFd};
@@ -9,6 +9,7 @@ use std::sync::{Barrier, Mutex};
 use std::thread::{scope, sleep, spawn};
 use std::time::{Duration, Instant};
 
+use crate::files::{ECONNREFUSED, EINPROGRESS, GENERAL, connect, set_linger, set_option, tcp_without_waiting};
 use crate::linux::{ENODEV, result};
 use crate::report::Report;
 use crate::waits::{POLL_IN, POLL_OUT, state_of};
@@ -76,6 +77,88 @@ fn check_many(report: &mut Report) {
     report.check_eq((waiting.len(), is_soon), (120, true), "120 connect before the server accepts one");
 }
 
+fn left_by_server(address: SocketAddr, server: &TcpListener, has_read: bool) -> TcpStream {
+    let mut client = TcpStream::connect(address).expect("connect");
+    let (mut stream, _) = server.accept().expect("accept");
+    client.write_all(b"question").expect("write");
+    if has_read {
+        stream.read_exact(&mut [0; 8]).expect("read");
+    } else {
+        stream.peek(&mut [0; 8]).expect("recv");
+    }
+    drop(stream);
+    sleep(Duration::from_millis(20));
+    client
+}
+
+fn check_small_rooms(report: &mut Report) {
+    const TO_SEND: c_int = 7;
+    const TO_RECEIVE: c_int = 8;
+    const MOST_TAKEN: usize = 200 << 10;
+    let server = TcpListener::bind("127.0.0.1:0").expect("a server");
+    set_option(&server, GENERAL, TO_RECEIVE, 4096).expect("SO_RCVBUF");
+    let mut client = TcpStream::connect(server.local_addr().expect("getsockname")).expect("connect");
+    let (_reads_nothing, _) = server.accept().expect("accept");
+    set_option(&client, GENERAL, TO_SEND, 4096).expect("SO_SNDBUF");
+    client.set_nonblocking(true).expect("F_SETFL");
+    let start = Instant::now();
+    let mut taken = 0;
+    while start.elapsed() < Duration::from_millis(200) {
+        taken += client.write(&[7; 4096]).unwrap_or(0);
+    }
+    report.check((1..MOST_TAKEN).contains(&taken), format_args!("small rooms on both ends take only {taken} bytes"));
+}
+
+fn check_refusal(report: &mut Report) {
+    let free = TcpListener::bind("127.0.0.1:0").and_then(|listener| listener.local_addr()).expect("a port");
+    let socket = tcp_without_waiting();
+    let started = connect(&socket, free).err();
+    let mut client = TcpStream::from(socket);
+    let error = |client: &TcpStream| client.take_error().expect("SO_ERROR").and_then(|error| error.raw_os_error());
+    let refused = if started == Some(EINPROGRESS) {
+        state_of(client.as_raw_fd(), POLL_OUT, 1000);
+        error(&client)
+    } else {
+        started
+    };
+    report.check_eq(refused, Some(ECONNREFUSED), "a connection to a port that nobody listens on says why it failed");
+    let after = (error(&client), client.write(b"more").map_err(|error| error.kind()));
+    report.check_eq(after, (None, Err(BrokenPipe)), "...once, and nothing can be written to it");
+}
+
+fn check_resets(report: &mut Report, address: SocketAddr, server: &TcpListener) {
+    const GONE: u32 = 0x18;
+    let number = |result: std::io::Result<usize>| result.map_err(|error| error.kind());
+    let mut client = left_by_server(address, server, false);
+    let state = state_of(client.as_raw_fd(), POLL_IN, 0) & (GONE | POLL_IN);
+    report.check_eq(state, GONE | POLL_IN, "poll tells of a connection that the other end closed without reading");
+    let found = [(); 3].map(|()| number(client.write(b"more")));
+    report.check_eq(found, [Err(ConnectionReset), Err(BrokenPipe), Err(BrokenPipe)], "...and writing does so once");
+    let mut client = left_by_server(address, server, false);
+    let found = [(); 2].map(|()| number(client.read(&mut [0; 8])));
+    report.check_eq(found, [Err(ConnectionReset), Ok(0)], "...and reading");
+    let client = left_by_server(address, server, false);
+    let found = [(); 2].map(|()| client.take_error().expect("SO_ERROR").map(|error| error.kind()));
+    report.check_eq(found, [Some(ConnectionReset), None], "...and SO_ERROR");
+    check_refusal(report);
+    let mut client = TcpStream::connect(address).expect("connect");
+    let (stream, _) = server.accept().expect("accept");
+    set_linger(&stream, [1, 0]).expect("SO_LINGER");
+    drop(stream);
+    sleep(Duration::from_millis(20));
+    let found = number(client.read(&mut [0; 8]));
+    report.check_eq(found, Err(ConnectionReset), "a server that lingers for no time resets the connection");
+    let mut client = left_by_server(address, server, true);
+    let found = [(); 2].map(|()| {
+        let written = number(client.write(b"more"));
+        sleep(Duration::from_millis(20));
+        written
+    });
+    report.check_eq(found, [Ok(4), Err(BrokenPipe)], "the first data after the other end closed finds nobody");
+    let after = (number(client.read(&mut [0; 8])), client.peer_addr().map_err(|error| error.kind()));
+    report.check_eq(after, (Ok(0), Err(NotConnected)), "...and the socket has no other end any more");
+}
+
 /// Everything one end sends arrives before its end, and the other way stays open.
 pub fn lxtcp(_: &[String]) -> i32 {
     const LEN: usize = 16 << 20;
@@ -111,6 +194,8 @@ pub fn lxtcp(_: &[String]) -> i32 {
     let error = std::iter::repeat_with(|| client.write(&bytes)).find_map(Result::err).map(|error| error.kind());
     let is_soon = start.elapsed() < Duration::from_secs(1);
     report.check_eq((error, is_soon), (Some(WouldBlock), true), "a socket that does not wait says that nobody reads");
+    check_resets(&mut report, address, &server);
+    check_small_rooms(&mut report);
     let nowhere = SocketAddr::from((Ipv4Addr::UNSPECIFIED, address.port()));
     let reached = TcpStream::connect(nowhere).and_then(|stream| stream.peer_addr());
     report.check_eq(reached.ok(), Some(address), "0.0.0.0 is this computer");

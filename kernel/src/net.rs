@@ -24,7 +24,7 @@ use core::fmt::{self, Write};
 
 use net::netlink::Link;
 use net::parts::Parts;
-use net::tcp::{Connection, Flags, Options, Segment, Sequence, refusal_of};
+use net::tcp::{Connection, Flags, Options, Rooms, Segment, Sequence, refusal_of};
 use net::wire::{Arp, Content, Frame, Packet, Received, Route, message_of, parse};
 use net::{Address, Mac, dhcp};
 
@@ -72,6 +72,9 @@ struct Wire {
     number: u16,
     looping: VecDeque<Vec<u8>>,
 }
+
+/// What a peer is promised once cannot be taken back, and only the program that accepts says how much it wants to keep.
+const UNTIL_ACCEPTED: Rooms = Rooms { to_send: None, to_receive: Some(64 << 10) };
 
 struct Entry {
     id: u32,
@@ -401,6 +404,7 @@ impl Network {
         let answer = |mut send: &mut dyn FnMut(&Segment)| Connection::answer(asked, first, now, &mut send);
         if let Some(entry) = self.add_connection(route, own_port, asked.from_port, None, answer) {
             entry.is_accepted = false;
+            entry.connection.limit(UNTIL_ACCEPTED);
         }
     }
 
@@ -409,6 +413,7 @@ impl Network {
             return self.answer_request(server, now);
         };
         entry.is_accepted = true;
+        entry.connection.limit(Rooms::default());
         Some(entry.id)
     }
 

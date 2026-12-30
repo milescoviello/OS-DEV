@@ -69,10 +69,26 @@ fn check_calls(report: &mut Report) {
     map.set(5, 0x33_u8);
 }
 
+fn check_size(report: &mut Report) {
+    let (file, small) = (open(), map().resize(PAGE).expect("mremap"));
+    small.set(9, 0x44_u8);
+    let _behind = Map::anonymous(PAGE);
+    file.set_len(40 * PAGE as u64).expect("ftruncate");
+    let large = small.resize(40 * PAGE).expect("mremap");
+    large.set(39 * PAGE + 5, 0x55_u8);
+    let mut bytes = [0; 2];
+    file.read_exact_at(&mut bytes[..1], 9).expect("read");
+    file.read_exact_at(&mut bytes[1..], 39 * PAGE as u64 + 5).expect("read");
+    report.check_eq(bytes, [0x44, 0x55], "a mapping of a file shrinks and grows with it");
+    file.set_len(LEN as u64).expect("ftruncate");
+}
+
 pub fn lxshfile(_: &[String]) -> i32 {
     let mut report = Report::new("LXSHFILE");
     fs::write(PATH, [0; LEN]).expect(PATH);
     check_two_programs(&mut report);
+    fs::write(PATH, [0; LEN]).expect(PATH);
+    check_size(&mut report);
     fs::write(PATH, [0; LEN]).expect(PATH);
     check_calls(&mut report);
     let left = fs::read(PATH).expect(PATH);

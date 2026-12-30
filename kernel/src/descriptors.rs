@@ -148,14 +148,13 @@ impl Table {
         Some(())
     }
 
-    fn has_room_for(&self, count: usize, process: Process) -> bool {
-        (self.used_from(first_new(process)).count() + count) as u64 <= limits::get(process, Limit::Files)
+    fn free_from(&self, start: usize, process: Process) -> impl Iterator<Item = usize> {
+        (start..end_of_numbers(process)).filter(|&number| self.get(number).is_none())
     }
 
     fn add(&mut self, process: Process, start: usize, descriptor: Descriptor) -> Result<c_int, Descriptor> {
-        let is_free = |&number: &usize| self.0.get(number).is_none_or(Option::is_none);
-        let number = (start..MOST).find(is_free);
-        match number.filter(|&number| self.has_room_for(1, process) && self.make_room(number).is_some()) {
+        let number = self.free_from(start, process).next();
+        match number.filter(|&number| self.make_room(number).is_some()) {
             Some(number) => {
                 self.0[number] = Some(descriptor);
                 Ok(number as c_int)
@@ -172,6 +171,13 @@ pub fn forget(task: *mut Task) {
 
 fn table(process: Process) -> &'static Lock<Table> {
     &TABLES[process.slot()]
+}
+
+/// The limit of Linux is for the numbers. A program that had more files before it was lowered can still open others in the
+/// gaps below it.
+fn end_of_numbers(process: Process) -> usize {
+    let most = usize::try_from(limits::get(process, Limit::Files)).unwrap_or(MOST);
+    most.saturating_add(first_new(process)).min(MOST)
 }
 
 fn index(number: c_int) -> Option<usize> {
@@ -199,7 +205,7 @@ fn add(process: Process, open: Arc<Open>, ends_at_exec: bool) -> Option<c_int> {
 }
 
 fn add_pair(process: Process, kinds: [Kind; 2], waits: bool, ends_at_exec: bool) -> Option<[c_int; 2]> {
-    if !table(process).lock().has_room_for(2, process) {
+    if table(process).lock().free_from(first_new(process), process).nth(1).is_none() {
         report_full(process);
         return None;
     }
@@ -242,7 +248,7 @@ fn close(process: Process, number: c_int) -> Option<()> {
 }
 
 fn duplicate(process: Process, from: c_int, to: usize, ends_at_exec: bool) -> Option<c_int> {
-    let open = get(process, from)?;
+    let open = get(process, from).filter(|_| to < end_of_numbers(process))?;
     let before = {
         let mut table = table(process).lock();
         table.make_room(to)?;

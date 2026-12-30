@@ -8,6 +8,8 @@ use alloc::collections::VecDeque;
 use receiver::{Answer, Receiver};
 use sender::{Acknowledged, Sender};
 
+pub use sender::ROOM as ROOM_TO_SEND;
+
 pub const LARGEST_PART: usize = 1400;
 const HANDSHAKE_MS: u64 = 1200;
 const HANDSHAKES: u32 = 4;
@@ -15,6 +17,7 @@ const LINGER_MS: u64 = 10_000;
 /// One answer for a few segments is enough, but when a single one is lost, the peer must not wait for its timeout.
 const MOST_OWED: usize = 4;
 const OWN_SHIFT: u8 = 4;
+pub const ROOM_TO_RECEIVE: usize = (u16::MAX as usize) << OWN_SHIFT;
 const MOST_SHIFT: u8 = 14;
 
 /// Wraps on purpose, so only the distance between two of them says which comes first.
@@ -161,12 +164,26 @@ impl Agreed {
     }
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Close {
+    AfterSending,
+    AtOnce,
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct Rooms {
+    pub to_send: Option<usize>,
+    pub to_receive: Option<usize>,
+}
+
 pub struct Connection {
     own_port: u16,
     port: u16,
     agreed: Agreed,
     answers_owed: usize,
     stage: Stage,
+    untold: Option<End>,
+    rooms: Rooms,
     sender: Sender,
     receiver: Receiver,
 }
@@ -177,7 +194,17 @@ impl Connection {
         let sender = Sender::new(first.plus(1), 0);
         let agreed = Agreed::with(&Options { window_shift: Some(0), takes_ranges: true, ..Options::default() });
         let receiver = agreed.receiver(Sequence(0));
-        let mut connection = Self { own_port, port, agreed, answers_owed: 0, stage, sender, receiver };
+        let mut connection = Self {
+            own_port,
+            port,
+            agreed,
+            answers_owed: 0,
+            stage,
+            untold: None,
+            rooms: Rooms::default(),
+            sender,
+            receiver,
+        };
         connection.shake_hands(send);
         connection
     }
@@ -188,7 +215,17 @@ impl Connection {
         let agreed = Agreed::with(&request.options);
         let receiver = agreed.receiver(request.sequence.plus(1));
         let (own_port, port) = (request.to_port, request.from_port);
-        let mut connection = Self { own_port, port, agreed, answers_owed: 0, stage, sender, receiver };
+        let mut connection = Self {
+            own_port,
+            port,
+            agreed,
+            answers_owed: 0,
+            stage,
+            untold: None,
+            rooms: Rooms::default(),
+            sender,
+            receiver,
+        };
         connection.shake_hands(send);
         connection
     }
@@ -237,6 +274,12 @@ impl Connection {
         if self.takes_data() { self.sender.room() } else { 0 }
     }
 
+    pub fn limit(&mut self, rooms: Rooms) {
+        self.rooms = rooms;
+        self.sender.limit(rooms.to_send.unwrap_or(ROOM_TO_SEND));
+        self.receiver.limit(rooms.to_receive.unwrap_or(ROOM_TO_RECEIVE));
+    }
+
     pub fn stop_reading(&mut self) {
         self.receiver.stop();
     }
@@ -263,9 +306,9 @@ impl Connection {
         }
     }
 
-    fn note_answered(&mut self) {
+    fn note_answered(&mut self, most_told: usize) {
         self.answers_owed = 0;
-        self.receiver.note_told();
+        self.receiver.note_told(most_told);
     }
 
     fn shake_hands(&mut self, send: &mut impl FnMut(&Segment)) {
@@ -276,12 +319,12 @@ impl Connection {
             }
             _ => send(&self.segment(first, Flags::SYN | Flags::ACK, &[])),
         }
-        self.note_answered();
+        self.note_answered(u16::MAX.into());
     }
 
     fn acknowledge(&mut self, send: &mut impl FnMut(&Segment)) {
         send(&self.segment(self.sender.next(), Flags::ACK, &[]));
-        self.note_answered();
+        self.note_answered(ROOM_TO_RECEIVE);
     }
 
     pub fn answer_if_owed(&mut self, send: &mut impl FnMut(&Segment)) {
@@ -298,7 +341,7 @@ impl Connection {
             send(&Segment { sequence, flags: Flags(flags), data, ..template });
         });
         if has_sent {
-            self.note_answered();
+            self.note_answered(ROOM_TO_RECEIVE);
         }
     }
 
@@ -320,9 +363,12 @@ impl Connection {
         }
         if segment.flags.has(Flags::RST) {
             if self.receiver.expects(segment.sequence) {
-                self.stage = Stage::Over(End::Reset);
+                self.fail(End::Reset);
             }
             return;
+        }
+        if self.is_abandoned() && self.receiver.brings_news(segment) {
+            return self.reset(send);
         }
         if segment.flags.has(Flags::ACK) {
             let window = usize::from(segment.window) << self.agreed.shift;
@@ -344,6 +390,29 @@ impl Connection {
         }
     }
 
+    /// Linux tells of a broken pipe and not of a reset when the peer had ended its side before.
+    fn fail(&mut self, end: End) {
+        self.stage = Stage::Over(end);
+        self.untold = (!self.receiver.is_finished()).then_some(end);
+    }
+
+    pub fn has_untold_failure(&self) -> bool {
+        self.untold.is_some()
+    }
+
+    pub fn take_failure(&mut self) -> Option<End> {
+        self.untold.take()
+    }
+
+    fn is_abandoned(&self) -> bool {
+        self.receiver.is_stopped() && !self.sender.takes_more()
+    }
+
+    fn reset(&mut self, send: &mut impl FnMut(&Segment)) {
+        send(&self.segment(self.sender.next(), Flags::RST | Flags::ACK, &[]));
+        self.stage = Stage::Over(End::Finished);
+    }
+
     pub fn has_peer_ended_and_own(&self) -> [bool; 2] {
         let is_over = matches!(self.stage, Stage::Over(_) | Stage::Lingering { .. });
         [self.receiver.is_finished(), self.sender.has_finished()].map(|has_ended| has_ended || is_over)
@@ -355,11 +424,12 @@ impl Connection {
             return;
         }
         if segment.flags.has(Flags::RST) {
-            self.stage = Stage::Over(End::Refused);
+            self.fail(End::Refused);
         } else if segment.flags.has(Flags::SYN) {
             self.agreed = Agreed::with(&segment.options);
             self.receiver = self.agreed.receiver(segment.sequence.plus(1));
             self.sender = Sender::new(self.sender.first(), segment.window.into());
+            self.limit(self.rooms);
             self.stage = Stage::Open;
             self.acknowledge(send);
             self.push(now, send);
@@ -381,7 +451,7 @@ impl Connection {
             Stage::Lingering { until } if now >= *until => self.stage = Stage::Over(End::Finished),
             Stage::Open if self.sender.has_timed_out(now) => {
                 if self.sender.gives_up() {
-                    self.stage = Stage::Over(End::TimedOut);
+                    self.fail(End::TimedOut);
                 } else {
                     self.send_with(|sender, send| sender.start_again(now, send), send);
                 }
@@ -416,6 +486,15 @@ impl Connection {
             self.acknowledge(send);
         }
         Read::Data(len)
+    }
+
+    /// RFC 2525, 2.17: a peer must hear that what it sent was never read.
+    pub fn close(&mut self, how: Close, now: u64, send: &mut impl FnMut(&Segment)) {
+        if (how == Close::AtOnce || self.unread() > 0) && self.is_open() {
+            return self.reset(send);
+        }
+        self.stop_reading();
+        self.close_after_sending(now, send);
     }
 
     pub fn close_after_sending(&mut self, now: u64, send: &mut impl FnMut(&Segment)) {

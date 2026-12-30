@@ -486,9 +486,9 @@ pub fn write_at(number: c_int, data: &[u8], offset: c_long) -> Outcome {
     on_file(number, |file| file.write_at(process, offset, data)).ok_or(Refusal::Failed)?
 }
 
-pub fn send_file(to: c_int, from: c_int, offset: Option<&mut u64>, most: usize) -> Option<c_long> {
+pub fn send_file(to: c_int, from: c_int, offset: Option<&mut u64>, most: usize) -> Option<Outcome> {
     let process = Process::current().filter(|_| own(from).is_some() && own(to).is_some())?;
-    Some(code(transfer::copy(process, to, from, offset, most)))
+    Some(transfer::copy(process, to, from, offset, most))
 }
 
 pub fn new_pipe(flags: c_int) -> Option<[c_int; 2]> {

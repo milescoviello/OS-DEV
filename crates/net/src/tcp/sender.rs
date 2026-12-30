@@ -2,7 +2,7 @@ use alloc::collections::VecDeque;
 
 use super::{Flags, LARGEST_PART, Ranges, Segment, Sequence, copy_out};
 
-const ROOM: usize = 256 * 1024;
+pub const ROOM: usize = 256 * 1024;
 const FIRST_WINDOW: usize = 10 * LARGEST_PART;
 const FIRST_TIMEOUT_MS: u64 = 1000;
 const TIMEOUTS_MS: core::ops::RangeInclusive<u64> = 200..=5000;
@@ -30,6 +30,7 @@ pub struct Sender {
     next: Sequence,
     sent_end: Sequence,
     from_first_on: VecDeque<u8>,
+    most_kept: usize,
     finish: Finish,
     window: usize,
     congestion: usize,
@@ -53,6 +54,7 @@ impl Sender {
             next: first,
             sent_end: first,
             from_first_on: VecDeque::new(),
+            most_kept: ROOM,
             finish: Finish::No,
             window,
             congestion: FIRST_WINDOW,
@@ -79,7 +81,11 @@ impl Sender {
     }
 
     pub fn room(&self) -> usize {
-        ROOM - self.from_first_on.len()
+        self.most_kept.saturating_sub(self.from_first_on.len())
+    }
+
+    pub fn limit(&mut self, bytes: usize) {
+        self.most_kept = bytes.min(ROOM);
     }
 
     pub fn has_finished(&self) -> bool {

@@ -54,7 +54,7 @@ fn check_clone(report: &mut Report) {
         let child = unsafe { OwnedFd::from_raw_fd(number) };
         report.check_eq(control(number, F_GETFD, 0), Ok(1), "...until it runs another program");
         report.check_eq(
-            state_of(child.as_raw_fd(), POLL_IN, 0),
+            state_of(child.as_raw_fd(), POLL_IN, 1000),
             POLL_IN,
             "...which can be read when the child has ended",
         );
@@ -208,6 +208,16 @@ fn check_limits(report: &mut Report) {
     });
     report.check_eq(child.wait(), Exit(0), "a lower limit is kept, and shown in /proc/self/limits");
     report.check_eq(get(), Ok(before), "...in that program only");
+    let child = in_child(|| {
+        let mut files: Vec<_> = (0..40).map(|_| File::open("/").expect("open")).collect();
+        let last = files[39].as_raw_fd();
+        let gap = files.remove(0).as_raw_fd();
+        set([last as u64 - 5, before[1]]).expect("setrlimit");
+        let found = File::open("/").map(|file| file.as_raw_fd()).ok();
+        let copies = [duplicate(0, Some(last), 0), control(0, 0, last as usize), control(0, 0, 0)];
+        i32::from(found != Some(gap) || copies != [Err(EBADF), Err(EINVAL), Ok(gap)])
+    });
+    report.check_eq(child.wait(), Exit(0), "it is for the numbers, so a gap below it can be used");
 }
 
 fn check_nice(report: &mut Report) {

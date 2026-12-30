@@ -2,8 +2,7 @@ use alloc::sync::Arc;
 use core::ffi::c_int;
 use core::sync::atomic::{AtomicBool, AtomicU64, Ordering::Relaxed};
 
-use net::tcp::Read;
-
+use super::file::Seek;
 use super::kinds::{Caller, FAILED, Kind, Outcome, Refusal, Step};
 use super::sockets;
 use super::{Open, get};
@@ -65,11 +64,7 @@ impl Slow {
                 len
             }),
             Self::Stream(socket) => streams::receive(socket, out, by.wait, by.limit_ms, stays),
-            Self::Accepted(stream) => match stream.take(out, by.ms(STREAM_WAIT_MS), stays) {
-                Read::Data(len) => Ok(len),
-                Read::End => Ok(0),
-                Read::Nothing => Err(Refusal::TryAgain),
-            },
+            Self::Accepted(stream) => streams::receive_on(stream, out, by.ms(STREAM_WAIT_MS), stays),
         }
     }
 
@@ -297,27 +292,40 @@ pub fn send_message(number: c_int, to: Option<&[u8]>, message: Message, waits: b
 }
 
 pub fn copy(process: Process, to: c_int, from: c_int, mut at: Option<&mut u64>, most: usize) -> Outcome {
+    const FROM_HERE: c_int = 1;
     let mut part = [0; 4096];
+    let open = get(process, from).ok_or(Refusal::Failed)?;
+    let read_at = |at, part: &mut [u8]| match &open.kind {
+        Kind::File(file) => file.read_at(at, part),
+        Kind::Memory(file) => Some(file.file().read(at, part)),
+        _ => None,
+    };
     let mut total = 0;
     while total < most {
         let part = &mut part[..(most - total).min(4096)];
-        let len = match &mut at {
-            Some(at) => {
-                let open = get(process, from).ok_or(Refusal::Failed)?;
-                let Kind::File(file) = &open.kind else { return Err(Refusal::Failed) };
-                let len = file.read_at(**at, part).unwrap_or(0);
-                **at += len as u64;
-                len
-            }
-            None => read(from, part).unwrap_or(0),
+        let len = match &at {
+            Some(at) => read_at(**at, part).ok_or(Refusal::Failed),
+            None => read(from, part),
         };
-        if len == 0 {
-            break;
-        }
-        match write(to, &part[..len]) {
-            Ok(written) => total += written,
+        let len = match len {
+            Ok(len @ 1..) => len,
             Err(refusal) if total == 0 => return Err(refusal),
-            Err(_) => break,
+            _ => break,
+        };
+        let written = write(to, &part[..len]);
+        let moved = written.unwrap_or(0);
+        let too_far = moved as i64 - len as i64;
+        match (&mut at, &open.kind) {
+            (Some(at), _) => **at += moved as u64,
+            (None, Kind::File(file)) => _ = file.seek(too_far, FROM_HERE),
+            (None, Kind::Memory(file)) => _ = file.seek(too_far, FROM_HERE),
+            _ => {}
+        }
+        total += moved;
+        match written {
+            Err(refusal) if total == 0 => return Err(refusal),
+            Ok(moved) if moved == len => {}
+            _ => break,
         }
     }
     Ok(total)

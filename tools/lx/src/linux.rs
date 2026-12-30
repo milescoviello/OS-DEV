@@ -44,6 +44,7 @@ unsafe extern "C" {
     fn mprotect(at: *mut c_void, len: usize, protection: c_int) -> c_int;
     fn madvise(at: *mut c_void, len: usize, advice: c_int) -> c_int;
     fn msync(at: *mut c_void, len: usize, flags: c_int) -> c_int;
+    fn mremap(start: *mut c_void, old: usize, new: usize, flags: c_int, ...) -> *mut c_void;
     fn memfd_create(name: *const c_char, flags: u32) -> c_int;
     pub fn fcntl(file: c_int, command: c_int, argument: usize) -> c_int;
     fn fork() -> c_int;
@@ -154,9 +155,24 @@ impl Map {
     }
 
     pub fn sync(&self) -> Result<i32, i32> {
-        const SYNC: i32 = 4;
-        // SAFETY: the mapping is alive.
-        result(unsafe { msync(self.start.cast(), self.len, SYNC) })
+        const NOW: i32 = 4;
+        self.sync_part(0, self.len, NOW)
+    }
+
+    pub fn sync_part(&self, offset: usize, len: usize, how: i32) -> Result<i32, i32> {
+        // SAFETY: it only writes to the file.
+        result(unsafe { msync(self.start.wrapping_add(offset).cast(), len, how) })
+    }
+
+    pub fn resize(self, len: usize) -> Result<Self, i32> {
+        const MAY_MOVE: i32 = 1;
+        // SAFETY: the mapping belongs to nobody else, and its old place is not used again.
+        let start = unsafe { mremap(self.start.cast(), self.len, len, MAY_MOVE) };
+        if start.addr() == usize::MAX {
+            return Err(last_error());
+        }
+        self.forget();
+        Ok(Self { start: start.cast(), len })
     }
 
     pub fn cut(&self, offset: usize, len: usize) -> Result<i32, i32> {

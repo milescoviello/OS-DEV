@@ -1,14 +1,14 @@
 use alloc::vec::Vec;
 
 use net::Address;
-use net::tcp::{End, Read};
+use net::tcp::{Close, End, Read, Rooms};
 
 use super::neighbours::route_to;
 use super::{
     ABANDONED_MS, Entry, Network, Place, Wire, copy, is_called_away, overlap, server, takes_in, wait, wait_unless,
     with, zeroed,
 };
-use crate::descriptors::{HUNG_UP, PEER_WRITES_NO_MORE};
+use crate::descriptors::{HAS_FAILED, HUNG_UP, PEER_WRITES_NO_MORE};
 use crate::wait::Wait;
 
 const CONNECT_MS: u64 = 6000;
@@ -25,6 +25,7 @@ pub enum Failure {
     TimedOut,
     NoRoom,
     PortIsUsed,
+    Reset,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -202,6 +203,14 @@ impl Stream {
         Some(done)
     }
 
+    pub fn limit(self, rooms: Rooms) {
+        with(|network, _| {
+            if let Some((entry, _)) = network.entry(self) {
+                entry.connection.limit(rooms);
+            }
+        });
+    }
+
     pub fn shut_down(self, ends: Ends) {
         with(|network, now| {
             let Some((Entry { route, connection, .. }, wire)) = network.entry(self) else { return };
@@ -215,9 +224,13 @@ impl Stream {
     }
 
     pub fn close(self) {
+        self.close_as(Close::AfterSending);
+    }
+
+    pub fn close_as(self, how: Close) {
         with(|network, now| {
             let Some((Entry { route, connection, ends_at, is_closed, .. }, wire)) = network.entry(self) else { return };
-            connection.close_after_sending(now, &mut |segment| wire.send_segment(route, segment));
+            connection.close(how, now, &mut |segment| wire.send_segment(route, segment));
             (*ends_at, *is_closed) = (Some(now + ABANDONED_MS), true);
         });
     }
@@ -238,10 +251,20 @@ impl Stream {
     }
 
     pub fn ended(self) -> u32 {
-        self.ask(HUNG_UP | PEER_WRITES_NO_MORE, |Entry { connection, .. }| match connection.has_peer_ended_and_own() {
-            [true, true] => HUNG_UP | PEER_WRITES_NO_MORE,
-            [true, false] => PEER_WRITES_NO_MORE,
-            _ => 0,
+        self.ask(HUNG_UP | PEER_WRITES_NO_MORE, |Entry { connection, .. }| {
+            let ends = match connection.has_peer_ended_and_own() {
+                [true, true] => HUNG_UP | PEER_WRITES_NO_MORE,
+                [true, false] => PEER_WRITES_NO_MORE,
+                _ => 0,
+            };
+            ends | if connection.has_untold_failure() { HAS_FAILED } else { 0 }
+        })
+    }
+
+    pub fn take_failure(self) -> Option<Failure> {
+        with(|network, _| match network.entry(self)?.0.connection.take_failure()? {
+            End::TimedOut => Some(Failure::TimedOut),
+            _ => Some(Failure::Reset),
         })
     }
 

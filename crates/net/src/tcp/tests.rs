@@ -314,3 +314,61 @@ fn who_talks_to_no_connection_hears_it_and_believes_it() {
     connection.receive(&answers[0], 0, &mut |_| {});
     assert_eq!(connection.end(), Some(End::Reset));
 }
+
+fn data(sequence: u32) -> Segment<'static> {
+    Segment { sequence: Sequence(sequence), data: b"data", ..answer(100, Flags(Flags::ACK), 4000) }
+}
+
+#[test]
+fn who_closes_without_having_read_everything_resets() {
+    const RESET: Flags = Flags(Flags::RST | Flags::ACK);
+    let (mut connection, mut sent) = open();
+    let mut send = |segment: &Segment| sent.push((segment.sequence, segment.flags, segment.data.len()));
+    connection.receive(&data(500), 0, &mut |_| {});
+    connection.close(Close::AfterSending, 0, &mut send);
+    assert_eq!((connection.end(), &sent[..]), (Some(End::Finished), &[(Sequence(100), RESET, 0)][..]));
+
+    let (mut connection, mut sent) = open();
+    let mut send = |segment: &Segment| sent.push((segment.sequence, segment.flags, segment.data.len()));
+    connection.receive(&data(500), 0, &mut |_| {});
+    connection.read(&mut [0; 9], &mut |_| {});
+    connection.close(Close::AfterSending, 0, &mut send);
+    connection.receive(&data(500), 0, &mut |_| {});
+    assert_eq!(connection.end(), None);
+    connection.receive(&data(504), 0, &mut send);
+    assert_eq!(sent.iter().map(|(_, flags, _)| *flags).collect::<Vec<_>>(), [Flags(Flags::FIN | Flags::ACK), RESET]);
+
+    let (mut connection, mut sent) = open();
+    connection.write(&[1; 9000], 0, &mut |_| {});
+    connection.close(Close::AtOnce, 0, &mut |segment| sent.push((segment.sequence, segment.flags, segment.data.len())));
+    assert_eq!((connection.end(), &sent[..]), (Some(End::Finished), &[(Sequence(4100), RESET, 0)][..]));
+}
+
+#[test]
+fn a_reset_is_told_once_unless_the_peer_was_done() {
+    let reset = |sequence| Segment { sequence: Sequence(sequence), ..answer(100, Flags(Flags::RST), 0) };
+    let (mut connection, _) = open();
+    connection.receive(&data(500), 0, &mut |_| {});
+    connection.receive(&reset(504), 0, &mut |_| {});
+    assert!(connection.has_untold_failure() && connection.read(&mut [0; 9], &mut |_| {}) == Read::Data(4));
+    assert_eq!([connection.take_failure(), connection.take_failure()], [Some(End::Reset), None]);
+
+    let (mut connection, _) = open();
+    connection.receive(&answer(100, Flags(Flags::FIN | Flags::ACK), 4000), 0, &mut |_| {});
+    connection.receive(&reset(501), 0, &mut |_| {});
+    assert_eq!((connection.end(), connection.take_failure()), (Some(End::Reset), None));
+}
+
+#[test]
+fn a_connection_keeps_no_more_than_it_is_told_to() {
+    const SMALL: Rooms = Rooms { to_send: Some(3000), to_receive: Some(4096) };
+    let (mut connection, mut sent) = (open().0, Vec::new());
+    connection.limit(SMALL);
+    assert_eq!(connection.write(&[1; 9000], 0, &mut |segment| sent.push(segment.data.len())), 3000);
+    assert_eq!((connection.room_to_write(), sent), (0, std::vec![LARGEST_PART, LARGEST_PART, 200]));
+    let promised = connection.receiver.window();
+    connection.receive(&data(500), 0, &mut |_| {});
+    assert_eq!(connection.receiver.window(), promised - 4);
+    connection.read(&mut [0; 9], &mut |_| {});
+    assert_eq!(connection.receiver.window(), promised - 4);
+}

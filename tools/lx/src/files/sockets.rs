@@ -67,6 +67,15 @@ struct Files {
     numbers: [RawFd; MOST_FILES],
 }
 
+#[repr(C)]
+struct OneFile {
+    len: usize,
+    level: c_int,
+    kind: c_int,
+    number: RawFd,
+    _rest: c_int,
+}
+
 const HEADER: usize = 16;
 
 unsafe extern "C" {
@@ -106,6 +115,12 @@ pub fn bind(socket: &impl AsRawFd, at: SocketAddr) -> Result<i32, i32> {
     result(unsafe { ask_bind(socket.as_raw_fd(), &at.into(), size_of::<Address>() as u32) })
 }
 
+pub fn bind_to_any_name(socket: &impl AsRawFd) -> Result<i32, i32> {
+    let only_the_family = Address { family: UNIX as u16, port: [0; 2], number: [0; 4], rest: [0; 8] };
+    // SAFETY: the kernel only reads the first two bytes.
+    result(unsafe { ask_bind(socket.as_raw_fd(), &only_the_family, 2) })
+}
+
 pub const GENERAL: c_int = 1;
 pub const REUSE_ADDRESS: c_int = 2;
 const ERROR: c_int = 4;
@@ -121,6 +136,12 @@ pub fn option(socket: &impl AsRawFd, level: c_int, option: c_int) -> Result<i32,
 pub fn set_option(socket: &impl AsRawFd, level: c_int, option: c_int, value: i32) -> Result<i32, i32> {
     // SAFETY: the kernel reads four bytes.
     result(unsafe { setsockopt(socket.as_raw_fd(), level, option, (&raw const value).cast(), 4) })
+}
+
+pub fn set_linger(socket: &impl AsRawFd, on_and_seconds: [i32; 2]) -> Result<i32, i32> {
+    const LINGER: c_int = 13;
+    // SAFETY: the kernel reads eight bytes.
+    result(unsafe { setsockopt(socket.as_raw_fd(), GENERAL, LINGER, on_and_seconds.as_ptr().cast(), 8) })
 }
 
 pub fn error_of(socket: &OwnedFd) -> i32 {
@@ -207,6 +228,20 @@ fn send_with(socket: &impl AsRawFd, bytes: &[u8], file: Option<BorrowedFd>, flag
         files,
         flags,
     )
+}
+
+pub fn send_two_files(socket: &impl AsRawFd, files: [BorrowedFd; 2]) -> Result<usize, i32> {
+    const RIGHTS: c_int = 1;
+    let mut control =
+        files.map(|file| OneFile { len: HEADER + 4, level: GENERAL, kind: RIGHTS, number: file.as_raw_fd(), _rest: 0 });
+    let mut parts = [Part { start: c"two".as_ptr().cast_mut().cast(), len: 3 }];
+    let message = Message {
+        control: control.as_mut_ptr().cast(),
+        control_len: size_of_val(&control),
+        ..message(&mut parts, None)
+    };
+    // SAFETY: the kernel only reads.
+    usize::try_from(unsafe { sendmsg(socket.as_raw_fd(), &message, 0) }).map_err(|_| last_error())
 }
 
 pub struct Found {

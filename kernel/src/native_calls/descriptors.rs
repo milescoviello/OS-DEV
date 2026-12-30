@@ -256,7 +256,7 @@ fn control(a: &Arguments) -> Option<i64> {
 
 fn send_file(a: &Arguments) -> Option<i64> {
     let mut offset = if a.has(2) { Some(a.read::<u64>(2)?) } else { None };
-    let sent = own::send_file(a.int(0), a.int(1), offset.as_mut(), a.len(3))?;
+    let sent = code(own::send_file(a.int(0), a.int(1), offset.as_mut(), a.len(3))?);
     if let Some(offset) = offset {
         a.write(2, offset)?;
     }

@@ -274,11 +274,11 @@ fn receive_message(a: &Arguments, room: usize) -> Result<usize, Errno> {
 
 fn send(a: &Arguments) -> Result<usize, Errno> {
     let len = length(a, 2)?;
-    state(a.int(0))?;
+    let is_connection = matches!(state(a.int(0))?, State::Stream { .. } | State::Accepted { .. });
     if own::mailbox(a.int(0)).is_some() {
         return send_message(a, len);
     }
-    if !a.has(4) {
+    if is_connection || !a.has(4) {
         return user::take_in_parts(a.word(1), len, |data, _| write_some(a.int(0), data, !a.flag(3, JUST_TRIES)));
     }
     if is_netlink(a.int(0)) {

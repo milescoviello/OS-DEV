@@ -116,25 +116,38 @@ fn gather(header: &Header, most: usize, is_datagram: bool) -> Result<Vec<u8>, Er
 }
 
 fn files_to_send(header: &Header) -> Result<Vec<c_int>, Errno> {
-    let mut control = [0; 2];
-    let has_control = header.control != 0
-        && header.control_len >= CONTROL_HEADER
-        && user::is_range_ready(header.control, header.control_len)
-        && user::read_words(header.control, &mut control);
-    let [control_len, kind] = control;
-    if !has_control || kind != FILES || !(CONTROL_HEADER..=header.control_len).contains(&control_len) {
-        return Ok(Vec::new());
+    const PLACE: u64 = size_of::<u64>() as u64;
+    let mut numbers = Vec::new();
+    if header.control == 0 || header.control_len < CONTROL_HEADER {
+        return Ok(numbers);
     }
-    let count = ((control_len - CONTROL_HEADER) / size_of::<c_int>() as u64) as usize;
-    if count > MOST_FILES {
+    user::is_range_ready(header.control, header.control_len).then_some(()).ok_or(EFAULT)?;
+    let mut at = 0;
+    while header.control_len.saturating_sub(at) >= CONTROL_HEADER {
+        let mut control = [0; 2];
+        user::read_words(header.control + at, &mut control).then_some(()).ok_or(EFAULT)?;
+        let [len, kind] = control;
+        if !(CONTROL_HEADER..=header.control_len - at).contains(&len) {
+            return Err(EINVAL);
+        }
+        if kind == FILES {
+            add_files(&mut numbers, header.control + at + CONTROL_HEADER, len - CONTROL_HEADER)?;
+        }
+        at += len.next_multiple_of(PLACE);
+    }
+    Ok(numbers)
+}
+
+fn add_files(numbers: &mut Vec<c_int>, start: u64, len: u64) -> Result<(), Errno> {
+    let count = (len / size_of::<c_int>() as u64) as usize;
+    if numbers.len() + count > MOST_FILES {
         return Err(EINVAL);
     }
     let mut files = [[0; 4]; MOST_FILES];
-    user::read(header.control + CONTROL_HEADER, files[..count].as_flattened_mut()).then_some(()).ok_or(EFAULT)?;
-    let mut numbers = Vec::new();
-    numbers.try_reserve_exact(count).map_err(|_| ENOMEM)?;
+    user::read(start, files[..count].as_flattened_mut()).then_some(()).ok_or(EFAULT)?;
+    numbers.try_reserve(count).map_err(|_| ENOMEM)?;
     numbers.extend(files[..count].iter().map(|&file| c_int::from_le_bytes(file)));
-    Ok(numbers)
+    Ok(())
 }
 
 fn send_files(number: c_int, header: &Header, len: usize, waits: bool) -> Result<(), Errno> {
@@ -183,14 +196,14 @@ fn send_one(number: c_int, header: &Header, flags: u64) -> Result<usize, Errno> 
     if own::mailbox(number).is_some() {
         return send_message(number, header, waits);
     }
-    let is_datagram = has_datagrams(number) || header.name != 0 && header.name_len >= ADDRESS_LEAST;
+    let is_datagram = has_datagrams(number);
     let most = if is_datagram { transfer::LARGEST_DATAGRAM } else { LARGEST };
     let data = gather(header, most, is_datagram)?;
     send_files(number, header, data.len(), waits)?;
     match header.receiver() {
         _ if is_netlink(number) => write_some(number, &data, waits),
-        Some(to) => send_to(number, to, &data),
-        None => write_some(number, &data, waits),
+        Some(to) if is_datagram => send_to(number, to, &data),
+        _ => write_some(number, &data, waits),
     }
 }
 

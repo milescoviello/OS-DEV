@@ -62,6 +62,19 @@ fn done(result: i32) -> Result<(), Errno> {
     if result < 0 { Err(EINVAL) } else { Ok(()) }
 }
 
+/// Libraries that print a backtrace ask this whether an address is mapped.
+fn write_back(a: &Arguments) -> Result<(), Errno> {
+    const SOON: u64 = 1;
+    const FORGETS_COPIES: u64 = 2;
+    const NOW: u64 = 4;
+    let (start, how) = (a.word(0), a.word(2));
+    let is_known = how & !(SOON | FORGETS_COPIES | NOW) == 0 && how & (SOON | NOW) != SOON | NOW;
+    if !is_known || !start.is_multiple_of(PAGE) {
+        return Err(EINVAL);
+    }
+    if mappings::msync(start, a.word(1)) < 0 { Err(ENOMEM) } else { Ok(()) }
+}
+
 fn resize(a: &Arguments) -> Result<u64, Errno> {
     Some(mappings::mremap(a.word(0), a.word(1), a.word(2), a.int(3))).filter(|&start| start != u64::MAX).ok_or(ENOMEM)
 }
@@ -132,6 +145,6 @@ calls! {
     munmap 11 |a| => done(mappings::munmap(a.word(0), a.word(1)))?;
     brk 12 |a| => heap::move_end(a.process()?, a.word(0));
     mremap 25 |a| => resize(a)?;
-    msync 26 |a| => done(mappings::msync(a.word(0), a.word(1)))?;
+    msync 26 |a| => write_back(a)?;
     madvise 28 |a| => done(mappings::madvise(a.word(0), a.word(1), a.int(2)))?;
 }
