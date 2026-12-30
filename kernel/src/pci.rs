@@ -209,6 +209,30 @@ impl Device {
         self.capabilities(wanted).next()
     }
 
+    /// A device in the state D3 has no power for most of itself, and forgets what the firmware and the kernel set up.
+    pub fn switch_off_and_on(self) {
+        const POWER_MANAGEMENT: u8 = 0x01;
+        const MESSAGES: u8 = 0x05;
+        const POWER_CONTROL: u8 = 4;
+        const OFF: u32 = 3;
+        const WAS_WOKEN: u32 = 1 << 15;
+        const WAIT_MS: u64 = 20;
+        let Some(power) = self.capability(POWER_MANAGEMENT).map(|at| at + POWER_CONTROL) else { return };
+        let of_messages = self.capability(MESSAGES).into_iter().flat_map(|at| (at..at + 16).step_by(4).rev());
+        let kept = (BARS..=INTERRUPT_LINE).step_by(4).chain(of_messages).chain([COMMAND]);
+        let kept = kept.map(|register| (register, self.read(register)));
+        let mut before = [None; 32];
+        before.iter_mut().zip(kept).for_each(|(place, register)| *place = Some(register));
+        let control = self.read(power) & !(OFF | WAS_WOKEN);
+        for state in [OFF, 0] {
+            self.write(power, control | state);
+            task::sleep_ms(WAIT_MS);
+        }
+        for (register, value) in before.into_iter().flatten() {
+            self.write(register, if register == COMMAND { value & 0xFFFF } else { value });
+        }
+    }
+
     pub fn capabilities(self, wanted: u8) -> impl Iterator<Item = u8> {
         let has_any = self.read_part(STATUS) as u16 & HAS_CAPABILITIES != 0;
         let first = has_any.then(|| self.read(CAPABILITIES) as u8 & !3);

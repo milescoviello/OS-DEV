@@ -7,7 +7,7 @@ wifi --scan     looks for networks again
 wifi --leave    ends the connection and forgets the network
 wifi --known    connects to the network from the last time
 """
-import getpass, hashlib, os, sys, time
+import getpass, hashlib, math, os, sys, time
 
 DEVICE, KNOWN = '/proc/wifi', '/etc/osdev/wifi.conf'
 
@@ -78,7 +78,8 @@ def main():
             if os.path.exists(KNOWN):
                 os.remove(KNOWN)
         case ['--known']:
-            if os.path.exists(KNOWN) and wait(lambda text: text.startswith('is not connected'), 30):
+            if os.path.exists(KNOWN):
+                wait(lambda text: text.startswith('is not connected'), math.inf)
                 with open(KNOWN) as known:
                     connect(*known.read().split('\n')[:2])
         case [name] if not name.startswith('-'):
