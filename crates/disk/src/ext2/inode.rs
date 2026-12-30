@@ -19,6 +19,9 @@ pub(super) const FILE: u16 = 0x8000;
 pub(super) const PIPE: u16 = 0x1000;
 pub(super) const SYMLINK: u16 = 0xA000;
 pub(super) const SOCKET: u16 = 0xC000;
+pub(super) const DEVICE: u16 = 0x2000;
+pub(super) const DISK: u16 = 0x6000;
+const NEW_NUMBER: usize = MAP + 4;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
 pub struct InodeNumber(pub(super) NonZero<u32>);
@@ -118,6 +121,42 @@ impl Inode {
 
     pub fn is_pipe(&self) -> bool {
         self.mode() & KIND == PIPE
+    }
+
+    pub fn is_disk(&self) -> bool {
+        self.mode() & KIND == DISK
+    }
+
+    pub fn is_device(&self) -> bool {
+        self.mode() & KIND == DEVICE
+    }
+
+    pub(super) fn check_is_file(&self) -> Result<()> {
+        match self.mode() & KIND {
+            FILE => Ok(()),
+            DIRECTORY => Err(Error::IsDirectory),
+            _ => Err(Error::Unsupported),
+        }
+    }
+
+    pub(super) fn has_map(&self) -> bool {
+        matches!(self.mode() & KIND, FILE | DIRECTORY | SYMLINK)
+    }
+
+    /// Linux writes the number in the first place when both parts fit into a byte, and in the second one otherwise.
+    pub fn major_and_minor(&self) -> Option<[u32; 2]> {
+        (self.is_device() || self.is_disk()).then(|| match (self.u32_at(MAP), self.u32_at(NEW_NUMBER)) {
+            (0, new) => [new >> 8 & 0xFFF, new & 0xFF | new >> 12 & 0xF_FF00],
+            (old, _) => [old >> 8 & 0xFF, old & 0xFF],
+        })
+    }
+
+    pub(super) fn set_major_and_minor(&mut self, [major, minor]: [u32; 2]) {
+        if major < 256 && minor < 256 {
+            self.put(MAP, major << 8 | minor);
+        } else {
+            self.put(NEW_NUMBER, (minor & 0xFF) | (major & 0xFFF) << 8 | (minor & 0xF_FF00) << 12);
+        }
     }
 
     pub fn user(&self) -> u32 {

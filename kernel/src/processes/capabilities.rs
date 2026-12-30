@@ -22,6 +22,7 @@ pub enum Capability {
     Prefer = 23,
     RaiseLimits = 24,
     SetClock = 25,
+    MakeDevices = 27,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]

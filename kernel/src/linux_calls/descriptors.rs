@@ -8,11 +8,13 @@ use super::status::Status;
 use super::{Arguments, calls};
 use crate::descriptors::programs::{self as open_files, Sort, State, set_ends_at_exec, set_waits, sort};
 use crate::descriptors::{Refusal, transfer};
-use crate::files::{self, watch};
+use crate::files::{self, Path, watch};
 use crate::ipc::file_lock::{self, Owner, Place, READ_RANGE, Range, UNLOCK_RANGE, WRITE_RANGE};
 use crate::ipc::pipe::{self, NotResized};
 use crate::lock::with_interrupts;
+use crate::processes::Process;
 use crate::processes::limits::{self, Limit};
+use crate::signals::{self, FILE_TOO_LARGE};
 use crate::{storage, user};
 use abi::{EFD_CLOEXEC, EFD_NONBLOCK, EFD_SEMAPHORE, flock};
 
@@ -227,6 +229,7 @@ fn resize(a: &Arguments) -> Result<(), Errno> {
         return Err(EINVAL);
     }
     open_files::may_write(a.int(0)).then_some(()).ok_or(EINVAL)?;
+    check_growth(a.process()?, Status::of_open(a.int(0))?.size(), a.word(1))?;
     open_files::resize(a.int(0), a.signed(1)).ok_or(EFBIG)
 }
 
@@ -457,14 +460,24 @@ fn new_memory_file(a: &Arguments) -> Result<c_int, Errno> {
 }
 
 /// Blocks belong to a file only once something is in them, so each hole gets zeros.
-fn fill_holes(number: c_int, start: i64, end: i64) -> Result<(), Errno> {
-    const ZEROS: &[u8] = &[0; 4096];
+fn check_growth(process: Process, before: u64, size: u64) -> Result<(), Errno> {
+    if size > before && size > limits::get(process, Limit::FileSize) {
+        signals::send_or_end(process, FILE_TOO_LARGE);
+        return Err(EFBIG);
+    }
+    Ok(())
+}
+
+fn fill_holes(process: Process, path: &Path, start: i64, end: i64) -> Result<(), Errno> {
+    const AT_ONCE: usize = 256 << 10;
     const TO_DATA: c_int = 3;
     const TO_HOLE: c_int = 4;
-    let path = open_files::path_of(number).ok_or(EBADF)?;
-    let size = crate::files::status(path.bytes(), true).map_err(|_| EBADF)?.0.size.cast_signed();
+    let mut zeros = Vec::new();
+    zeros.try_reserve_exact(AT_ONCE).map_err(|_| ENOMEM)?;
+    zeros.resize(AT_ONCE, 0_u8);
+    let size = files::status(path.bytes(), true).map_err(|_| EBADF)?.0.size.cast_signed();
     let next = |from: i64, kind| {
-        let found = crate::files::seek(path.bytes(), from.cast_unsigned(), kind == TO_HOLE);
+        let found = files::seek(path.bytes(), from.cast_unsigned(), kind == TO_HOLE);
         found.map_or(size.max(from), u64::cast_signed)
     };
     let mut at = start;
@@ -473,8 +486,11 @@ fn fill_holes(number: c_int, start: i64, end: i64) -> Result<(), Errno> {
         let hole_end = if hole < size { next(hole, TO_DATA) } else { end };
         at = hole;
         while at < hole_end.min(end) {
-            let len = (hole_end.min(end) - at).min(ZEROS.len() as i64) as usize;
-            at += open_files::write_at(number, &ZEROS[..len], at)? as i64;
+            if process.is_killed() {
+                return Err(EINTR);
+            }
+            let len = (hole_end.min(end) - at).min(AT_ONCE as i64) as usize;
+            at += files::write_at(path.bytes(), at.cast_unsigned(), &zeros[..len])? as i64;
         }
         if hole >= size {
             break;
@@ -492,8 +508,7 @@ fn make_room(a: &Arguments) -> Result<(), Errno> {
     if offset < 0 || len <= 0 {
         return Err(EINVAL);
     }
-    let may_write = open_files::access(number).is_some_and(|access| access.may_write);
-    may_write.then_some(()).ok_or(EBADF)?;
+    let access = open_files::access(number).filter(|access| access.may_write).ok_or(EBADF)?;
     let end = offset.checked_add(len).filter(|&end| end <= LARGEST).ok_or(EFBIG)?;
     let size = match sort {
         Sort::File | Sort::Memory => Status::of_open(number)?.size(),
@@ -501,6 +516,7 @@ fn make_room(a: &Arguments) -> Result<(), Errno> {
         _ => return Err(ENODEV),
     };
     let is_inside = end.cast_unsigned() <= size;
+    check_growth(a.process()?, size, end.cast_unsigned())?;
     match sort {
         Sort::File if way == KEEPS_SIZE | MAKES_HOLE => {
             let path = open_files::path_of(number).ok_or(EBADF)?;
@@ -512,7 +528,8 @@ fn make_room(a: &Arguments) -> Result<(), Errno> {
             let space = files::space(path.bytes()).ok_or(EOPNOTSUPP)?;
             let free = u64::from(space.free_blocks) * space.block_size as u64;
             (end.cast_unsigned().saturating_sub(size) <= free).then_some(()).ok_or(ENOSPC)?;
-            fill_holes(number, offset, end)
+            fill_holes(a.process()?, &path, offset, end)?;
+            if access.is_flushed && !storage::flush_all() { Err(EIO) } else { Ok(()) }
         }
         Sort::Memory if way == 0 || way == KEEPS_SIZE && is_inside => {
             let has_room = is_inside || open_files::resize(number, end).is_some();

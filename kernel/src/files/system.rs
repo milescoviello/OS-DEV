@@ -16,6 +16,7 @@ use alloc::borrow::Cow;
 use alloc::format;
 use alloc::string::{String, ToString};
 use core::fmt::{self, Write};
+use core::iter;
 
 use process::Process;
 use window::Window;
@@ -26,7 +27,7 @@ use crate::signals;
 use crate::start::{next, trial};
 
 use super::records::{BLOCKS, DEVICE, FILE, LINK};
-use super::volumes::device_number;
+use super::volumes::{device_number, major_and_minor};
 use super::{Entry, Error, FileSystem, Kind, Path, Result, Status, binds, shared_pages};
 use crate::audio;
 use crate::camera;
@@ -322,6 +323,27 @@ fn find(path: &[u8]) -> Option<Node<'_>> {
         tree::Kind::Setting => Node::Tree { path, is_setting: true },
         tree::Kind::Link(target) => Node::Link(Cow::Owned(target.into_bytes())),
     })
+}
+
+pub fn name_of_device(is_disk: bool, number: u64) -> Option<Path> {
+    const PROGRAM_SIDES: u32 = 136;
+    let [major, minor] = major_and_minor(number);
+    if is_disk {
+        let images = loops::NAMES.iter().map(|name| name.to_string_lossy().into_owned());
+        let parts =
+            |disk: storage::names::Named| iter::once(disk.name).chain(disk.parts.into_iter().map(|part| part.name));
+        let mut all = storage::names::all().into_iter().flat_map(parts).chain(images);
+        let name =
+            all.find(|name| blocks::find(name.as_bytes()).is_some_and(|region| region.number == (major, minor)))?;
+        return Path::new(&[b"/dev/", name.as_bytes()]).ok();
+    }
+    if major == PROGRAM_SIDES {
+        return Path::new(&[b"/dev/pts/", format!("{minor}").as_bytes()]).ok();
+    }
+    let others =
+        [&b"dri/renderD128"[..], b"dsp", b"kvm", b"video0", b"snd/controlC0", b"snd/pcmC0D0p", b"snd/pcmC0D0c"];
+    let mut all = DEVICES.into_iter().chain(others);
+    Path::new(&[b"/dev/", all.find(|name| hardware::device_number(name) == Some(number))?]).ok()
 }
 
 fn print_clipboard(out: &mut Window) -> fmt::Result {

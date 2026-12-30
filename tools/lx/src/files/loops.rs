@@ -3,7 +3,7 @@ use std::io::{Read, Write};
 use std::os::fd::AsRawFd;
 use std::os::unix::fs::FileExt;
 
-use crate::linux::{EBUSY, EINVAL};
+use crate::linux::{EBUSY, EINVAL, ENXIO};
 use crate::report::Report;
 use crate::waits::raw_call;
 
@@ -14,7 +14,6 @@ const GET_INFO: usize = 0x4C05;
 const REPLACE: usize = 0x4C06;
 const LOOK_AGAIN: usize = 0x4C07;
 const SECTORS: usize = 0x1260;
-const ENXIO: i32 = 6;
 const WORDS: usize = 29;
 const OFFSET: usize = 3;
 const LIMIT: usize = 4;

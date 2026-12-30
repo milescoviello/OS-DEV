@@ -13,7 +13,7 @@ use super::{Arguments, calls};
 use crate::descriptors::programs::{self as open_files, Sort, set_ends_at_exec, set_waits};
 use crate::files::open_path::to_link_itself;
 use crate::files::{self, Path, Time, binds, directory, shared_pages, volumes};
-use crate::processes::capabilities::Capability::{ChangeRoot, IgnorePermissions};
+use crate::processes::capabilities::Capability::{ChangeRoot, IgnorePermissions, MakeDevices};
 use crate::processes::identity::{self, READ, RUN, WRITE};
 use crate::processes::trace::may_look_into;
 use crate::processes::{Process, enter_directory, names};
@@ -469,8 +469,9 @@ fn open_pipe(path: &Path, flags: u64) -> Result<c_int, Errno> {
     }
 }
 
-fn make_node(a: &Arguments, path: &Path, mode: u64) -> Result<(), Errno> {
+fn make_node(a: &Arguments, path: &Path, mode: u64, device: u64) -> Result<(), Errno> {
     const KIND: u64 = 0o170_000;
+    const DISK: u64 = 0o060_000;
     const USUAL: u64 = 0o644;
     if status(path, false).is_ok() {
         return Err(EEXIST);
@@ -480,7 +481,12 @@ fn make_node(a: &Arguments, path: &Path, mode: u64) -> Result<(), Errno> {
         0 | 0o100_000 => files::write(path.bytes(), &[]).map(|_| ()),
         0o010_000 => files::make_pipe(path.bytes()),
         0o140_000 => files::make_socket(path.bytes()),
-        _ => return Err(EPERM),
+        kind @ (0o020_000 | DISK) => {
+            check_can(a.process()?, MakeDevices)?;
+            files::make_device(path.bytes(), kind == DISK, volumes::major_and_minor(device))
+        }
+        0o040_000 => return Err(EPERM),
+        _ => return Err(EINVAL),
     };
     made.map_err(|error| why_not_made(path, error))?;
     permit_new(a.process()?, path, mode, USUAL);
@@ -575,6 +581,13 @@ fn open_as(a: &Arguments, directory: i32, name: &[u8], flags: u64, permissions: 
             },
             _ => itself,
         };
+        let device = found.and_then(|found| found.kind_and_number_of_device());
+        if let Some((is_disk, number)) = device.filter(|_| flags & ONLY_THE_PLACE == 0)
+            && !paths::is_made_by_the_kernel(&path)
+        {
+            let name = files::system::name_of_device(is_disk, number).ok_or(ENXIO)?;
+            return open_as(a, FROM_CURRENT_DIRECTORY, &name, flags, permissions);
+        }
         if flags & (WRITE_ONLY | READ_AND_WRITE) != 0 && shared_pages::is_running(path.bytes()) {
             return Err(ETXTBSY);
         }
@@ -670,8 +683,8 @@ calls! {
     mkdirat 258 |a| => make_directory(a.process()?, &a.path_at(0, 1)?, a.word(2))?;
     newfstatat 262 |a| => { a.can_write::<Stat>(2)?; a.write(2, status_at(a, 3)?.stat())? };
     unlinkat 263 |a| => unlink_at(a)?;
-    mknod 133 |a| => make_node(a, &a.path(0)?, a.word(1))?;
-    mknodat 259 |a| => make_node(a, &a.path_at(0, 1)?, a.word(2))?;
+    mknod 133 |a| => make_node(a, &a.path(0)?, a.word(1), a.word(2) as u32 as u64)?;
+    mknodat 259 |a| => make_node(a, &a.path_at(0, 1)?, a.word(2), a.word(3) as u32 as u64)?;
     renameat 264 |a| => rename(a.process()?, &a.path_at(0, 1)?, &a.path_at(2, 3)?, 0)?;
     linkat 265 |a| => {
         let is_open = a.flag(4, EMPTY_NAME) && a.text(1)?.is_empty();

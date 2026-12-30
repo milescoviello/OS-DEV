@@ -295,6 +295,33 @@ fn check_socket_of_another(report: &mut Report) {
     fs::remove_file(path).expect(path);
 }
 
+fn check_devices(report: &mut Report) {
+    const MAKE_NODE: i64 = 133;
+    const DEVICE: usize = 0o020_666;
+    const DISK: usize = 0o060_600;
+    const ZERO: usize = 1 << 8 | 5;
+    let make = |name: &str, mode, number| {
+        let path = CString::new(format!("{FOLDER}/{name}")).expect("a path");
+        raw_call(MAKE_NODE, [path.as_ptr().addr(), mode, number, 0])
+    };
+    if make("zero", DEVICE, ZERO) == Err(EPERM) {
+        return report.say("needs root, who can make device files");
+    }
+    let made = [make("zero", DEVICE, ZERO), make("large", DISK, 0x41_0310), make("none", DEVICE, 0xF_FFFF)];
+    report.check_eq(made, [Err(EEXIST), Ok(0), Ok(0)], "device files can be made");
+    let facts = |name: &str| fs::metadata(format!("{FOLDER}/{name}")).expect(name);
+    let found = ["zero", "large"].map(|name| (facts(name).mode() & 0o170_000, facts(name).rdev()));
+    report.check_eq(found, [(0o020_000, 0x105), (0o060_000, 0x41_0310)], "...and keep their numbers");
+    let mut zeros = [1; 4];
+    let is_read = File::open(format!("{FOLDER}/zero")).and_then(|mut zero| zero.read_exact(&mut zeros)).is_ok();
+    report.check(is_read && zeros == [0; 4], "...which lead to the device");
+    let nowhere = File::open(format!("{FOLDER}/none")).err().and_then(|error| error.raw_os_error());
+    report.check_eq(nowhere, Some(ENXIO), "...when there is one");
+    let refused = [make("folder", 0o040_755, 0), make("odd", 0o170_000, 0)];
+    report.check_eq(refused, [Err(EPERM), Err(EINVAL)], "other kinds are not made like that");
+    ["zero", "large", "none"].iter().for_each(|name| fs::remove_file(format!("{FOLDER}/{name}")).expect(name));
+}
+
 fn check_folder_behind_link(report: &mut Report) {
     let [folder, link] = ["real", "way-to-real"].map(|name| format!("{FOLDER}/{name}"));
     fs::create_dir_all(&folder).expect("mkdir");
@@ -384,6 +411,7 @@ pub fn check(report: &mut Report) {
     check_protection(report);
     check_vectors(report, &files);
     check_socket_of_another(report);
+    check_devices(report);
     check_folder_behind_link(report);
     check_moved_folder(report);
     check_permissions(report);

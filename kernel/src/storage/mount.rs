@@ -497,6 +497,10 @@ impl FileSystem for Mount {
         self.ext2()?.make_link(path, target)
     }
 
+    fn make_device(&self, path: &Path, is_disk: bool, number: [u32; 2]) -> Result<()> {
+        self.ext2()?.make_device(path, is_disk, number)
+    }
+
     fn make_socket(&self, path: &Path) -> Result<()> {
         self.ext2()?.make_socket(path)
     }

@@ -1,4 +1,5 @@
 use alloc::sync::Arc;
+use alloc::vec::Vec;
 use core::ffi::c_int;
 use core::sync::atomic::{AtomicBool, AtomicU64, Ordering::Relaxed};
 
@@ -293,7 +294,10 @@ pub fn send_message(number: c_int, to: Option<&[u8]>, message: Message, waits: b
 
 pub fn copy(process: Process, to: c_int, from: c_int, mut at: Option<&mut u64>, most: usize) -> Outcome {
     const FROM_HERE: c_int = 1;
-    let mut part = [0; 4096];
+    const PART: usize = 64 << 10;
+    let mut room = Vec::new();
+    room.try_reserve_exact(most.min(PART)).map_err(|_| Refusal::IsFull)?;
+    room.resize(most.min(PART), 0);
     let open = get(process, from).ok_or(Refusal::Failed)?;
     let read_at = |at, part: &mut [u8]| match &open.kind {
         Kind::File(file) => file.read_at(at, part),
@@ -301,8 +305,8 @@ pub fn copy(process: Process, to: c_int, from: c_int, mut at: Option<&mut u64>, 
         _ => None,
     };
     let mut total = 0;
-    while total < most {
-        let part = &mut part[..(most - total).min(4096)];
+    while total < most && !process.is_killed() {
+        let part = &mut room[..(most - total).min(PART)];
         let len = match &at {
             Some(at) => read_at(**at, part).ok_or(Refusal::Failed),
             None => read(from, part),

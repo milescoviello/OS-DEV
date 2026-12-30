@@ -212,6 +212,11 @@ fn change(rng: &mut Rng, volume: &Volume<impl Disk>, kind: usize, path: &str, co
         }
         _ => true,
     };
+    // In the C, directories had no attributes.
+    let could_have_some = || match volume.find(name)?.inode.is_directory() {
+        true => Err(Error::IsDirectory),
+        false => Ok(()),
+    };
     match kind {
         0..4 => {
             let limit = if rng.below(8) == 0 { 12 * volume.block_size as u32 } else { 3000 };
@@ -253,9 +258,14 @@ fn change(rng: &mut Rng, volume: &Volume<impl Disk>, kind: usize, path: &str, co
         18 | 19 => {
             let attribute = ATTRIBUTES[rng.below(4)];
             let len = rng.below(150);
+            could_have_some()?;
             volume.set_attribute(name, attribute, &content[..len]).map(|()| len as i64)
         }
-        _ => done(volume.remove_attribute(name, ATTRIBUTES[rng.below(4)])),
+        _ => {
+            let attribute = ATTRIBUTES[rng.below(4)];
+            could_have_some()?;
+            done(volume.remove_attribute(name, attribute))
+        }
     }
 }
 
@@ -432,6 +442,19 @@ fn full_groups_are_looked_at_only_once() {
 }
 
 /// Where the C carried on with what it could not read, an error may take the place of its answer.
+#[test]
+fn a_directory_can_have_attributes() {
+    let disk = small_disk(SMALL);
+    let volume = Volume::open(&disk, 0).unwrap();
+    volume.make_directory(b"sub", NOW).unwrap();
+    volume.set_attribute(b"sub", b"user.origin", b"here").unwrap();
+    volume.write_file(b"sub/file", b"text", NOW).unwrap();
+    let node = volume.find(b"sub").unwrap();
+    assert_eq!(volume.attribute(&node, b"user.origin", <[u8]>::to_vec), Ok(b"here".to_vec()));
+    volume.remove(b"sub/file", NOW).unwrap();
+    assert_eq!(volume.remove(b"sub", NOW), Ok(()));
+}
+
 #[test]
 fn a_path_ends_at_a_link_and_above_the_root() {
     let disk = small_disk(SMALL);

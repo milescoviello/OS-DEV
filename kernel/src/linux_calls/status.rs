@@ -226,6 +226,11 @@ impl Status {
         self.mode & KIND == REGULAR
     }
 
+    pub fn kind_and_number_of_device(&self) -> Option<(bool, u64)> {
+        let is_disk = self.mode & KIND == DISK_NODE;
+        (is_disk || self.mode & KIND == CHARACTERS).then_some((is_disk, self.device))
+    }
+
     pub fn is_pipe(&self) -> bool {
         self.mode & KIND == PIPE
     }
