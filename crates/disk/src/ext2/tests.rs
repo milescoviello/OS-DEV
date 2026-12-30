@@ -105,6 +105,26 @@ fn path(rng: &mut Rng) -> String {
     format!("{directory}{}", NAMES[rng.below(12)])
 }
 
+fn beyond_links(volume: &Volume<impl Disk>, path: &str, follows_last: bool) -> Vec<u8> {
+    const MOST_LINKS: usize = 40;
+    let mut path = path.as_bytes().to_vec();
+    for _ in 0..MOST_LINKS {
+        let Ok(Some(WayOut { end, target: Some(target) })) = volume.way_out(&path) else { break };
+        if end == path.len() && !follows_last {
+            break;
+        }
+        let rest = path.split_off(end);
+        let directory = path.iter().rposition(|&byte| byte == b'/').map_or(0, |slash| slash + 1);
+        path.truncate(if target.starts_with(b"/") { 0 } else { directory });
+        path.extend([target, rest].concat());
+    }
+    path
+}
+
+fn find(volume: &Volume<impl Disk>, path: &str) -> Result<Node> {
+    volume.find(&beyond_links(volume, path, true))
+}
+
 fn content() -> Vec<u8> {
     (0..600_000).map(|i| (i * 7 + (i >> 8) + 1) as u8).collect()
 }
@@ -124,7 +144,7 @@ fn show<T>(fold: &mut Fold, result: Result<T>, show: impl FnOnce(&mut Fold, T)) 
 
 fn show_file(fold: &mut Fold, volume: &Volume<impl Disk>, path: &str, offset: u64, room: usize) -> Option<Error> {
     let mut out = std::vec![0; room];
-    let result = volume.find(path.as_bytes()).and_then(|file| volume.read_file(&file, offset, &mut out));
+    let result = find(volume, path).and_then(|file| volume.read_file(&file, offset, &mut out));
     show(fold, result, |fold, len| {
         fold.number(len as i64);
         if len != 0 {
@@ -134,7 +154,7 @@ fn show_file(fold: &mut Fold, volume: &Volume<impl Disk>, path: &str, offset: u6
 }
 
 fn show_node(fold: &mut Fold, volume: &Volume<impl Disk>, path: &str) -> Option<Error> {
-    show(fold, volume.find(path.as_bytes()), |fold, node| {
+    show(fold, find(volume, path), |fold, node| {
         let Node { number, inode } = node;
         fold.number(0);
         fold.number(inode.size() as i64);
@@ -148,7 +168,7 @@ fn show_node(fold: &mut Fold, volume: &Volume<impl Disk>, path: &str) -> Option<
 
 fn show_list(fold: &mut Fold, volume: &Volume<impl Disk>, path: &str) -> Option<Error> {
     let mut entries = Vec::new();
-    let result = volume.find(path.as_bytes()).and_then(|directory| {
+    let result = find(volume, path).and_then(|directory| {
         volume.list(&directory, |name, node| {
             let size = if node.inode.is_directory() { 0 } else { node.inode.size() };
             entries.push((name.to_vec(), node.inode.is_directory(), size));
@@ -167,7 +187,7 @@ fn show_list(fold: &mut Fold, volume: &Volume<impl Disk>, path: &str) -> Option<
 
 fn show_runs(fold: &mut Fold, volume: &Volume<impl Disk>, path: &str) -> Option<Error> {
     let mut runs = Vec::new();
-    let result = volume.find(path.as_bytes()).and_then(|file| {
+    let result = find(volume, path).and_then(|file| {
         volume.list_runs(&file, |run| {
             runs.push(run);
             runs.len() < MOST_SHOWN
@@ -182,7 +202,8 @@ fn show_runs(fold: &mut Fold, volume: &Volume<impl Disk>, path: &str) -> Option<
 }
 
 fn change(rng: &mut Rng, volume: &Volume<impl Disk>, kind: usize, path: &str, content: &[u8]) -> Result<i64> {
-    let (name, now) = (path.as_bytes(), NOW);
+    let (name, now) = (&beyond_links(volume, path, !matches!(kind, 7..=10 | 12..=14))[..], NOW);
+    let other = |rng: &mut Rng| beyond_links(volume, &self::path(rng), false);
     let done = |result: Result<()>| result.map(|()| 0);
     let is_simple = || match volume.find(name) {
         Ok(node) if node.inode.has_extents() => {
@@ -206,13 +227,13 @@ fn change(rng: &mut Rng, volume: &Volume<impl Disk>, kind: usize, path: &str, co
         7..9 => done(volume.remove(name, now)),
         9 => done(volume.make_directory(name, now)),
         10 => done(volume.make_symlink(name, self::path(rng).as_bytes(), now)),
-        11 => done(volume.link(name, self::path(rng).as_bytes(), now)),
-        12 | 13 => done(volume.rename(name, self::path(rng).as_bytes(), true, now)),
+        11 => done(volume.link(name, &other(rng), now)),
+        12 | 13 => done(volume.rename(name, &other(rng), true, now)),
         14 => {
-            let other = self::path(rng);
+            let other = other(rng);
             done(match rng.below(2) {
-                0 => volume.rename(name, other.as_bytes(), false, now),
-                _ => volume.exchange(name, other.as_bytes(), now),
+                0 => volume.rename(name, &other, false, now),
+                _ => volume.exchange(name, &other, now),
             })
         }
         15 => {
@@ -239,7 +260,7 @@ fn change(rng: &mut Rng, volume: &Volume<impl Disk>, kind: usize, path: &str, co
 }
 
 fn look(rng: &mut Rng, fold: &mut Fold, volume: &Volume<impl Disk>, kind: usize, path: &str) {
-    let name = path.as_bytes();
+    let name = &beyond_links(volume, path, kind != 2)[..];
     match kind {
         0 => {
             let offset = rng.below(12_000) as u64;
@@ -412,6 +433,26 @@ fn full_groups_are_looked_at_only_once() {
 
 /// Where the C carried on with what it could not read, an error may take the place of its answer.
 #[test]
+fn a_path_ends_at_a_link_and_above_the_root() {
+    let disk = small_disk(SMALL);
+    let volume = Volume::open(&disk, 0).unwrap();
+    volume.make_directory(b"sub", NOW).unwrap();
+    volume.make_symlink(b"sub/link", b"/far/away", NOW).unwrap();
+    let way_out = |path: &[u8]| volume.way_out(path).map(|way| way.map(|WayOut { end, target }| (end, target)));
+    let target = Some(b"/far/away".to_vec());
+    assert_eq!(way_out(b"sub/link/file"), Ok(Some((8, target.clone()))));
+    assert_eq!(way_out(b"/sub//../sub/link/"), Ok(Some((17, target))));
+    assert_eq!(way_out(b"sub/../../etc"), Ok(Some((9, None))));
+    assert_eq!((way_out(b"sub/."), way_out(b"sub/none")), (Ok(None), Err(Error::NotFound)));
+    for path in [&b"sub/link"[..], b"sub/link/file", b"../a"] {
+        assert_eq!(volume.find(path).err(), Some(Error::LeadsAway));
+        assert_eq!(volume.write_file(path, b"text", NOW), Err(Error::LeadsAway));
+    }
+    volume.link(b"sub/link", b"same", NOW).unwrap();
+    assert!(volume.find_link(b"same").unwrap().inode.links() == 2);
+}
+
+#[test]
 fn damaged_volumes_read_as_in_the_c_or_not_at_all() {
     const LOOKS: usize = 10;
     let mut recording = Recording::open("ext2_damage");
@@ -446,7 +487,7 @@ fn damaged_volumes_read_as_in_the_c_or_not_at_all() {
         let volume = Volume::open(&disk, 0);
         // The C did not look at the upper half of a size, where some of the damage is.
         let is_beyond_the_c = |volume: &Volume<&TestDisk>, path: &str| {
-            volume.find(path.as_bytes()).is_ok_and(|node| node.inode.size() > u32::MAX.into())
+            find(volume, path).is_ok_and(|node| node.inode.size() > u32::MAX.into())
         };
         const FILES: [&str; 4] = ["a", "sub/b.txt", "/sub/deep/c", "link/e1"];
         let has_large = volume.as_ref().is_ok_and(|volume| FILES.iter().any(|path| is_beyond_the_c(volume, path)));

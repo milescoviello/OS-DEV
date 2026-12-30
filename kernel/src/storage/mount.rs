@@ -8,7 +8,7 @@ use core::fmt::{self, Write};
 use core::ops::Range;
 use core::sync::atomic::{AtomicBool, AtomicUsize, Ordering::*};
 
-use disk::ext2::{LastUse, Space, Volume};
+use disk::ext2::{LastUse, Space, Volume, WayOut};
 use disk::{Disk, fat, iso};
 use ext2::Files;
 use volatile::Volatile;
@@ -396,9 +396,12 @@ impl FileSystem for Mount {
         true
     }
 
-    fn place_of_link(&self, path: &Path) -> Option<Place> {
-        let inode = self.ext2().ok()?.link(path)?;
-        Some(Place { mount: self.index, inode })
+    fn place_of_link(&self, path: &Path) -> Result<Place> {
+        Ok(Place { mount: self.index, inode: self.ext2()?.link(path)? })
+    }
+
+    fn way_out(&self, path: &Path) -> Result<Option<WayOut>> {
+        if let Some(Format::Ext2(volume)) = self.format() { Ok(volume.way_out(path.bytes())?) } else { Ok(None) }
     }
 
     fn mount_with_inodes(&self) -> Option<usize> {

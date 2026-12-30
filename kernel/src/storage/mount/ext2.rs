@@ -21,6 +21,9 @@ static LAST_ERROR: AtomicPtr<c_char> = AtomicPtr::new(null_mut());
 
 impl From<ext2::Error> for files::Error {
     fn from(error: ext2::Error) -> Self {
+        if error == ext2::Error::LeadsAway {
+            return Self::LeadsAway;
+        }
         LAST_ERROR.store(error.reason().as_ptr().cast_mut(), Relaxed);
         DISK_ERRORS.fetch_add(error.is_of_the_disk().into(), Relaxed);
         match error {
@@ -30,7 +33,6 @@ impl From<ext2::Error> for files::Error {
             ext2::Error::NotDirectory => Self::NotDirectory,
             ext2::Error::NotEmpty => Self::NotEmpty,
             ext2::Error::IntoItself => Self::IntoItself,
-            ext2::Error::TooManyLinks => Self::TooManyLinks,
             _ => Self::Failed,
         }
     }
@@ -84,8 +86,8 @@ impl Files<'_> {
         Ok(change(self.volume, clock_chip::time())?)
     }
 
-    pub fn link(self, path: &Path) -> Option<u32> {
-        self.volume.find_link(path.bytes()).ok().map(|node| node.number.get())
+    pub fn link(self, path: &Path) -> Result<u32> {
+        Ok(self.volume.find_link(path.bytes())?.number.get())
     }
 
     pub fn delete_unnamed(self, inode: u32) -> Result<()> {

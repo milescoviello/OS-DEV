@@ -2,7 +2,7 @@ use std::ffi::CString;
 use std::fs::{File, create_dir_all, metadata, read, read_dir, read_to_string, remove_dir_all, write};
 use std::io::Read;
 use std::os::fd::AsRawFd;
-use std::os::unix::fs::MetadataExt;
+use std::os::unix::fs::{MetadataExt, symlink};
 use std::path::Path;
 
 use crate::linux::Ending::Exit;
@@ -48,6 +48,11 @@ fn check_directories(report: &mut Report) {
     report.check_eq(again, Ok(0), "it can become read-only");
     let refused = [write(&file, "new"), write(format!("{to}/more"), ""), std::fs::remove_file(&file)].map(error_of);
     report.check_eq(refused, [Some(EROFS); 3], "...and then nothing changes there");
+    let link = format!("{PLACE}/link");
+    symlink(&to, &link).expect("a link");
+    let [file_there, more] = ["file", "more"].map(|name| format!("{link}/{name}"));
+    let refused = [write(&file_there, "new"), write(more, ""), std::fs::remove_file(&file_there)].map(error_of);
+    report.check_eq(refused, [Some(EROFS); 3], "...nor behind a link");
     report.check(write(format!("{from}/file"), "newer").is_ok(), "...but where it comes from");
     report.check_eq((unmount(&to), unmount(&to)), (Ok(0), Err(EINVAL)), "it can be taken away, once");
     report.check(!Path::new(&file).exists() && !is_listed(&to), "...with everything in it");

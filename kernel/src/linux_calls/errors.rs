@@ -35,7 +35,7 @@ impl From<files::Error> for Errno {
             files::Error::NotDirectory => ENOTDIR,
             files::Error::NotEmpty => ENOTEMPTY,
             files::Error::IntoItself => EINVAL,
-            files::Error::TooManyLinks => ELOOP,
+            files::Error::TooManyLinks | files::Error::LeadsAway => ELOOP,
         }
     }
 }

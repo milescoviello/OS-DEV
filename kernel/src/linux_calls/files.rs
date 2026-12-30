@@ -12,7 +12,7 @@ use super::time::NS_PER_SECOND;
 use super::{Arguments, calls};
 use crate::descriptors::programs::{self as open_files, Sort, set_ends_at_exec, set_waits};
 use crate::files::open_path::to_link_itself;
-use crate::files::{self, Path, Time, binds, directory, shared_pages};
+use crate::files::{self, Path, Time, binds, directory, shared_pages, volumes};
 use crate::processes::capabilities::Capability::{ChangeRoot, IgnorePermissions};
 use crate::processes::identity::{self, READ, RUN, WRITE};
 use crate::processes::trace::may_look_into;
@@ -23,6 +23,7 @@ use crate::user;
 
 const NO_FOLLOW: u64 = 0x100;
 const EMPTY_NAME: u64 = 0x1000;
+const FOLLOWS_LINK: u64 = 0x400;
 
 pub const WRITE_ONLY: u64 = 0o1;
 pub const READ_AND_WRITE: u64 = 0o2;
@@ -229,7 +230,7 @@ fn list_as_before(a: &Arguments) -> Result<usize, Errno> {
 }
 
 fn enter(a: &Arguments, path: &Path) -> Result<(), Errno> {
-    let resolved = binds::resolve(path.bytes())?;
+    let resolved = binds::resolve(&files::links::settled(path, true)?)?;
     status(path, true)?.is_directory().then_some(()).ok_or(ENOTDIR)?;
     check_path(a.process()?, path, RUN)?;
     if !paths::is_made_by_the_kernel(&resolved) {
@@ -423,9 +424,6 @@ fn check_open(process: Process, path: &Path, flags: u64) -> Result<(), Errno> {
 }
 
 fn open_path(path: &Path, flags: u64, itself: Option<Status>, found: Option<Status>) -> Result<c_int, Errno> {
-    if itself.is_some() && flags & (CREATE | ONLY_NEW) == CREATE | ONLY_NEW {
-        return Err(EEXIST);
-    }
     let is_link_itself = itself.is_some_and(|itself| itself.is_link()) && flags & REFUSE_LINKS != 0;
     let opened = if is_link_itself { itself } else { found };
     if is_link_itself && flags & ONLY_THE_PLACE == 0 {
@@ -560,8 +558,16 @@ fn open_as(a: &Arguments, directory: i32, name: &[u8], flags: u64, permissions: 
         let name = if name == b"/dev/fd" { b"/dev/fd/" } else { name };
         let path = paths::without_ups(paths::translate_at(a.process()?, directory, name)?)?;
         let path = if flags & (REFUSE_LINKS | ONLY_THE_PLACE) == 0 { paths::as_followed(path)? } else { path };
-        check_open(a.process()?, &path, flags)?;
         let itself = status(&path, false).ok();
+        if itself.is_some() && flags & (CREATE | ONLY_NEW) == CREATE | ONLY_NEW {
+            return Err(EEXIST);
+        }
+        let leads_on = itself.is_none_or(|itself| itself.is_link() || volumes::is_of_the_kernel(itself.disk()));
+        let path = if leads_on { files::links::settled(&path, flags & REFUSE_LINKS == 0)? } else { path };
+        if leads_on && paths::is_made_by_the_kernel(&path) && !paths::is_made_by_the_kernel(name) {
+            return open_as(a, FROM_CURRENT_DIRECTORY, &path, flags, permissions);
+        }
+        check_open(a.process()?, &path, flags)?;
         let found = match itself {
             Some(link) if link.is_link() => match status(&path, true) {
                 Err(ELOOP) if flags & REFUSE_LINKS == 0 => return Err(ELOOP),
@@ -667,6 +673,7 @@ calls! {
     linkat 265 |a| => {
         let is_open = a.flag(4, EMPTY_NAME) && a.text(1)?.is_empty();
         let old = if is_open { open_files::path_of(a.int(0)).ok_or(EBADF)? } else { a.path_at(0, 1)? };
+        let old = if a.flag(4, FOLLOWS_LINK) { files::links::settled(&old, true)? } else { old };
         add_name(a.process()?, &old, &a.path_at(2, 3)?)?;
     };
     symlinkat 266 |a| => make_link(a, &a.path_at(1, 2)?)?;

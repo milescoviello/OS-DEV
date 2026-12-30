@@ -23,6 +23,12 @@ struct Facts {
     is_read_only: bool,
 }
 
+impl Bind {
+    fn is_read_only(&self) -> bool {
+        self.mounted.as_ref().is_some_and(|facts| facts.is_read_only)
+    }
+}
+
 pub struct Mounted {
     pub from: Path,
     pub to: Path,
@@ -120,13 +126,19 @@ pub fn set_read_only(to: &[u8], is_read_only: bool) -> Result<()> {
     })
 }
 
+pub fn is_any_read_only() -> bool {
+    let index = own_index();
+    let namespaces = NAMESPACES.lock();
+    namespaces[index].binds.iter().flatten().any(Bind::is_read_only)
+}
+
 pub fn is_read_only(name: &[u8]) -> bool {
     let index = own_index();
     let namespaces = NAMESPACES.lock();
     let inside =
         namespaces[index].binds.iter().flatten().filter_map(|bind| Some((bind, rest_below(name, bind.to.bytes())?)));
     let nearest = inside.min_by_key(|(_, rest)| rest.len());
-    nearest.is_some_and(|(bind, _)| bind.mounted.as_ref().is_some_and(|facts| facts.is_read_only))
+    nearest.is_some_and(|(bind, _)| bind.is_read_only())
 }
 
 pub fn mounted() -> Vec<Mounted> {

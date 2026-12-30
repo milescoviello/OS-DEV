@@ -23,6 +23,7 @@ pub use inode::{Inode, InodeNumber, Node, Time};
 pub use known::{Child, Kind, KnownNames, NameIn};
 pub use state::LastUse;
 pub use unnamed::{IsOpen, path_of};
+pub use walk::WayOut;
 
 use core::num::NonZero;
 use core::sync::atomic::{AtomicU32, Ordering::*};
@@ -52,7 +53,7 @@ pub enum Error {
     NotSymlink,
     IntoItself,
     BadName,
-    TooManyLinks,
+    LeadsAway,
     TooLarge,
     Full,
     NoMemory,
@@ -76,7 +77,7 @@ impl Error {
             Self::NotEmpty => c"the directory is not empty",
             Self::NotSymlink => c"it is not a symbolic link",
             Self::BadName => c"the name cannot be used",
-            Self::TooManyLinks => c"too many symbolic links",
+            Self::LeadsAway => c"the path goes on elsewhere",
             Self::TooLarge => c"it is too large for the volume",
             Self::Full => c"the volume is full",
             Self::NoMemory => c"no memory",

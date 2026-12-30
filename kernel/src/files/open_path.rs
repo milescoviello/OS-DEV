@@ -3,7 +3,7 @@ use core::ops::Deref;
 
 use disk::ext2;
 
-use super::{Path, binds, directory, shared_pages, watch};
+use super::{Path, binds, shared_pages, watch};
 use crate::lock::Lock;
 use crate::log;
 use crate::storage::mount;
@@ -70,11 +70,8 @@ pub fn has_new_name(place: Place, name: &Path) {
 
 /// A path that does not go on to the target when it leads to a symbolic link.
 pub fn to_link_itself(name: &Path) -> Path {
-    let found = binds::resolve(name.bytes()).ok().and_then(|name| {
-        let (system, path) = directory::find(&name).ok()?;
-        by_number(system.place_of_link(&path)?)
-    });
-    found.unwrap_or_else(|| name.clone())
+    let place = super::on(name.bytes(), |system, path| system.place_of_link(path));
+    place.ok().and_then(by_number).unwrap_or_else(|| name.clone())
 }
 
 pub fn lasting(name: &[u8]) -> Option<Path> {

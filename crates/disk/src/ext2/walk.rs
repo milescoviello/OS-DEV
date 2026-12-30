@@ -1,9 +1,16 @@
+use alloc::vec::Vec;
+
 use super::directory::{Name, entries, is_dots};
 use super::unnamed::number_in;
 use super::{Child, Error, Inode, InodeNumber, Kind, LARGEST_BLOCK, NameIn, Node, Result, Volume};
 use crate::Disk;
 
-const MOST_LINKS: usize = 8;
+const ROOT: Child = Child { number: InodeNumber::ROOT, kind: Kind::Directory };
+
+pub struct WayOut {
+    pub end: usize,
+    pub target: Option<Vec<u8>>,
+}
 
 pub(super) struct Place {
     pub(super) directory: InodeNumber,
@@ -38,7 +45,6 @@ impl<D: Disk> Volume<D> {
         }
         let node = self.lookup(&inode, name)?.map(|number| self.node(number)).transpose()?;
         let child = node.map(|node| node.as_child());
-        // A new directory gets these without a change of a name.
         if !is_dots(name) {
             self.known.keep(place, child, &|| self.names_version() == version);
         }
@@ -60,41 +66,57 @@ impl<D: Disk> Volume<D> {
         if let Some(number) = number_in(path) {
             return self.node(number);
         }
-        self.find_steadily(|| self.node(self.find_from(InodeNumber::ROOT, path, 0)?))
+        self.find_steadily(|| match self.walk(path)? {
+            Child { kind: Kind::Symlink, .. } => Err(Error::LeadsAway),
+            found => self.node(found.number),
+        })
     }
 
-    fn find_from(&self, start: InodeNumber, path: &[u8], links: usize) -> Result<InodeNumber> {
-        let start = if path.starts_with(b"/") { InodeNumber::ROOT } else { start };
-        let mut at = Child { number: start, kind: Kind::Directory };
-        for name in path.split(|&byte| byte == b'/').filter(|name| !name.is_empty()) {
-            if at.kind != Kind::Directory {
-                return Err(Error::NotDirectory);
-            }
-            let child = self.child(at.number, name)?.ok_or(Error::NotFound)?;
-            at = if child.kind == Kind::Symlink {
-                if links == MOST_LINKS {
-                    return Err(Error::TooManyLinks);
-                }
-                let target = self.target(&self.read_inode(child.number)?)?;
-                self.node(self.find_from(at.number, &target, links + 1)?)?.as_child()
-            } else {
-                child
-            };
+    fn step(&self, at: Child, name: &[u8]) -> Result<Child> {
+        match at.kind {
+            Kind::Symlink => Err(Error::LeadsAway),
+            Kind::Directory if at.number == InodeNumber::ROOT && name == b".." => Err(Error::LeadsAway),
+            Kind::Directory => self.child(at.number, name)?.ok_or(Error::NotFound),
+            _ => Err(Error::NotDirectory),
         }
-        Ok(at.number)
     }
 
-    fn place_from(&self, start: InodeNumber, path: &[u8]) -> Result<Place> {
-        let split = path.iter().rposition(|&byte| byte == b'/').map_or(0, |slash| slash + 1);
-        let (parent, name) = path.split_at(split);
-        let name = Name::new(name)?;
-        let directory = self.find_from(start, parent, 0)?;
-        let existing = self.child(directory, name.bytes())?.map(|child| self.node(child.number)).transpose()?;
-        Ok(Place { directory, name, existing })
+    fn walk(&self, path: &[u8]) -> Result<Child> {
+        let mut names = path.split(|&byte| byte == b'/').filter(|name| !name.is_empty());
+        names.try_fold(ROOT, |at, name| self.step(at, name))
+    }
+
+    /// Links are for the caller to follow, because only it knows what else is mounted.
+    pub fn way_out(&self, path: &[u8]) -> Result<Option<WayOut>> {
+        let (mut at, mut end) = (ROOT, 0);
+        for name in path.split(|&byte| byte == b'/') {
+            end += name.len();
+            if !name.is_empty() {
+                at = match self.step(at, name) {
+                    Err(Error::LeadsAway) => return Ok(Some(WayOut { end, target: None })),
+                    child => child?,
+                };
+            }
+            if at.kind == Kind::Symlink {
+                let target = Some(self.target(&self.read_inode(at.number)?)?);
+                return Ok(Some(WayOut { end, target }));
+            }
+            end += 1;
+        }
+        Ok(None)
     }
 
     pub(super) fn place(&self, path: &[u8]) -> Result<Place> {
-        self.place_from(InodeNumber::ROOT, path)
+        let split = path.iter().rposition(|&byte| byte == b'/').map_or(0, |slash| slash + 1);
+        let (parent, name) = path.split_at(split);
+        let name = Name::new(name)?;
+        let parent = self.walk(parent)?;
+        if parent.kind == Kind::Symlink {
+            return Err(Error::LeadsAway);
+        }
+        let directory = parent.number;
+        let existing = self.child(directory, name.bytes())?.map(|child| self.node(child.number)).transpose()?;
+        Ok(Place { directory, name, existing })
     }
 
     pub(super) fn place_to_write(&self, path: &[u8]) -> Result<Place> {
@@ -102,18 +124,12 @@ impl<D: Disk> Volume<D> {
             let name = Name::new(b".")?;
             return Ok(Place { directory: InodeNumber::ROOT, name, existing: Some(self.node(number)?) });
         }
-        let mut place = self.place(path)?;
-        for _ in 0..=MOST_LINKS {
-            let Some(link) = place.existing.take_if(|node| node.inode.is_symlink()) else {
-                return if place.existing.as_ref().is_some_and(|node| node.inode.is_directory()) {
-                    Err(Error::IsDirectory)
-                } else {
-                    Ok(place)
-                };
-            };
-            place = self.place_from(place.directory, &self.target(&link.inode)?)?;
+        let place = self.place(path)?;
+        match &place.existing {
+            Some(node) if node.inode.is_symlink() => Err(Error::LeadsAway),
+            Some(node) if node.inode.is_directory() => Err(Error::IsDirectory),
+            _ => Ok(place),
         }
-        Err(Error::TooManyLinks)
     }
 
     pub fn find_without_following(&self, path: &[u8]) -> Result<Node> {

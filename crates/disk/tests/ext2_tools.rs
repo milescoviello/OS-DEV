@@ -388,8 +388,11 @@ fn files_that_mke2fs_wrote_can_be_read() {
         let volume = (block_size, inode_size, features, 20 << 10);
         let memory = format(&folder.file("image"), volume, &["-d", source.to_str().unwrap()]);
         let opened = Volume::open(&memory, 0).unwrap();
-        let links = ["link", "long-link"].map(|name| (name.to_owned(), files[4].1.clone()));
-        for (name, data) in files.iter().chain(&links) {
+        for (name, target) in [("link", "sub/file-70000"), ("long-link", &long_target)] {
+            let link = opened.find_link(name.as_bytes()).unwrap();
+            assert_eq!(opened.target(&link.inode).unwrap(), target.as_bytes());
+        }
+        for (name, data) in &files {
             let node = opened.find(name.as_bytes()).unwrap();
             let mut read = vec![0; data.len()];
             assert_eq!(opened.read_file(&node, 0, &mut read), Ok(data.len()));
