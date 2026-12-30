@@ -6,9 +6,9 @@ use alloc::vec::Vec;
 use core::ffi::c_int;
 use core::fmt::{self, Write};
 use core::ops::Range;
-use core::sync::atomic::{AtomicUsize, Ordering::*};
+use core::sync::atomic::{AtomicBool, AtomicUsize, Ordering::*};
 
-use disk::ext2::{Space, Volume};
+use disk::ext2::{LastUse, Space, Volume};
 use disk::{Disk, fat, iso};
 use ext2::Files;
 use volatile::Volatile;
@@ -16,7 +16,7 @@ use volatile::Volatile;
 use super::known_names::NAMES;
 use super::list::volume_starts;
 use super::memory::{Memory, loaded};
-use super::{Device, cache, devices, find_all_once};
+use super::{Device, cache, devices, find_all_once, names};
 use crate::files::open_path::{self, Place};
 use crate::files::{Entry, Error, FileSystem, Kind, Path, Result, Run, Status, Time, binds};
 use crate::lock::{Lock, TaskLock};
@@ -46,6 +46,8 @@ pub struct Mount {
     start: u64,
     /// Nothing while a program writes to the disk itself. A format stays in memory for good, because calls use it.
     format: Lock<Option<&'static Format>>,
+    is_marked: AtomicBool,
+    needs_check: AtomicBool,
 }
 
 static MOUNTS: [Once<Mount>; MOST_MOUNTS] = [const { Once::new() }; MOST_MOUNTS];
@@ -133,7 +135,7 @@ fn add(source: Source, start: u64) -> Option<&'static Mount> {
     let index = COUNT.load(Relaxed);
     let format = open(source, start, index)?;
     let place = MOUNTS.get(index)?;
-    let mount = place.get(|| Mount { index, source, start, format: Lock::new(Some(format.keep())) });
+    let mount = place.get(|| Mount::new(index, source, start, format));
     COUNT.store(index + 1, Release);
     Some(mount)
 }
@@ -168,7 +170,6 @@ fn mount_loaded(images: impl Iterator<Item = Memory>) {
     }
 }
 
-/// A disk without partitions can be one volume.
 fn possible_starts(device: &'static Device) -> impl Iterator<Item = u64> {
     let is_first_missing = volume_starts(device).all(|start| start != 0);
     volume_starts(device).chain(is_first_missing.then_some(0))
@@ -185,6 +186,7 @@ fn mount_root() {
     match found.and_then(|(device, start)| add(Source::Device(device), start)) {
         Some(mount) => {
             log!("[mount] disk{} = the volume {}", mount.index + 1, name.escape_ascii());
+            mount.start_use();
             mount.delete_all_unnamed();
         }
         None => log!("[mount] no volume has the name {}", name.escape_ascii()),
@@ -219,6 +221,46 @@ pub fn let_go(device: usize, sectors: &Range<u64>) {
 }
 
 impl Mount {
+    fn new(index: usize, source: Source, start: u64, format: Format) -> Self {
+        let (is_marked, needs_check) = (AtomicBool::new(false), AtomicBool::new(false));
+        Self { index, source, start, format: Lock::new(Some(format.keep())), is_marked, needs_check }
+    }
+
+    /// The mark on the disk goes only with a proper end, so the next start knows of a power cut.
+    fn mark(&self) {
+        let (Source::Device(_), Some(Format::Ext2(volume))) = (self.source, self.format()) else { return };
+        if self.is_marked.swap(true, AcqRel) {
+            return;
+        }
+        let is_cut_short = volume.start_use() != Ok(LastUse::Proper);
+        self.needs_check.store(is_cut_short, Relaxed);
+        if is_cut_short {
+            log!("[mount] disk{} was not left properly, so it should be checked", self.index + 1);
+        }
+    }
+
+    pub fn start_use(&self) {
+        let _others_wait = ext2::stop_changes();
+        self.mark();
+    }
+
+    fn unmark(&self) {
+        if let Some(Format::Ext2(volume)) = self.format()
+            && self.is_marked.swap(false, AcqRel)
+            && !self.needs_check.load(Relaxed)
+            && volume.end_use().is_err()
+        {
+            log!("[mount] disk{}: its proper end could not be noted", self.index + 1);
+        }
+    }
+
+    pub fn end_use_if_nobody_is_left(&self) {
+        if !self.is_in_use() {
+            let _others_wait = ext2::stop_changes();
+            self.unmark();
+        }
+    }
+
     fn format(&self) -> Option<&'static Format> {
         *self.format.lock()
     }
@@ -493,6 +535,31 @@ impl FileSystem for Mount {
     fn set_attribute(&self, path: &Path, name: &[u8], value: Option<&[u8]>) -> Result<()> {
         self.ext2()?.set_attribute(path, name, value)
     }
+}
+
+/// The caller has stopped all changes. When the machine goes on after all, the volumes are in use again.
+pub struct AllLeft;
+
+impl AllLeft {
+    pub fn new() -> Self {
+        known().for_each(Mount::unmark);
+        Self
+    }
+}
+
+impl Drop for AllLeft {
+    fn drop(&mut self) {
+        known().filter(|mount| mount.is_in_use()).for_each(Mount::mark);
+    }
+}
+
+pub fn print_to_check(out: &mut dyn Write) -> fmt::Result {
+    for mount in known().filter(|mount| mount.needs_check.load(Relaxed)) {
+        if let Some((name, _)) = names::of_volume(mount.index) {
+            writeln!(out, "{name}")?;
+        }
+    }
+    Ok(())
 }
 
 pub fn first_ext2_volume() -> Option<&'static Mount> {

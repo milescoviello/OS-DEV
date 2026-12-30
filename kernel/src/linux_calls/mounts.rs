@@ -27,7 +27,7 @@ fn existing(a: &Arguments, at: usize) -> Result<Path, Errno> {
     Ok(path)
 }
 
-fn volume_on(a: &Arguments, target: &Path) -> Result<(Path, &'static str), Errno> {
+fn volume_on(a: &Arguments, target: &Path, is_read_only: bool) -> Result<(Path, &'static str), Errno> {
     if !Status::of_path(target.bytes(), true)?.is_directory() {
         return Err(ENOTDIR);
     }
@@ -35,13 +35,17 @@ fn volume_on(a: &Arguments, target: &Path) -> Result<(Path, &'static str), Errno
     let region = source.bytes().strip_prefix(b"/dev/").and_then(blocks::find).ok_or(ENOTBLK)?;
     storage::find_new();
     let index = region.volume().ok_or(EINVAL)?;
-    let kind = volumes::nth(index).ok_or(EINVAL)?.kind();
+    let volume = volumes::nth(index).ok_or(EINVAL)?;
+    let kind = volume.kind();
     if a.has(2) {
         let name = a.text(2)?;
         let (_, wanted) = KINDS.iter().find(|(known, _)| *known == name).ok_or(ENODEV)?;
         if !wanted.is_empty() && *wanted != kind {
             return Err(EINVAL);
         }
+    }
+    if !is_read_only {
+        volume.start_use();
     }
     Ok((Path::new(&[alloc::format!("/disk{}", index + 1).as_bytes()]).map_err(|_| ENAMETOOLONG)?, kind))
 }
@@ -115,7 +119,7 @@ fn mount(a: &Arguments) -> Result<(), Errno> {
     } else if a.has(2) && a.text(2)? == b"tmpfs" {
         new_in_memory(a)?
     } else {
-        volume_on(a, &target)?
+        volume_on(a, &target, is_read_only)?
     };
     let shown = Path::new(&[&source]).map_err(|_| ENAMETOOLONG)?;
     binds::mount(binds::Mounted { from, to: target, source: shown, kind, is_read_only }).map_err(|_| ENOMEM)
@@ -126,11 +130,15 @@ fn unmount(a: &Arguments) -> Result<(), Errno> {
     let target = existing(a, 0)?;
     storage::flush_all().then_some(()).ok_or(EIO)?;
     let from = binds::source_of(target.bytes()).map_err(|_| EINVAL)?;
-    let volume = from.bytes().strip_prefix(b"/").and_then(volumes::by_name).map(|(volume, _)| volume.index);
-    if volume.is_some_and(|index| volatile::is_one(index) && open_path::is_any_open(index)) {
+    let volume = from.bytes().strip_prefix(b"/").and_then(volumes::by_name).map(|(volume, _)| volume);
+    if volume.is_some_and(|volume| volatile::is_one(volume.index) && open_path::is_any_open(volume.index)) {
         return Err(EBUSY);
     }
     binds::unmount(target.bytes()).map_err(|_| EINVAL)?;
+    if let Some(volume) = volume {
+        volume.end_use_if_nobody_is_left();
+        storage::flush_all().then_some(()).ok_or(EIO)?;
+    }
     volatile::remove_unused();
     Ok(())
 }

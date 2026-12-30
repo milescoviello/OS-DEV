@@ -5,9 +5,9 @@ use core::fmt::{self, Write};
 
 use super::tree::{Item, Kind, items};
 use super::window::Window;
-use crate::storage::names::{self, Named, Part};
+use crate::storage::names::{self, MOST_PARTITIONS, Named, Part};
 
-const FILES: [&str; 6] = ["dev", "hidden", "removable", "ro", "size", "uevent"];
+const FILES: [&str; 8] = ["dev", "ext_range", "hidden", "range", "removable", "ro", "size", "uevent"];
 const PART_FILES: [&str; 6] = ["dev", "partition", "ro", "size", "start", "uevent"];
 const QUEUE: [&str; 8] = [
     "discard_granularity",
@@ -101,6 +101,7 @@ pub fn print(out: &mut Window, parts: &[&str]) -> fmt::Result {
         ["ro"] => writeln!(out, "{read_only}"),
         ["removable"] => writeln!(out, "{}", u8::from(disk.is_removable)),
         ["hidden"] => writeln!(out, "0"),
+        ["ext_range" | "range"] => writeln!(out, "{}", MOST_PARTITIONS + 1),
         ["uevent"] => print_event(out, disk.number, &disk.name, "disk"),
         ["queue", "logical_block_size" | "physical_block_size" | "minimum_io_size"] => writeln!(out, "512"),
         ["queue", "nr_requests"] => writeln!(out, "1"),

@@ -5,7 +5,7 @@ use std::path::{Path, PathBuf};
 use std::process::Command;
 use std::rc::Rc;
 
-use disk::ext2::{Error, Time, Volume};
+use disk::ext2::{Error, LastUse, Time, Volume};
 use disk::{Disk, SECTOR};
 use testkit::Rng;
 
@@ -450,4 +450,26 @@ fn a_volume_with_checksums_can_only_be_read() {
     assert_eq!(opened.make_directory(b"directory", NOW), Err(Error::Unsupported));
     assert_eq!(opened.remove(b"file", NOW), Err(Error::Unsupported));
     assert!(*memory.0.borrow() == before);
+}
+
+#[test]
+#[ignore = "needs mke2fs and e2fsck"]
+fn a_volume_that_was_cut_short_stays_marked_until_it_was_checked() {
+    use LastUse::{CutShort, Proper};
+    let folder = Folder::new("state");
+    let file = folder.file("volume");
+    format(&file, ("4096", "256", WITH_EXTENTS, 4 << 10), &[]);
+    let use_once = |has_end: bool| {
+        let memory = Memory(RefCell::new(fs::read(&file).unwrap()));
+        let volume = Volume::open(&memory, 0).unwrap();
+        let last = volume.start_use().unwrap();
+        if has_end && last == Proper {
+            volume.end_use().unwrap();
+        }
+        fs::write(&file, &*memory.0.borrow()).unwrap();
+        last
+    };
+    assert_eq!([true, false, true, true].map(use_once), [Proper, Proper, CutShort, CutShort]);
+    run("e2fsck", &["-p", file.to_str().unwrap()]);
+    assert_eq!([true, true].map(use_once), [Proper; 2]);
 }

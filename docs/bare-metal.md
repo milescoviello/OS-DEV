@@ -122,6 +122,11 @@ begins again, because the network can have been away for a while. `osboot --inst
 the menu starts nothing that is damaged. A system that ran and then stops answering restarts after ten minutes:
 `osboot --watch` moves the end of a limit in `/proc/trial` while a login is possible.
 
+The volume is marked while it is in use. After a power cut or a crash the next start finds the mark, and `/proc/needs_check`
+names the volume. Then `osboot --repair` starts the small system once, which repairs the volume with `e2fsck` and starts
+the usual system again. For that `rescue.img` needs `e2fsck`, `blkid` and `mount`. A disk can also be written by hand
+(`mkfs.ext2 /dev/sdb1`, `dd`, `sfdisk`) as long as nothing on it is mounted or open; the root's own disk never is.
+
 `make quick` makes `build/quick/kernel32.elf` without optimization across crates. The first time takes minutes, a small
 change after that seconds, so `make quick && osboot build/quick/kernel32.elf trial=180` is the way to try something.
 `osboot --install KERNEL` replaces the kernel on the stick. `nousb` leaves the USB controllers as the firmware left them,

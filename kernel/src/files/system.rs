@@ -39,6 +39,7 @@ use crate::lock::Lock;
 use crate::memory::{frames, heap, swap};
 use crate::native_calls;
 use crate::storage::blocks::{self, Region};
+use crate::storage::mount;
 use crate::task::{account, new};
 use crate::text::Hex;
 use crate::timer::{self, clock_chip};
@@ -59,9 +60,10 @@ const VERSION: &str = "OS-DEV version 1.0 (x86_64) - a from-scratch kernel\n";
 
 type Print = fn(&mut Window) -> fmt::Result;
 
-const FILES: [(&[u8], Print); 50] = [
+const FILES: [(&[u8], Print); 51] = [
     (b"sys/kernel/hostname", |out| writeln!(out, "{}", kernel::Text(&crate::linux_calls::host_name()))),
     (b"cmdline", |out| print_command_line(out, &next::command_line(b""))),
+    (b"needs_check", |out| mount::print_to_check(out)),
     (b"trial", |out| writeln!(out, "{}", trial::seconds_left().unwrap_or(0))),
     (b"meminfo", |out| kernel::memory(out, frames::bytes_of_ram(), frames::bytes_free(), shared_pages::bytes())),
     (b"uptime", |out| kernel::uptime(out, timer::ms())),
@@ -76,7 +78,9 @@ const FILES: [(&[u8], Print); 50] = [
     (b"unix", |out| socket::print(out)),
     (b"locks", |out| file_lock::print(out)),
     (b"processes", |out| with_tasks(|tasks| kernel::processes(out, tasks))),
-    (b"partitions", |out| storage::list::print_all(out)),
+    (b"partitions", |out| {
+        if process::is_asked_by_linux() { storage::names::print_for_linux(out) } else { storage::list::print_all(out) }
+    }),
     (b"diskstats", |out| kernel::disks(out, storage::uses())),
     (b"modules", |out| module::print(out)),
     (b"filesystems", |out| {

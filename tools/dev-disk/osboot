@@ -6,6 +6,8 @@ osboot KERNEL [OPTION...]   OPTION replaces the one with the same name, and -NAM
 osboot --keep               in the new kernel. Then the boot loader starts its own kernel again.
 osboot --install KERNEL     A stick with the root on it starts this kernel from now on. The boot loader checks its sum.
 osboot --rescue             Restarts the machine with the small system for repairs, once. The next start is as usual.
+osboot --repair             When the root was not left properly, restarts the machine with the small system, which repairs the
+                            volume and starts the usual one again. It does so once, until a start finds the root in order.
 osboot --watch              Restarts the machine when a login has not been possible for ten minutes. On a start from the
                             stick, the first time that it is possible keeps the kernel. The kernel's log of each start
                             goes to /var/log/starts, and next to it, as NAME-before, the log of the kernel before that
@@ -23,7 +25,7 @@ CAN_REPEAT = 'run', 'env'
 LIMIT, STEP = 600, 120
 STARTS, MOST_STARTS = '/var/log/starts', 8
 VOLUME, KEPT_VOLUME = '/proc/volume', '/etc/osdev/volume'
-KERNEL, TRIES = '/boot/kernel32.elf', '/boot/grubenv'
+KERNEL, TRIES, ASKED = '/boot/kernel32.elf', '/boot/grubenv', '/boot/repair-asked'
 
 
 def call(number, *arguments):
@@ -40,10 +42,10 @@ def replace(path, content):
     os.sync()
 
 
-def allow_starts(tries, rescue=0):
+def allow_starts(tries, rescue=0, repair=0):
     """The boot loader takes one away each time, and starts the copy in memory when none is left."""
     if os.path.exists(TRIES):
-        block = f'# GRUB Environment Block\ntries={tries}\nrescue={rescue}\n'
+        block = f'# GRUB Environment Block\ntries={tries}\nrescue={rescue}\nrepair={repair}\n'
         replace(TRIES, block.encode().ljust(1024, b'#'))
 
 
@@ -148,6 +150,19 @@ def watch():
         time.sleep(STEP if is_watched else 2)
 
 
+def repair():
+    with open('/proc/needs_check') as names:
+        if not names.read():
+            if os.path.exists(ASKED):
+                os.remove(ASKED)
+            sys.exit('osboot: the volume is in order')
+    if os.path.exists(ASKED) or not os.path.exists(TRIES) or not os.path.exists('/boot/rescue.img'):
+        sys.exit('osboot: the volume needs a check, but the small system for it was here already or is missing')
+    replace(ASKED, b'')
+    allow_starts(2, repair=1)
+    leave(NAMES['reboot'])
+
+
 def command_line(changes):
     with open('/proc/cmdline') as line:
         words = [word for word in line.read().split() if not word.startswith('trial=') and word != 'unattended']
@@ -186,6 +201,8 @@ def main():
             keep()
         case ['--rescue']:
             rescue()
+        case ['--repair']:
+            repair()
         case ['--watch']:
             watch()
         case ['--install', kernel]:

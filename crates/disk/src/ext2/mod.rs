@@ -9,6 +9,7 @@ mod inode;
 mod known;
 mod map;
 mod names;
+mod state;
 #[cfg(test)]
 mod tests;
 mod unnamed;
@@ -20,6 +21,7 @@ pub use format::Shape;
 pub use groups::Space;
 pub use inode::{Inode, InodeNumber, Node, Time};
 pub use known::{Child, Kind, KnownNames, NameIn};
+pub use state::LastUse;
 pub use unnamed::{IsOpen, path_of};
 
 use core::num::NonZero;
