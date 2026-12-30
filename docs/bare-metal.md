@@ -91,10 +91,11 @@ another kernel, and what is typed goes over the network as it is, so this only k
 
 `boot <path> [options]` in the console starts the kernel in that file instead of the running one. The images stay in
 memory, and the command line stays the same except for what is added. With `trial=120` among the options, the machine
-restarts after 120 seconds unless someone sends `keep`, and then the boot loader starts its own kernel again. `watchdog`
-restarts it after a panic, and after 15 seconds in which the clock did not tick. With an ICH9 or an Intel chipset of the 8
-series, the chipset's own timer also restarts a machine on which nothing works any more, after 30 seconds. It keeps
-running when another kernel is started, so that one needs a driver for it too.
+restarts after 120 seconds unless someone sends `keep`, and then the boot loader starts its own kernel again. When
+nobody keeps the next kernel either, that restart cuts the power for a moment, because a network card that is stuck
+stays so through any other. `watchdog` restarts it after a panic, and after 15 seconds in which the clock did not tick.
+With an ICH9 or an Intel chipset of the 8 series, the chipset's own timer also restarts a machine on which nothing works
+any more, after 30 seconds. It keeps running when another kernel is started, so that one needs a driver for it too.
 
 The kernel writes its log to a fixed place at the end of the memory as well, which keeps it through a restart. When a
 kernel ended by a panic or by a watch, the next one shows the last lines, and has all of it in `/proc/last_log`.

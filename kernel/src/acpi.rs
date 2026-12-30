@@ -15,7 +15,7 @@ use crate::log;
 use crate::memory::{map_device, physical};
 use crate::once::Once;
 use crate::port::Port;
-use crate::{console, serial, storage};
+use crate::{console, serial, storage, timer};
 
 const HEADER: usize = 36;
 const LARGEST_TABLE: usize = 16 << 20;
@@ -208,6 +208,23 @@ pub fn restart() -> ! {
         console::last_log::say_goodbye();
     }
     serial::send_all_now();
+    restart_now()
+}
+
+/// A card that is stuck keeps its power through a usual restart and is as stuck afterwards. The memory with the log of
+/// this kernel loses its content.
+pub fn restart_with_power_cut() -> ! {
+    const PREPARE: u8 = 0x0A;
+    const CUT_POWER: u8 = 0x0E;
+    const MOST_MS: u64 = 1000;
+    // SAFETY: the chipset restarts the machine through this port.
+    let control = unsafe { Port::<u8>::new(RESET_CONTROL) };
+    control.write(PREPARE);
+    control.write(CUT_POWER);
+    let is_over = timer::time_limit(MOST_MS, timer::cycles_per_ms());
+    while !is_over() {
+        core::hint::spin_loop();
+    }
     restart_now()
 }
 

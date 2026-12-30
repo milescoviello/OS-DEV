@@ -1,7 +1,7 @@
 use alloc::vec::Vec;
 use core::arch::x86_64::_mm_clflush;
 use core::ops::Range;
-use core::sync::atomic::{AtomicPtr, AtomicU32, Ordering::*};
+use core::sync::atomic::{AtomicBool, AtomicPtr, AtomicU32, Ordering::*};
 
 use super::{recent, serial};
 use crate::log;
@@ -14,6 +14,7 @@ const TEXT: usize = SIZE as usize - size_of::<Header>();
 const MAGIC: [u32; 3] = [0x5644_534F, 0x5453_414C, 0x474F_4C2D];
 const RUNS: u32 = 0x5255_4E53;
 const SAID_GOODBYE: u32 = 0x4259_4521;
+const GAVE_UP: u32 = 0x4741_5645;
 const MOST_WRITTEN: u32 = 1 << 30;
 
 /// The memory keeps its content through a restart, but the caches do not, so all of it is flushed line by line.
@@ -26,6 +27,7 @@ struct Header {
 
 static HEADER: AtomicPtr<Header> = AtomicPtr::new(core::ptr::null_mut());
 static BEFORE: Once<Option<Vec<u8>>> = Once::new();
+static HAS_GIVEN_UP_BEFORE: AtomicBool = AtomicBool::new(false);
 
 /// The end of the memory is the same place after each restart, and the boot loader works in the lower part.
 fn place(memory: &[Range<u64>]) -> Option<Range<u64>> {
@@ -70,7 +72,9 @@ pub unsafe fn start(place: &Range<u64>) {
     let new = window::<Header>(place.start);
     // SAFETY: passed on to the caller.
     let header = unsafe { &*new };
-    let ended_silently = header.is_of_a_kernel() && header.state.load(Relaxed) == RUNS;
+    let state = header.state.load(Relaxed);
+    HAS_GIVEN_UP_BEFORE.store(header.is_of_a_kernel() && state == GAVE_UP, Relaxed);
+    let ended_silently = header.is_of_a_kernel() && matches!(state, RUNS | GAVE_UP);
     BEFORE.get(|| if ended_silently { header.read() } else { None });
     header.written.store(0, Relaxed);
     header.state.store(RUNS, Relaxed);
@@ -106,11 +110,23 @@ pub fn keep(byte: u8) {
     }
 }
 
-pub fn say_goodbye() {
+fn end_with(state: u32) {
     if let Some(header) = header() {
-        header.state.store(SAID_GOODBYE, Relaxed);
+        header.state.store(state, Relaxed);
         header.flush();
     }
+}
+
+pub fn say_goodbye() {
+    end_with(SAID_GOODBYE);
+}
+
+pub fn give_up() {
+    end_with(GAVE_UP);
+}
+
+pub fn has_given_up_before() -> bool {
+    HAS_GIVEN_UP_BEFORE.load(Relaxed)
 }
 
 pub fn of_the_kernel_before() -> &'static [u8] {

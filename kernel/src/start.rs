@@ -183,6 +183,7 @@ fn start_tasks() {
     task::new::adopt_first_cpu(crate::memory::tables::root());
     serial::send_later();
     memory_files::start();
+    trial::watch();
 }
 
 fn start_screen(framebuffer: Option<Framebuffer>, wanted: [u16; 2]) {
