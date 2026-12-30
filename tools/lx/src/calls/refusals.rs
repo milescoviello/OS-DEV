@@ -1,5 +1,6 @@
 use std::ffi::{CString, c_int, c_void};
 use std::fs::{self, File, OpenOptions};
+use std::io::{Read, Write};
 use std::os::fd::{AsRawFd, FromRawFd, OwnedFd};
 use std::os::unix::fs::{MetadataExt, PermissionsExt, chown};
 use std::process::Command;
@@ -116,6 +117,7 @@ fn check_clocks_and_rights(report: &mut Report) {
     let cases = [
         ("how fine an unknown clock is", raw_call(229, [99, time, 0, 0]), Err(EINVAL)),
         ("sleep on the clock of a thread", raw_call(230, [3, 0, moment, 0]), Err(EOPNOTSUPP)),
+        ("random bytes of an unknown kind", raw_call(318, [time, 8, 0x100, 0]), Err(EINVAL)),
         ("sleep on an unknown clock", raw_call(230, [99, 0, moment, 0]), Err(EINVAL)),
         ("rights of a negative process", raw_call(125, [of_nobody.as_ptr().addr(), sets, 0, 0]), Err(EINVAL)),
         ("change the rights of another", raw_call(126, [of_first.as_ptr().addr(), sets, 0, 0]), Err(EPERM)),
@@ -139,6 +141,20 @@ fn check_permissions(report: &mut Report) {
         report.check_eq(after_new_owner, [Some(0o770), Some(0o2705)], "a new owner ends the right to run as the owner");
     }
     mode(0o644);
+}
+
+fn check_named_pipe(report: &mut Report) {
+    const MKNOD: i64 = 133;
+    const NAMED_PIPE: usize = 0o010_600;
+    let path = format!("{FOLDER}/pipe");
+    let name = CString::new(path.as_str()).expect("a path");
+    raw_call(MKNOD, [name.as_ptr().addr(), NAMED_PIPE, 0, 0]).expect("mknod");
+    let mut both = OpenOptions::new().read(true).write(true).open(&path).expect("a pipe to read and to write");
+    let mut room = [0; 4];
+    both.write_all(b"text").and_then(|()| both.read_exact(&mut room)).expect("its own text");
+    let mut writer = OpenOptions::new().write(true).open(&path).expect("a second end");
+    writer.write_all(b"more").and_then(|()| both.read_exact(&mut room)).expect("the text of the other");
+    report.check_eq(&room, b"more", "a named pipe can be opened to read and to write, and waits for nobody then");
 }
 
 fn check_the_rest(report: &mut Report) {
@@ -183,5 +199,6 @@ pub fn check(report: &mut Report) {
     check_addresses(report, &files);
     check_clocks_and_rights(report);
     check_permissions(report);
+    check_named_pipe(report);
     check_the_rest(report);
 }

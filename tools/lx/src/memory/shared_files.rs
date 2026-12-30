@@ -4,9 +4,10 @@ use std::os::fd::AsFd;
 use std::os::unix::fs::FileExt;
 
 use super::PAGE;
-use crate::linux::Ending::Exit;
+use crate::linux::Ending::{self, Exit};
 use crate::linux::*;
 use crate::report::Report;
+use crate::signals::BUS;
 
 const PATH: &str = "/tmp/lxshfile";
 const LEN: usize = 3 * PAGE;
@@ -69,6 +70,66 @@ fn check_calls(report: &mut Report) {
     map.set(5, 0x33_u8);
 }
 
+fn check_behind_the_end(report: &mut Report) {
+    let file = open();
+    file.set_len(PAGE as u64 + 5).expect("ftruncate");
+    let map = map();
+    report.check_eq(
+        [PAGE, 2 * PAGE - 1].map(|at| map.get::<u8>(at)),
+        [0; 2],
+        "the last page of a file ends with zeros",
+    );
+    let ends = [true, false].map(|is_shared| {
+        let flags = if is_shared { SHARED } else { PRIVATE };
+        let map = Map::new(LEN, READ, flags, Some((file.as_fd(), 0))).expect("mmap");
+        in_child(|| i32::from(map.get::<u8>(2 * PAGE))).wait()
+    });
+    report.check_eq(ends, [Ending::Signal(BUS); 2], "...and behind it there is nothing: SIGBUS");
+    file.set_len(LEN as u64).expect("ftruncate");
+    report.check_eq(map.get::<u8>(2 * PAGE), 0, "...until the file is longer");
+}
+
+fn check_rights(report: &mut Report) {
+    let [reads, writes] = [(true, false), (false, true)]
+        .map(|(reads, writes)| File::options().read(reads).write(writes).open(PATH).expect(PATH));
+    let ask = |file: &File, protection, flags| Map::new(PAGE, protection, flags, Some((file.as_fd(), 0))).map(|_| ());
+    let found = [
+        ask(&reads, READ | WRITE, SHARED),
+        ask(&reads, READ | WRITE, PRIVATE),
+        ask(&reads, READ, SHARED),
+        ask(&writes, WRITE, SHARED),
+        ask(&reads, READ, 0),
+    ];
+    let wanted = [Err(EACCES), Ok(()), Ok(()), Err(EACCES), Err(EINVAL)];
+    report.check_eq(found, wanted, "a mapping can do what its file is open for");
+    let maps = std::fs::read_to_string("/proc/self/maps").expect("maps");
+    let map = Map::new(PAGE, READ, SHARED, Some((reads.as_fd(), 0))).expect("mmap");
+    let after = std::fs::read_to_string("/proc/self/maps").expect("maps");
+    let start = format!("{:x}-", map.address());
+    let line = after.lines().find(|line| line.starts_with(&start)).unwrap_or_default();
+    report.check(line.contains(" r--s ") && !maps.contains(line), format_args!("...and is shown as shared: {line}"));
+}
+
+fn check_moves(report: &mut Report) {
+    let old = Map::anonymous(4 * PAGE);
+    (0..4).for_each(|page| old.set(page * PAGE, page as u8 + 1));
+    let place = Map::anonymous(8 * PAGE);
+    place.set(6 * PAGE, 9_u8);
+    let to = place.address();
+    let moved = old.move_to(6 * PAGE, to).expect("mremap");
+    let found = [0, 3, 4].map(|page| moved.get::<u8>(page * PAGE));
+    let is_right = moved.address() == to && found == [1, 4, 0] && place.get::<u8>(6 * PAGE) == 9;
+    report.check(is_right, format_args!("mremap moves to the place that a program names: {found:?}"));
+    moved.forget();
+    let refused = [(0, 1), (1, PAGE)].map(|(at, offset)| {
+        let map = Map::anonymous(2 * PAGE);
+        let to = map.address() + if at == 0 { PAGE } else { 64 * PAGE + 1 };
+        let answer = map.move_to(2 * PAGE, to).map(|_| offset);
+        answer.err()
+    });
+    report.check_eq(refused, [Some(EINVAL); 2], "...but not over itself, or inside a page");
+}
+
 fn check_size(report: &mut Report) {
     let (file, small) = (open(), map().resize(PAGE).expect("mremap"));
     small.set(9, 0x44_u8);
@@ -89,6 +150,10 @@ pub fn lxshfile(_: &[String]) -> i32 {
     check_two_programs(&mut report);
     fs::write(PATH, [0; LEN]).expect(PATH);
     check_size(&mut report);
+    fs::write(PATH, [0; LEN]).expect(PATH);
+    check_behind_the_end(&mut report);
+    check_rights(&mut report);
+    check_moves(&mut report);
     fs::write(PATH, [0; LEN]).expect(PATH);
     check_calls(&mut report);
     let left = fs::read(PATH).expect(PATH);

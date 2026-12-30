@@ -56,6 +56,7 @@ pub use entry::{set_up_this_cpu, use_stack};
 use errors::{EINTR, ENOSYS, Errno, START_AGAIN};
 use filters::Verdict;
 pub use names::name;
+pub use paths::as_seen;
 
 const MOST: usize = 512;
 const RETURN_FROM_HANDLER: usize = 15;

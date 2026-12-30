@@ -110,6 +110,10 @@ impl Status {
         self.is_directory() && who.can(IgnorePermissions) || who.may(self.owners, self.mode, wanted)
     }
 
+    pub fn disk(&self) -> [u32; 2] {
+        self.disk
+    }
+
     pub fn owners(&self) -> [u32; 2] {
         self.owners
     }

@@ -78,7 +78,6 @@ fn family(a: &Arguments) -> Result<u16, Errno> {
     a.read(1).map(u16::from_le_bytes)
 }
 
-/// An address of another kind than the socket is refused before it is looked at any further.
 fn check_address(a: &Arguments) -> Result<(), Errno> {
     const LONGEST: usize = 128;
     state(a.int(0))?;

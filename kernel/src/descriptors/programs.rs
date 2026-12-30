@@ -1,6 +1,6 @@
 use core::ffi::{CStr, c_int, c_long, c_uint, c_ulong};
 
-use super::channels::{Pipe, Terminal, Watches};
+use super::channels::{BothEnds, Pipe, Terminal, Watches};
 use super::epoll::Epoll;
 use super::event::{Event, Timer};
 use super::file::{Access, MemoryFile, RegularFile, Seek, set_times};
@@ -422,7 +422,7 @@ pub fn target_of(process: Process, number: c_int) -> Option<Path> {
             return Path::new(&[name]).ok();
         }
         Kind::Socket(_) => "socket",
-        Kind::Pipe(_) => "pipe",
+        Kind::Pipe(_) | Kind::BothEnds(_) => "pipe",
         _ => "anon_inode",
     };
     Path::new(&[alloc::format!("{kind}:[{}]", open.id).as_bytes()]).ok()
@@ -492,11 +492,19 @@ pub fn new_pipe(flags: c_int) -> Option<[c_int; 2]> {
     add_pair(Process::current()?, ends, true, flags & O_CLOEXEC != 0)
 }
 
-pub fn new_end(key: &[u8], is_write_end: bool) -> Option<Pipe> {
+fn named(key: &[u8]) -> Option<usize> {
     named_pipe::make(key)?;
     let index = named_pipe::find(key)?;
     pipe::start_anew(index);
-    Some(Pipe::open(index, is_write_end))
+    Some(index)
+}
+
+pub fn new_end(key: &[u8], is_write_end: bool) -> Option<Pipe> {
+    Some(Pipe::open(named(key)?, is_write_end))
+}
+
+pub fn open_both_ends(key: &[u8]) -> Option<c_int> {
+    add_own(Kind::BothEnds(BothEnds::open(named(key)?)), true, false)
 }
 
 pub fn add_end(end: Pipe) -> Option<c_int> {
@@ -659,11 +667,15 @@ pub fn inode(number: c_int) -> Option<u64> {
     const PIPES: u64 = 1 << 32;
     const OTHERS: u64 = 1 << 33;
     let open = own(number)?;
-    Some(if let Kind::Pipe(pipe) = &open.kind { PIPES + pipe.index() as u64 } else { OTHERS + open.id })
+    Some(match &open.kind {
+        Kind::Pipe(pipe) => PIPES + pipe.index() as u64,
+        Kind::BothEnds(ends) => PIPES + ends.index() as u64,
+        _ => OTHERS + open.id,
+    })
 }
 
 pub fn is_pipe(number: c_int) -> bool {
-    own(number).is_some_and(|open| matches!(open.kind, Kind::Pipe(_)))
+    own(number).is_some_and(|open| matches!(open.kind, Kind::Pipe(_) | Kind::BothEnds(_)))
 }
 
 pub fn change_epoll(epoll: c_int, operation: c_int, number: c_int, events: c_uint, data: c_ulong) -> c_int {

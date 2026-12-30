@@ -164,6 +164,17 @@ impl Map {
         result(unsafe { msync(self.start.wrapping_add(offset).cast(), len, how) })
     }
 
+    pub fn move_to(self, len: usize, to: usize) -> Result<Self, i32> {
+        const MAY_MOVE_TO_A_PLACE: i32 = 3;
+        // SAFETY: the caller gives up what is at the new place, and the old place is not used again.
+        let start = unsafe { mremap(self.start.cast(), self.len, len, MAY_MOVE_TO_A_PLACE, to) };
+        if start.addr() == usize::MAX {
+            return Err(last_error());
+        }
+        self.forget();
+        Ok(Self { start: start.cast(), len })
+    }
+
     pub fn resize(self, len: usize) -> Result<Self, i32> {
         const MAY_MOVE: i32 = 1;
         // SAFETY: the mapping belongs to nobody else, and its old place is not used again.

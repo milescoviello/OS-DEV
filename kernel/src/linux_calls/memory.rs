@@ -2,7 +2,7 @@ use super::errors::*;
 use super::{Arguments, calls};
 use crate::descriptors::programs::{self as open_files, Sort};
 use crate::mappings::heap;
-use crate::mappings::programs::{self as mappings, ANYWHERE, At};
+use crate::mappings::programs::{self as mappings, ANYWHERE, At, NotResized, Where};
 use crate::memory::{PAGE, flush};
 use crate::processes::Process;
 use crate::user;
@@ -33,10 +33,30 @@ fn is_sealed(number: i32) -> bool {
     open_files::seal(number, 0).is_some_and(|seals| seals & NO_WRITES != 0)
 }
 
+/// Pages that a program shares with a file go back into it, so the file has to be open for that.
+fn check_mapping(a: &Arguments) -> Result<(), Errno> {
+    const PRIVATE: u64 = 0x2;
+    const WRITE: u64 = 2;
+    if !a.flag(3, SHARED | PRIVATE) || !a.word(5).is_multiple_of(PAGE) {
+        return Err(EINVAL);
+    }
+    if a.flag(3, ANONYMOUS) {
+        return Ok(());
+    }
+    let Sort::File = open_files::sort(a.int(4)).ok_or(EBADF)? else { return Ok(()) };
+    let access = open_files::access(a.int(4)).ok_or(EBADF)?;
+    match () {
+        () if open_files::is_only_a_place(a.int(4)) => Err(EBADF),
+        () if !access.may_read || a.flag(3, SHARED) && a.flag(2, WRITE) && !access.may_write => Err(EACCES),
+        () => Ok(()),
+    }
+}
+
 fn map(a: &Arguments) -> Result<u64, Errno> {
     const WRITE: u64 = 2;
     let len = Some(a.word(1)).filter(|len| (1..=i64::MAX as u64).contains(len)).ok_or(EINVAL)?;
     let (at, protection, number, offset, is_shared) = (place(a), a.int(2), a.int(4), a.word(5), a.flag(3, SHARED));
+    check_mapping(a)?;
     let found = if a.flag(3, ANONYMOUS) {
         map_zeros(a, len).inspect(|&start| _ = mappings::mprotect(start, len, protection))
     } else {
@@ -76,7 +96,19 @@ fn write_back(a: &Arguments) -> Result<(), Errno> {
 }
 
 fn resize(a: &Arguments) -> Result<u64, Errno> {
-    Some(mappings::mremap(a.word(0), a.word(1), a.word(2), a.int(3))).filter(|&start| start != u64::MAX).ok_or(ENOMEM)
+    const MAY_MOVE: u64 = 1;
+    const TO_A_PLACE: u64 = 2;
+    let to = match a.word(3) {
+        0 => Where::Here,
+        MAY_MOVE => Where::Anywhere,
+        flags if flags == MAY_MOVE | TO_A_PLACE => Where::At(a.word(4)),
+        _ => return Err(EINVAL),
+    };
+    mappings::resize(a.word(0), a.word(1), a.word(2), to).map_err(|refused| match refused {
+        NotResized::Wrong => EINVAL,
+        NotResized::NotThere => EFAULT,
+        NotResized::NoRoom => ENOMEM,
+    })
 }
 
 fn order_memory(command: u64) -> Result<i32, Errno> {

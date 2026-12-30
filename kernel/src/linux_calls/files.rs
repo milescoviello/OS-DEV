@@ -240,7 +240,7 @@ fn enter(a: &Arguments, path: &Path) -> Result<(), Errno> {
 }
 
 fn print_directory(a: &Arguments) -> Result<usize, Errno> {
-    let room = Some(a.signed(1)).filter(|&room| room > 0).ok_or(EINVAL)? as usize;
+    let room = a.len(1);
     let directory = names(a.process()?).directory.get();
     if !directory.is_empty() {
         status(&directory, false)?;
@@ -446,12 +446,12 @@ fn open_path(path: &Path, flags: u64, itself: Option<Status>, found: Option<Stat
 
 /// The reader and the writer wait here for each other. The pipe itself exists while one of them has it open.
 fn open_pipe(path: &Path, flags: u64) -> Result<c_int, Errno> {
-    let key =
-        alloc::format!("{}#{}", path.bytes()[..path.bytes().len().min(6)].escape_ascii(), status(path, true)?.inode());
+    let place = status(path, true)?;
+    let key = alloc::format!("{:?}#{}", place.disk(), place.inode());
     let writes = match flags & (WRITE_ONLY | READ_AND_WRITE) {
         0 => false,
         WRITE_ONLY => true,
-        _ => return Err(EINVAL),
+        _ => return open_files::open_both_ends(key.as_bytes()).ok_or(ENFILE),
     };
     let end = open_files::new_end(key.as_bytes(), writes).ok_or(ENFILE)?;
     let has_met = if flags & DO_NOT_WAIT == 0 { open_files::meets_other_end(&end) } else { end.has_met_other_end() };

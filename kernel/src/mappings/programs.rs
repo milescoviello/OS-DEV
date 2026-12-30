@@ -2,6 +2,7 @@ use crate::files::open_path::OpenPath;
 use alloc::sync::Arc;
 use core::ffi::{c_int, c_long};
 
+pub use super::change::{NotResized, Where};
 pub use super::map::{ANYWHERE, At};
 use super::write_back::Tables;
 use super::*;
@@ -188,9 +189,14 @@ pub fn detach(start: u64) -> c_int {
     }))
 }
 
+pub fn resize(start: u64, old_len: u64, new_len: u64, to: Where) -> core::result::Result<u64, NotResized> {
+    change::resize(Process::current().ok_or(NotResized::NotThere)?, start, old_len, new_len, to)
+}
+
 pub fn mremap(start: u64, old_len: u64, new_len: u64, flags: c_int) -> u64 {
     const MAY_MOVE: c_int = 1;
-    own(|process| change::resize(process, start, old_len, new_len, flags & MAY_MOVE != 0)).unwrap_or(NO_ADDRESS)
+    let to = if flags & MAY_MOVE != 0 { Where::Anywhere } else { Where::Here };
+    resize(start, old_len, new_len, to).unwrap_or(NO_ADDRESS)
 }
 
 pub fn mprotect(start: u64, len: u64, protection: c_int) -> c_int {

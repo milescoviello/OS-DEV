@@ -15,6 +15,12 @@ pub struct Pipe {
     others_before: u32,
 }
 
+/// Of a named pipe that a program opened to read and to write. Such a program never waits for another one.
+pub struct BothEnds {
+    reader: Pipe,
+    writer: Pipe,
+}
+
 pub struct Terminal(pub(super) c_int);
 
 pub struct Watches(usize);
@@ -111,6 +117,52 @@ impl File for Pipe {
     fn print(&self, out: &mut dyn Write) -> fmt::Result {
         write!(out, "{} end of ", if self.is_write_end { "write" } else { "read" })?;
         pipe::print(self.index, out)
+    }
+}
+
+impl BothEnds {
+    pub fn open(index: usize) -> Self {
+        let [reader, writer] = [false, true].map(|is_write_end| Pipe::open(index, is_write_end));
+        Self { reader, writer }
+    }
+
+    pub fn index(&self) -> usize {
+        self.reader.index
+    }
+}
+
+impl File for BothEnds {
+    fn read(&self, by: Caller, out: &mut [u8]) -> Step {
+        self.reader.read(by, out)
+    }
+
+    fn write(&self, by: Caller, data: &[u8]) -> Step {
+        self.writer.write(by, data)
+    }
+
+    fn can_read(&self, process: Process) -> bool {
+        self.reader.can_read(process)
+    }
+
+    fn can_write(&self, process: Process) -> bool {
+        self.writer.can_write(process)
+    }
+
+    fn unread(&self, process: Process) -> Result<usize, NoCount> {
+        self.reader.unread(process)
+    }
+
+    fn hear(&self, wanted: u32, joins: bool) -> Again {
+        self.reader.hear(wanted, joins).min(self.writer.hear(wanted, joins))
+    }
+
+    fn times_changed(&self) -> u32 {
+        self.reader.times_changed().wrapping_add(self.writer.times_changed())
+    }
+
+    fn print(&self, out: &mut dyn Write) -> fmt::Result {
+        write!(out, "both ends of ")?;
+        pipe::print(self.index(), out)
     }
 }
 

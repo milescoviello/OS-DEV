@@ -115,6 +115,10 @@ fn exchange_limit(a: &Arguments) -> Result<(), Errno> {
 }
 
 fn random_bytes(a: &Arguments) -> Result<usize, Errno> {
+    const KNOWN: u64 = 7;
+    if a.word(2) & !KNOWN != 0 {
+        return Err(EINVAL);
+    }
     let len = usize::try_from(a.signed(1)).map_err(|_| EINVAL)?;
     a.can_fill(0, len)?;
     let mut bytes = Vec::new();

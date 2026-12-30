@@ -223,36 +223,79 @@ fn move_pages(process: Process, from: Range<u64>, to: u64) -> Option<()> {
     Some(())
 }
 
-pub fn resize(process: Process, start: u64, old_len: u64, new_len: u64, may_move: bool) -> Option<u64> {
-    let (old_len, new_len) = (whole_pages(old_len)?, whole_pages(new_len)?);
-    let (old, new_end) = (start..start.checked_add(old_len)?, start.checked_add(new_len)?);
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub enum Where {
+    Here,
+    Anywhere,
+    At(u64),
+}
+
+#[derive(Debug, PartialEq, Eq)]
+pub enum NotResized {
+    Wrong,
+    NotThere,
+    NoRoom,
+}
+
+pub fn resize(
+    process: Process,
+    start: u64,
+    old_len: u64,
+    new_len: u64,
+    to: Where,
+) -> core::result::Result<u64, NotResized> {
+    use NotResized::*;
+    let whole = |len| whole_pages(len).ok_or(Wrong);
+    let (old_len, new_len) = (whole(old_len)?, whole(new_len)?);
+    let end = |start: u64, len| start.checked_add(len).filter(|_| start.is_multiple_of(PAGE)).ok_or(Wrong);
+    let (mut old, new_end) = (start..end(start, old_len)?, end(start, new_len)?);
+    if let Where::At(to) = to {
+        let new = to..end(to, new_len)?;
+        if new.start < old.end && old.start < new.end {
+            return Err(Wrong);
+        }
+    }
     let mut space = space(process);
-    let mapping = space.ranges.find(start).filter(|mapping| mapping.start == start && old.end <= mapping.end)?.clone();
+    let mapping = space.ranges.find(start).filter(|mapping| old.end <= mapping.end).ok_or(NotThere)?.clone();
     let is_fixed = mapping.is_sealed || mapping.is_watched || mapping.is_locked;
     if is_fixed || matches!(mapping.content, Content::File { filled: Some(_), .. } | Content::HugeZeros) {
-        return None;
+        return Err(NoRoom);
     }
-    if new_end <= old.end {
-        if new_end < old.end {
-            space.unmap(process, &(new_end..old.end)).ok()?;
+    if new_end < old.end {
+        space.unmap(process, &(new_end..old.end)).map_err(|_| NoRoom)?;
+        old.end = new_end;
+    }
+    let is_long_enough = new_end <= old.end;
+    if is_long_enough && !matches!(to, Where::At(_)) {
+        return Ok(start);
+    }
+    space.may_grow(process, new_len.saturating_sub(old_len)).then_some(()).ok_or(NoRoom)?;
+    let ends_with_its_mapping = old.end == mapping.end && new_end <= Layout::of(process).area.end;
+    match to {
+        Where::Here | Where::Anywhere if ends_with_its_mapping && space.ranges.grow(mapping.start, new_end).is_ok() => {
+            Ok(start)
         }
-        return Some(start);
+        Where::Here => Err(NoRoom),
+        Where::Anywhere => space.move_to(process, &old, map::ANYWHERE, new_len).ok_or(NoRoom),
+        Where::At(to) => space.move_to(process, &old, map::At::Exactly(to), new_len).ok_or(NoRoom),
     }
-    space.may_grow(process, new_len - old_len).then_some(())?;
-    if old.end == mapping.end && new_end <= Layout::of(process).area.end && space.ranges.grow(start, new_end).is_ok() {
-        return Some(start);
+}
+
+impl Space {
+    fn move_to(&mut self, process: Process, old: &Range<u64>, to: map::At, new_len: u64) -> Option<u64> {
+        self.ranges.split_around(old).ok()?;
+        let mapping = self.ranges.find(old.start)?.clone();
+        let new = self.map(process, to, new_len, mapping.content, |new| {
+            (new.access, new.is_shared) = (mapping.access, mapping.is_shared);
+        })?;
+        if move_pages(process, old.clone(), new).is_none() {
+            // There was room for the pages before, so they can all go back.
+            move_pages(process, new..new + (old.end - old.start), old.start)?;
+            let _ = self.unmap(process, &(new..new + new_len));
+            return None;
+        }
+        others_forget(process);
+        let _ = self.unmap(process, old);
+        Some(new)
     }
-    may_move.then_some(())?;
-    let new = space.map(process, map::ANYWHERE, new_len, mapping.content, |new| {
-        (new.access, new.is_shared) = (mapping.access, mapping.is_shared);
-    })?;
-    if move_pages(process, old.clone(), new).is_none() {
-        // There was room for the pages before, so they can all go back.
-        move_pages(process, new..new + old_len, start)?;
-        let _ = space.unmap(process, &(new..new + new_len));
-        return None;
-    }
-    others_forget(process);
-    let _ = space.unmap(process, &old);
-    Some(new)
 }

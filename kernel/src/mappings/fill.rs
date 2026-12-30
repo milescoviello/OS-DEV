@@ -44,6 +44,13 @@ fn read_page(mapping: &Mapping, path: &Path, offset: u64, out: &mut [u8]) -> Opt
     None
 }
 
+/// The image of a program goes on behind its file with zeros. Of a file that a program mapped, there is nothing more.
+pub fn is_behind_the_file(mapping: &Mapping, page: u64) -> bool {
+    let Content::File { path, offset, filled: None, pages, .. } = &mapping.content else { return false };
+    let status = || files::status(path.bytes(), true).map_or(u64::MAX, |(status, _)| status.size);
+    offset + (page - mapping.start) >= pages.as_ref().map_or_else(status, |pages| pages.size_of_file())
+}
+
 fn filled_at(filled: Option<u64>, offset: u64, len: u64) -> u64 {
     filled.map_or(len, |filled| filled.saturating_sub(offset).min(len))
 }

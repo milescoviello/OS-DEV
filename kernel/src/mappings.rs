@@ -28,7 +28,7 @@ use crate::processes::{MOST as MOST_PROCESSES, Process};
 use ranges::{Content, Mapping, Ranges, Refused};
 pub use ranges::{EXECUTE, READ, WRITE};
 
-pub use fault::{bring_in, handle as handle_fault, read_other, write_other};
+pub use fault::{bring_in, handle as handle_fault, is_behind_a_file, read_other, write_other};
 pub use listing::{print_maps, print_pages, print_usage};
 pub use map::{map_graphics, map_memory_file, map_named, map_zeros};
 pub use memories::{Memory, Visit};

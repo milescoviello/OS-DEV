@@ -1,7 +1,7 @@
 use core::ffi::{c_int, c_long};
 use core::fmt::{self, Write};
 
-use super::channels::{Pipe, Terminal, Watches};
+use super::channels::{BothEnds, Pipe, Terminal, Watches};
 use super::epoll::Epoll;
 use super::event::{Event, Timer};
 use super::file::{MemoryFile, RegularFile};
@@ -154,6 +154,7 @@ pub trait File {
 
 pub enum Kind {
     Pipe(Pipe),
+    BothEnds(BothEnds),
     File(RegularFile),
     Memory(MemoryFile),
     Timer(Timer),
@@ -179,6 +180,7 @@ impl Kind {
     pub fn file(&self) -> &dyn File {
         match self {
             Self::Pipe(file) => file,
+            Self::BothEnds(file) => file,
             Self::File(file) => file,
             Self::Memory(file) => file,
             Self::Timer(file) => file,
@@ -203,7 +205,7 @@ impl Kind {
 
     pub fn number(&self) -> c_int {
         match self {
-            Self::Pipe(_) => 1,
+            Self::Pipe(_) | Self::BothEnds(_) => 1,
             Self::File(_) => 2,
             Self::Memory(_) => 3,
             Self::Timer(_) => 4,
