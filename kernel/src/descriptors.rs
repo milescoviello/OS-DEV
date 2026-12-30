@@ -5,7 +5,7 @@ mod file;
 pub mod handles;
 mod kinds;
 pub mod listing;
-mod options;
+pub mod options;
 pub mod pcm;
 pub mod polling;
 pub mod programs;

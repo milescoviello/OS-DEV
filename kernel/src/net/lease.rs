@@ -2,7 +2,7 @@ use core::sync::atomic::{AtomicBool, Ordering::*};
 
 use net::Address;
 use net::dhcp::{CLIENT_PORT, Kind, LARGEST_MESSAGE, Lease, Question, SERVER_PORT, read_message, write_message};
-use net::wire::{Frame, Route};
+use net::wire::{Frame, Marks, Route};
 
 use super::neighbours::Neighbours;
 use super::{has_lease, mac, random_number, wait, with};
@@ -20,7 +20,8 @@ const KEPT_ADDRESS: &[u8] = b"/disk2/etc/osdev/address";
 fn ask(transaction: u32, question: Question) -> Option<Lease> {
     let mut message = [0; LARGEST_MESSAGE];
     let len = write_message(&mut message, mac(), transaction, question);
-    let route = Route { own_mac: mac(), own: Address::NONE, mac: [0xFF; 6], to: Address::EVERYONE };
+    let route =
+        Route { marks: Marks::USUAL, own_mac: mac(), own: Address::NONE, mac: [0xFF; 6], to: Address::EVERYONE };
     (0..TRIES).find_map(|_| {
         with(|network, _| {
             let number = network.wire.next_number();

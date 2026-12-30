@@ -27,6 +27,7 @@ const UNREACHABLE: i32 = -101;
 const BAD_MESSAGE: i32 = -22;
 
 const INTERNET: u8 = 2;
+const INTERNET_6: u8 = 10;
 const MAIN_TABLE: u8 = 254;
 const BY_KERNEL: u8 = 2;
 const BY_LEASE: u8 = 16;
@@ -137,6 +138,10 @@ impl Drop for Message<'_> {
     }
 }
 
+const ADDRESS: u16 = 1;
+const FLAGS: u16 = 8;
+const PERMANENT: u32 = 0x80;
+
 impl Link {
     fn flags(&self) -> u32 {
         const IS_UP: u32 = 1 | 1 << 6 | 1 << 16;
@@ -192,13 +197,19 @@ impl Link {
             .attribute(STATISTICS, statistics.as_flattened());
     }
 
+    fn describe_address_6(&self, message: Message) {
+        const WHOLE: u8 = 128;
+        message
+            .add(&[INTERNET_6, WHOLE, PERMANENT as u8, HOST_SCOPE])
+            .add(&self.index.to_le_bytes())
+            .attribute(ADDRESS, &Address::THIS_COMPUTER_6.to_6())
+            .number(FLAGS, PERMANENT);
+    }
+
     fn describe_address(&self, message: Message) {
-        const ADDRESS: u16 = 1;
         const LOCAL: u16 = 2;
         const LABEL: u16 = 3;
         const BROADCAST: u16 = 4;
-        const FLAGS: u16 = 8;
-        const PERMANENT: u32 = 0x80;
         let Address(own) = self.own;
         let scope = if self.is_loop { HOST_SCOPE } else { 0 };
         let rest = u32::MAX.checked_shr(self.prefix.into()).unwrap_or(0);
@@ -304,6 +315,7 @@ fn answer_one(question: &Question, facts: &Facts, answer: &mut Answer) -> Result
     const TO: u16 = 1;
     const NAME: u16 = 3;
     let wants_all = question.flags & WANTS_ALL != 0;
+    let family = question.body().first().copied().unwrap_or(0);
     answer.flags = if wants_all { HAS_MORE } else { 0 };
     match question.kind {
         GET_LINK => {
@@ -318,9 +330,16 @@ fn answer_one(question: &Question, facts: &Facts, answer: &mut Answer) -> Result
             found.for_each(|link| link.describe(answer.message(NEW_LINK)));
         }
         GET_ADDRESS => {
-            let has_address = |link: &&Link| link.own != Address([0; 4]);
-            facts.links.iter().filter(has_address).for_each(|link| link.describe_address(answer.message(NEW_ADDRESS)));
+            if family != INTERNET_6 {
+                let with_address = facts.links.iter().filter(|link| link.own != Address::NONE);
+                with_address.for_each(|link| link.describe_address(answer.message(NEW_ADDRESS)));
+            }
+            if family != INTERNET {
+                let inside = facts.links.iter().filter(|link| link.is_loop);
+                inside.for_each(|link| link.describe_address_6(answer.message(NEW_ADDRESS)));
+            }
         }
+        GET_ROUTE if family == INTERNET_6 => return if wants_all { Ok(true) } else { Err(UNREACHABLE) },
         GET_ROUTE if wants_all => facts.routes().for_each(|route| route.describe(answer.message(NEW_ROUTE))),
         GET_ROUTE => {
             let to = question.attribute(12, TO).and_then(|to| to.first_chunk()).ok_or(BAD_MESSAGE)?;

@@ -1,5 +1,6 @@
 use super::errors::{EBADF, Errno};
 use crate::descriptors::programs::{self as open_files, Sort};
+use crate::descriptors::socket_programs;
 use crate::files::volumes::{self, device_number, major_and_minor};
 use crate::files::{self, Time, Times};
 use crate::ipc::terminal;
@@ -204,7 +205,7 @@ impl Status {
             },
             sort => {
                 let kind = match sort {
-                    Sort::Socket(_) => SOCKET | 0o777,
+                    Sort::Socket(_) => SOCKET | socket_programs::permissions(number).ok_or(EBADF)?,
                     _ if open_files::is_pipe(number) => PIPE | 0o600,
                     _ => 0o600,
                 };

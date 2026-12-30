@@ -4,6 +4,7 @@ use super::permissions::{check_owner, own_new};
 use super::status::Status;
 use super::{Arguments, calls};
 use crate::descriptors::programs::{path_of, terminal_in_path};
+use crate::descriptors::socket_programs as own;
 use crate::files::open_path::to_link_itself;
 use crate::files::{self, Path};
 use crate::ipc::terminal;
@@ -96,7 +97,10 @@ pub fn permit_new(process: Process, path: &Path, wanted: u64, usual: u64) {
 
 calls! {
     chmod 90 |a| => change_permissions(a.process()?, &behind_descriptor(a.path(0)?), a.word(1))?;
-    fchmod 91 |a| => change_permissions(a.process()?, &path_of_open(a)?, a.word(1))?;
+    fchmod 91 |a| => match own::set_permissions(a.int(0), (a.word(1) & PERMISSIONS) as u32) {
+        Some(()) => {}
+        None => change_permissions(a.process()?, &path_of_open(a)?, a.word(1))?,
+    };
     chown 92 |a| => change_owner(a.process()?, &behind_descriptor(a.path(0)?), a.word(1), a.word(2))?;
     fchown 93 |a| => change_owner(a.process()?, &path_of_open(a)?, a.word(1), a.word(2))?;
     lchown 94 |a| => change_owner(a.process()?, &to_link_itself(&a.path(0)?), a.word(1), a.word(2))?;

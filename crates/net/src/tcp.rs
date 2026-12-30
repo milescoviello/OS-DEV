@@ -11,6 +11,9 @@ use sender::{Acknowledged, Sender};
 pub use sender::ROOM as ROOM_TO_SEND;
 
 pub const LARGEST_PART: usize = 1400;
+pub const LARGEST_SEGMENT: u16 = 1460;
+/// RFC 9293, 3.7.1: for a peer that does not say what it takes.
+const USUAL_SEGMENT: u16 = 536;
 const HANDSHAKE_MS: u64 = 1200;
 const HANDSHAKES: u32 = 4;
 const LINGER_MS: u64 = 10_000;
@@ -78,6 +81,7 @@ pub type Ranges = [Option<(Sequence, Sequence)>; 3];
 /// The window shift is from RFC 7323, and the ranges are from RFC 2018.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct Options {
+    pub largest_segment: Option<u16>,
     pub window_shift: Option<u8>,
     pub takes_ranges: bool,
     pub ranges: Ranges,
@@ -148,14 +152,18 @@ struct Agreed {
     shift: u8,
     has_shifts: bool,
     takes_ranges: bool,
+    largest_segment: u16,
 }
 
 impl Agreed {
     fn with(offered: &Options) -> Self {
-        let takes_ranges = offered.takes_ranges;
-        match offered.window_shift {
-            Some(shift) => Self { own_shift: OWN_SHIFT, shift: shift.min(MOST_SHIFT), has_shifts: true, takes_ranges },
-            None => Self { takes_ranges, ..Self::default() },
+        let shift = offered.window_shift;
+        Self {
+            own_shift: if shift.is_some() { OWN_SHIFT } else { 0 },
+            shift: shift.unwrap_or(0).min(MOST_SHIFT),
+            has_shifts: shift.is_some(),
+            takes_ranges: offered.takes_ranges,
+            largest_segment: offered.largest_segment.unwrap_or(USUAL_SEGMENT),
         }
     }
 
@@ -176,6 +184,22 @@ pub struct Rooms {
     pub to_receive: Option<usize>,
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Questions {
+    pub after_ms: u64,
+    pub every_ms: u64,
+    pub most: u32,
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct Rules {
+    pub rooms: Rooms,
+    pub largest_segment: Option<u16>,
+    pub waits_for_whole_segments: bool,
+    pub questions: Option<Questions>,
+    pub longest_without_answer_ms: Option<u64>,
+}
+
 pub struct Connection {
     own_port: u16,
     port: u16,
@@ -183,16 +207,31 @@ pub struct Connection {
     answers_owed: usize,
     stage: Stage,
     untold: Option<End>,
-    rooms: Rooms,
+    rules: Rules,
+    path_takes: u16,
+    heard_at: u64,
+    asked: u32,
     sender: Sender,
     receiver: Receiver,
 }
 
 impl Connection {
-    pub fn ask(own_port: u16, port: u16, first: Sequence, now: u64, send: &mut impl FnMut(&Segment)) -> Self {
+    pub fn ask(
+        [own_port, port]: [u16; 2],
+        first: Sequence,
+        rules: Rules,
+        now: u64,
+        send: &mut impl FnMut(&Segment),
+    ) -> Self {
         let stage = Stage::Asking { tries: 1, until: now + HANDSHAKE_MS };
         let sender = Sender::new(first.plus(1), 0);
-        let agreed = Agreed::with(&Options { window_shift: Some(0), takes_ranges: true, ..Options::default() });
+        let offered = Options {
+            window_shift: Some(0),
+            takes_ranges: true,
+            largest_segment: Some(LARGEST_SEGMENT),
+            ..Options::default()
+        };
+        let agreed = Agreed::with(&offered);
         let receiver = agreed.receiver(Sequence(0));
         let mut connection = Self {
             own_port,
@@ -201,7 +240,10 @@ impl Connection {
             answers_owed: 0,
             stage,
             untold: None,
-            rooms: Rooms::default(),
+            rules,
+            path_takes: LARGEST_SEGMENT,
+            heard_at: now,
+            asked: 0,
             sender,
             receiver,
         };
@@ -209,7 +251,7 @@ impl Connection {
         connection
     }
 
-    pub fn answer(request: &Segment, first: Sequence, now: u64, send: &mut impl FnMut(&Segment)) -> Self {
+    pub fn answer(request: &Segment, first: Sequence, rules: Rules, now: u64, send: &mut impl FnMut(&Segment)) -> Self {
         let stage = Stage::Answering { tries: 1, until: now + HANDSHAKE_MS };
         let sender = Sender::new(first.plus(1), request.window.into());
         let agreed = Agreed::with(&request.options);
@@ -222,10 +264,14 @@ impl Connection {
             answers_owed: 0,
             stage,
             untold: None,
-            rooms: Rooms::default(),
+            rules,
+            path_takes: LARGEST_SEGMENT,
+            heard_at: now,
+            asked: 0,
             sender,
             receiver,
         };
+        connection.apply_rules();
         connection.shake_hands(send);
         connection
     }
@@ -279,9 +325,47 @@ impl Connection {
     }
 
     pub fn limit(&mut self, rooms: Rooms) {
-        self.rooms = rooms;
+        self.rules.rooms = rooms;
+        self.apply_rules();
+    }
+
+    pub fn obey(&mut self, rules: Rules, now: u64, send: &mut impl FnMut(&Segment)) {
+        self.rules = rules;
+        self.apply_rules();
+        if self.is_open() {
+            self.push(now, send);
+        }
+    }
+
+    fn apply_rules(&mut self) {
+        let Rules { rooms, waits_for_whole_segments, .. } = self.rules;
         self.sender.limit(rooms.to_send.unwrap_or(ROOM_TO_SEND));
         self.receiver.limit(rooms.to_receive.unwrap_or(ROOM_TO_RECEIVE));
+        self.sender.send_parts_of(self.largest_part());
+        self.sender.wait_for_whole_parts(waits_for_whole_segments);
+    }
+
+    pub fn largest_segment(&self) -> u16 {
+        self.agreed.largest_segment.min(self.rules.largest_segment.unwrap_or(LARGEST_SEGMENT)).min(self.path_takes)
+    }
+
+    /// Anybody can send such a message, so one that would leave next to nothing is not believed.
+    pub fn use_path(&mut self, mtu: u16, now: u64, send: &mut impl FnMut(&Segment)) {
+        const HEADERS: u16 = 40;
+        const LEAST_MTU: u16 = 552;
+        let segment = mtu.max(LEAST_MTU) - HEADERS;
+        if segment < self.largest_segment() && self.is_open() {
+            self.path_takes = segment;
+            self.apply_rules();
+            self.send_with(|sender, send| sender.start_again(now, send), send);
+        }
+    }
+
+    /// The options of a segment count as part of it (RFC 6691), and every one can carry ranges.
+    fn largest_part(&self) -> usize {
+        const LONGEST_RANGES: u16 = 28;
+        let options = if self.agreed.takes_ranges { LONGEST_RANGES } else { 0 };
+        self.largest_segment().saturating_sub(options).into()
     }
 
     pub fn stop_reading(&mut self) {
@@ -294,6 +378,7 @@ impl Connection {
         let is_first = flags & Flags::SYN != 0;
         let shift = if is_first { 0 } else { own_shift };
         let options = Options {
+            largest_segment: is_first.then_some(self.rules.largest_segment.unwrap_or(LARGEST_SEGMENT)),
             window_shift: (is_first && has_shifts).then_some(own_shift),
             takes_ranges: is_first && takes_ranges,
             ranges: if takes_ranges { self.receiver.ranges() } else { Ranges::default() },
@@ -354,6 +439,7 @@ impl Connection {
     }
 
     pub fn receive(&mut self, segment: &Segment, now: u64, send: &mut impl FnMut(&Segment)) {
+        (self.heard_at, self.asked) = (now, 0);
         match self.stage {
             Stage::Asking { .. } => return self.receive_answer(segment, now, send),
             Stage::Answering { .. } if segment.flags.asks_for_a_connection() => return self.shake_hands(send),
@@ -433,7 +519,7 @@ impl Connection {
             self.agreed = Agreed::with(&segment.options);
             self.receiver = self.agreed.receiver(segment.sequence.plus(1));
             self.sender = Sender::new(self.sender.first(), segment.window.into());
-            self.limit(self.rooms);
+            self.apply_rules();
             self.stage = Stage::Open;
             self.acknowledge(send);
             self.push(now, send);
@@ -460,8 +546,32 @@ impl Connection {
                     self.send_with(|sender, send| sender.start_again(now, send), send);
                 }
             }
+            Stage::Open => self.look_after_peer(now, send),
             _ => {}
         }
+    }
+
+    fn look_after_peer(&mut self, now: u64, send: &mut impl FnMut(&Segment)) {
+        let is_too_long = |ms| self.sender.waits_since().is_some_and(|since| now.saturating_sub(since) >= ms);
+        if self.rules.longest_without_answer_ms.is_some_and(is_too_long) {
+            return self.fail(End::TimedOut);
+        }
+        if self.sender.has_held_back_long_enough(now) {
+            return self.push(now, send);
+        }
+        let Some(Questions { after_ms, every_ms, most }) = self.rules.questions else { return };
+        let next_at = self.heard_at.saturating_add(after_ms).saturating_add(every_ms.saturating_mul(self.asked.into()));
+        if now < next_at || !self.sender.is_idle() {
+            return;
+        }
+        if self.asked >= most {
+            send(&self.segment(self.sender.next(), Flags::RST | Flags::ACK, &[]));
+            return self.fail(End::TimedOut);
+        }
+        self.asked += 1;
+        // A peer answers what it has seen before, and one byte back is always that.
+        let seen = Sequence(self.sender.next().0.wrapping_sub(1));
+        send(&self.segment(seen, Flags::ACK, &[]));
     }
 
     pub fn write(&mut self, data: &[u8], now: u64, send: &mut impl FnMut(&Segment)) -> usize {

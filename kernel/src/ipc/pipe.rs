@@ -1,3 +1,4 @@
+use alloc::collections::VecDeque;
 use alloc::vec::Vec;
 use core::fmt::{self, Write};
 
@@ -16,6 +17,7 @@ const WHOLE: usize = 4096;
 struct Pipe {
     bytes: Ring<MOST_ROOM>,
     size: usize,
+    packets: Option<VecDeque<u16>>,
     read_ends: u32,
     write_ends: u32,
     /// Whoever waits for the other end can miss one that was there only for a moment, but not that it came.
@@ -30,8 +32,49 @@ struct Pipe {
 static ALL: Lock<Vec<Option<Pipe>>> = Lock::new(Vec::new());
 
 impl Pipe {
+    /// Each packet takes a whole page on Linux, however short it is.
     fn room(&self) -> usize {
-        self.size.saturating_sub(self.bytes.len())
+        let used = self.packets.as_ref().map_or(self.bytes.len(), |packets| packets.len() * WHOLE);
+        self.size.saturating_sub(used)
+    }
+
+    fn take(&mut self, out: &mut [u8]) -> usize {
+        let Some(len) = self.packets.as_mut().and_then(VecDeque::pop_front) else { return self.bytes.take(out) };
+        let len = usize::from(len);
+        let room = len.min(out.len());
+        let taken = self.bytes.take(&mut out[..room]);
+        self.bytes.skip(len - taken);
+        taken
+    }
+
+    fn put(&mut self, bytes: &[u8]) -> usize {
+        let len = self.bytes.put(bytes);
+        self.note_put(len);
+        len
+    }
+
+    fn note_put(&mut self, len: usize) {
+        if let Some(packets) = &mut self.packets {
+            packets.extend((0..len).step_by(WHOLE).map(|start| (len - start).min(WHOLE) as u16));
+        }
+    }
+
+    fn skip(&mut self, len: usize) {
+        self.bytes.skip(len);
+        let mut left = len;
+        while let Some(first) = self.packets.as_mut().filter(|_| left > 0).and_then(VecDeque::front_mut) {
+            let part = usize::from(*first).min(left);
+            (*first, left) = (*first - part as u16, left - part);
+            if *first == 0 {
+                self.packets.as_mut().map(VecDeque::pop_front);
+            }
+        }
+    }
+
+    fn has_places_for(&mut self, size: usize) -> bool {
+        let Some(packets) = &mut self.packets else { return true };
+        let count = size / WHOLE;
+        packets.len() <= count && packets.try_reserve_exact(count - packets.len()).is_ok()
     }
 
     fn is_at_end(&self) -> bool {
@@ -65,6 +108,7 @@ pub fn new(is_named: bool) -> Option<usize> {
     all[slot] = Some(Pipe {
         bytes: Ring::new(),
         size: USUAL_ROOM,
+        packets: None,
         read_ends: ends,
         write_ends: ends,
         times_opened: [0; 2],
@@ -74,6 +118,22 @@ pub fn new(is_named: bool) -> Option<usize> {
         writers: Waiters::new(),
     });
     Some(slot)
+}
+
+pub fn keep_packets_apart(index: usize, wants: bool) -> Option<()> {
+    with(index, None, |pipe| {
+        if wants == pipe.packets.is_some() {
+            return Some(());
+        }
+        pipe.packets = wants.then(VecDeque::new);
+        pipe.has_places_for(pipe.size).then_some(())?;
+        pipe.note_put(pipe.bytes.len());
+        Some(())
+    })
+}
+
+pub fn keeps_packets_apart(index: usize) -> bool {
+    with(index, false, |pipe| pipe.packets.is_some())
 }
 
 pub fn open_end(index: usize, is_write_end: bool) {
@@ -145,7 +205,7 @@ pub fn read(index: usize, out: &mut [u8], wait: Wait) -> Step {
     with(index, FAILED, |pipe| {
         pipe.readers.leave();
         if !pipe.bytes.is_empty() {
-            let len = pipe.bytes.take(out);
+            let len = pipe.take(out);
             pipe.writers.wake();
             return Step::Done(Ok(len));
         }
@@ -168,7 +228,7 @@ pub fn write(index: usize, bytes: &[u8], wait: Wait) -> Step {
         }
         let room = pipe.room();
         let has_to_wait = bytes.len() <= WHOLE && room < bytes.len();
-        let moved = if has_to_wait { 0 } else { pipe.bytes.put(&bytes[..bytes.len().min(room)]) };
+        let moved = if has_to_wait { 0 } else { pipe.put(&bytes[..bytes.len().min(room)]) };
         if moved > 0 {
             pipe.readers.wake();
         }
@@ -185,10 +245,11 @@ pub fn move_bytes(from: usize, to: usize, most: usize, removes: bool) -> Option<
     let [Some(from), Some(to)] = all.get_disjoint_mut([from, to]).ok()? else { return None };
     let room = to.room();
     let len = from.bytes.copy_to(&mut to.bytes, most.min(room));
+    to.note_put(len);
     if len > 0 {
         to.readers.wake();
         if removes {
-            from.bytes.skip(len);
+            from.skip(len);
             from.writers.wake();
         }
     }
@@ -201,7 +262,7 @@ pub fn look(index: usize, out: &mut [u8]) -> usize {
 
 pub fn skip(index: usize, len: usize) {
     with(index, (), |pipe| {
-        pipe.bytes.skip(len.min(pipe.bytes.len()));
+        pipe.skip(len.min(pipe.bytes.len()));
         pipe.writers.wake();
     });
 }
@@ -231,7 +292,7 @@ pub fn resize(index: usize, wanted: usize) -> Result<usize, NotResized> {
     let size = wanted.max(WHOLE).checked_next_power_of_two().filter(|&size| size <= MOST_ROOM);
     let size = size.ok_or(NotResized::TooLarge)?;
     with(index, Err(NotResized::HoldsMore), |pipe| {
-        if pipe.bytes.len() > size {
+        if pipe.bytes.len() > size || !pipe.has_places_for(size) {
             return Err(NotResized::HoldsMore);
         }
         pipe.size = size;

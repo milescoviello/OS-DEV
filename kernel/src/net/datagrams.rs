@@ -2,7 +2,7 @@ use alloc::vec::Vec;
 use core::sync::atomic::{AtomicU32, Ordering::Relaxed};
 
 use net::Address;
-use net::wire::{Frame, Packet};
+use net::wire::{Frame, Marks, Packet, Route};
 
 use super::neighbours::route_to;
 use super::{Network, Place, copy, is_called_away, push_newest, random_number, wait, wait_unless, with};
@@ -37,6 +37,14 @@ impl From<u16> for Inbox {
 }
 
 impl Inbox {
+    /// Only a socket with a peer hears of refusals, because the others could not tell whose it is.
+    fn refusable(&self) -> Option<(u16, Place)> {
+        match self.line {
+            Line::Port(port) => self.peer.map(|peer| (port, peer)),
+            Line::Echo(_) => None,
+        }
+    }
+
     fn takes(&self, datagram: &Datagram) -> bool {
         let is_echo = matches!(self.line, Line::Echo(_));
         let is_from = |(peer, port)| peer == datagram.from && (is_echo || port == datagram.from_port);
@@ -51,6 +59,7 @@ pub struct Datagram {
     pub data: Vec<u8>,
     pub to: Address,
     pub arrived_ns: u64,
+    pub marks: Marks,
     line: Line,
     at: u64,
 }
@@ -67,11 +76,11 @@ impl Network {
         self.datagrams.retain(|datagram| now - datagram.at < KEPT_MS);
         if let Some(data) = copy(data) {
             ARRIVED.fetch_add(1, Relaxed);
-            let Packet { from, to, .. } = *packet;
+            let Packet { from, to, marks, .. } = *packet;
             push_newest(
                 &mut self.datagrams,
                 MOST,
-                Datagram { from, from_port, data, to, arrived_ns: crate::timer::ns(), line, at: now },
+                Datagram { from, from_port, data, to, arrived_ns: crate::timer::ns(), marks, line, at: now },
             );
         }
     }
@@ -84,8 +93,13 @@ impl Network {
 }
 
 pub fn send(to: Address, to_port: u16, from_port: u16, data: &[u8]) -> Option<()> {
-    let route = route_to(to)?;
-    with(|network, _| {
+    send_with(Marks::USUAL, (to, to_port), from_port, data)
+}
+
+pub fn send_with(marks: Marks, (to, to_port): Place, from_port: u16, data: &[u8]) -> Option<()> {
+    let route = Route { marks, ..route_to(to)? };
+    with(|network, now| {
+        network.ports.use_for_a_while(from_port, now);
         let number = network.wire.next_number();
         match Frame::udp(&route, number, from_port, to_port, data) {
             Some(frame) => network.wire.send(to, &frame),
@@ -96,25 +110,62 @@ pub fn send(to: Address, to_port: u16, from_port: u16, data: &[u8]) -> Option<()
     })
 }
 
-pub fn send_echo(to: Address, id: u16, question: &[u8]) -> Option<()> {
-    let route = route_to(to)?;
+pub fn send_echo(marks: Marks, to: Address, id: u16, question: &[u8]) -> Option<()> {
+    let route = Route { marks, ..route_to(to)? };
     let frame = Frame::echo_with(&route, id, question)?;
     with(|network, _| network.wire.send(to, &frame));
     Some(())
 }
 
 pub fn receive(inbox: impl Into<Inbox>, most_ms: u64) -> Option<Datagram> {
-    take(inbox.into(), most_ms, false)
+    let inbox = inbox.into();
+    if let Line::Port(port) = inbox.line {
+        expect_a_receiver(port);
+    }
+    match take(inbox, most_ms, false)? {
+        Taken::Datagram(datagram) => Some(datagram),
+        Taken::Refusal => None,
+    }
 }
 
-pub fn take(inbox: Inbox, most_ms: u64, stays: bool) -> Option<Datagram> {
-    wait_unless(is_called_away, most_ms, |network, _| {
-        if stays {
+pub fn expect_a_receiver(port: u16) {
+    with(|network, now| network.ports.use_for_a_while(port, now));
+}
+
+pub enum Taken {
+    Datagram(Datagram),
+    Refusal,
+}
+
+pub fn take(inbox: Inbox, most_ms: u64, stays: bool) -> Option<Taken> {
+    wait_unless(is_called_away, most_ms, |network, now| {
+        if inbox.refusable().is_some_and(|(port, peer)| network.ports.take_refusal(port, peer, now)) {
+            return Some(Taken::Refusal);
+        }
+        let datagram = if stays {
             network.datagrams.iter().find(|datagram| inbox.takes(datagram)).cloned()
         } else {
             network.take_datagram(inbox)
-        }
+        };
+        datagram.map(Taken::Datagram)
     })
+}
+
+pub fn take_port(place: Place) -> Option<()> {
+    with(|network, _| network.ports.take(place))
+}
+
+pub fn give_port_back(place: Place) {
+    with(|network, _| network.ports.give_back(place));
+}
+
+pub fn take_refusal(inbox: Inbox) -> bool {
+    let Some((port, peer)) = inbox.refusable() else { return false };
+    with(|network, now| network.ports.take_refusal(port, peer, now))
+}
+
+pub fn was_refused(inbox: Inbox) -> bool {
+    inbox.refusable().is_some_and(|(port, peer)| with(|network, now| network.ports.was_refused(port, peer, now)))
 }
 
 pub fn forget_all_but_from_the_peer(inbox: Inbox) {

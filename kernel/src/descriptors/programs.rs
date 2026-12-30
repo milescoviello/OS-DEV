@@ -367,6 +367,10 @@ pub fn set_signals_changes(number: c_int, signals: bool) -> Option<()> {
     Some(())
 }
 
+pub fn append_from_now_on(number: c_int, appends: bool) {
+    _ = on_file(number, |file| file.append_from_now_on(appends));
+}
+
 pub fn owner(number: c_int) -> Option<c_int> {
     own(number).map(|open| open.owner.load(Relaxed))
 }
@@ -488,7 +492,8 @@ pub fn send_file(to: c_int, from: c_int, offset: Option<&mut u64>, most: usize) 
 }
 
 pub fn new_pipe(flags: c_int) -> Option<[c_int; 2]> {
-    let ends = Pipe::pair()?.map(Kind::Pipe);
+    const O_DIRECT: c_int = 0x4000;
+    let ends = Pipe::pair(flags & O_DIRECT != 0)?.map(Kind::Pipe);
     add_pair(Process::current()?, ends, true, flags & O_CLOEXEC != 0)
 }
 

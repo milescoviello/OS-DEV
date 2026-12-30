@@ -1,23 +1,38 @@
 use alloc::vec::Vec;
 use core::ffi::c_int;
 
+use net::wire::Marks;
+
+use super::addresses::internet_address;
 use super::errors::*;
 use crate::descriptors::programs::set_ends_at_exec;
+use crate::descriptors::socket_programs as own;
+use crate::net::datagrams::Datagram;
 use crate::processes::capabilities::Capability::{Administer, SetGroups, SetUsers};
 use crate::processes::{Process, identity};
+use crate::timer::clock_chip;
 use crate::user;
 
 const HEADER: u64 = 16;
 const WORD: u64 = size_of::<u64>() as u64;
 const NUMBER: usize = size_of::<c_int>();
 const MOST_FILES: usize = 253;
+const LOOPBACK: u32 = 1;
+const CARD: u32 = 2;
 const SOL_SOCKET: u64 = 1;
 const SOL_IP: u64 = 0;
+const SOL_IP_6: u64 = 41;
 const FILES: u64 = 1 << 32 | SOL_SOCKET;
 const SENDER: u64 = 2 << 32 | SOL_SOCKET;
-pub const TIME_IN_US: u64 = 29 << 32 | SOL_SOCKET;
-pub const TIME_IN_NS: u64 = 35 << 32 | SOL_SOCKET;
-pub const OWN_PLACE: u64 = 8 << 32 | SOL_IP;
+const TIME_IN_US: u64 = 29 << 32 | SOL_SOCKET;
+const TIME_IN_NS: u64 = 35 << 32 | SOL_SOCKET;
+const SERVICE: u64 = 1 << 32 | SOL_IP;
+const HOPS: u64 = 2 << 32 | SOL_IP;
+const OWN_ADDRESS: u64 = 8 << 32 | SOL_IP;
+const FIRST_PLACE: u64 = 20 << 32 | SOL_IP;
+const OWN_ADDRESS_6: u64 = 50 << 32 | SOL_IP_6;
+const HOPS_6: u64 = 52 << 32 | SOL_IP_6;
+const SERVICE_6: u64 = 67 << 32 | SOL_IP_6;
 
 pub type Sender = [u32; 3];
 
@@ -32,6 +47,8 @@ pub fn sender(process: Process) -> Sender {
 pub struct Sent {
     pub files: Vec<c_int>,
     pub sender: Option<Sender>,
+    hops: Option<u8>,
+    service: Option<u8>,
 }
 
 impl Sent {
@@ -52,11 +69,21 @@ impl Sent {
             match kind {
                 FILES => sent.add_files(start + at + HEADER, part - HEADER)?,
                 SENDER => sent.sender = Some(claimed(process, start + at + HEADER, part - HEADER)?),
+                HOPS | HOPS_6 => sent.hops = Some(small_number(start + at + HEADER, part - HEADER)?),
+                SERVICE | SERVICE_6 => sent.service = Some(small_number(start + at + HEADER, part - HEADER)?),
                 _ => {}
             }
             at += part.next_multiple_of(WORD);
         }
         Ok(sent)
+    }
+
+    pub fn has_marks(&self) -> bool {
+        self.hops.is_some() || self.service.is_some()
+    }
+
+    pub fn marks_or(&self, usual: Marks) -> Marks {
+        Marks { hops: self.hops.unwrap_or(usual.hops), service: self.service.unwrap_or(usual.service) }
     }
 
     fn add_files(&mut self, start: u64, len: u64) -> Result<(), Errno> {
@@ -70,6 +97,14 @@ impl Sent {
         self.files.extend(files[..count].iter().map(|&file| c_int::from_le_bytes(file)));
         Ok(())
     }
+}
+
+fn small_number(start: u64, len: u64) -> Result<u8, Errno> {
+    let mut bytes = [0; NUMBER];
+    let bytes = bytes.get_mut(..len as usize).filter(|bytes| matches!(bytes.len(), 1 | NUMBER)).ok_or(EINVAL)?;
+    user::read(start, bytes).then_some(()).ok_or(EFAULT)?;
+    let [value, rest @ ..] = bytes else { return Err(EINVAL) };
+    if rest.iter().all(|&byte| byte == 0) { Ok(*value) } else { Err(EINVAL) }
 }
 
 /// The receiver believes what the kernel says, so a program can only name itself.
@@ -142,5 +177,53 @@ impl Room {
             count += 1;
         }
         if count > 0 { self.end(FILES, HEADER + count * NUMBER as u64) } else { Ok(()) }
+    }
+
+    pub fn put_facts(&mut self, number: c_int, datagram: &Datagram) -> Result<(), Errno> {
+        let wants = |level: u64, option| own::is_flag_set(number, level as c_int, option);
+        let Marks { hops, service } = datagram.marks;
+        self.put_time(number, datagram.arrived_ns)?;
+        let card = if datagram.to.is_loopback() { LOOPBACK } else { CARD }.to_le_bytes();
+        if wants(SOL_IP, 8) {
+            self.put(OWN_ADDRESS, [card, datagram.to.0, datagram.to.0].as_flattened())?;
+        }
+        if wants(SOL_IP, 12) {
+            self.put(HOPS, &u32::from(hops).to_le_bytes())?;
+        }
+        if wants(SOL_IP, 13) {
+            self.put(SERVICE, &[service])?;
+        }
+        if wants(SOL_IP, 20)
+            && let Some((_, port)) = own::own_place(number)
+        {
+            self.put(FIRST_PLACE, &internet_address((datagram.to, port)))?;
+        }
+        if wants(SOL_IP_6, 49) {
+            let mut place = [0; 20];
+            place[..16].copy_from_slice(&datagram.to.to_6());
+            place[16..].copy_from_slice(&card);
+            self.put(OWN_ADDRESS_6, &place)?;
+        }
+        if wants(SOL_IP_6, 51) {
+            self.put(HOPS_6, &u32::from(hops).to_le_bytes())?;
+        }
+        if wants(SOL_IP_6, 66) {
+            self.put(SERVICE_6, &u32::from(service).to_le_bytes())?;
+        }
+        Ok(())
+    }
+
+    fn put_time(&mut self, number: c_int, arrived_ns: u64) -> Result<(), Errno> {
+        const NS_PER_SECOND: u64 = 1_000_000_000;
+        let ns = clock_chip::ns_at_start() + arrived_ns;
+        let wants = |option| own::is_flag_set(number, SOL_SOCKET as c_int, option);
+        let time = |part: u64| [(ns / NS_PER_SECOND).to_le_bytes(), part.to_le_bytes()];
+        if wants(35) {
+            self.put(TIME_IN_NS, time(ns % NS_PER_SECOND).as_flattened())
+        } else if wants(29) {
+            self.put(TIME_IN_US, time(ns % NS_PER_SECOND / 1000).as_flattened())
+        } else {
+            Ok(())
+        }
     }
 }

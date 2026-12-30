@@ -1,8 +1,8 @@
 use net::{Address, Mac};
 
 use super::Arguments;
+use super::addresses::{InternetAddress, internet_address};
 use super::errors::*;
-use super::sockets::{InternetAddress, internet_address};
 use crate::{cards, net as network, user};
 
 const NAME: u64 = 0x8910;

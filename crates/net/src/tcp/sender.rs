@@ -42,6 +42,10 @@ pub struct Sender {
     sent_before_repeat: Sequence,
     late_at: Option<u64>,
     repeats: u32,
+    largest_part: usize,
+    waits_for_whole_parts: bool,
+    held_back_until: Option<u64>,
+    waits_since: Option<u64>,
     timeout_ms: u64,
     usual_ms: Option<(u64, u64)>,
     measures: Option<(Sequence, u64)>,
@@ -66,6 +70,10 @@ impl Sender {
             sent_before_repeat: first,
             late_at: None,
             repeats: 0,
+            largest_part: LARGEST_PART,
+            waits_for_whole_parts: false,
+            held_back_until: None,
+            waits_since: None,
             timeout_ms: FIRST_TIMEOUT_MS,
             usual_ms: None,
             measures: None,
@@ -86,6 +94,37 @@ impl Sender {
 
     pub fn limit(&mut self, bytes: usize) {
         self.most_kept = bytes.min(ROOM);
+    }
+
+    pub fn send_parts_of(&mut self, bytes: usize) {
+        const LEAST: usize = 16;
+        self.largest_part = bytes.clamp(LEAST, LARGEST_PART);
+    }
+
+    pub fn wait_for_whole_parts(&mut self, waits: bool) {
+        self.waits_for_whole_parts = waits;
+    }
+
+    pub fn is_idle(&self) -> bool {
+        self.from_first_on.is_empty() && self.on_the_way() == 0
+    }
+
+    pub fn waits_since(&self) -> Option<u64> {
+        self.waits_since
+    }
+
+    pub fn has_held_back_long_enough(&self, now: u64) -> bool {
+        self.held_back_until.is_some_and(|until| now >= until)
+    }
+
+    /// Linux does not hold back the rest for longer either.
+    fn holds_back(&mut self, at: usize, len: usize, now: u64) -> bool {
+        const LONGEST_MS: u64 = 200;
+        let is_rest = len < self.largest_part && at + len == self.from_first_on.len();
+        if !self.waits_for_whole_parts || !is_rest || self.finish != Finish::No {
+            return false;
+        }
+        now < *self.held_back_until.get_or_insert(now + LONGEST_MS)
     }
 
     pub fn has_finished(&self) -> bool {
@@ -121,7 +160,7 @@ impl Sender {
 
     fn part(&self, at: usize, most: usize) -> ([u8; LARGEST_PART], usize) {
         let mut part = [0; LARGEST_PART];
-        let len = copy_out(&self.from_first_on, at, &mut part[..most.min(LARGEST_PART)]);
+        let len = copy_out(&self.from_first_on, at, &mut part[..most.min(self.largest_part)]);
         (part, len)
     }
 
@@ -133,15 +172,16 @@ impl Sender {
         }
         self.sent_end = self.sent_end.later(self.next);
         self.late_at.get_or_insert(now + self.timeout_ms);
+        self.waits_since.get_or_insert(now);
     }
 
     /// The end of the usual window rarely falls between two parts. Waiting there until a whole one fits saves many
     /// small ones.
     fn next_len(&self, at: usize) -> usize {
         let left = self.from_first_on.len() - at;
-        let arrived = if self.is_recovering { 0 } else { self.same_answers * LARGEST_PART };
+        let arrived = if self.is_recovering { 0 } else { self.same_answers * self.largest_part };
         let (usual, room) = ((self.congestion + arrived).saturating_sub(at), self.window.saturating_sub(at));
-        let len = left.min(room).min(LARGEST_PART);
+        let len = left.min(room).min(self.largest_part);
         if usual >= len {
             len
         } else if at == 0 {
@@ -158,9 +198,10 @@ impl Sender {
         while self.on_the_way() < self.from_first_on.len() {
             let at = self.on_the_way();
             let (part, len) = self.part(at, self.next_len(at));
-            if len == 0 {
+            if len == 0 || self.holds_back(at, len, now) {
                 break;
             }
+            self.held_back_until = None;
             send(self.next, Flags::PSH | Flags::ACK, &part[..len]);
             self.note_sent(len, now);
         }
@@ -207,7 +248,7 @@ impl Sender {
             self.repeated_end = self.first;
         }
         let most = self.on_the_way().min(self.from_first_on.len());
-        let end = ranges().map(|(start, _)| start).max().unwrap_or(LARGEST_PART).min(most);
+        let end = ranges().map(|(start, _)| start).max().unwrap_or(self.largest_part).min(most);
         let mut at = distance(self.repeated_end);
         while at < end {
             if let Some((_, behind)) = ranges().find(|&(start, end)| (start..end).contains(&at)) {
@@ -232,8 +273,8 @@ impl Sender {
     pub fn has_timed_out(&mut self, now: u64) -> bool {
         let is_late = self.late_at.is_some_and(|late_at| now >= late_at);
         if is_late && self.on_the_way() > 0 {
-            self.threshold = (self.on_the_way() / 2).max(2 * LARGEST_PART);
-            self.congestion = LARGEST_PART;
+            self.threshold = (self.on_the_way() / 2).max(2 * self.largest_part);
+            self.congestion = self.largest_part;
             self.is_recovering = false;
             self.lost_before = self.sent_end;
             self.timeout_ms = (self.timeout_ms * 2).min(*TIMEOUTS_MS.end());
@@ -284,11 +325,11 @@ impl Sender {
         self.same_answers = 0;
         self.congestion = match () {
             () if self.is_recovering && self.lost_before.is_after(first) => {
-                (self.congestion.saturating_sub(count) + LARGEST_PART).max(LARGEST_PART)
+                (self.congestion.saturating_sub(count) + self.largest_part).max(self.largest_part)
             }
             () if core::mem::take(&mut self.is_recovering) => self.threshold,
             () if self.congestion < self.threshold => self.congestion + count,
-            () => self.congestion + (LARGEST_PART * LARGEST_PART / self.congestion).max(1),
+            () => self.congestion + (self.largest_part * self.largest_part / self.congestion).max(1),
         }
         .min(ROOM);
         if let Some((_, start)) = self.measures.take_if(|(measured, _)| !measured.is_after(first)) {
@@ -296,20 +337,21 @@ impl Sender {
         }
         self.timeout_ms = self.usual_timeout_ms();
         self.late_at = (self.on_the_way() > 0).then_some(now + self.timeout_ms);
+        self.waits_since = (self.on_the_way() > 0).then_some(now);
     }
 
     /// Parts that were sent again after a timeout bring equal answers too, and those say nothing about a new loss.
     fn count_same_answer(&mut self) {
         self.same_answers += 1;
         if self.is_recovering {
-            self.congestion = (self.congestion + LARGEST_PART).min(ROOM);
+            self.congestion = (self.congestion + self.largest_part).min(ROOM);
             return;
         }
-        let others = self.on_the_way().div_ceil(LARGEST_PART) - 1;
+        let others = self.on_the_way().div_ceil(self.largest_part) - 1;
         let is_enough = others > 0 && self.same_answers >= REPEATS_THAT_MEAN_LOSS.min(others);
         if is_enough && !self.lost_before.is_after(self.first) {
-            self.threshold = (self.on_the_way() / 2).max(2 * LARGEST_PART);
-            self.congestion = self.threshold + 3 * LARGEST_PART;
+            self.threshold = (self.on_the_way() / 2).max(2 * self.largest_part);
+            self.congestion = self.threshold + 3 * self.largest_part;
             self.is_recovering = true;
             self.lost_before = self.sent_end;
         }

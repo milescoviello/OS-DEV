@@ -1,6 +1,7 @@
 use core::ffi::c_int;
 
 use net::Address;
+use net::wire::Marks;
 use tls::Peer;
 
 use super::{Arguments, calls};
@@ -29,6 +30,8 @@ fn send_datagram(a: &Arguments) -> Option<()> {
     let ports = a.word(1) as u32;
     let data = a.input(2, a.small_len(3)?)?;
     (data.len() <= programs::LONGEST_DATAGRAM).then_some(())?;
+    // The receiver has no socket that says so, and can be the same program after this call.
+    datagrams::expect_a_receiver((ports >> 16) as u16);
     datagrams::send(Address(to), (ports >> 16) as u16, ports as u16, &data)
 }
 
@@ -65,7 +68,7 @@ fn receive_from(a: &Arguments) -> Option<i64> {
 
 fn send_to(a: &Arguments) -> Option<i64> {
     let from = sockets::inbox_to_send_from(a.int(0))?;
-    Some(code(transfer::send_to(from, place(a, 1)?, &a.input(2, a.small_len(3)?)?)))
+    Some(code(transfer::send_to(from, place(a, 1)?, Marks::USUAL, &a.input(2, a.small_len(3)?)?)))
 }
 
 fn option_value(a: &Arguments) -> Option<()> {

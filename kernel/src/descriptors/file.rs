@@ -2,7 +2,7 @@ use alloc::sync::Arc;
 use alloc::vec::Vec;
 use core::ffi::{c_int, c_long};
 use core::fmt::{self, Write};
-use core::sync::atomic::{AtomicI64, Ordering::Relaxed};
+use core::sync::atomic::{AtomicBool, AtomicI64, Ordering::Relaxed};
 
 use super::kinds::{Caller, FAILED, File, NoCount, Refusal, Step};
 use crate::files::open_path::OpenPath;
@@ -44,6 +44,7 @@ pub struct RegularFile {
     path: Arc<OpenPath>,
     at: Position,
     access: Access,
+    appends: AtomicBool,
     listing: Lock<Vec<u8>>,
     /// Nobody hears of a descriptor that only stands for a path.
     told: Option<Told>,
@@ -97,7 +98,14 @@ impl Position {
 
 impl RegularFile {
     pub fn new(path: OpenPath, at: u64, access: Access) -> Self {
-        Self { path: Arc::new(path), at: Position::new(at), access, listing: Lock::new(Vec::new()), told: None }
+        Self {
+            path: Arc::new(path),
+            at: Position::new(at),
+            access,
+            appends: AtomicBool::new(access.appends),
+            listing: Lock::new(Vec::new()),
+            told: None,
+        }
     }
 
     pub fn tells_watchers(mut self, is_directory: bool) -> Self {
@@ -114,7 +122,15 @@ impl RegularFile {
     }
 
     pub fn access(&self) -> Access {
-        self.access
+        Access { appends: self.appends(), ..self.access }
+    }
+
+    fn appends(&self) -> bool {
+        self.appends.load(Relaxed)
+    }
+
+    pub fn append_from_now_on(&self, appends: bool) {
+        self.appends.store(appends, Relaxed);
     }
 
     pub fn path(&self) -> &Arc<OpenPath> {
@@ -171,7 +187,7 @@ impl RegularFile {
 
     /// Linux appends whatever the place is, and POSIX does not.
     pub fn write_at(&self, process: Process, at: u64, data: &[u8]) -> Result<usize, Refusal> {
-        if self.access.appends {
+        if self.appends() {
             self.append(process, data).map(|(_, len)| len)
         } else {
             self.write_there(process, at, data)
@@ -226,7 +242,7 @@ impl RegularFile {
 
     fn write_here(&self, process: Process, data: &[u8]) -> Result<usize, Refusal> {
         let _turn = self.at.turn.lock();
-        let (at, len) = if self.access.appends {
+        let (at, len) = if self.appends() {
             self.append(process, data)?
         } else {
             let at = self.at.at().ok_or(Refusal::Failed)?;
