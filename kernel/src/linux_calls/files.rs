@@ -1,3 +1,4 @@
+use alloc::format;
 use alloc::vec::Vec;
 use core::ffi::c_int;
 
@@ -5,11 +6,11 @@ use super::errors::*;
 use super::owners::permit_new;
 use super::paths::{self, FROM_CURRENT_DIRECTORY};
 use super::permissions::{
-    check, check_can, check_new, check_owner, check_path, check_removal, group_handed_on_to, is_read_only, own_new,
+    check, check_can, check_new, check_owner, check_path, check_removal, group_handed_on_to, own_new, rules_of,
 };
 use super::status::{Stat, Status, Statx};
 use super::time::NS_PER_SECOND;
-use super::{Arguments, calls};
+use super::{Arguments, calls, mounts};
 use crate::descriptors::programs::{self as open_files, Sort, set_ends_at_exec, set_waits};
 use crate::files::open_path::to_link_itself;
 use crate::files::{self, Path, Time, binds, directory, shared_pages, volumes};
@@ -507,6 +508,7 @@ fn open_in_a_way(a: &Arguments) -> Result<c_int, Errno> {
     const NO_LINKS_OF_PROC: u64 = 2;
     const NO_LINKS: u64 = 4;
     const STAYS_BELOW: u64 = 8;
+    const ONLY_FROM_MEMORY: u64 = 0x20;
     if a.len(3) < LEN {
         return Err(EINVAL);
     }
@@ -514,6 +516,7 @@ fn open_in_a_way(a: &Arguments) -> Result<c_int, Errno> {
         return Err(E2BIG);
     }
     let [flags, permissions, way] = a.read::<[u64; 3]>(2)?;
+    let (way, is_only_from_memory) = (way & !ONLY_FROM_MEMORY, way & ONLY_FROM_MEMORY != 0);
     let (directory, name) = (a.int(0), a.text(1)?);
     let is_new = flags & (CREATE | WITHOUT_NAME) != 0;
     if way & !(SAME_DISK | NO_LINKS_OF_PROC | NO_LINKS | STAYS_BELOW) != 0
@@ -521,12 +524,15 @@ fn open_in_a_way(a: &Arguments) -> Result<c_int, Errno> {
     {
         return Err(EINVAL);
     }
+    if is_only_from_memory {
+        return Err(EAGAIN);
+    }
     if way != 0 {
         let process = a.process()?;
         let path = paths::translate_at(process, directory, &name)?;
         let (named, settled) = (paths::without_ups(path.clone())?, paths::without_links(path)?);
         if way & NO_LINKS != 0 && named.bytes() != settled.bytes()
-            || way & NO_LINKS_OF_PROC != 0 && target_in_proc(a, &name).is_ok()
+            || way & (NO_LINKS | NO_LINKS_OF_PROC) != 0 && target_in_proc(a, &name).is_ok()
         {
             return Err(ELOOP);
         }
@@ -541,6 +547,11 @@ fn open_in_a_way(a: &Arguments) -> Result<c_int, Errno> {
         }
     }
     open_as(a, directory, &name, flags, permissions)
+}
+
+pub fn open_program_side(a: &Arguments, number: c_int) -> Result<c_int, Errno> {
+    let index = open_files::terminal_number(number).ok_or(ENOTTY)?;
+    open_as(a, FROM_CURRENT_DIRECTORY, format!("/dev/pts/{index}").as_bytes(), a.word(2), 0)
 }
 
 fn open_as(a: &Arguments, directory: i32, name: &[u8], flags: u64, permissions: u64) -> Result<c_int, Errno> {
@@ -584,6 +595,9 @@ fn open_as(a: &Arguments, directory: i32, name: &[u8], flags: u64, permissions: 
         if let Some((is_disk, number)) = device.filter(|_| flags & ONLY_THE_PLACE == 0)
             && !paths::is_made_by_the_kernel(&path)
         {
+            if rules_of(&path)?.has_no_devices {
+                return Err(EACCES);
+            }
             let name = files::system::name_of_device(is_disk, number).ok_or(ENXIO)?;
             return open_as(a, FROM_CURRENT_DIRECTORY, &name, flags, permissions);
         }
@@ -623,6 +637,9 @@ fn open_as(a: &Arguments, directory: i32, name: &[u8], flags: u64, permissions: 
 fn list(a: &Arguments) -> Result<usize, Errno> {
     let room = Some(a.signed(2)).filter(|&room| room > 0).ok_or(EINVAL)? as usize;
     a.can_fill(1, room)?;
+    if open_files::is_deleted(a.int(0)) {
+        return Err(ENOENT);
+    }
     let records = open_files::next_records(a.int(0), room).ok_or(EBADF)?.ok_or(ENOTDIR)?;
     if user::write(a.word(1), &records) { Ok(records.len()) } else { Err(EFAULT) }
 }
@@ -633,8 +650,8 @@ fn volume_status(a: &Arguments, path: &Path) -> Result<(), Errno> {
     const MADE_BY_THE_KERNEL: u64 = 0x9FA0;
     const ABOUT_DEVICES: u64 = 0x6265_6572;
     const LONGEST_NAME: u64 = 255;
-    const IS_READ_ONLY: u64 = 1;
     const IS_VALID: u64 = 32;
+    const SOME_READS_CHANGE_TIMES: u64 = 4096;
     const PAGE: u64 = 4096;
     status(path, true)?;
     let Some(space) = files::space(path.bytes()) else {
@@ -646,7 +663,7 @@ fn volume_status(a: &Arguments, path: &Path) -> Result<(), Errno> {
         [space.blocks, space.free_blocks, space.inodes, space.free_inodes].map(u64::from);
     let size = space.block_size as u64;
     let kind = if files::is_in_memory(path.bytes()) { IN_MEMORY } else { EXT2 };
-    let flags = if is_read_only(path)? { IS_VALID | IS_READ_ONLY } else { IS_VALID };
+    let flags = IS_VALID | SOME_READS_CHANGE_TIMES | mounts::flags_of(rules_of(path)?);
     a.write(1, [kind, size, blocks, free, free, inodes, free_inodes, 0, LONGEST_NAME, size, flags, 0, 0, 0, 0u64])
 }
 

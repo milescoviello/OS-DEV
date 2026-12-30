@@ -22,7 +22,7 @@ const PROBES: &[(&str, Probe)] = probes! {
     memory: lxmmap lxnone lxvmagap lxcage lxzero lxmadv lxcowprot lxcow lxpriv lxanon lxshcow lxmemfd lxfmap lxmapcmp lxwrite lxshfile lxpages lxlarge;
     processes: lxsigctx lxsig lxtsig lxstress lxtls lxtlsmany lxthread lxstack lxlock lxranges lxblocked lxwait lxcontrols lxfutex lxtime lxbox lxtrace lxstart lxexec lxusers lxqueued lxkeyed lxusage lxshare;
     files: lxfileio lxtimes lxattributes lxvolatile lxcwd lxlongname lxnbpipe lxpollout lxnread lxpty lxjobs lxsockopt lxbind lxip6 lxmarks lxmsg lxscm lxselect lxepoll lxevents lxasync lxsplice lxmount lxlinks lxlocal lxrecv lxanswers lxmany lxwaiting lxwatch lxcold lxbusydisk lxrestart lxdisk lxloop;
-    calls: lxcalls lxfilter;
+    calls: lxcalls lxedges lxfilter;
     hardware: lxisa lxfault lxrelo lxwlraw lxwlcard lxdrm lxnvdrm lxsound lxusb lxi915 lxkvm;
     network: lxtcp lxif lxnetlink lxport lxinet lxgai lxdns;
 };

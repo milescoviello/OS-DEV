@@ -16,16 +16,24 @@ struct Bind {
     mounted: Option<Facts>,
 }
 
+#[derive(Clone, Copy, Default, PartialEq, Eq)]
+pub struct Rules {
+    pub is_read_only: bool,
+    pub ignores_set_ids: bool,
+    pub has_no_devices: bool,
+    pub runs_nothing: bool,
+}
+
 #[derive(Clone)]
 struct Facts {
     source: Path,
     kind: &'static str,
-    is_read_only: bool,
+    rules: Rules,
 }
 
 impl Bind {
-    fn is_read_only(&self) -> bool {
-        self.mounted.as_ref().is_some_and(|facts| facts.is_read_only)
+    fn rules(&self) -> Rules {
+        self.mounted.as_ref().map_or(Rules::default(), |facts| facts.rules)
     }
 }
 
@@ -34,7 +42,7 @@ pub struct Mounted {
     pub to: Path,
     pub source: Path,
     pub kind: &'static str,
-    pub is_read_only: bool,
+    pub rules: Rules,
 }
 
 #[derive(Clone)]
@@ -84,9 +92,9 @@ fn insert(bind: Bind) -> Result<()> {
 }
 
 /// What is there goes away with the bind that it is replaced by, as only one can be seen.
-pub fn mount(Mounted { from, to, source, kind, is_read_only }: Mounted) -> Result<()> {
+pub fn mount(Mounted { from, to, source, kind, rules }: Mounted) -> Result<()> {
     _ = unmount(to.bytes());
-    insert(Bind { from, to, mounted: Some(Facts { source, kind, is_read_only }) })
+    insert(Bind { from, to, mounted: Some(Facts { source, kind, rules }) })
 }
 
 fn on_mounted<T>(to: &[u8], run: impl FnOnce(&mut Option<Bind>) -> T) -> Result<T> {
@@ -118,35 +126,35 @@ pub fn leads_to(directory: &[u8]) -> bool {
     binds.any(|bind| bind.as_ref().is_some_and(|bind| rest_below(bind.from.bytes(), directory).is_some()))
 }
 
-pub fn set_read_only(to: &[u8], is_read_only: bool) -> Result<()> {
+pub fn set_rules(to: &[u8], rules: Rules) -> Result<()> {
     on_mounted(to, |place| {
         if let Some(Bind { mounted: Some(facts), .. }) = place {
-            facts.is_read_only = is_read_only;
+            facts.rules = rules;
         }
     })
 }
 
-pub fn is_any_read_only() -> bool {
+pub fn have_rules() -> bool {
     let index = own_index();
     let namespaces = NAMESPACES.lock();
-    namespaces[index].binds.iter().flatten().any(Bind::is_read_only)
+    namespaces[index].binds.iter().flatten().any(|bind| bind.rules() != Rules::default())
 }
 
-pub fn is_read_only(name: &[u8]) -> bool {
+pub fn rules_of(name: &[u8]) -> Rules {
     let index = own_index();
     let namespaces = NAMESPACES.lock();
     let inside =
         namespaces[index].binds.iter().flatten().filter_map(|bind| Some((bind, rest_below(name, bind.to.bytes())?)));
     let nearest = inside.min_by_key(|(_, rest)| rest.len());
-    nearest.is_some_and(|(bind, _)| bind.is_read_only())
+    nearest.map_or(Rules::default(), |(bind, _)| bind.rules())
 }
 
 pub fn mounted() -> Vec<Mounted> {
     let index = own_index();
     let binds = NAMESPACES.lock()[index].binds.clone();
     let shown = |Bind { from, to, mounted }| {
-        let Facts { source, kind, is_read_only } = mounted?;
-        Some(Mounted { from, to, source, kind, is_read_only })
+        let Facts { source, kind, rules } = mounted?;
+        Some(Mounted { from, to, source, kind, rules })
     };
     binds.into_iter().flatten().filter_map(shown).collect()
 }

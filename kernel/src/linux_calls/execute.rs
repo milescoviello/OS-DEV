@@ -2,7 +2,7 @@ use alloc::vec::Vec;
 use core::sync::atomic::{AtomicU64, Ordering::Relaxed};
 
 use super::errors::*;
-use super::permissions::check;
+use super::permissions::{check, rules_of};
 use super::status::Status;
 use super::{Arguments, calls, paths};
 use crate::descriptors::programs::name_of;
@@ -92,7 +92,11 @@ fn execute(a: &mut Arguments, path: Path, arguments_at: usize) -> Result<(), Err
     let program = if paths::is_made_by_the_kernel(program.bytes()) { program } else { paths::without_links(program)? };
     let status = Status::of_path(program.bytes(), true)?;
     check(&who, &status, RUN)?;
-    let who = if tracees::is_traced() && !who.can(LookIntoAnyone) {
+    let rules = rules_of(&program)?;
+    if rules.runs_nothing || rules_of(&path)?.runs_nothing {
+        return Err(EACCES);
+    }
+    let who = if rules.ignores_set_ids || tracees::is_traced() && !who.can(LookIntoAnyone) {
         who
     } else {
         who.for_program(status.owners(), status.permissions())

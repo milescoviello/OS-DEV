@@ -1,8 +1,9 @@
 use super::errors::*;
 use super::paths;
 use super::status::Status;
+use crate::files::binds::{self, Rules};
 use crate::files::open_path::to_link_itself;
-use crate::files::{self, Path, binds};
+use crate::files::{self, Path};
 use crate::processes::Process;
 use crate::processes::capabilities::Capability::{self, ActAsOwner, IgnorePermissions};
 use crate::processes::identity::{self, Identity, RUN, WRITE};
@@ -51,12 +52,15 @@ pub fn check_way(process: Process, path: &Path) -> Result<(), Errno> {
     }
 }
 
-pub fn is_read_only(path: &Path) -> Result<bool, Errno> {
-    Ok(binds::is_any_read_only() && binds::is_read_only(&paths::without_links(path.clone())?))
+pub fn rules_of(path: &Path) -> Result<Rules, Errno> {
+    if !binds::have_rules() {
+        return Ok(Rules::default());
+    }
+    Ok(binds::rules_of(&paths::without_links(path.clone())?))
 }
 
 fn check_can_change(path: &Path) -> Result<(), Errno> {
-    if is_read_only(path)? { Err(EROFS) } else { Ok(()) }
+    if rules_of(path)?.is_read_only { Err(EROFS) } else { Ok(()) }
 }
 
 pub fn check_new(process: Process, path: &Path) -> Result<(), Errno> {

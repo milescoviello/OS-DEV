@@ -1,4 +1,5 @@
 use super::errors::*;
+use super::permissions::rules_of;
 use super::{Arguments, calls};
 use crate::descriptors::programs::{self as open_files, Sort};
 use crate::mappings::heap;
@@ -54,6 +55,7 @@ fn check_mapping(a: &Arguments) -> Result<(), Errno> {
 
 fn map(a: &Arguments) -> Result<u64, Errno> {
     const WRITE: u64 = 2;
+    const RUN: u64 = 4;
     let len = Some(a.word(1)).filter(|len| (1..=i64::MAX as u64).contains(len)).ok_or(EINVAL)?;
     let (at, protection, number, offset, is_shared) = (place(a), a.int(2), a.int(4), a.word(5), a.flag(3, SHARED));
     check_mapping(a)?;
@@ -79,6 +81,9 @@ fn map(a: &Arguments) -> Result<u64, Errno> {
             Some(Sort::Memory) => mappings::map_memory_file(number, at, len, offset, protection, sharing),
             _ => {
                 let path = open_files::file_of(number).ok_or(ENODEV)?;
+                if a.flag(2, RUN) && rules_of(&path.name())?.runs_nothing {
+                    return Err(EPERM);
+                }
                 mappings::map_file_at(a.process()?, path, at, len, offset, sharing)
                     .inspect(|&start| _ = mappings::mprotect(start, len, protection))
             }

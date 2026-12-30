@@ -31,6 +31,7 @@ const CLOSE_AT_EXEC: u64 = 0x5451;
 const NUMBER_OF_TERMINAL: u64 = 0x8004_5430;
 const MARK_DATA: u64 = 0x5420;
 const LOCK_TERMINAL: u64 = 0x4004_5431;
+const OPEN_OTHER_END: u64 = 0x5441;
 const GET_SETTINGS_AND_SPEED: u64 = 0x802C_542A;
 const SET_SETTINGS_AND_SPEED: core::ops::RangeInclusive<u64> = 0x402C_542B..=0x402C_542D;
 
@@ -61,14 +62,13 @@ fn write_size(a: &Arguments, columns: u16, rows: u16) -> Result<(), Errno> {
 }
 
 fn write_settings(a: &Arguments, settings: Settings, has_speed: bool) -> Result<(), Errno> {
-    const SPEED: u32 = 38_400;
     if !has_speed {
         return a.write(2, settings.bytes());
     }
     let mut all: SettingsAndSpeed = [0; SETTINGS_AND_SPEED_SIZE];
     let (start, speeds) = all.split_at_mut(SETTINGS_SIZE);
     start.copy_from_slice(&settings.bytes());
-    speeds.as_chunks_mut().0.iter_mut().for_each(|speed: &mut [u8; 4]| *speed = SPEED.to_le_bytes());
+    speeds.copy_from_slice(settings.speeds().map(u32::to_le_bytes).as_flattened());
     a.write(2, all)
 }
 
@@ -83,7 +83,7 @@ fn control_console(a: &Arguments, request: u64) -> Result<(), Errno> {
             write_settings(a, settings::for_linux(process), request == GET_SETTINGS_AND_SPEED)
         }
         request if SET_SETTINGS.contains(&request) || SET_SETTINGS_AND_SPEED.contains(&request) => {
-            settings::set_for_linux(process, read_settings(a)?);
+            settings::set_for_linux(process, read_settings(a, SET_SETTINGS_AND_SPEED.contains(&request))?);
             Ok(())
         }
         GET_SIZE => {
@@ -96,8 +96,14 @@ fn control_console(a: &Arguments, request: u64) -> Result<(), Errno> {
     }
 }
 
-fn read_settings(a: &Arguments) -> Result<Settings, Errno> {
-    Ok(Settings::from_bytes(&a.read::<[u8; SETTINGS_SIZE]>(2)?))
+fn read_settings(a: &Arguments, has_speed: bool) -> Result<Settings, Errno> {
+    if !has_speed {
+        return Ok(Settings::from_bytes(&a.read::<[u8; SETTINGS_SIZE]>(2)?));
+    }
+    let all = a.read::<SettingsAndSpeed>(2)?;
+    let (settings, speeds) = all.split_first_chunk().ok_or(EINVAL)?;
+    let speeds = speeds.as_chunks().0.first_chunk().ok_or(EINVAL)?;
+    Ok(Settings::from_bytes(settings).with_speeds(speeds.map(u32::from_le_bytes)))
 }
 
 fn flush(a: &Arguments, number: c_int) -> Result<(), Errno> {
@@ -139,7 +145,6 @@ fn control_terminal(a: &Arguments, request: u64, number: c_int) -> Result<(), Er
         GET_SIZE => {
             let size = terminal::control(number, terminal::GET_SIZE, 0).cast_unsigned();
             let (rows, columns) = ((size >> 16) as u16, size as u16);
-            let (columns, rows) = if rows == 0 || columns == 0 { (80, 24) } else { (columns, rows) };
             write_size(a, columns, rows)
         }
         SET_SIZE => {
@@ -154,7 +159,8 @@ fn control_terminal(a: &Arguments, request: u64, number: c_int) -> Result<(), Er
         }
         request if SET_SETTINGS.contains(&request) || SET_SETTINGS_AND_SPEED.contains(&request) => {
             let forgets_typed = request == *SET_SETTINGS.end() || request == *SET_SETTINGS_AND_SPEED.end();
-            terminal::change_settings(number, read_settings(a)?, forgets_typed);
+            let settings = read_settings(a, SET_SETTINGS_AND_SPEED.contains(&request))?;
+            terminal::change_settings(number, settings, forgets_typed);
             Ok(())
         }
         GET_GROUP => a.write(2, terminal::control(number, terminal::GET_GROUP, 0)),
@@ -169,9 +175,12 @@ fn control_terminal(a: &Arguments, request: u64, number: c_int) -> Result<(), Er
             a.write(2, leader.ok_or(ENOTTY)?.id())
         }
         SET_GROUP => {
-            if a.has(2) {
-                terminal::control(number, terminal::SET_GROUP, a.read(2)?);
+            let group = a.read(2)?;
+            let index = open_files::terminal_index(a.int(0)).ok_or(ENOTTY)?;
+            if a.process()?.terminal() != Some(index) {
+                return Err(ENOTTY);
             }
+            terminal::control(number, terminal::SET_GROUP, group);
             Ok(())
         }
         NUMBER_OF_TERMINAL => a.write(2, open_files::terminal_number(a.int(0)).ok_or(ENOTTY)?),
@@ -195,6 +204,9 @@ fn add_made(made: Made) -> Result<c_int, Errno> {
 
 fn control(a: &Arguments) -> Result<c_int, Errno> {
     let (number, request) = (a.int(0), a.request());
+    if request == OPEN_OTHER_END {
+        return super::files::open_program_side(a, number);
+    }
     let sort = Some(sort(number).filter(|_| !open_files::is_only_a_place(number)).ok_or(EBADF)?);
     if let Some(result) = open_files::on_node(number, |node| render_node::control(node, request, a.word(2))) {
         return result;

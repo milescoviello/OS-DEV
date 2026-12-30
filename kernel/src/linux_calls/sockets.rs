@@ -330,7 +330,10 @@ fn receive(a: &Arguments) -> Result<usize, Errno> {
         return Err(EAGAIN);
     }
     if !matches!(sort(a.int(0)), Some(Sort::Socket(State::Datagrams { .. }))) {
-        return receive_from_stream(a, room, waits);
+        let len = receive_from_stream(a, room, waits)?;
+        // The other end is known since the connection, so no address comes with the bytes.
+        a.write_if_wanted(5, 0 as c_int)?;
+        return Ok(len);
     }
     let datagram = transfer::receive_datagram(a.int(0), waits, a.flag(3, PEEKS))?;
     let len = datagram.data.len().min(room);

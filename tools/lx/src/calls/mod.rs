@@ -1,5 +1,6 @@
 mod clocks;
 mod contested;
+mod edges;
 mod everyday;
 mod filters;
 mod interrupted;
@@ -12,6 +13,7 @@ mod refusals;
 
 use std::fs;
 
+pub use edges::lxedges;
 pub use filters::lxfilter;
 
 use crate::report::Report;
