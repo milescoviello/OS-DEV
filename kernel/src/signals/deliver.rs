@@ -310,6 +310,7 @@ fn signal_of_fault(now: &Registers, page_address: u64) -> Option<Signal> {
         0 => (8, 1, now.rip),
         3 => (5, 0x80, 0),
         6 => (4, 2, now.rip),
+        PAGE_FAULT if mappings::is_behind_a_file(process, page_address) => (7, 2, page_address),
         PAGE_FAULT => (11, if is_own() { NOT_ALLOWED } else { NOT_MAPPED }, page_address),
         16 | 19 => (8, 0, now.rip),
         17 => (7, 1, page_address),

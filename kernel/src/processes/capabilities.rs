@@ -8,6 +8,7 @@ pub enum Capability {
     ChangeOwners = 0,
     IgnorePermissions = 1,
     ActAsOwner = 3,
+    KeepSpecialRights = 4,
     SignalAnyone = 5,
     SetGroups = 6,
     SetUsers = 7,

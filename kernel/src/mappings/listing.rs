@@ -3,6 +3,7 @@ use core::sync::atomic::Ordering::Relaxed;
 
 use super::layout::Layout;
 use super::*;
+use crate::linux_calls::as_seen;
 use crate::memory::tables::{self, ACCESSED, COPY_ON_WRITE, DIRTY, HUGE, PRESENT, SWAPPED};
 
 struct Access(u8);
@@ -41,25 +42,30 @@ fn heap_beside_the_mappings(process: Process) -> Option<Range<u64>> {
     Some(heap::range(process)).filter(|heap| !heap.is_empty() && !process.is_linux())
 }
 
-fn print_line(out: &mut impl Write, range: &Range<u64>, access: u8, offset: u64, name: &[u8]) -> fmt::Result {
-    write!(out, "{:x}-{:x} {}p {offset:08x} 00:00 0 ", range.start, range.end, Access(access))?;
+fn print_line(out: &mut impl Write, range: &Range<u64>, access: &str, offset: u64, name: &[u8]) -> fmt::Result {
+    write!(out, "{:x}-{:x} {access} {offset:08x} 00:00 0 ", range.start, range.end)?;
     if !name.is_empty() {
         write!(out, "                 {}", name.escape_ascii())?;
     }
     writeln!(out)
 }
 
+/// Programs look for their own files here, and a Linux program has the second disk as its root.
+fn shown_to(process: Process, path: &[u8]) -> &[u8] {
+    if process.is_linux() { as_seen(path) } else { path }
+}
+
 pub fn print_maps(process: Process, out: &mut impl Write) -> fmt::Result {
     let (stack, own_heap) = (&Layout::of(process).stack, heap::range(process));
     if let Some(heap) = heap_beside_the_mappings(process) {
-        print_line(out, &heap, READ | WRITE, 0, b"[heap]")?;
+        print_line(out, &heap, "rw-p", 0, b"[heap]")?;
     }
     for mapping in each(process) {
         let file_name;
         let (offset, name) = match &mapping.content {
             Content::File { path, offset, .. } => {
                 file_name = path.name();
-                (*offset, file_name.bytes())
+                (*offset, shown_to(process, file_name.bytes()))
             }
             Content::MemoryFile { offset, .. } => (*offset, &[][..]),
             Content::HugeZeros => (0, &b"[mmap-huge]"[..]),
@@ -67,7 +73,8 @@ pub fn print_maps(process: Process, out: &mut impl Write) -> fmt::Result {
             Content::Zeros if own_heap.start < mapping.end && mapping.start < own_heap.end => (0, &b"[heap]"[..]),
             Content::Zeros => (0, &[][..]),
         };
-        print_line(out, &(mapping.start..mapping.end), mapping.access, offset, name)?;
+        let access = alloc::format!("{}{}", Access(mapping.access), if mapping.is_shared { 's' } else { 'p' });
+        print_line(out, &(mapping.start..mapping.end), &access, offset, name)?;
     }
     Ok(())
 }

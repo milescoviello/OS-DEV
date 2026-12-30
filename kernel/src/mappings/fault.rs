@@ -178,7 +178,8 @@ fn map_known(root: u64, mapping: &Mapping, page: u64, access: u8) -> Option<()> 
     let Content::File { offset, pages: Some(pages), .. } = &mapping.content else { return None };
     for address in fill::block_around(mapping, page)?.step_by(PAGE as usize) {
         let at = address - mapping.start;
-        if !fill::is_all_from_file(mapping, at) || tables::entry_in(root, address) != 0 {
+        let is_there = fill::is_all_from_file(mapping, at) && !fill::is_behind_the_file(mapping, address);
+        if !is_there || tables::entry_in(root, address) != 0 {
             continue;
         }
         let Some(frame) = pages.present((offset + at) / PAGE) else { continue };
@@ -281,6 +282,9 @@ pub fn handle(address: u64, error: u64) -> bool {
                 count_for(process, true);
                 COUNTS.from_files.fetch_add(1, Relaxed);
                 let page = page_of(address);
+                if fill::is_behind_the_file(&mapping, page) {
+                    return false;
+                }
                 if fill::is_known_now(&mapping, page) {
                     continue;
                 }
@@ -289,6 +293,12 @@ pub fn handle(address: u64, error: u64) -> bool {
         }
     }
     true
+}
+
+/// A page of a mapped file that the file does not have, which Linux tells from memory that is not there.
+pub fn is_behind_a_file(process: Process, address: u64) -> bool {
+    let mapping = space(process).ranges.find(address).cloned();
+    mapping.is_some_and(|mapping| fill::is_behind_the_file(&mapping, page_of(address)))
 }
 
 fn prepare_for_other(process: Process, address: u64, access: u8) -> Option<()> {

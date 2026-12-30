@@ -1,4 +1,5 @@
 pub mod ext2;
+pub mod volatile;
 
 use alloc::vec::Vec;
 use core::ffi::c_int;
@@ -8,6 +9,7 @@ use core::sync::atomic::{AtomicUsize, Ordering::*};
 use disk::ext2::{Space, Volume};
 use disk::{Disk, fat, iso};
 use ext2::Files;
+use volatile::Volatile;
 
 use super::known_names::NAMES;
 use super::list::volume_starts;
@@ -27,6 +29,7 @@ const MOST_LISTED: usize = 32;
 enum Source {
     Device(&'static Device),
     Memory(Memory),
+    Volatile(&'static Volatile),
 }
 
 enum Format {
@@ -53,6 +56,7 @@ impl Disk for Source {
         match self {
             Self::Device(device) => device.read(first, out),
             Self::Memory(memory) => memory.read(first, out),
+            Self::Volatile(volatile) => volatile.read(first, out),
         }
     }
 
@@ -60,20 +64,21 @@ impl Disk for Source {
         match self {
             Self::Device(device) => device.write(first, data),
             Self::Memory(memory) => memory.write(first, data),
+            Self::Volatile(volatile) => volatile.write(first, data),
         }
     }
 
     fn write_later(&self, first: u64, data: &[u8]) -> Option<()> {
         match self {
             Self::Device(device) => device.write_later(first, data),
-            Self::Memory(_) => self.write(first, data),
+            Self::Memory(_) | Self::Volatile(_) => self.write(first, data),
         }
     }
 
     fn flush(&self) -> Option<()> {
         match self {
             Self::Device(device) => device.flush(),
-            Self::Memory(_) => Some(()),
+            Self::Memory(_) | Self::Volatile(_) => Some(()),
         }
     }
 
@@ -86,7 +91,13 @@ impl Disk for Source {
     fn read_again(&self, first: u64, out: &mut [u8]) -> Option<()> {
         match self {
             Self::Device(device) => device.read_again(first, out),
-            Self::Memory(_) => self.read(first, out),
+            Self::Memory(_) | Self::Volatile(_) => self.read(first, out),
+        }
+    }
+
+    fn forget(&self, first: u64, count: u64) {
+        if let Self::Volatile(volatile) = self {
+            volatile.forget(first, count);
         }
     }
 }
@@ -228,14 +239,15 @@ fn mounts() -> impl Iterator<Item = &'static Mount> {
 }
 
 pub fn nth(index: usize) -> Option<&'static Mount> {
-    mounts().nth(index)
+    if volatile::is_one(index) { volatile::nth(index) } else { mounts().nth(index) }
 }
 
 pub fn by_name(path: &[u8]) -> Option<(&'static Mount, &[u8])> {
-    let (digit, rest) = path.strip_prefix(b"disk")?.split_first()?;
-    let rest = if rest.is_empty() { rest } else { rest.strip_prefix(b"/")? };
-    let index = usize::from(digit.checked_sub(b'1').filter(|&index| index < 9)?);
-    Some((nth(index)?, rest))
+    let path = path.strip_prefix(b"disk")?;
+    let (number, rest) = path.split_at(path.iter().position(|&byte| byte == b'/').unwrap_or(path.len()));
+    let is_number = number.iter().all(u8::is_ascii_digit) && !number.starts_with(b"0");
+    let index = str::from_utf8(number).ok().filter(|_| is_number)?.parse::<usize>().ok()?.checked_sub(1)?;
+    Some((nth(index)?, rest.strip_prefix(b"/").unwrap_or(rest)))
 }
 
 impl Mount {

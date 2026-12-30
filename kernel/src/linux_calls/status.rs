@@ -13,6 +13,7 @@ const REGULAR: u32 = 0o100_000;
 const CHARACTERS: u32 = 0o020_000;
 const DISK_NODE: u32 = 0o060_000;
 const PIPE: u32 = 0o010_000;
+const SOCKET: u32 = 0o140_000;
 const PERMISSIONS: u32 = 0o7777;
 
 const NO_DISK: [u32; 2] = [0, 14];
@@ -109,6 +110,10 @@ impl Status {
         self.is_directory() && who.can(IgnorePermissions) || who.may(self.owners, self.mode, wanted)
     }
 
+    pub fn disk(&self) -> [u32; 2] {
+        self.disk
+    }
+
     pub fn owners(&self) -> [u32; 2] {
         self.owners
     }
@@ -138,9 +143,8 @@ impl Status {
         let path = if follows && path == b"/dev/fd" { b"/proc/self/fd" } else { path };
         let (found, name) = files::status(path, follows)?;
         let is_directory = found.is_directory();
-        let usual = if is_directory { DIRECTORY | 0o755 } else { REGULAR | 0o644 };
         Ok(Self {
-            mode: if found.mode & PERMISSIONS == 0 { usual } else { found.mode },
+            mode: found.mode,
             links: u64::from(found.links).max(if is_directory { 2 } else { 0 }),
             size: if found.mode & KIND == DISK_NODE { 0 } else { found.size },
             inode: files::inode_of(&found, &name).into(),
@@ -201,12 +205,28 @@ impl Status {
                 Some(index) => Self::of_terminal(index.cast_unsigned()),
                 None => terminal(NEW_TERMINALS, 0x3000 + own),
             },
-            _ => Self::made_up(PIPE | 0o600, 0x1000 + own),
+            sort => {
+                let kind = match sort {
+                    Sort::Socket(_) => SOCKET | 0o777,
+                    _ if open_files::is_pipe(number) => PIPE | 0o600,
+                    _ => 0o600,
+                };
+                Self::made_up(kind, open_files::inode(number).ok_or(EBADF)?)
+            }
         })
     }
 
     pub fn is_directory(&self) -> bool {
         self.mode & KIND == DIRECTORY
+    }
+
+    pub fn can_be_written(&self) -> bool {
+        const BY_ANYBODY: u32 = 0o222;
+        self.mode & BY_ANYBODY != 0
+    }
+
+    pub fn is_regular(&self) -> bool {
+        self.mode & KIND == REGULAR
     }
 
     pub fn is_pipe(&self) -> bool {

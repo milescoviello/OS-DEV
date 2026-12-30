@@ -1,9 +1,9 @@
 use alloc::vec::Vec;
 use core::sync::atomic::{AtomicU32, Ordering::Relaxed};
 
-use super::errors::{ELOOP, ENAMETOOLONG, ENOENT, ENOMEM, ENOTDIR, Errno};
+use super::errors::{EBADF, ELOOP, ENAMETOOLONG, ENOENT, ENOMEM, ENOTDIR, Errno};
 use super::permissions::check_way;
-use crate::descriptors::programs::path_of;
+use crate::descriptors::programs::{is_directory, path_of, sort};
 use crate::files::{self, Path};
 use crate::log;
 use crate::processes::{Process, names};
@@ -197,6 +197,8 @@ pub fn refuse_slash_behind_file(name: &[u8], path: Path) -> Result<Path, Errno> 
 
 /// Linux programs see the second disk as their root.
 fn translate_as_written(process: Process, name: &[u8]) -> Result<Path, Errno> {
+    let slashes = name.iter().take_while(|&&byte| byte == b'/').count();
+    let name = &name[slashes.saturating_sub(1)..];
     if name.starts_with(b"/") {
         let inside_open = own_descriptor(process.id(), name).filter(|(_, rest)| rest.starts_with(b"/"));
         if let Some((directory, rest)) = inside_open.and_then(|(number, rest)| Some((path_of(number)?, rest))) {
@@ -226,6 +228,7 @@ pub fn translate_at(process: Process, directory: i32, name: &[u8]) -> Result<Pat
         return translate(process, name);
     }
     match path_of(directory) {
+        Some(_) if !name.is_empty() && !is_directory(directory) => Err(ENOTDIR),
         Some(directory) => {
             let slash: &[u8] = if directory.bytes().ends_with(b"/") { b"" } else { b"/" };
             let path = join(&[directory.bytes(), slash, without_dots(name)])?;
@@ -233,7 +236,8 @@ pub fn translate_at(process: Process, directory: i32, name: &[u8]) -> Result<Pat
             check_way(process, &path)?;
             Ok(path)
         }
-        None => translate(process, name),
+        None if sort(directory).is_some() => Err(ENOTDIR),
+        None => Err(EBADF),
     }
 }
 

@@ -4,6 +4,7 @@ use crate::storage::{mount, names};
 
 const MOST: usize = 8;
 const WITHOUT_DISK: u32 = 32;
+const FIRST_IN_MEMORY: u32 = 64;
 const KEPT_IN_MEMORY: [u32; 2] = [0, 19];
 const OF_DIRECTORIES: [(&[u8], u32); 4] = [(b"/dev/shm", 17), (b"/dev", 16), (b"/proc", 15), (b"/sys", 18)];
 
@@ -11,6 +12,9 @@ const OF_DIRECTORIES: [(&[u8], u32); 4] = [(b"/dev/shm", 17), (b"/dev", 16), (b"
 static KNOWN: [AtomicU32; MOST] = [const { AtomicU32::new(0) }; MOST];
 
 fn number_of_mount(index: usize) -> [u32; 2] {
+    if let Some(place) = mount::volatile::place(index) {
+        return [0, FIRST_IN_MEMORY + place as u32];
+    }
     let Some(known) = KNOWN.get(index) else { return KEPT_IN_MEMORY };
     let mut number = known.load(Relaxed);
     if number == 0 {

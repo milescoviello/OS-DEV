@@ -69,6 +69,9 @@ fn below<'a>(name: &'a [u8], directory: &[u8]) -> Option<&'a [u8]> {
 }
 
 fn find_absolute(name: &[u8]) -> Result<(&'static dyn FileSystem, Path)> {
+    if let Some(rest) = below(name, b"/dev/shm") {
+        return Ok((mount::volatile::shared_memory().ok_or(Error::Full)?, Path::new(&[rest])?));
+    }
     if system::owns(name) {
         return Ok((&SYSTEM, Path::new(&[name])?));
     }

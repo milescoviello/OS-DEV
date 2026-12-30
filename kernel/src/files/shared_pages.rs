@@ -1,7 +1,7 @@
 use alloc::sync::{Arc, Weak};
 use alloc::vec::Vec;
 use core::ops::Range;
-use core::sync::atomic::{AtomicBool, AtomicUsize, Ordering::*};
+use core::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering::*};
 
 use super::open_path::{OpenPath, lasting};
 use super::{Path, Result};
@@ -18,6 +18,7 @@ pub struct SharedPages {
     groups: Lock<Vec<Vec<u64>>>,
     can_be_newer_than_disk: AtomicBool,
     programs: AtomicUsize,
+    size_of_file: AtomicU64,
 }
 
 /// The last user of an entry may not go while this is locked, so only the one that is looked for is touched.
@@ -152,6 +153,7 @@ impl SharedPages {
             groups: Lock::new(Vec::new()),
             can_be_newer_than_disk: AtomicBool::new(false),
             programs: AtomicUsize::new(0),
+            size_of_file: AtomicU64::new(u64::MAX),
         }
     }
 
@@ -173,6 +175,11 @@ impl SharedPages {
                 all.insert(place, (path.clone(), Arc::downgrade(&new)));
             }
         }
+        drop(all);
+        {
+            let _turn = new.changing.lock();
+            new.size_of_file.store(size_of(path.bytes()), Release);
+        }
         Some(new)
     }
 
@@ -187,6 +194,10 @@ impl SharedPages {
         let pages = path.has_inode().then(|| Self::find_or_add(path))??;
         keep(&pages);
         Some(pages)
+    }
+
+    pub fn size_of_file(&self) -> u64 {
+        self.size_of_file.load(Acquire)
     }
 
     pub fn present(&self, page: u64) -> Option<Frame> {
@@ -278,6 +289,7 @@ impl SharedPages {
 
     /// What a program wrote behind the end of the file does not become a part of it when the file grows.
     fn change_size(&self, before: u64, now: u64) {
+        self.size_of_file.store(now, Release);
         if before != now {
             self.clear(before.min(now)..u64::MAX);
         }
@@ -328,6 +340,7 @@ pub fn write(name: &[u8], data: &[u8]) -> Result<usize> {
     change(find_by_name(name), |shared| {
         let len = super::store(name, data)?;
         if let Some(shared) = shared {
+            shared.size_of_file.store(data.len() as u64, Release);
             shared.clear(0..u64::MAX);
             shared.put(0, data);
         }

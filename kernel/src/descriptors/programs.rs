@@ -1,6 +1,6 @@
 use core::ffi::{CStr, c_int, c_long, c_uint, c_ulong};
 
-use super::channels::{Pipe, Terminal, Watches};
+use super::channels::{BothEnds, Pipe, Terminal, Watches};
 use super::epoll::Epoll;
 use super::event::{Event, Timer};
 use super::file::{Access, MemoryFile, RegularFile, Seek, set_times};
@@ -243,6 +243,10 @@ pub fn control(number: c_int, command: c_int, argument: c_long) -> Option<c_int>
 
 pub fn close_range(first: c_uint, last: c_uint, flags: c_int) -> Option<()> {
     const UNTIL_EXEC: c_int = 4;
+    const NOT_SHARED: c_int = 2;
+    if flags & !(UNTIL_EXEC | NOT_SHARED) != 0 {
+        return None;
+    }
     let keeps_until_exec = flags & UNTIL_EXEC != 0;
     let process = Process::current().filter(|_| first <= last)?;
     for number in first as c_int..=last.min(MOST as c_uint - 1) as c_int {
@@ -272,14 +276,6 @@ pub fn send_signal(number: c_int, signal: c_int) -> Option<()> {
 pub fn take_from(number: c_int, other: c_int) -> Option<c_int> {
     let process = program(number).filter(|process| !process.has_ended())?;
     add(Process::current()?, get(process, other)?, false)
-}
-
-pub fn open_shared(name: &[u8], creates: bool, is_new: bool) -> c_int {
-    const TOO_MANY: c_int = -24;
-    match memory_files::open(name, creates, is_new) {
-        Ok(file) => add_own(Kind::Memory(MemoryFile::new(file)), true, false).unwrap_or(TOO_MANY),
-        Err(error) => error,
-    }
 }
 
 #[derive(Clone, Copy)]
@@ -426,7 +422,7 @@ pub fn target_of(process: Process, number: c_int) -> Option<Path> {
             return Path::new(&[name]).ok();
         }
         Kind::Socket(_) => "socket",
-        Kind::Pipe(_) => "pipe",
+        Kind::Pipe(_) | Kind::BothEnds(_) => "pipe",
         _ => "anon_inode",
     };
     Path::new(&[alloc::format!("{kind}:[{}]", open.id).as_bytes()]).ok()
@@ -496,11 +492,19 @@ pub fn new_pipe(flags: c_int) -> Option<[c_int; 2]> {
     add_pair(Process::current()?, ends, true, flags & O_CLOEXEC != 0)
 }
 
-pub fn new_end(key: &[u8], is_write_end: bool) -> Option<Pipe> {
+fn named(key: &[u8]) -> Option<usize> {
     named_pipe::make(key)?;
     let index = named_pipe::find(key)?;
     pipe::start_anew(index);
-    Some(Pipe::open(index, is_write_end))
+    Some(index)
+}
+
+pub fn new_end(key: &[u8], is_write_end: bool) -> Option<Pipe> {
+    Some(Pipe::open(named(key)?, is_write_end))
+}
+
+pub fn open_both_ends(key: &[u8]) -> Option<c_int> {
+    add_own(Kind::BothEnds(BothEnds::open(named(key)?)), true, false)
 }
 
 pub fn add_end(end: Pipe) -> Option<c_int> {
@@ -640,16 +644,54 @@ pub fn new_epoll() -> Option<c_int> {
     add_own(Kind::Epoll(Epoll::new()), true, false)
 }
 
+pub fn has_free_number() -> bool {
+    let is_free = |process| table(process).lock().free_from(first_new(process), process).next().is_some();
+    Process::current().is_some_and(is_free)
+}
+
+pub fn is_directory(number: c_int) -> bool {
+    on_file(number, |file| file.status().is_some_and(|status| status.is_directory())).unwrap_or(false)
+}
+
+pub fn is_epoll(number: c_int) -> Option<bool> {
+    Some(matches!(own(number)?.kind, Kind::Epoll(_)))
+}
+
+/// Opened with `O_PATH`: it names a file for other calls, and nothing can be done with the file through it.
+pub fn is_only_a_place(number: c_int) -> bool {
+    on_file(number, |file| !file.access().may_read && !file.access().may_write).unwrap_or(false)
+}
+
+/// Both ends of a pipe have the same one, and so have all copies of a descriptor.
+pub fn inode(number: c_int) -> Option<u64> {
+    const PIPES: u64 = 1 << 32;
+    const OTHERS: u64 = 1 << 33;
+    let open = own(number)?;
+    Some(match &open.kind {
+        Kind::Pipe(pipe) => PIPES + pipe.index() as u64,
+        Kind::BothEnds(ends) => PIPES + ends.index() as u64,
+        _ => OTHERS + open.id,
+    })
+}
+
+pub fn is_pipe(number: c_int) -> bool {
+    own(number).is_some_and(|open| matches!(open.kind, Kind::Pipe(_) | Kind::BothEnds(_)))
+}
+
 pub fn change_epoll(epoll: c_int, operation: c_int, number: c_int, events: c_uint, data: c_ulong) -> c_int {
     const BAD_DESCRIPTOR: c_int = -9;
     const WRONG_ARGUMENT: c_int = -22;
     if index(number).is_none() {
         return BAD_DESCRIPTOR;
     }
+    if is_only_a_place(number) {
+        return BAD_DESCRIPTOR;
+    }
     let change = |on: &Epoll| {
         if epoll == number { Err(WRONG_ARGUMENT) } else { on.change(operation, number, own(number), events, data) }
     };
-    on_epoll(epoll, change).unwrap_or(Err(BAD_DESCRIPTOR)).err().unwrap_or(0)
+    let refused = own(epoll).map_or(BAD_DESCRIPTOR, |_| WRONG_ARGUMENT);
+    on_epoll(epoll, change).unwrap_or(Err(refused)).err().unwrap_or(0)
 }
 
 pub fn open_process(id: c_int) -> Option<c_int> {

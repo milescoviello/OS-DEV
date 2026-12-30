@@ -73,96 +73,30 @@ impl Disk for SparseDisk {
     }
 }
 
-#[derive(Clone, Copy)]
-struct Shape {
-    block_size: usize,
-    inode_size: usize,
-    has_extents: bool,
-    blocks: u32,
-    blocks_per_group: u32,
-    inodes_per_group: u32,
-    full_groups: u32,
+fn small_disk(shape: Shape) -> TestDisk {
+    let disk = TestDisk::new(shape.blocks as usize * shape.block_size / SECTOR);
+    shape.format(&disk).unwrap();
+    disk
 }
 
-impl Shape {
-    fn format(self, disk: &impl Disk) {
-        let change = |byte: u64, change: &dyn Fn(&mut [u8])| {
-            let at = byte / SECTOR as u64;
-            let mut sector = disk.sector(at).unwrap();
-            change(&mut sector[(byte % SECTOR as u64) as usize..]);
-            disk.write(at, &sector).unwrap();
-        };
-        let use_bits = |bitmap: u64, count: u32| {
-            for byte in 0..count.div_ceil(8) {
-                let bits = (count - byte * 8).min(8);
-                change(bitmap + u64::from(byte), &|at| at[0] = ((1u16 << bits) - 1) as u8);
-            }
-        };
-        let block_size = self.block_size as u64;
-        let first = u32::from(self.block_size == 1024);
-        let all = self.blocks - first;
-        let groups = all.div_ceil(self.blocks_per_group);
-        let table_blocks = (self.inodes_per_group as usize * self.inode_size).div_ceil(self.block_size) as u32;
-        let (mut free_blocks, mut free_inodes) = (0, 0);
-        for group in 0..groups {
-            let before = group * self.blocks_per_group;
-            let count = (all - before).min(self.blocks_per_group);
-            let is_first = group == 0;
-            let meta = first + before + if is_first { 2 } else { 0 };
-            let used = meta + 2 + table_blocks - first - before + u32::from(is_first);
-            let used = if group < self.full_groups { count } else { used };
-            let inodes = if is_first { 10 } else { 0 };
-            use_bits(u64::from(meta) * block_size, used);
-            use_bits(u64::from(meta + 1) * block_size, inodes);
-            change(u64::from(first + 1) * block_size + u64::from(group) * 32, &|at| {
-                (0..3).for_each(|index| put_u32(at, index * 4, meta + index as u32));
-                put_u16(at, 12, (count - used) as u16);
-                put_u16(at, 14, (self.inodes_per_group - inodes) as u16);
-                put_u16(at, 16, is_first.into());
-            });
-            free_blocks += count - used;
-            free_inodes += self.inodes_per_group - inodes;
-        }
-        change(1024, &|at| {
-            let words = [
-                (0, groups * self.inodes_per_group),
-                (4, self.blocks),
-                (12, free_blocks),
-                (16, free_inodes),
-                (20, first),
-                (24, self.block_size as u32 / 2048),
-                (32, self.blocks_per_group),
-                (40, self.inodes_per_group),
-                (56, MAGIC.into()),
-                (76, 1),
-                (84, 11),
-                (88, self.inode_size as u32),
-                (96, if self.has_extents { 0x42 } else { 2 }),
-            ];
-            words.into_iter().for_each(|(field, value)| put_u32(at, field, value));
+/// As if files filled them, for the first groups of a volume with blocks of 4 KiB.
+fn fill_groups(shape: &Shape, disk: &impl Disk, count: u32) {
+    const BLOCK: u64 = 4096 / SECTOR as u64;
+    let change = |at: u64, change: &dyn Fn(&mut Sector)| {
+        let mut sector = disk.sector(at).unwrap();
+        change(&mut sector);
+        disk.write(at, &sector).unwrap();
+    };
+    for group in 0..count {
+        let (at, offset) = (BLOCK + u64::from(group / 16), (group % 16) as usize * 32);
+        let descriptor = disk.sector(at).unwrap();
+        let (bitmap, free) = (u32_at(&descriptor, offset), u16_at(&descriptor, offset + 12));
+        disk.write(u64::from(bitmap) * BLOCK, &std::vec![0xFF; shape.blocks_per_group as usize / 8]).unwrap();
+        change(at, &|sector| put_u16(sector, offset + 12, 0));
+        change(2, &|sector| {
+            let all = u32_at(sector, 12);
+            put_u32(sector, 12, all - u32::from(free));
         });
-        let table = first + 4;
-        let root = table + table_blocks;
-        change(u64::from(table) * block_size + self.inode_size as u64, &|at| {
-            put_u16(at, 0, 0x41ED);
-            put_u32(at, 4, self.block_size as u32);
-            put_u16(at, 26, 2);
-            put_u32(at, 28, (self.block_size / SECTOR) as u32);
-            put_u32(at, 40, root);
-        });
-        change(u64::from(root) * block_size, &|at| {
-            put_u32(at, 0, 2);
-            at[4..9].copy_from_slice(&[12, 0, 1, 2, b'.']);
-            put_u32(at, 12, 2);
-            put_u16(at, 16, (self.block_size - 12) as u16);
-            at[18..22].copy_from_slice(b"\x02\x02..");
-        });
-    }
-
-    fn small_disk(self) -> TestDisk {
-        let disk = TestDisk::new(self.blocks as usize * self.block_size / SECTOR);
-        self.format(&disk);
-        disk
     }
 }
 
@@ -358,9 +292,8 @@ fn change_much(recording: &mut Recording, rng: &mut Rng, content: &[u8], round: 
         blocks: 1500,
         blocks_per_group: 512,
         inodes_per_group: 64,
-        full_groups: 0,
     };
-    let disk = shape.small_disk();
+    let disk = small_disk(shape);
     let volume = Volume::open(&disk, 0).unwrap().keep_open_files(round as u32, |_, _| false).remember_names(known);
     let mut fold = Fold::default();
     for step in 0..400 {
@@ -386,10 +319,10 @@ fn use_the_end(recording: &mut Recording, content: &[u8]) {
         blocks: 1_200_000,
         blocks_per_group: 32_768,
         inodes_per_group: 1024,
-        full_groups: 33,
     };
     let disk = SparseDisk::default();
-    shape.format(&disk);
+    shape.format(&disk).unwrap();
+    fill_groups(&shape, &disk, 33);
     let volume = Volume::open(&disk, 0).unwrap();
     let mut fold = Fold::default();
     for i in 0..40 {
@@ -457,10 +390,10 @@ fn full_groups_are_looked_at_only_once() {
         blocks: 2_200_000,
         blocks_per_group: 32_768,
         inodes_per_group: 1024,
-        full_groups: FULL,
     };
     let disk = SparseDisk::default();
-    shape.format(&disk);
+    shape.format(&disk).unwrap();
+    fill_groups(&shape, &disk, FULL);
     let counted = Counted { disk: &disk, reads: Cell::new(0) };
     let volume = Volume::open(&counted, 0).unwrap();
     let reads_for = |name: &[u8]| {
@@ -492,9 +425,8 @@ fn damaged_volumes_read_as_in_the_c_or_not_at_all() {
             blocks: 600,
             blocks_per_group: 256,
             inodes_per_group: 32,
-            full_groups: 0,
         };
-        let disk = shape.small_disk();
+        let disk = small_disk(shape);
         let volume = Volume::open(&disk, 0).unwrap();
         volume.make_directory(b"sub", NOW).unwrap();
         volume.make_directory(b"sub/deep", NOW).unwrap();
@@ -574,22 +506,21 @@ const SMALL: Shape = Shape {
     blocks: 600,
     blocks_per_group: 256,
     inodes_per_group: 32,
-    full_groups: 0,
 };
 
 #[test]
 fn wrong_descriptors_are_read_again_and_never_written_back() {
     const DESCRIPTORS: u64 = 4;
-    let expected = SMALL.small_disk();
+    let expected = small_disk(SMALL);
     Volume::open(&expected, 0).unwrap().write_file(b"a", b"content", NOW).unwrap();
-    let disk = OnceWrong { disk: SMALL.small_disk(), sector: DESCRIPTORS };
+    let disk = OnceWrong { disk: small_disk(SMALL), sector: DESCRIPTORS };
     Volume::open(&disk, 0).unwrap().write_file(b"a", b"content", NOW).unwrap();
     assert!(disk.disk.data == expected.data);
 }
 
 #[test]
 fn a_shared_attribute_block_stays_with_its_other_users() {
-    let disk = SMALL.small_disk();
+    let disk = small_disk(SMALL);
     let volume = Volume::open(&disk, 0).unwrap();
     let value = [7; 190];
     for name in [b"a", b"b"] {
@@ -625,7 +556,6 @@ fn a_file_can_be_larger_than_four_gigabytes() {
         blocks: 4096,
         blocks_per_group: 32768,
         inodes_per_group: 128,
-        full_groups: 0,
     };
     let disk = SparseDisk::default();
     shape.format(&disk);
@@ -658,7 +588,7 @@ fn times_are_kept_as_well_as_the_volume_can() {
         Time { seconds: 15_032_385_535, ns: 1 },
     ];
     for inode_size in [128, 256] {
-        let disk = Shape { inode_size, ..SMALL }.small_disk();
+        let disk = small_disk(Shape { inode_size, ..SMALL });
         let volume = Volume::open(&disk, 0).unwrap();
         volume.write_file(b"a", b"content", NOW).unwrap();
         for time in times {
@@ -673,7 +603,7 @@ fn times_are_kept_as_well_as_the_volume_can() {
 #[test]
 fn a_new_name_leaves_the_time_of_the_content_alone() {
     const LATER: Time = Time { seconds: NOW.seconds, ns: NOW.ns + 1 };
-    let disk = SMALL.small_disk();
+    let disk = small_disk(SMALL);
     let volume = Volume::open(&disk, 0).unwrap();
     let times = |name: &[u8]| volume.find(name).map(|node| (node.inode.time_modified(), node.inode.time_changed()));
     volume.make_directory(b"sub", NOW).unwrap();
@@ -686,7 +616,7 @@ fn a_new_name_leaves_the_time_of_the_content_alone() {
 
 #[test]
 fn a_directory_takes_the_place_of_an_empty_one() {
-    let disk = SMALL.small_disk();
+    let disk = small_disk(SMALL);
     let volume = Volume::open(&disk, 0).unwrap();
     for name in [&b"full"[..], b"full/deep", b"empty", b"other"] {
         volume.make_directory(name, NOW).unwrap();

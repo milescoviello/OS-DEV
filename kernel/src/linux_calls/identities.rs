@@ -127,6 +127,9 @@ fn capabilities(a: &Arguments) -> Result<(), Errno> {
         words => words?,
     };
     let [_, id] = a.read::<[c_int; 2]>(0)?;
+    if id < 0 {
+        return Err(EINVAL);
+    }
     let own = identity::of(Process::find_or_current(id).ok_or(ESRCH)?).capabilities;
     let halves = |shift: u32| [own.effective, own.permitted, own.inheritable].map(|set| (set >> shift) as u32 as c_int);
     match words {
@@ -138,6 +141,10 @@ fn capabilities(a: &Arguments) -> Result<(), Errno> {
 
 fn set_capabilities(a: &Arguments) -> Result<(), Errno> {
     let has_two = words_of_capabilities(a)? == 2;
+    let [_, id] = a.read::<[c_int; 2]>(0)?;
+    if id != 0 && id != a.process()?.id() {
+        return Err(EPERM);
+    }
     let low = a.read::<[c_int; 3]>(1)?;
     let [_, high] = if has_two { a.read::<[[c_int; 3]; 2]>(1)? } else { [low, [0; 3]] };
     let set = |at: usize| u64::from(low[at].cast_unsigned()) | u64::from(high[at].cast_unsigned()) << 32;

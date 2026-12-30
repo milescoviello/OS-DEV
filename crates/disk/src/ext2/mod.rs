@@ -3,6 +3,7 @@ mod directory;
 mod extents;
 mod features;
 mod file;
+mod format;
 mod groups;
 mod inode;
 mod known;
@@ -15,6 +16,7 @@ mod walk;
 
 use features::Features;
 pub use file::Run;
+pub use format::Shape;
 pub use groups::Space;
 pub use inode::{Inode, InodeNumber, Node, Time};
 pub use known::{Child, Kind, KnownNames, NameIn};

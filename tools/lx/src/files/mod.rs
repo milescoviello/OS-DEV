@@ -1,5 +1,6 @@
 mod addresses;
 mod answers;
+mod attributes;
 mod changes;
 mod cold;
 mod directories;
@@ -14,10 +15,12 @@ mod sockets;
 mod splices;
 mod terminals;
 mod times;
+mod volatile;
 mod watchers;
 
 pub use addresses::lxbind;
 pub use answers::lxanswers;
+pub use attributes::lxattributes;
 pub use changes::*;
 pub use cold::{lxbusydisk, lxcold, lxrestart};
 pub use directories::*;
@@ -32,4 +35,5 @@ pub use sockets::*;
 pub use splices::*;
 pub use terminals::*;
 pub use times::lxtimes;
+pub use volatile::lxvolatile;
 pub use watchers::*;

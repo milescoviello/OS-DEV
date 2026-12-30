@@ -208,6 +208,12 @@ impl<D: Disk> Volume<D> {
     pub(super) fn free_blocks(&self, first: BlockNumber, count: u32) -> Result<()> {
         let first = first.get().max(self.first_block) - self.first_block;
         let end = first.saturating_add(count).min(self.blocks - self.first_block);
+        let sectors = self.sectors_per_block();
+        // Another task can use the blocks as soon as they are given back.
+        self.disk.forget(
+            self.start + u64::from(self.first_block + first) * sectors,
+            u64::from(end.saturating_sub(first)) * sectors,
+        );
         let mut next = first;
         while next < end {
             let (group, index) = (next / self.blocks_per_group, next % self.blocks_per_group);

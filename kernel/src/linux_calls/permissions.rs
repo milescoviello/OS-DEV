@@ -12,7 +12,7 @@ fn parent_of(path: &[u8]) -> Option<&[u8]> {
 }
 
 fn is_ours(path: &[u8]) -> bool {
-    paths::is_made_by_the_kernel(path)
+    paths::is_made_by_the_kernel(path) && !files::is_in_memory(path)
 }
 
 pub fn check(who: &Identity, status: &Status, wanted: u32) -> Result<(), Errno> {

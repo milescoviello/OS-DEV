@@ -41,6 +41,10 @@ const WITHOUT_NAME: u64 = 0o20_000_000;
 pub const CLOSE_AT_EXEC: u64 = 0o2_000_000;
 
 fn status(path: &Path, follows: bool) -> Result<Status, Errno> {
+    let own = |process: Process| paths::own_descriptor(process.id(), path.bytes()).filter(|(_, rest)| rest.is_empty());
+    if follows && let Some((number, _)) = Process::current().and_then(own) {
+        return Status::of_open(number).map_err(|_| ENOENT);
+    }
     if follows {
         Status::of_path(paths::as_followed(path.clone())?.bytes(), true)
     } else {
@@ -69,11 +73,7 @@ fn remove(process: Process, path: &Path, wants_directory: bool) -> Result<(), Er
 }
 
 fn unlink(a: &Arguments) -> Result<(), Errno> {
-    let name = a.text(0)?;
-    match name.strip_prefix(b"/dev/shm/").filter(|name| !name.is_empty()) {
-        Some(name) => Errno::from_linux(crate::memory_files::remove(name)).map(|_| ()),
-        None => remove(a.process()?, &a.path(0)?, false),
-    }
+    remove(a.process()?, &a.path(0)?, false)
 }
 
 fn unlink_at(a: &Arguments) -> Result<(), Errno> {
@@ -117,10 +117,6 @@ fn make_directory(process: Process, path: &Path, permissions: u64) -> Result<(),
 }
 
 fn add_name(process: Process, old: &Path, new: &Path) -> Result<(), Errno> {
-    let shared = |path: &Path| path.bytes().strip_prefix(b"/dev/shm/").map(<[u8]>::to_vec);
-    if let Some((old, new)) = shared(old).zip(shared(new)) {
-        return Errno::from_linux(crate::memory_files::add_name(&old, &new)).map(|_| ());
-    }
     status(old, false)?;
     check_new(process, new)?;
     files::add_name(old.bytes(), new.bytes()).map_err(|error| why_not_made(new, error))
@@ -150,7 +146,7 @@ fn make_link(a: &Arguments, link: &Path) -> Result<(), Errno> {
 fn check_access(a: &Arguments, status: &Status, wanted: u64, flags: u64) -> Result<(), Errno> {
     const ALL: u64 = 7;
     const AS_IT_ACTS: u64 = 0x200;
-    if wanted & !ALL != 0 {
+    if wanted & !ALL != 0 || flags & !(AS_IT_ACTS | NO_FOLLOW | EMPTY_NAME) != 0 {
         return Err(EINVAL);
     }
     let who = identity::of(a.process()?);
@@ -244,7 +240,7 @@ fn enter(a: &Arguments, path: &Path) -> Result<(), Errno> {
 }
 
 fn print_directory(a: &Arguments) -> Result<usize, Errno> {
-    let room = Some(a.signed(1)).filter(|&room| room > 0).ok_or(EINVAL)? as usize;
+    let room = a.len(1);
     let directory = names(a.process()?).directory.get();
     if !directory.is_empty() {
         status(&directory, false)?;
@@ -402,8 +398,12 @@ fn check_open(process: Process, path: &Path, flags: u64) -> Result<(), Errno> {
     if flags & ONLY_THE_PLACE != 0 || identity::can(process, IgnorePermissions) && !changes {
         return Ok(());
     }
-    if status(path, true).is_err() {
-        return if flags & CREATE != 0 { check_new(process, path) } else { status(path, true).map(|_| ()) };
+    let status = match status(path, true) {
+        Err(_) if flags & CREATE != 0 => return check_new(process, path),
+        status => status?,
+    };
+    if changes && paths::is_made_by_the_kernel(path.bytes()) && status.is_regular() && !status.can_be_written() {
+        return Err(EACCES);
     }
     if changes && path.bytes().strip_prefix(b"/dev/").is_some_and(blocks::is_name) {
         return Err(EPERM);
@@ -438,6 +438,7 @@ fn open_path(path: &Path, flags: u64, itself: Option<Status>, found: Option<Stat
     }
     open_files::open(path.as_c(), own_flags(flags)).ok_or_else(|| match status(path, true) {
         Ok(_) if path.bytes() == b"/dev/dsp" => EBUSY,
+        Ok(_) if open_files::has_free_number() => EACCES,
         Ok(_) => EMFILE,
         Err(_) => ENOENT,
     })
@@ -445,12 +446,12 @@ fn open_path(path: &Path, flags: u64, itself: Option<Status>, found: Option<Stat
 
 /// The reader and the writer wait here for each other. The pipe itself exists while one of them has it open.
 fn open_pipe(path: &Path, flags: u64) -> Result<c_int, Errno> {
-    let key =
-        alloc::format!("{}#{}", path.bytes()[..path.bytes().len().min(6)].escape_ascii(), status(path, true)?.inode());
+    let place = status(path, true)?;
+    let key = alloc::format!("{:?}#{}", place.disk(), place.inode());
     let writes = match flags & (WRITE_ONLY | READ_AND_WRITE) {
         0 => false,
         WRITE_ONLY => true,
-        _ => return Err(EINVAL),
+        _ => return open_files::open_both_ends(key.as_bytes()).ok_or(ENFILE),
     };
     let end = open_files::new_end(key.as_bytes(), writes).ok_or(ENFILE)?;
     let has_met = if flags & DO_NOT_WAIT == 0 { open_files::meets_other_end(&end) } else { end.has_met_other_end() };
@@ -524,8 +525,6 @@ fn open_as(a: &Arguments, directory: i32, name: &[u8], flags: u64, permissions: 
     }
     let number = if name == b"/dev/tty" {
         open_files::open_own_terminal().ok_or(ENXIO)?
-    } else if let Some(name) = name.strip_prefix(b"/dev/shm/").filter(|name| !name.is_empty()) {
-        Errno::from_linux(open_files::open_shared(name, flags & CREATE != 0, flags & ONLY_NEW != 0))?
     } else if flags & (ONLY_THE_PLACE | REFUSE_LINKS) == ONLY_THE_PLACE | REFUSE_LINKS
         && target_in_proc(a, name).is_ok()
     {
@@ -586,6 +585,7 @@ fn list(a: &Arguments) -> Result<usize, Errno> {
 
 fn volume_status(a: &Arguments, path: &Path) -> Result<(), Errno> {
     const EXT2: u64 = 0xEF53;
+    const IN_MEMORY: u64 = 0x0102_1994;
     const MADE_BY_THE_KERNEL: u64 = 0x9FA0;
     const ABOUT_DEVICES: u64 = 0x6265_6572;
     const LONGEST_NAME: u64 = 255;
@@ -599,7 +599,8 @@ fn volume_status(a: &Arguments, path: &Path) -> Result<(), Errno> {
     let [blocks, free, inodes, free_inodes] =
         [space.blocks, space.free_blocks, space.inodes, space.free_inodes].map(u64::from);
     let size = space.block_size as u64;
-    a.write(1, [EXT2, size, blocks, free, free, inodes, free_inodes, 0, LONGEST_NAME, size, 0, 0, 0, 0, 0u64])
+    let kind = if files::is_in_memory(path.bytes()) { IN_MEMORY } else { EXT2 };
+    a.write(1, [kind, size, blocks, free, free, inodes, free_inodes, 0, LONGEST_NAME, size, 0, 0, 0, 0, 0u64])
 }
 
 calls! {

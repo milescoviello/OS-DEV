@@ -8,6 +8,7 @@ mod newer;
 mod older;
 mod passed;
 mod places;
+mod refusals;
 
 use std::fs;
 
@@ -30,6 +31,7 @@ pub fn lxcalls(_: &[String]) -> i32 {
     clocks::check(&mut report);
     newer::check(&mut report);
     older::check(&mut report);
+    refusals::check(&mut report);
     fs::remove_dir_all(FOLDER).expect(FOLDER);
     report.finish()
 }

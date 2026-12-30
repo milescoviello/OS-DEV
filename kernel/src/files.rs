@@ -15,6 +15,7 @@ pub mod watch;
 
 use core::ffi::{c_int, c_long};
 
+use crate::storage::mount;
 use crate::trace;
 use abi::statx;
 pub use directory::boot_cluster;
@@ -220,7 +221,7 @@ impl Status {
         self.mode & Self::KIND == 0x4000
     }
 
-    fn is_file(&self) -> bool {
+    pub fn is_file(&self) -> bool {
         self.mode & Self::KIND == 0x8000
     }
 
@@ -387,6 +388,10 @@ pub fn status(name: &[u8], follows: bool) -> Result<(Status, Path)> {
     Ok((system.status(&path, follows)?, name))
 }
 
+pub fn is_in_memory(name: &[u8]) -> bool {
+    on(name, |system, _| Ok(system.mount_with_inodes().is_some_and(mount::volatile::is_one))).unwrap_or(false)
+}
+
 pub fn status_and_place(name: &[u8]) -> Result<(Status, Option<Place>)> {
     on(name, |system, path| {
         let status = system.status(path, true)?;
@@ -396,7 +401,7 @@ pub fn status_and_place(name: &[u8]) -> Result<(Status, Option<Place>)> {
 }
 
 pub fn forget_cached(name: &[u8]) {
-    if let Some((mount, _)) = name.strip_prefix(b"/").and_then(crate::storage::mount::by_name) {
+    if let Some((mount, _)) = name.strip_prefix(b"/").and_then(mount::by_name) {
         mount.forget_cached();
     }
 }
