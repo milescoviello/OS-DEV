@@ -279,6 +279,15 @@ pub fn flush_all() -> bool {
     with_interrupts(|| devices().filter(|device| device.flush().is_none()).count() == 0)
 }
 
+/// A program that writes on after the last flush leaves half of a change on the disk, so none can as long as the result
+/// lives.
+pub fn stop() -> impl Sized {
+    flush_all();
+    let still = (mount::ext2::stop_changes(), boot_volume::stop_changes());
+    flush_all();
+    still
+}
+
 pub fn drop_caches(drops_content: bool, drops_names: bool) {
     if drops_content {
         flush_all();

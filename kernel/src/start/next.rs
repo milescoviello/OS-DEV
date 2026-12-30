@@ -9,9 +9,7 @@ use crate::cpu::{self, interrupt, io_apic, local_apic};
 use crate::lock::Lock;
 use crate::memory::{PAGE, frames, window};
 use crate::once::Once;
-use crate::storage::boot_volume;
 use crate::storage::memory::{LOWEST_NEW_PAGE, is_table, sparse_disks};
-use crate::storage::mount::ext2;
 use crate::{files, intel, log, pci, serial, storage, task};
 
 // The first megabyte belongs to the kernel, and these places in it have no other use.
@@ -421,9 +419,7 @@ pub fn start(prepared: &Prepared) -> Refused {
         return Refused::Memory;
     }
     log!("[next] starting the next kernel");
-    storage::flush_all();
-    // Another CPU that is parked in the middle of a change would leave half of it.
-    let _still = (ext2::stop_changes(), boot_volume::stop_changes());
+    let _still = storage::stop();
     let Some(hand_over) = prepared.hand_over() else {
         log!("[next] no room for what the next kernel has to know");
         return Refused::Memory;

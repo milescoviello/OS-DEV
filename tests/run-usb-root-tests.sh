@@ -21,6 +21,7 @@ echo started >> /marks
 [ $marks -ge 3 ] || /usr/bin/lxprobes lxcold
 SH
 touch "$FILES/root/marks" "$FILES/root/numbers"
+cp "$KERNEL" "$FILES/root/next.elf"
 FEATURES=^resize_inode,^dir_index,^ext_attr,^has_journal,^extent
 mke2fs -F -q -b 4096 -O $FEATURES -L work -d "$FILES/root" "$FILES/volume.img" 256M
 mke2fs -F -q -b 4096 -O $FEATURES -L other "$FILES/other.img" 16M
@@ -50,6 +51,13 @@ boot "nodisk nonetdemo lxout root=work run=/usr/bin/lxprobes,lxbusydisk" 60 "^LX
 expect_probes LXBUSYDISK
 stop
 rm "$SLOW"
+boot "nodisk nonetdemo lxout root=work run=/usr/bin/lxprobes,lxrestart,/next.elf" 90 "LXRESTART: .*restarting after 3 starts" \
+    -cpu max -m 1G -action shutdown=poweroff -initrd "$DISK" -device qemu-xhci,id=usb -device usb-storage,bus=usb.0,drive=stick \
+    -drive id=stick,file="$FILES/stick.img",format=raw,if=none,snapshot=off
+left=50
+while readlink "/proc/$guest/exe" >/dev/null && [ $left -gt 0 ]; do left=$((left - 1)); sleep 0.2; done
+[ $left -gt 0 ] || { echo "  FAIL: a program could not restart the machine"; failed=1; }
+stop
 for place in "NVMe:-device nvme,serial=root,drive=stick" "an SD card:-device sdhci-pci -device sd-card,drive=stick"; do
     # shellcheck disable=SC2086
     boot "nodisk nonetdemo lxdesktop lxout root=work run=/usr/bin/bash,/mark.sh" 60 "\[mark\] start" \
@@ -64,7 +72,7 @@ else
 fi
 dd if="$FILES/stick.img" of="$FILES/volume.img" bs=1M skip=17 status=none
 if e2fsck -fn "$FILES/volume.img" > "$FILES/check" 2>&1; then
-    echo "  ok: the volume has no damage"
+    echo "  ok: the volume has no damage, also after restarts in the middle of changes"
 else
     echo "  FAIL: the volume is damaged"; cat "$FILES/check"; failed=1
 fi
